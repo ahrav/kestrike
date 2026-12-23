@@ -8,7 +8,6 @@ use super::{Duties, LISTING_US, Open, PeriodRefusal, Periods, VIEW_US as VIEW_MA
 use crate::failover::attachments::InstanceId;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::bounds::Bounds;
-use crate::failover::evidence::NotSole;
 use crate::failover::fresh::tests::{holder, registrant};
 use crate::failover::reconcile::LISTING_HOLD_US;
 use crate::failover::records::{ERA, EventKind, Host, Record, ShardRecord, VolumeId, VolumeRecord};

@@ -3571,7 +3571,6 @@ fn poll_report_copies_the_last_parsed_report_or_its_refusal() {
 #[test]
 fn poll_report_returns_no_report_a_serving_window_old() {
     use super::gate_fixture::{arena, attach_reserving, bounds_with, foreign, limits, own};
-    use crate::failover::evidence::NotSole;
     use crate::failover::serving::Machine;
     const WINDOW: u64 = 1_000;
     let bounds = bounds_with(limits(), WINDOW, 0);
@@ -3638,7 +3637,6 @@ impl ServingClock for Faulty {
 #[test]
 fn a_clock_fault_retires_the_parsed_and_the_outstanding_report_from_the_poll() {
     use super::gate_fixture::{arena, attach_reserving};
-    use crate::failover::evidence::NotSole;
     use crate::failover::serving::MetadataKind;
     let mut stale = Vec::new();
     for in_flight in [false, true] {
@@ -3724,7 +3722,7 @@ fn a_clock_fault_retires_the_parsed_and_the_outstanding_report_from_the_poll() {
 fn a_status_rejudge_across_a_clock_fault_takes_the_first_report_after_it() {
     use super::HoldState;
     use super::gate_fixture::{arena, attach_reserving};
-    use crate::failover::evidence::{NotSole, RESERVATION_CONFLICT};
+    use crate::failover::evidence::RESERVATION_CONFLICT;
     use crate::failover::serving::Deposing;
     use crate::storage::device::DeviceStatus;
     let arena = arena();
@@ -5262,7 +5260,6 @@ impl ServingClock for Stepping {
 #[test]
 fn a_report_that_times_out_after_the_close_leaves_the_closed_snapshot() {
     use super::gate_fixture::{arena, attach_reserving, ticks};
-    use crate::failover::evidence::NotSole;
     let mut changed = Vec::new();
     for (collected, close) in [(false, true), (false, false), (true, true), (true, false)] {
         let row = (collected, close);
@@ -5816,8 +5813,6 @@ type Reserved<'s, 'a> = super::Volume<
     super::gate_fixture::Reserving,
 >;
 
-type Dispatch = fn(&mut Reserved<'_, '_>, Event) -> crate::failover::serving::Outcome;
-
 /// The halted device keeps the submitted bootstrap read pending.
 fn hold_the_bootstrap_read(
     volume: &mut Reserved<'_, '_>,
@@ -5838,10 +5833,6 @@ fn hold_the_bootstrap_read(
     }
 }
 
-fn dispatched(volume: &mut Reserved<'_, '_>, event: Event) -> crate::failover::serving::Outcome {
-    volume.authority_event(event)
-}
-
 /// After sampling deadlines, `stepped_as_given` preserves caller-supplied event timestamps.
 fn stepped_as_given(
     volume: &mut Reserved<'_, '_>,
@@ -5857,11 +5848,6 @@ fn stepped_as_given(
 fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(planted: bool) {
     use super::gate_fixture::{arena, attach_reserving, ticks};
     use crate::failover::serving::{Denial, MetadataKind, Operation, Readiness};
-    let dispatch: Dispatch = if planted {
-        stepped_as_given
-    } else {
-        dispatched
-    };
     let arena = arena();
     let storage = super::gate_fixture::storage();
     let authority = super::ServingAuthority::fixture();
@@ -5921,7 +5907,11 @@ fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(plant
         admitted,
         "control: the open window admits the own sample at each gate"
     );
-    dispatch(&mut volume, Event::Expire { now: close });
+    if planted {
+        stepped_as_given(&mut volume, Event::Expire { now: close });
+    } else {
+        volume.authority_event(Event::Expire { now: close });
+    }
     let observed = gates(&volume);
     if planted {
         assert_eq!(
@@ -6108,6 +6098,8 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
     use crate::storage::device::sim::Fault;
     use crate::storage::device::{DeviceStatus, Operation};
     const DUE: u64 = 200;
+    const NEAR: u64 = DUE + 99;
+    const FAR: u64 = DUE + 100;
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Holder {
         Own,
@@ -6115,17 +6107,21 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
         Unrecorded,
     }
     let tenures = [
-        None,
-        Some(Holder::Own),
-        Some(Holder::Recorded),
-        Some(Holder::Unrecorded),
+        (None, false),
+        (None, true),
+        (Some(Holder::Own), false),
+        (Some(Holder::Recorded), false),
+        (Some(Holder::Unrecorded), false),
     ];
-    for (stamp, deposed) in [u64::MAX, DUE]
-        .map(|stamp| tenures.map(|deposed| (stamp, deposed)))
+    for (stamp, (deposed, changed)) in [u64::MAX, DUE, NEAR, FAR]
+        .map(|stamp| tenures.map(|tenure| (stamp, tenure)))
         .as_flattened()
     {
-        let (stamp, deposed) = (*stamp, *deposed);
-        let arm = format!("stamp {stamp}, deposed {deposed:?}");
+        let (stamp, deposed, changed) = (*stamp, *deposed, *changed);
+        if changed && stamp < FAR {
+            continue;
+        }
+        let arm = format!("stamp {stamp}, deposed {deposed:?}, holder changed {changed}");
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let mut authority = super::ServingAuthority::fixture();
@@ -6235,16 +6231,63 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
                  recorded close, and the rejudge awaits a Report"
             );
         }
+        if changed {
+            let mut registry = registry.borrow_mut();
+            for entry in &mut registry.entries {
+                entry.holder = false;
+            }
+            registry.entries.push(Registrant {
+                cntlid: 20,
+                holder: true,
+                pair: foreign(),
+            });
+        }
         let reports = registry.borrow().reports();
         time.set(DUE);
         volume.authority_deadlines();
         assert!(
-            volume.authority_report_due() && volume.authority.now == DUE,
-            "{arm}: premise: a Report is due at the sample {DUE}, at or below the close's stamp"
+            volume.authority_report_due()
+                && volume.authority.now == DUE
+                && volume.authority.bounds.report_period() == 100,
+            "{arm}: premise: a Report is due at the sample {DUE}, at or below the close's stamp, under a Report \
+             period of 100"
         );
         ticks(&mut volume, &control, 4);
+        if changed {
+            let report = volume.authority_report();
+            assert_eq!(
+                (
+                    registry.borrow().reports() - reports,
+                    report.state,
+                    report.withdrawal,
+                    report.flip,
+                    volume.serving_window(),
+                    gates(&volume)
+                ),
+                (
+                    1,
+                    State::Withdrawn,
+                    ReportTrigger::new(NotSole::ForeignHolder).map(Cause::Report),
+                    Some(target),
+                    withdrawn,
+                    (
+                        [Err(Denial::NotServing(State::Withdrawn)); 4],
+                        (false, false)
+                    )
+                ),
+                "{arm}: behind a stamp one Report period or more ahead the serving tenure's Report is judged at \
+                 the reading {DUE}: an unrecorded holder withdraws the tenure and requests the flip"
+            );
+            continue;
+        }
         let Some(later) = deposed else {
-            let sent = usize::from(stamp - DUE >= volume.authority.bounds.report_period());
+            let (sent, above, total, renews) = match stamp {
+                DUE => (0, DUE + 1, 1, true),
+                NEAR => (0, NEAR + 1, 1, true),
+                FAR => (1, FAR + 1, 2, true),
+                u64::MAX => (1, DUE + 100, 2, false),
+                _ => panic!("{arm}: a stamp with no stated expectation"),
+            };
             assert_eq!(
                 (
                     registry.borrow().reports() - reports,
@@ -6261,12 +6304,9 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
                 ([Err(Denial::WindowExpired); 4], (false, false)),
                 "{arm}: the window stays closed at the reading {DUE}"
             );
-            let above = stamp
-                .checked_add(1)
-                .unwrap_or(DUE + volume.authority.bounds.report_period());
             time.set(above);
             ticks(&mut volume, &control, 4);
-            let renewed = if stamp < above {
+            let renewed = if renews {
                 (Some(above), Some(u64::MAX), Some(stamp))
             } else {
                 closed
@@ -6276,7 +6316,7 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
                     registry.borrow().reports() - reports,
                     volume.serving_window()
                 ),
-                (sent + 1, renewed),
+                (total, renewed),
                 "{arm}: the next Report, submitted at the reading {above}, renews the window only above the close's \
                  stamp"
             );
@@ -6598,6 +6638,13 @@ fn a_report_submit_refused_for_good_is_made_once_a_period_and_a_busy_one_on_each
             (1, Some(AuthorityRefusal::ReportMalformed), false),
             "a submit refused for good is made once at the reading {due} and names its cause"
         );
+        time.set(due + period - 1);
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            registry.borrow().refusals - refusals,
+            1,
+            "no further submit is made at the last reading inside the Report period behind {due}"
+        );
     }
     registry.borrow_mut().refuse = Some(RefusalReason::QueueFull);
     let refusals = registry.borrow().refusals;
@@ -6622,7 +6669,13 @@ fn a_dispatched_status_withdrawal_owes_the_rejudge_the_terminal_s_status_owes() 
     use super::HoldState;
     use super::gate_fixture::{arena, attach_reserving, ticks};
     use crate::failover::serving::{Deposing, Outcome, Reason};
-    for closed in [false, true] {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum At {
+        Idle,
+        Outstanding,
+        Closed,
+    }
+    for at in [At::Idle, At::Outstanding, At::Closed] {
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let authority = super::ServingAuthority::fixture();
@@ -6632,15 +6685,29 @@ fn a_dispatched_status_withdrawal_owes_the_rejudge_the_terminal_s_status_owes() 
         ticks(&mut volume, &control, 64);
         assert!(
             matches!(volume.authority_state(), State::Recovering | State::Serving),
-            "premise: the gate passed"
+            "{at:?}: premise: the gate passed"
         );
-        if closed {
-            volume.authority_event(Event::Close);
+        let period = volume.authority.bounds.report_period();
+        match at {
+            At::Idle => {}
+            At::Outstanding => {
+                registry.borrow_mut().budget = Some(0);
+                time.set(period);
+                ticks(&mut volume, &control, 2);
+                assert_eq!(
+                    volume.authority.report.map(|(_, _, at)| at),
+                    Some(period),
+                    "{at:?}: premise: a periodic Report is outstanding"
+                );
+            }
+            At::Closed => {
+                volume.authority_event(Event::Close);
+            }
         }
         let reports = registry.borrow().reports();
         let outcome = volume.authority_event(Event::Withdraw(Cause::Status(Deposing::Conflict)));
         let report = volume.authority_report();
-        if closed {
+        if at == At::Closed {
             assert_eq!(
                 (outcome, report.state, report.hold, volume.authority.refusal),
                 (
@@ -6668,9 +6735,23 @@ fn a_dispatched_status_withdrawal_owes_the_rejudge_the_terminal_s_status_owes() 
                 HoldState::Pending,
                 Some(AuthorityRefusal::Conflict)
             ),
-            "the dispatched status withdraws with no flip request, records its cause and owes a rejudge"
+            "{at:?}: the dispatched status withdraws with no flip request, records its cause and owes a rejudge"
         );
-        time.set(volume.authority.bounds.report_period());
+        if at == At::Outstanding {
+            registry.borrow_mut().budget = None;
+            ticks(&mut volume, &control, 4);
+            assert_eq!(
+                (
+                    volume.authority.report,
+                    volume.authority_report().hold,
+                    registry.borrow().reports() - reports
+                ),
+                (None, HoldState::Pending, 0),
+                "{at:?}: the own holder's Report that was outstanding at the status is judged and leaves the \
+                 rejudge owed"
+            );
+        }
+        time.set(time.get() + period);
         ticks(&mut volume, &control, 8);
         assert_eq!(
             (
@@ -6678,7 +6759,7 @@ fn a_dispatched_status_withdrawal_owes_the_rejudge_the_terminal_s_status_owes() 
                 volume.authority_report().hold
             ),
             (1, HoldState::Clear),
-            "one Report follows the status and its judgment discharges the rejudge"
+            "{at:?}: one Report follows the status and its judgment discharges the rejudge"
         );
     }
 }
@@ -6718,12 +6799,12 @@ fn a_withdrawn_tenure_s_report_waits_behind_the_fault_sample_alone_whichever_of_
             ticks(&mut volume, &control, 1);
             (1_002, 2_000)
         } else {
-            volume.authority_event(Event::Expire { now: 5_000 });
+            volume.authority_event(Event::Expire { now: 1_050 });
             time.set(None);
             ticks(&mut volume, &control, 1);
             time.set(Some(1_000));
             volume.authority_event(withdraw);
-            (5_000, 1_000)
+            (1_050, 1_000)
         };
         let report = volume.authority_report();
         assert_eq!(
@@ -6817,7 +6898,6 @@ fn a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_a
 #[test]
 fn a_clock_fault_after_the_close_leaves_the_closed_refusal() {
     use super::gate_fixture::{arena, attach_reserving, ticks};
-    use crate::failover::evidence::NotSole;
     use crate::storage::device::DeviceStatus;
     let mut changed = Vec::new();
     for recorded in [true, false] {
