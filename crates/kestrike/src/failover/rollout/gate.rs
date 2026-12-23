@@ -1747,13 +1747,24 @@ impl Gate {
             // The log supplies a row by that row's identity, a retry also by the identity of the row it replaced,
             // and a row also by the identity of its retry, which the loop below then stands in its place. A row it
             // leaves out ends ahead of the checks below, which read the rows that stay in flight.
-            let logged: BTreeSet<[u8; 16]> = ahead.iter().map(|action| action.id.bytes()).collect();
-            let supplied: BTreeSet<[u8; 16]> = (ahead.iter())
-                .map(|action| retry_identity(action.id, 1).bytes())
-                .chain(logged.iter().copied())
+            let by_id: BTreeMap<[u8; 16], &Action> = (ahead.iter())
+                .map(|action| (action.id.bytes(), action))
+                .collect();
+            let by_retry: BTreeMap<[u8; 16], &Action> = (ahead.iter())
+                .filter(|action| action.retry == 0)
+                .map(|action| (retry_identity(action.id, 1).bytes(), action))
+                .collect();
+            let supplied: BTreeSet<[u8; 16]> = (actions.iter())
+                .map(|admitted| &admitted.action)
+                .filter(|held| {
+                    (by_retry.get(&held.id.bytes())).is_some_and(|parent| replaces(parent, held))
+                })
+                .map(|held| held.id.bytes())
+                .chain(by_id.keys().copied())
                 .collect();
             for admitted in &mut actions {
-                let retried = logged.contains(&retry_identity(admitted.action.id, 1).bytes());
+                let retry = by_id.get(&retry_identity(admitted.action.id, 1).bytes());
+                let retried = retry.is_some_and(|row| replaces(&admitted.action, row));
                 let omitted = !supplied.contains(&admitted.action.id.bytes()) && !retried;
                 if admitted.progress == Progress::Unverified && omitted {
                     admitted.progress = Progress::Abandoned { past: false };
@@ -4407,6 +4418,15 @@ fn retry_identity(parent: ExitOperation, retry: u8) -> ExitOperation {
     hash.update(parent.bytes());
     hash.update([retry]);
     nonzero(hash)
+}
+
+fn replaces(parent: &Action, row: &Action) -> bool {
+    parent.retry == 0
+        && row.retry == 1
+        && row.host == parent.host
+        && row.shard == parent.shard
+        && row.kind == parent.kind
+        && row.volume == parent.volume
 }
 
 fn nonzero(hash: Sha256) -> ExitOperation {

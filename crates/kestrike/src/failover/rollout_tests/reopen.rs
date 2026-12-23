@@ -4,7 +4,7 @@ use super::baseline::{TAKEOVER, read, rollback_of, unfinished, unreleased_rows};
 use super::gate::{admitted_pairs, naming, solo, tick};
 use super::handover::canary_on_basic;
 use super::host_move::ownerless;
-use super::rules::{gate_with, handoff, logged, pairs, two_in_flight};
+use super::rules::{gate_with, handoff, logged, pairs, retried, two_in_flight};
 use super::*;
 use crate::failover::standbys::MAX_SLOTS;
 use crate::failover::zone_loop::directory::MAX_HOSTS;
@@ -1905,4 +1905,30 @@ fn a_halted_gate_fits_no_lower_host_cap_beside_a_finished_host_s_abandoned_resta
         Err(Reason::HostCap),
         "two hosts stand in the flight, so the state fits no host cap of one"
     );
+}
+
+#[test]
+fn the_first_rebuild_of_a_reopen_abandons_a_row_that_no_logged_row_replaces_or_is_replaced_by() {
+    let (mut world, action, retry) = retried();
+    let other = world.records[&shard(5)];
+    let row = Action {
+        shard: (other.shard, other.generation, other.attempts),
+        ..retry
+    };
+    let mut replaced = Gate::new(bounds());
+    let both = replaced.rebuild([action, row], [], [], None, world.now_us);
+    assert_eq!(
+        (both, unreleased_rows(&replaced)),
+        (Ok(()), vec![action, row])
+    );
+    alarmed(&mut replaced, &mut world);
+    for kept in [action, row] {
+        let mut gate = Gate::succeeding(bounds(), &replaced);
+        let taken = gate.rebuild([kept], [], [], None, world.now_us);
+        assert_eq!(
+            (taken, unreleased_rows(&gate)),
+            (Ok(()), vec![kept]),
+            "the row under the retry identity names another shard, so neither row supplies the other"
+        );
+    }
 }
