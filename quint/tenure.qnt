@@ -685,8 +685,8 @@ module tenure {
   def preemptable(k: str): bool = keyEntries(k).exists(i => rc.attaches.get(i).state == "live"
     or (rc.attaches.get(i).state == "ended" and rc.attaches.get(i).pair and rc.attaches.get(i).req == "deposed"))
   /// The takeover fence's end of host `h`, a host other than the record's standby whose newest entry is live
-  /// (`Reconciler::end_deposed` for the record-named owner, `Reconciler::end_attach` behind a volume record read
-  /// that shows the entry for any other host): while the record is fenceable, the reconciler ends the entry by one
+  /// (`Reconciler::deposition` of `h`, then `Reconciler::end_deposed`, for the record-named owner and for every
+  /// other host of the set): while the record is fenceable, the reconciler ends the entry by one
   /// write that keeps its pair (END-RECORDED-FIRST). The judgment that the owner reads lost and the standby does not
   /// is the scheduler's choice. The model takes the end's read and its write as one step, so an end that
   /// `endRead` decided for the same entry and has not written lapses with it. The step's id is the entry's number.
@@ -705,8 +705,9 @@ module tenure {
   /// entry's instance at the control plane and, once two settled listings omit the instance, appends the mark behind
   /// the entry. The model's listing is consistent, so the detach, its completion, the two listings and the mark are
   /// one step: the listing drops the host's instance and the entry's attach request reads `deposed`, the detach
-  /// completed with the mark behind the entry. An ended entry with no pair takes no mark: its detach, its clean
-  /// listings and its gone mark are the reclaim schedule's (`detachRequest`, `detachDone`, `markGone`). No action
+  /// completed with the mark behind the entry. An ended entry with no pair takes no mark: the code releases it to
+  /// gone (`Reconciler::detachable`, `Reconciler::release_attach`), and the model through the reclaim schedule's
+  /// detach, clean listings and gone mark (`detachRequest`, `detachDone`, `markGone`). No action
   /// lists a marked host again. The step's id is the entry's number.
   action fenceMark(h: str): bool = {
     val i = newest(h)

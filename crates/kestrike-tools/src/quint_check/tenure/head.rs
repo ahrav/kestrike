@@ -101,6 +101,7 @@ pub const CONFIRMED: &str = concat!(
     "      and liveKey(q.key)",
 );
 pub const TAKEOVER_HOLDER: &str = "val recordedHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host";
+pub const ARMED: &str = "val armed = lineageHolder and preemptable(holder)";
 pub const NAMED: &str = "val named = rec.standby == h and live(h) and paired(attachKey(h))";
 pub const FENCE_GUARD: &str =
     "not(named) or (deposed(rec.owner) and fencedBeside(h)), advance(\"takeoverStart\", nextId),";
@@ -343,7 +344,19 @@ pub const RESTART_ONLY: [&str; 5] = [
 /// Each listed invariant takes a restart case under [`RESTART_STEP`] beside its free case.
 pub const RESTART_ALSO: [&str; 1] = ["NoEpochReuse"];
 
-pub const FENCE: [&str; 2] = ["fenceEnd", "fenceMark"];
+/// The takeover fence's actions for each host of `hosts`, in order: its end, then its detach and mark.
+pub fn fence(hosts: &[&str]) -> Vec<String> {
+    let both = |h: &&str| [format!("fenceEnd(\"{h}\")"), format!("fenceMark(\"{h}\")")];
+    hosts.iter().flat_map(both).collect()
+}
+
+/// The model edit under which `fenced` reads true of every host, so `takeoverStart` asks the owner's mark alone.
+/// A case whose scenario needs a second successor among three hosts carries it: its recipe fences each owner, and
+/// the hosts beside the owner stay attached for the later takeover.
+pub const OWNER_ALONE: Replacement = (
+    "def fenced(h: str): bool = newest(h) > 0 and",
+    "def fenced(h: str): bool = true or newest(h) > 0 and",
+);
 
 /// `step` names the action a case steps under; `settings` assigns its constants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

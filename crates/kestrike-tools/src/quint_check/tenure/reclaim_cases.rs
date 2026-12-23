@@ -315,7 +315,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     let name = "tenure-mutant-reclaim-tenure-key-ignores-bump";
     cases.push(violated(directed(name, "pollEnd", recipe, rekeys, &end))?);
 
-    let recipe = [r_fenced_cas("h2", 2), FOREIGN_POLL.clone()].concat();
+    let recipe = [r_fenced_cas(&["h1"], "h2", 2), FOREIGN_POLL.clone()].concat();
     let len = recipe.len();
     let end = format!(
         "ev.act == \"pollRetired\" and retired.contains(\"v1\") and procs.get(2).phase == \"withdrawn\" \

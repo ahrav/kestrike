@@ -73,7 +73,8 @@ pub(super) fn cases(
     for witness in WITNESSES {
         let mut reach = forms::reach("tenure", witness)?.fields().clone();
         if witness == FENCED_REACH.0 {
-            let prefix = [&FRESH_H1[..], &FENCE.map(String::from)].concat();
+            let prefix = [&FRESH_H1[..], &fence(&["h1"])].concat();
+            reach.mutations.push(edit(OWNER_ALONE));
             reach.extra = format!(
                 "{}{}",
                 prefixed(&prefix, Some(TAKEOVER_STEP.step)),
@@ -231,29 +232,31 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
     let current = pair(TENURE_CHECK, "val current = true");
     let recipe = [&PAUSED_SUCCESSOR[..], &acts(&["takeoverPreempt(2)"])].concat();
     let name = "pausedSuccessorRefusesLaterHolder-skips-tenure-check";
-    cases.push(control(name, "NoPreemptOfForeignKey", &recipe, vec![current.clone()], String::new())?);
+    let alone = vec![current.clone(), edit(OWNER_ALONE)];
+    cases.push(control(name, "NoPreemptOfForeignKey", &recipe, alone, String::new())?);
     let recipe = &*REVISIT;
     let name = "revisitLaterHolder-skips-tenure-check";
-    let skips = vec![edit(EMAX_FIVE), edit(HOSTS_FOUR), current.clone()];
+    let skips = vec![edit(EMAX_FIVE), edit(HOSTS_FOUR), current.clone(), edit(OWNER_ALONE)];
     cases.push(control(name, "NoPreemptOfForeignKey", recipe, skips, String::new())?);
     let unordered =
-        vec![edit(EMAX_FIVE), edit(HOSTS_FOUR), pair("b._6 == r._1 and b._5 < r._2", "b._6 == r._1"), current];
+        vec![edit(EMAX_FIVE), edit(HOSTS_FOUR), pair("b._6 == r._1 and b._5 < r._2", "b._6 == r._1"), current, edit(OWNER_ALONE)];
     let f = declared(format!("tenure-run-{name}-without-e-order"), "NoPreemptOfForeignKey", unordered, String::new());
     cases.push(Case::try_from(directed(f, recipe))?);
     let name = "threeHopFreshHostRecovers-one-level";
     let recipe = but_last(&run(name, "threeHopFreshHostRecovers")?.1).to_vec();
     for (suffix, rounds) in [("one-level", 0), ("one-round", 1)] {
-        let folds = vec![edit(EMAX_FOUR), edit(HOSTS_FOUR), pair("1.to(REQUESTS).fold(", &format!("1.to({rounds}).fold("))];
+        let fold = pair("1.to(REQUESTS).fold(", &format!("1.to({rounds}).fold("));
+        let folds = vec![edit(EMAX_FOUR), edit(HOSTS_FOUR), fold, edit(OWNER_ALONE)];
         let name = format!("threeHopFreshHostRecovers-{suffix}");
         cases.push(control(&name, "NoPreemptOfForeignKey", &recipe, folds, String::new())?);
     }
     let name = "interruptedTakeoverFreshHostRecovers-one-round";
     let (_, recipe, end) = run(name, "interruptedTakeoverFreshHostRecovers")?;
     let safety = format!("  val runSafety = safety and (turn == {} implies {end})\n", recipe.len());
-    let fold = vec![pair("1.to(REQUESTS).fold(", "1.to(1).fold(")];
+    let fold = vec![pair("1.to(REQUESTS).fold(", "1.to(1).fold("), edit(OWNER_ALONE)];
     cases.push(Case::try_from(directed(declared(format!("tenure-run-{name}"), "runSafety", fold, safety), recipe))?);
 
-    let opened = acts(&["fenceEnd", "fenceMark", r#"takeoverStart("h2")"#, "decideAny", "reply(2)"]);
+    let opened = [fence(&["h1"]), acts(&[r#"takeoverStart("h2")"#, "decideAny", "reply(2)"])].concat();
     let prefix = [&FRESH_H1[..], &opened, &CHAIN, &acts(&["takeoverPreempt(3)"])].concat();
     let bound = prefix.len() + 5;
     let invariants = TAKEOVER_INVARIANTS.join(" and ");
@@ -264,10 +267,11 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
         f
     };
     let name = "tenure-takeover-afterSupersededPreempt";
-    let f = declared(name, "takeoverSafety", vec![edit(EMAX_FOUR)], extra.clone());
+    let chained = vec![edit(EMAX_FOUR), edit(OWNER_ALONE)];
+    let f = declared(name, "takeoverSafety", chained.clone(), extra.clone());
     cases.push(Case::try_from(searched(f))?);
     let preempted = format!(r#"  val unreached = not(turn == {bound} and preempts.contains(("h3", "h1", true)))"#);
-    let f = declared(format!("{name}-reached"), "unreached", vec![edit(EMAX_FOUR)], format!("{extra}{preempted}\n"));
+    let f = declared(format!("{name}-reached"), "unreached", chained, format!("{extra}{preempted}\n"));
     cases.push(violated(searched(f), prefix.len() + 6)?);
 
     for (name, mutation, trace) in REUSED_KEY_CONTROLS.iter() {
@@ -290,11 +294,11 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
     let armed = [&UNKNOWN_RESTART[..], &arm(3)].concat();
     let arms = [
         ("armRereadRefusesMovedRecord-skips-reread", "NoPreemptOfForeignKey",
-         then(&ARM_MOVED, &["restartLineagePreempt(3)"]), vec![edit(SKIPS_REREAD)]),
+         then(&ARM_MOVED, &["restartLineagePreempt(3)"]), vec![edit(SKIPS_REREAD), edit(OWNER_ALONE)]),
         ("armAdmitsUnrecordedHolder", "NoPreemptOfForeignKey", UNRECORDED_ARM.clone(), vec![pair(
             "val lineageHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host",
             "val lineageHolder = holding and holder != q.key and keyHost(holder) != q.host",
-        )]),
+        ), pair(ARMED, "val armed = lineageHolder")]),
         ("armPreemptsUnshownKey", "NoPreemptOfForeignKey", then(&bumped, &["restartLineagePreempt(3)"]), vec![pair(
             r#"prkey: if (armed) holder else "","#, r#"prkey: if (armed) "h3" else "","#,
         )]),
@@ -313,7 +317,7 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
          then(&bumped, &["restartLineagePreempt(3)", "restartDeviceFail(3)"]), vec![serves]),
         ("armServesWithoutCapturedKeyPreempt", "ArmFbConfirmed", armed.clone(), vec![own_key]),
         ("armRereadRefusesMovedRecord-skips-reread-preempt-fails", "NoPreemptOfForeignKey",
-         then(&ARM_MOVED, &["restartDeviceFail(3)"]), vec![edit(SKIPS_REREAD)]),
+         then(&ARM_MOVED, &["restartDeviceFail(3)"]), vec![edit(SKIPS_REREAD), edit(OWNER_ALONE)]),
         ("armServesWithoutReport2Read", "ArmFbConfirmed", armed, vec![edit(REPORT2_UNRECORDED)]),
     ];
     for (name, prop, recipe, mutations) in arms {
@@ -330,7 +334,8 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
         let register = format!("  val registerEnd = turn == {} implies ({end})\n", recipe.len());
         cases.push(control(name, "registerEnd", recipe, vec![edit(mutation)], register)?);
     }
-    let recipe = [&FRESH_H1[..], &r_fenced_cas("h2", 2), &acts(&["takeoverReport1(2)", "restartBump(2)"])].concat();
+    let cas = r_fenced_cas(&["h1", "h3"], "h2", 2);
+    let recipe = [&FRESH_H1[..], &cas, &acts(&["takeoverReport1(2)", "restartBump(2)"])].concat();
     let bumps = vec![edit(TAKEOVER_BUMPS)];
     cases.push(control("takeoverBumpsAfterReport1", "TakeoverIssuesNoBump", &recipe, bumps, String::new())?);
     let name = "armPausedAcrossTakeoverRefusesWrongHolder-skips-holder-check";
