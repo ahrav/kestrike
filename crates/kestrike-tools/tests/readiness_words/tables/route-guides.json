@@ -209,7 +209,7 @@
           "No item: no receipt exists",
           "Where step 1's list holds an impaired or lost volume, open the case of step 3's Action with `{escalation_provider}`, naming each.",
           "Escalate to `{escalation_owner}` with the rows, the listing and the read, and stop, as step A1's Deviation does for a lone loss.",
-          "the receipt reads `held: false`: nothing to release; stop",
+          "the receipt reads `held: false`: nothing to release; record the shard row and stop.",
           "The request's generation is more than one above the record's",
           "The request's generation is at or below the shard record's"]},
   {"case": "the_committed_device_guide_routes_a_lost_volume_that_stands_behind_a_retirement_request",
