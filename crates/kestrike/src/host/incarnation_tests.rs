@@ -6856,6 +6856,9 @@ enum First {
     /// `First::Fails` restores the original shard on the volume's record and schedules the next store request
     /// to fail, after the first role read returns the other shard's name.
     Fails,
+    /// `First::Retires` retires the volume on its original shard after the first role read returns the other
+    /// shard's name.
+    Retires,
 }
 
 /// A park behind a restart's end judges one of its role reads for another shard's name, its first,
@@ -6868,7 +6871,8 @@ enum First {
 /// park takes no status, each call of `park` finds nothing in the cell, and no status comes back unpublished. A
 /// park that judged each read until one returned the name would publish from the second period on.
 ///
-/// A park that took the status ends `Rerun::RoleChanged` at its first later read of the role it waits in.
+/// After the park takes the status, its first successful read satisfying
+/// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` triggers `Rerun::RoleChanged`.
 #[test]
 fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_took() {
     let (shard, holder) = (inputs().shard(), *inputs().holder());
@@ -6886,6 +6890,7 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
         (First::Moves, &stops, &[Some(retire); 4][..], None),
         (First::Leaves, &changed, &[Some(retire); 2][..], None),
         (First::Fails, &changed, &[Some(retire); 4][..], None),
+        (First::Retires, &changed, &[Some(retire); 2][..], None),
     ];
     for (first, left, found, unpublished) in rows {
         let late = first == First::Lands;
@@ -6919,11 +6924,15 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
                     active: VolumeId::new("vol-0c").unwrap(),
                     ..record
                 }),
-                First::Leaves | First::Fails => {
+                First::Leaves | First::Fails | First::Retires => {
                     let key = Key::Volume(holder.volume);
                     crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, key, |named| {
                         VolumeRecord {
                             shard: original.get(),
+                            state: match first {
+                                First::Retires => VolumeState::Retired,
+                                _ => named.state,
+                            },
                             ..named
                         }
                     });
@@ -7282,6 +7291,150 @@ fn a_park_that_took_its_status_for_another_shard_s_name_ends_once_the_name_is_go
             (&cells[2..], &bits[2..]),
             (&found[..], &healthy[..]),
             "{again:?}: what each call of the second park found in the cell, and the health bit behind each turn"
+        );
+    }
+}
+
+/// `Unserved` selects whether the case starts with a fresh or retired role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unserved {
+    Reach,
+    Retired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stamp {
+    Stays,
+    Leaves,
+    Alone,
+}
+
+/// A park that starts with an empty status takes its parked status when its first role read finds another
+/// shard's name on the volume.
+/// The park returns `Rerun::RoleChanged` on its first later successful read satisfying
+/// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, including when the role is `Role::Retired`.
+#[test]
+fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_another_shard_s_name_and_ends_once_the_name_is_gone()
+ {
+    use crate::failover::records::Record;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::single;
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let volume = Key::Volume(holder.volume);
+    let elsewhere = VolumeId::new("vol-0c").unwrap();
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let parked = |label| Status {
+        ended: Some(label),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    let (refused, retired) = (parked(Label::Refused), parked(Label::Retired));
+    let (stops, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
+    let rows = [
+        (
+            Unserved::Reach,
+            Stamp::Stays,
+            &stops,
+            &[Some(refused); 4][..],
+        ),
+        (
+            Unserved::Reach,
+            Stamp::Leaves,
+            &changed,
+            &[Some(refused); 2][..],
+        ),
+        (
+            Unserved::Retired,
+            Stamp::Stays,
+            &stops,
+            &[Some(retired); 4][..],
+        ),
+        (
+            Unserved::Retired,
+            Stamp::Leaves,
+            &changed,
+            &[Some(retired); 2][..],
+        ),
+        (Unserved::Retired, Stamp::Alone, &stops, &[None; 4][..]),
+    ];
+    for (end, stamp, left, found) in rows {
+        let row = (end, stamp);
+        let world = World::fresh();
+        rewrite(&world.store, |record| match end {
+            Unserved::Reach => single(record, Reach::Attached),
+            Unserved::Retired => ShardRecord {
+                active: elsewhere,
+                ..record
+            },
+        });
+        let item = world.store.0.borrow().current(&volume).cloned().unwrap();
+        let original = VolumeRecord::decode(&item.value).unwrap().shard;
+        assert_ne!(original, Some(another), "{row:?}: premise");
+        let link = Rc::new(Link::default());
+        let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
+        let (stopped, lands) = (Rc::clone(&stood), world.store.clone());
+        let stopping = Box::new(move || {
+            stopped.set(at_stop.status.take());
+            if stamp != Stamp::Alone {
+                rewrite(&lands, |record| ShardRecord {
+                    active: holder.volume,
+                    ..record
+                });
+            }
+            name_lands(&lands, holder.volume, another);
+        });
+        let (behind, took) = (world.store.clone(), RefCell::new(Vec::new()));
+        let mut turn = || {
+            took.borrow_mut().push(link.status.take());
+            if took.borrow().len() > 1 || stamp != Stamp::Leaves {
+                return;
+            }
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, volume, |named| {
+                VolumeRecord {
+                    shard: original,
+                    state: match end {
+                        Unserved::Reach => named.state,
+                        Unserved::Retired => VolumeState::Retired,
+                    },
+                    ..named
+                }
+            });
+        };
+        let drive = Drive {
+            stopping,
+            park: &mut turn,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran
+            .ending
+            .expect("a fresh role and a retired role end their incarnation");
+        let exit = match end {
+            Unserved::Reach => Exit::Refused(Refusal::SingleReach(SingleReachCheck::Reach(
+                Reach::Attached,
+            ))),
+            Unserved::Retired => Exit::Retired,
+        };
+        assert_eq!(ending.exit, exit, "{row:?}");
+        assert_eq!(
+            (ran.custody, stood.get()),
+            (Some(Handed::Transport), Some(starting)),
+            "{row:?}: the stop is handed the transport alone and took the Starting status"
+        );
+        assert_eq!(
+            ending.left.as_ref(),
+            Some(left),
+            "{row:?}: how the park ends"
+        );
+        assert_eq!(
+            took.take(),
+            found,
+            "{row:?}: what each call of `park` found in the cell"
+        );
+        assert!(
+            ending.unpublished.is_none(),
+            "{row:?}: no status comes back unpublished"
         );
     }
 }

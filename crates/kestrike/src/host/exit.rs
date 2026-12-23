@@ -113,7 +113,7 @@ pub enum Rerun {
     /// version.
     Takeover,
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
-    /// After taking its parked status for another shard's name, a park read the role it waited in.
+    /// After taking its parked status for another shard's name, a park read the volume's record clear of that name.
     RoleChanged,
     /// An incarnation whose role read fails ends with `Records`: `role` returns the store error before any sequence
     /// starts, and that read issued no store write and touched no device. A restart or a fresh first acquisition
