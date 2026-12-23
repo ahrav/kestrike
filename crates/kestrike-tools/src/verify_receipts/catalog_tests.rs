@@ -3306,6 +3306,35 @@ fn a_loom_record_is_placed_by_its_own_module_in_the_library_of_the_module_s_crat
     assert_eq!(found, [binary.clone(), binary]);
 }
 
+/// Two `loom` records of one catalog are each held to the list of their own module. Under
+/// [`ENTRIES`] the module `left` lists `m::model::own` and the module `right` lists another
+/// set, so of two records that cite that id the one of `right` alone is refused as outside
+/// the inventory, whichever of the two the catalog reads first.
+#[test]
+fn each_loom_record_of_one_catalog_is_held_to_its_own_module_s_list() {
+    let inventory = json::parse(ENTRIES).unwrap();
+    let citing = |id: &str, module: &str| {
+        record(id, "loom", r#"["m::model::own"]"#, "[]", "r").replacen(
+            '{',
+            &format!("{{\"module\": \"{module}\", "),
+            1,
+        )
+    };
+    for (first, second, refused) in [("left", "right", "b"), ("right", "left", "a")] {
+        let records = [citing("a", first), citing("b", second)];
+        let found: Vec<_> = judged_in(&ENTRIES_SOURCES, &inventory, &records)
+            .into_iter()
+            .filter(|(_, code, _)| code == "nonexistent-test")
+            .collect();
+        let expected = (
+            Value::String(Text::from(refused)),
+            "nonexistent-test".to_owned(),
+            "m::model::own is not in the inventory for job loom".to_owned(),
+        );
+        assert_eq!(found, [expected], "{first} then {second}");
+    }
+}
+
 /// An inventory whose lanes' entries place their tests in the crate `k`: the `miri` entry in
 /// its library and the qualified lane `nightly` in the target `probe`.
 const KINDS: &str = r#"{"baseline": "b1", "loom": {},

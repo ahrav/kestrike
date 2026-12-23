@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -228,6 +229,10 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
     }
 }
 
+/// The names a record of one job and module may cite, and the names its inventory or registry
+/// ignores.
+type Known = (HashSet<Text>, HashSet<Text>);
+
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
 /// cases, each control's text and each place's manifest once, and its reader keeps the `fn` it
 /// selects for each control's test, since the checkout's sources stay unchanged for the call.
@@ -245,6 +250,8 @@ pub(super) struct Catalog<'a> {
     /// What [`rooting_and_harness`] answers for a crate, a target and a kind, read once.
     rooted: HashMap<(String, String, Kind), (Rooting, bool)>,
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
+    /// What [`Self::known_tests`] answers for a job and a module, built once.
+    known: HashMap<(Text, Option<Text>), Rc<Known>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
     /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run.
@@ -275,6 +282,7 @@ impl<'a> Catalog<'a> {
             tests: HashMap::new(),
             rooted: HashMap::new(),
             cases: HashMap::new(),
+            known: HashMap::new(),
             package: None,
             library: LIBRARY_CRATE,
             reader: Reader::new(top),
@@ -349,17 +357,30 @@ impl<'a> Catalog<'a> {
 
     /// `known_tests` returns two sets for `job` and `module`: the names a record may cite and the
     /// names the inventory or registry ignores. Miri lanes pair the selected tests with the `miri`
-    /// ignored set.
+    /// ignored set. The first call for a job and module builds its sets and each later call
+    /// shares them: the inventory and each checker's declaration stay unchanged for the
+    /// catalog's call.
     ///
     /// # Errors
     ///
     /// `known_tests` propagates declaration read faults and returns `KeyError` when the declared
-    /// inventory lacks a member it reads.
+    /// inventory lacks a member it reads. A faulting call leaves the sets unbuilt, and the next
+    /// call for that job and module reads them again.
     pub(super) fn known_tests(
         &mut self,
         job: &Text,
         module: Option<&Text>,
-    ) -> Result<(HashSet<Text>, HashSet<Text>), Fault> {
+    ) -> Result<Rc<Known>, Fault> {
+        let key = (job.clone(), module.cloned());
+        if let Some(known) = self.known.get(&key) {
+            return Ok(Rc::clone(known));
+        }
+        let known = Rc::new(self.listed_tests(job, module)?);
+        self.known.insert(key, Rc::clone(&known));
+        Ok(known)
+    }
+
+    fn listed_tests(&mut self, job: &Text, module: Option<&Text>) -> Result<Known, Fault> {
         let inventory = self.inventory;
         let none = HashSet::new;
         let word = job.to_str().unwrap_or_default();
@@ -1354,7 +1375,8 @@ impl Catalog<'_> {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
-        let (declared, ignored) = self.known_tests(job, module)?;
+        let known = self.known_tests(job, module)?;
+        let (declared, ignored) = &*known;
         let builds = self.builds_of(word, job_of(word).and_then(|job| job.arch));
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?
