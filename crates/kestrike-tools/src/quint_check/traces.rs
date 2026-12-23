@@ -417,7 +417,7 @@ pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
     let size = bounded(file, path)?;
     sized(file, size, path)
 }

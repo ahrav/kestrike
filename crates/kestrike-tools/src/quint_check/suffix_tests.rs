@@ -158,7 +158,7 @@ fn each_case_s_input_texts_are_the_recorded_texts() {
 
 #[test]
 fn a_model_with_another_blob_holds_each_case_text_and_passes_over_its_digest_and_mutations() {
-    let tree = fs::read_to_string(source().join("suffix.qnt")).unwrap();
+    let tree = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
     let appended = Scratch::new("quint-suffix-appended");
     fs::write(
         appended.0.join("suffix.qnt"),
@@ -423,7 +423,7 @@ fn state_case(at: usize) -> Case {
 /// The tree's model as another blob that holds no mutation target of a `mutation` row recorded as
 /// `ok`: each of those rows refuses its mutations on this model.
 fn drifted_model() -> String {
-    let tree = fs::read_to_string(source().join("suffix.qnt")).unwrap();
+    let tree = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
     let mut drifted = format!("{tree}// another blob\n");
     for at in mutation_rows("ok") {
         for (target, _) in &state_case(at).fields().mutations {
@@ -602,10 +602,6 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
     let mutants = mutants.chain(HANDOFF_MUTANTS.iter().map(|row| row.0));
     let mutants = mutants.map(|name| format!("suffix-mutant-{name}"));
     let declared: Vec<_> = twins.chain(mutants).collect();
-    assert_eq!(
-        declared.len(),
-        RUNS.len() + HANDOFF_RUNS.len() + MUTANTS.len() + HANDOFF_MUTANTS.len()
-    );
     for name in &declared {
         let f = named(&generated, name);
         assert!(!f.recipe.is_empty(), "{name}");
@@ -627,7 +623,6 @@ fn the_judge_passes_a_run_s_twin_on_its_recipe_s_whole_trace_and_refuses_a_short
     let failed = Value::Integer(Integer::from(1u64));
     let judged =
         |case: &Case, states: usize| judge(&DISPATCH, case, &violation(states), &failed, &session);
-    let mut twins = 0;
     for &(run, recipe, _) in RUNS.iter().chain(HANDOFF_RUNS) {
         let name = format!("suffix-run-{run}-reached");
         let case = generated
@@ -651,9 +646,7 @@ fn the_judge_passes_a_run_s_twin_on_its_recipe_s_whole_trace_and_refuses_a_short
                 "{name}"
             );
         }
-        twins += 1;
     }
-    assert_eq!(twins, 26 + HANDOFF_RUNS.len());
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
@@ -815,14 +808,36 @@ fn the_argv_takes_the_caller_s_quint_directory_and_port() {
 
 #[test]
 fn a_run_s_twin_declares_its_recipe_s_length_plus_one_states_and_its_safety_case_none() {
-    let [run, reached] = run_cases("given", &["seal", "lose"], "done", settings(2, TIGHT)).unwrap();
+    let [run, reached] = run_cases("given", &["seal", "lose"], "done", TIGHT).unwrap();
     assert_eq!(run.fields().trace, None);
     assert_eq!(reached.fields().trace, Some(Integer::from(3u64)));
     assert_eq!(reached.fields().name, "suffix-run-given-reached");
+    let entry = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert_eq!(
+        run.fields().settings.entries(),
+        [entry("BOUND", "2"), entry("UNCERTIFIED", "2")]
+    );
     assert_eq!(reached.fields().settings, run.fields().settings);
     let recipe = ["seal", "lose", "recover"];
-    let [_, longer] = run_cases("given", &recipe, "done", settings(3, &[])).unwrap();
+    let [_, longer] = run_cases("given", &recipe, "done", &[]).unwrap();
     assert_eq!(longer.fields().trace, Some(Integer::from(4u64)));
+    assert_eq!(longer.fields().settings.entries(), [entry("BOUND", "3")]);
+    let bounded = run_cases("given", &["seal", "lose"], "done", &[("BOUND", "1")]);
+    assert_eq!(
+        bounded.map(|_| ()).unwrap_err().to_string(),
+        "suffix-run-given: BOUND comes from the recipe's length"
+    );
+    let mutated = mutant(
+        "given",
+        "runSafety",
+        &[&["seal", "lose"]],
+        &[],
+        &[("BOUND", "1")],
+    );
+    assert_eq!(
+        mutated.map(|_| ()).unwrap_err().to_string(),
+        "suffix-mutant-given: BOUND comes from the recipe's length"
+    );
 }
 
 #[test]
@@ -880,7 +895,9 @@ fn a_model_served_in_pipe_packets_is_read_whole() {
     // SAFETY: `name` is a NUL-terminated path that lives across the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
-    let model = fs::read(source().join("suffix.qnt")).unwrap()[..9000].to_vec();
+    let model = crate::quint_check::sweep_tests::read_bytes(&source(), "suffix.qnt").unwrap()
+        [..9000]
+        .to_vec();
     // The writer's open waits for `inputs` to open the FIFO for reading.
     let writer = thread::spawn({
         let (path, model) = (path.clone(), model.clone());

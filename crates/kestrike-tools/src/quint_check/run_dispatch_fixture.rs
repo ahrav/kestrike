@@ -146,14 +146,12 @@ pub(in super::super) fn fault_source(
     for trace in declared.traces() {
         let path = source.join(trace.model());
         if !path.exists() {
-            fs::copy(top.join("quint").join(trace.model()), path).unwrap();
+            crate::quint_check::sweep_tests::staged(&top.join("quint"), trace.model(), &source)
+                .unwrap();
         }
         let name = format!("{}.itf.json", trace.name());
-        fs::copy(
-            top.join(declared.directory()).join(&name),
-            fixtures.join(name),
-        )
-        .unwrap();
+        crate::quint_check::sweep_tests::staged(&top.join(declared.directory()), &name, &fixtures)
+            .unwrap();
     }
     let path = fixtures.join(format!("{}.itf.json", declared.traces()[0].name()));
     match fault {

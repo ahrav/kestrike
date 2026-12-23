@@ -82,7 +82,7 @@ fn a_command_row_repeated_in_the_place_of_another_fails_the_command_comparison()
 fn a_tree_model_that_equals_a_reduced_copy_is_passed_over() {
     let root = Scratch::new("join-reduced-copy");
     for name in MODELS {
-        std::fs::copy(source().join(name), root.0.join(name)).unwrap();
+        crate::quint_check::sweep_tests::staged(&source(), name, &root.0).unwrap();
     }
     let reduced = "module capture {\n  pure val CAP = 1\n}\n";
     std::fs::write(root.0.join("capture.qnt"), reduced).unwrap();

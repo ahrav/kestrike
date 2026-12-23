@@ -504,7 +504,10 @@ fn the_instance_imports_the_cases_bound_or_nine_and_each_mutation_needs_one_targ
 }
 
 fn model() -> String {
-    newlines(std::fs::read_to_string(source().join("loss.qnt")).unwrap())
+    newlines(crate::quint_check::sweep_tests::source_text(
+        &source(),
+        "loss.qnt",
+    ))
 }
 
 static PINNED: LazyLock<Regex> = LazyLock::new(|| {
@@ -1011,7 +1014,7 @@ fn a_changed_loss_recipe_refuses_dispatch_binding() {
     let root = Scratch::new("loss-replay-drift");
     let quint = root.0.join("quint");
     fs::create_dir(&quint).unwrap();
-    fs::copy(source().join("loss.qnt"), quint.join("loss.qnt")).unwrap();
+    crate::quint_check::sweep_tests::staged(&source(), "loss.qnt", &quint).unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(declaration.directory());
@@ -1019,7 +1022,7 @@ fn a_changed_loss_recipe_refuses_dispatch_binding() {
     fs::create_dir_all(&copied).unwrap();
     for trace in declaration.traces() {
         let file = format!("{}.itf.json", trace.name());
-        fs::copy(fixtures.join(&file), copied.join(file)).unwrap();
+        crate::quint_check::sweep_tests::staged(&fixtures, &file, &copied).unwrap();
     }
     DISPATCH.inputs(&case, &quint).unwrap();
     let target = copied.join("run_host_loss.itf.json");

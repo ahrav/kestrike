@@ -129,7 +129,7 @@ fn held(
             continue;
         }
         let path = fixtures.join(format!("{}.itf.json", text(name)));
-        let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let bytes = sweep_tests::path_bytes(&path)?;
         if digest(text(name), &bytes)? != text(id) {
             return Err(format!(
                 "{}: the trace differs from the recording",
@@ -156,7 +156,7 @@ fn copied(change: impl FnOnce(&Path)) -> Scratch {
     let scratch = Scratch::new("detect-witness-recorded");
     for entry in fs::read_dir(fixtures()).unwrap() {
         let entry = entry.unwrap();
-        fs::copy(entry.path(), scratch.0.join(entry.file_name())).unwrap();
+        sweep_tests::staged(&fixtures(), entry.file_name(), &scratch.0).unwrap();
     }
     change(&scratch.0);
     scratch
@@ -238,7 +238,7 @@ fn a_missing_row_no_row_a_missing_trace_and_a_changed_trace_are_refused() {
 fn another_model_passes_over_the_digests_and_keeps_the_names_and_the_listing() {
     let scratch = Scratch::new("detect-witness-model");
     let edited = scratch.0.join("detect.qnt");
-    let mut source = fs::read(model()).unwrap();
+    let mut source = sweep_tests::read_bytes(top(), MODEL_PATH).unwrap();
     source.extend_from_slice(b"// edited\n");
     fs::write(&edited, source).unwrap();
     let Ok(Value::Object(mut document)) = json::parse_unique(DOCUMENT) else {

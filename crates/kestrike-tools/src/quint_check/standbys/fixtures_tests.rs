@@ -1,11 +1,10 @@
 //! The recorded writer and family inputs agree on the source of their shared tables.
 
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use crate::quint_check::recorded_tests::blobs;
-use crate::red_green::tree::blob_id;
+use crate::quint_check::sweep_tests::read_blob;
 
 const RECORD: &str = include_str!("writer_recorded.json");
 
@@ -30,11 +29,10 @@ pub(super) fn recorded_runner_blob() -> String {
 fn the_writer_recording_names_the_frozen_blobs_and_checks_present_sources() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for (name, expected) in &*BLOBS {
-        match std::fs::read(top.join(name)) {
-            Ok(bytes) => assert_eq!(blob_id::<sha1::Sha1>(&bytes), *expected, "{name}"),
-            Err(error) if name.ends_with(".py") && error.kind() == ErrorKind::NotFound => {}
-            Err(error) => panic!("{name}: {error}"),
-        }
+        let found = read_blob(&top, name, |name| {
+            name.ends_with(".py").then(|| expected.clone())
+        });
+        assert_eq!(found.as_ref(), Ok(expected), "{name}");
     }
     assert_eq!(
         recorded_family_blob(),

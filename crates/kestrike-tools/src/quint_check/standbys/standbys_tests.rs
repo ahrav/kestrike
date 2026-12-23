@@ -42,8 +42,12 @@ fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
 
-static TREE: LazyLock<String> =
-    LazyLock::new(|| newlines(fs::read_to_string(source().join("standbys.qnt")).unwrap()));
+static TREE: LazyLock<String> = LazyLock::new(|| {
+    newlines(super::super::sweep_tests::source_text(
+        &source(),
+        "standbys.qnt",
+    ))
+});
 
 fn model_gate(document: &str, source: &Path) -> bool {
     let recorded = blobs(document).unwrap();
@@ -763,7 +767,7 @@ fn a_folded_module_declaration_is_refused_but_local_bindings_stay() {
 
 #[test]
 fn the_model_gate_reads_true_on_the_recorded_model_and_false_on_a_changed_copy() {
-    let tree = fs::read_to_string(source().join("standbys.qnt")).unwrap();
+    let tree = super::super::sweep_tests::source_text(&source(), "standbys.qnt");
     let recorded = blobs(RECORDED).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
     let holds = blob_id::<sha1::Sha1>(tree.as_bytes()) == *recorded;
