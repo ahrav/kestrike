@@ -363,6 +363,40 @@ pub(super) fn covered_hit_behind_an_earlier_tenures_sample() -> History {
     s.finish()
 }
 
+/// T1 acknowledges client one's fill of A; T1's miss at second zero is open
+/// while the client sends A's publication with an unrecorded target, which
+/// times out; T2 activates before the publication's custody ends. Client
+/// two then holds twelve misses of T2 open at once, at seconds two to
+/// thirteen, answered from the highest second down, and a hit of A at
+/// second one, answered last. The publication lands in T1, where its fill
+/// is live, and T2 orders its lookups by their seconds, the hit first.
+pub(super) fn hit_behind_a_landing_an_earlier_tenures_miss_spans() -> History {
+    let mut s = activated(&[T1]);
+    as_of(&mut s, Some(T1), Some(C1));
+    let fill = s.fill(K, A, BODY);
+    as_of(&mut s, Some(T1), None);
+    let miss = s.begin_lookup(K, ClockSample::Seconds(0));
+    as_of(&mut s, Some(T1), Some(C1));
+    let publish = s.open(fill, ActionKind::Publish, K, Some(A));
+    as_of(&mut s, Some(T1), None);
+    s.end_lookup(miss, MISSING, None);
+    as_of(&mut s, None, None);
+    s.activate(RECOVERED, Some(T2), None);
+    as_of(&mut s, Some(T1), Some(C1));
+    s.close_custody(publish, TIMED_OUT);
+    as_of(&mut s, Some(T2), Some(C2));
+    let hit = s.begin_lookup(K, ClockSample::Seconds(1));
+    let misses: Vec<_> = (2..=13)
+        .map(|second| s.begin_lookup(K, ClockSample::Seconds(second)))
+        .collect();
+    for miss in misses.into_iter().rev() {
+        s.end_lookup(miss, MISSING, None);
+    }
+    let hit = s.end_lookup(hit, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    s.finish()
+}
+
 /// Client one's acknowledged invalidation, then client two's hit on the
 /// covered A invoked after it.
 pub(super) fn covered_hit_by_another_client() -> History {

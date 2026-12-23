@@ -532,6 +532,18 @@ fn a_second_key_that_exhausts_search_names_the_declared_bound() {
     );
 }
 
+/// Under COMMUTING-LOOKUP the first tenure's open miss is taken ahead of the
+/// publication's landing, the second tenure opens, and its twelve misses at
+/// seconds of their own are ordered by trial ahead of the landing until the
+/// bound ends the search. The search over every order holds the second
+/// tenure back behind the open miss and meets the legal order at once, so
+/// the second search, which `ordered` runs behind a bound, passes the
+/// history; the rule alone would end it inconclusive.
+#[test]
+fn a_search_the_rule_leads_past_its_bound_is_judged_over_every_order() {
+    passes_history(&hit_behind_a_landing_an_earlier_tenures_miss_spans());
+}
+
 #[test]
 fn a_candidate_miss_is_legal_whatever_the_requested_key_holds() {
     for (key, label) in [(J, C), (K, A)] {

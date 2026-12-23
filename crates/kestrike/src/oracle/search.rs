@@ -20,6 +20,12 @@
 //! it. The lookup is a persistent set of one transition (Godefroid, *Partial-Order Methods for the
 //! Verification of Concurrent Systems*, 1996, chapter 4). The failure a search without a legal order reports
 //! is the deepest among the orders it explored.
+//! The rule changes the sequence the search meets the orders in, and a search that stops at its first legal
+//! order can meet a costly dead end ahead of an order the search over every order meets at once. [`ordered`]
+//! therefore runs a search that its bound ended again without the rule, on a refilled budget, so its verdict
+//! is the search over every order's wherever that search ends inside the bound, and a key spends at most
+//! twice the bound. [`frontier`] meets every order, and the states it expands under the rule are among the
+//! ones it expands without it.
 //! One tenure's owner samples one monotonic timeline, so an operation that
 //! takes effect before another of its tenure responds took its clock sample
 //! before every sample an operation of that tenure invoked after that
@@ -153,7 +159,8 @@ pub(crate) fn linearize(
 ///
 /// # Errors
 ///
-/// `SearchBound` when `budget` runs out.
+/// `SearchBound` when `budget` runs out under COMMUTING-LOOKUP and again,
+/// refilled, over every order.
 pub(crate) fn ordered(
     ops: &[&Row],
     constraints: &[Constraint],
@@ -166,9 +173,14 @@ pub(crate) fn ordered(
         .iter()
         .map(|state| states.intern(state.clone()))
         .collect();
-    let found = explore(ops, constraints, &mut states, &starts, budget, |_| {
-        Ok(ControlFlow::Break(()))
-    })?;
+    let stop = |_| Ok(ControlFlow::Break(()));
+    let found = match explore(ops, constraints, &mut states, &starts, budget, true, stop) {
+        Err(Inconclusive::SearchBound { .. }) => {
+            budget.start_key();
+            explore(ops, constraints, &mut states, &starts, budget, false, stop)?
+        }
+        found => found?,
+    };
     Ok(match found {
         Explored::Stopped => Ok(()),
         Explored::Exhausted(best) => Err(fallback(best, first)),
@@ -203,18 +215,26 @@ pub(crate) fn frontier(
         .map(|state| states.intern(state.clone()))
         .collect();
     let mut reached: Vec<usize> = Vec::new();
-    let found = explore(ops, constraints, &mut states, &starts, budget, |state| {
-        if !reached.contains(&state) {
-            if reached.len() == limit {
-                return Err(Inconclusive::ContinuationBound {
-                    dimension: "frontier",
-                    limit,
-                });
+    let found = explore(
+        ops,
+        constraints,
+        &mut states,
+        &starts,
+        budget,
+        true,
+        |state| {
+            if !reached.contains(&state) {
+                if reached.len() == limit {
+                    return Err(Inconclusive::ContinuationBound {
+                        dimension: "frontier",
+                        limit,
+                    });
+                }
+                reached.push(state);
             }
-            reached.push(state);
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     if reached.is_empty() {
         let best = match found {
             Explored::Stopped => None,
@@ -253,13 +273,14 @@ fn fallback(best: Option<(u32, Violation)>, first: OpId) -> Violation {
 /// the first start explored first, in the order the module states, with
 /// visited (linearized set, state) pairs memoized. `complete` sees
 /// each state reached with every operation linearized and decides whether
-/// the search goes on.
+/// the search goes on. `commute` applies COMMUTING-LOOKUP.
 fn explore(
     ops: &[&Row],
     constraints: &[Constraint],
     states: &mut States,
     starts: &[usize],
     budget: &mut SearchBudget,
+    commute: bool,
     mut complete: impl FnMut(usize) -> Result<ControlFlow<()>, Inconclusive>,
 ) -> Result<Explored, Inconclusive> {
     let intervals: Vec<(u32, u32)> = ops.iter().map(|row| row.interval()).collect();
@@ -287,14 +308,16 @@ fn explore(
         budget.expand()?;
         let current = states.by_index[state].tenure();
         let segments = Segments::of(done, constraints, &intervals);
-        if let Some(i) = commuting(
-            done,
-            &states.by_index[state],
-            &segments,
-            ops,
-            constraints,
-            &intervals,
-        ) {
+        if commute
+            && let Some(i) = commuting(
+                done,
+                &states.by_index[state],
+                &segments,
+                ops,
+                constraints,
+                &intervals,
+            )
+        {
             let linearized = done | (1 << i);
             if visited.insert((linearized, state)) {
                 stack.push((linearized, state));
