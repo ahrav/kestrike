@@ -161,6 +161,9 @@ The command writes it behind the lines of standard output, so that its bytes tak
 theirs where the two streams are one file. Where the two are one regular file under an offset
 each, as a shell's > log 2> log opens them, each write on standard error is first moved up to
 standard output's offset, so the observation overwrites no line; the notes may be overwritten.
+Where an offset of such a file is not read or not moved, that write on standard error is not
+made. Where the command cannot tell whether the two streams are one file, since the status of
+one is not read, it writes its notes and no observation.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of the
