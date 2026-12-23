@@ -90,8 +90,12 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
         "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
-        "The state directory, and every entry on the way to it, must reside on a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
+        "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
+        "The state directory's file system must take an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one, and refuses at its `mappings` step, before any driver write, where the file system refuses that open.",
+        "A volume owner gives `--state-dir` a 0700 directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a state directory on tmpfs or ramfs and one in `/run` or `/var/run`, the default `/run/kestrike` among them, so a bind there moves the device and the attach then refuses.",
         "`--kind` and `--serial` each need `--volume`.",
+        "A bind refuses an ENI that is a port of a bond, bridge or VRF with `master`, and one that another device is stacked on with `upper`.",
+        "An IPv4 address of the ENI refuses the bind with `label` under a label other than the ENI's name, as `ens6:1` is, with `scope` at a scope other than `global` or inside 127.0.0.0/8, with `peer` where it names a peer, and with `deprecated` where it is deprecated; an IPv6 address of the ENI other than one link-local address refuses it with `ipv6`.",
         "the release holds the link-type field of that index's line to the recorded MAC",
         "or the line's link-type field is not `link/ether` with the recorded MAC as its next word",
         "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
@@ -478,8 +482,14 @@ fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
 
 /// A write to the returned pipe end fails with `EPIPE`: its read end is
 /// closed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wait for a sibling case's child process, which runs on the host, is bounded with host time"
+)]
 fn closed_pipe() -> fs::File {
+    use std::io::Write;
     use std::os::fd::{FromRawFd, OwnedFd};
+    use std::time::{Duration, Instant};
     let mut ends = [0; 2];
     // SAFETY: `ends` holds room for the two descriptors `pipe2` writes.
     let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
@@ -488,7 +498,27 @@ fn closed_pipe() -> fs::File {
     let (reader, writer) =
         unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     drop(reader);
-    fs::File::from(writer)
+    let mut writer = fs::File::from(writer);
+    // A child that another test thread forks between `pipe2` and this drop
+    // holds a copy of the read end until its `execve`, and a write succeeds
+    // while a copy is open.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let refusal = loop {
+        match writer.write(b"x") {
+            Err(refusal) => break refusal,
+            Ok(_) => assert!(
+                Instant::now() < deadline,
+                "premise: the pipe's read end stayed open for ten seconds"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        refusal.raw_os_error(),
+        Some(libc::EPIPE),
+        "premise: a pipe whose reader has gone"
+    );
+    writer
 }
 
 #[derive(Clone, Copy, Debug)]

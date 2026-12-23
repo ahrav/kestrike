@@ -3168,6 +3168,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_bind_of_a_volume_and_an_eni_takes_a_stated_kind_a_stated_serial_and_both() {
+        const ENI: &str = "eni-0123456789abcdef0";
+        let cases: [(&[&str], DeviceKind, Option<&str>); 3] = [
+            (&["--kind", "nvme"], DeviceKind::Nvme, None),
+            (&["--serial", "AWS1"], DeviceKind::Ebs, Some("AWS1")),
+            (
+                &["--kind", "hdd", "--serial", "AWS1"],
+                DeviceKind::Hdd,
+                Some("AWS1"),
+            ),
+        ];
+        for (stated, kind, serial) in cases {
+            let args = [
+                "--wc-manifest",
+                "m",
+                "--volume",
+                VOLUME,
+                "--eni",
+                ENI,
+                "--peer",
+                "10.0.0.2",
+            ]
+            .iter()
+            .chain(stated);
+            let parsed = arguments(args.map(OsString::from))
+                .expect("a bind of a volume and an ENI takes the statement");
+            let device = DeviceRequest {
+                kind,
+                volume: VOLUME,
+                serial,
+            };
+            assert_eq!(parsed.device(), Some(device), "{stated:?}");
+            assert_eq!(parsed.eni.as_deref(), Some(ENI), "{stated:?}");
+            assert_eq!(parsed.peers, [Ipv4Addr::new(10, 0, 0, 2)], "{stated:?}");
+        }
+    }
+
     const REPORT_CHILD: &str = "KESTRIKE_BIND_REPORT_CHILD";
     const KEPT: [&str; 2] = ["a kept entry", "another kept entry"];
     const KEPT_LINES: &str =
@@ -3236,7 +3274,14 @@ mod tests {
     const OBSERVED: &str = "status 6: the probe ran another number of times than once for two texts; 7: the report \
                             waited outside one wait for its stalled stream or probe; 8: the list held another \
                             number of unfinished helpers than the scenario stalls; 9: the list gave another number \
-                            of handles to a join than the scenario stalls";
+                            of handles to a join than the scenario stalls; 11: a thread of the child panicked";
+
+    const PANICKED: i32 = 11;
+
+    /// The child reports a panic in any thread, a helper thread of `ended` included, as exit status [`PANICKED`].
+    fn a_panic_ends_the_child() {
+        std::panic::set_hook(Box::new(|_| std::process::exit(PANICKED)));
+    }
 
     fn pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
         use std::os::fd::{FromRawFd as _, OwnedFd};
@@ -3323,6 +3368,7 @@ mod tests {
             }
         };
         let stalls = usize::from(reader.is_some() || holds || scenario == "stalled");
+        a_panic_ends_the_child();
         let began = Instant::now();
         let status = ended(result, kept, probe);
         let waited = began.elapsed();
@@ -3536,7 +3582,7 @@ mod tests {
         let id =
             "tests::a_kept_line_that_standard_error_refuses_leaves_the_verdict_and_the_exit_status";
         let (status, stdout) = child(id, "full", full);
-        assert_eq!(status.code(), Some(0), "{status}: {stdout}");
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {stdout}");
         assert!(
             stdout.contains("released\n"),
             "the verdict line follows the refused kept lines: {stdout}"
@@ -3576,6 +3622,7 @@ mod tests {
         let refused = std::io::Write::write(&mut std::fs::File::from(standard), b"x");
         let refused = refused.expect_err("premise: the standard stream refuses a write");
         assert_eq!(refused.raw_os_error(), Some(errno), "premise: {scenario}");
+        a_panic_ends_the_child();
         std::process::exit(i32::from(ended(result, [""; 0], one_pipe)))
     }
 
@@ -3610,7 +3657,8 @@ mod tests {
                 (Some(1), false)
             ],
             "(the status, a line on the standard error of a completed release): a completed release over each \
-             refusing standard output, a refused one over each refusing standard error"
+             refusing standard output, a refused one over each refusing standard error; status {PANICKED} is a \
+             child whose thread panicked"
         );
     }
 
@@ -3667,7 +3715,7 @@ mod tests {
         let (status, stdout) = child(id, "limit", at_limit);
         let length = std::fs::metadata(&path).unwrap().len();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(status.code(), Some(0), "{status}: {stdout}");
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {stdout}");
         assert!(stdout.contains("released\n"), "{stdout}");
         assert_eq!(length, LIMIT, "the file at its limit took no byte");
     }

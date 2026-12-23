@@ -5,6 +5,10 @@
 //! after each step the census of live, free and retired slots equals its
 //! expected values. Each successful removal drops or returns its value
 //! once, and `drop_with` reads it once.
+//!
+//! The array's two constructors build one array: the fallible one's reads
+//! as the infallible one's in every field, and under a refused reservation
+//! it returns the refusal and keeps nothing.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -170,4 +174,60 @@ fn ib_record_generation_exhaustion_slot_only_remove_takes_the_replacement() {
     assert_eq!((records.live(), drops.get()), (1, 1));
     records.remove(second.0);
     assert_eq!((records.live(), records.retired(), drops.get()), (0, 1, 2));
+}
+
+/// The fallible constructor builds the array the infallible one builds:
+/// for each count and limit the two read alike in every field by the test
+/// build's `Debug`, which names each field and the free list's capacity.
+/// By hand: the free list has room for exactly its slots, so no insertion
+/// or removal grows it, and the insertions land on slot 0 upward at
+/// generation 0 until the array is full.
+///
+/// The case rejects a fallible constructor that fills its free list in
+/// another order, starts a slot at another generation or reserves another
+/// capacity than the collecting constructor ends with.
+#[test]
+fn the_fallible_constructor_builds_the_array_the_infallible_one_builds() {
+    for (count, limit) in [(0, 0), (1, 0), (5, 3), (5, u64::MAX)] {
+        let collected = Records::<u8>::with_generation_limit(count, limit);
+        let reserved = Records::<u8>::try_with_generation_limit(count, limit);
+        let mut reserved = reserved.expect("the allocator gives the array its room");
+        let read = format!("{reserved:?}");
+        assert_eq!(read, format!("{collected:?}"), "{count} slots");
+        assert!(
+            read.contains(&format!("free_capacity: {count},")),
+            "{count} slots: {read}"
+        );
+        for slot in 0..count {
+            assert_eq!(reserved.insert(7).ok(), Some((slot, 0)), "{count} slots");
+        }
+        assert!(reserved.insert(7).is_err(), "{count} slots");
+    }
+}
+
+/// Under the allocator's scripted refusal of the thread's next allocation,
+/// the fallible constructor returns the refusal, which fired once, and
+/// the thread's live bytes stand as they stood: nothing of the array is
+/// kept. The same call with no refusal then gives the array. The scripted
+/// refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a fallible constructor whose reservation aborts where
+/// the allocator refuses, as the collecting constructor's does: the
+/// process ends inside the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_refused_reservation_comes_back_from_the_fallible_constructor_with_nothing_kept() {
+    let (fired, live) = (
+        crate::instrument::refusals(),
+        crate::instrument::live_bytes(),
+    );
+    crate::instrument::refuse_next();
+    let refused = Records::<u8>::try_with_generation_limit(4, 0);
+    let fired = crate::instrument::refusals() - fired;
+    assert!(refused.is_err(), "a refused reservation gives no array");
+    assert_eq!(fired, 1, "the refusal met the constructor's reservation");
+    drop(refused);
+    assert_eq!(crate::instrument::live_bytes(), live, "nothing is kept");
+    let mut built = Records::<u8>::try_with_generation_limit(4, 0).expect("no refusal");
+    assert_eq!(built.insert(7).ok(), Some((0, 0)));
 }

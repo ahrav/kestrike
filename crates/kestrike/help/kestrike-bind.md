@@ -121,9 +121,17 @@ whose file cannot be read or does not.
 Run as root in the host's PID namespace. The state directory and every
 directory above it, the manifest and each approved module file must be
 root-owned and writable by root only.
-The state directory, and every entry on the way to it, must reside on a
-local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS,
-bcachefs or overlayfs. The running
+For the state directory, and for every entry on the way to it, the kernel
+must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs,
+F2FS, bcachefs or overlayfs. The state directory's file system must take
+an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one,
+and refuses at its `mappings` step, before any driver write, where the
+file system refuses that open. A volume owner gives `--state-dir` a 0700
+directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs,
+F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a
+state directory on tmpfs or ramfs and one in `/run` or `/var/run`, the
+default `/run/kestrike` among them, so a bind there moves the device and
+the attach then refuses. The running
 kernel's configuration leaves `CONFIG_IOMMUFD` and
 `CONFIG_VFIO_DEVICE_CDEV` unassigned, and holds `CONFIG_VFIO_IOMMU_TYPE1`
 at `y` or `m` on a host with a guest IOMMU and `CONFIG_VFIO_NOIOMMU` at `y`
@@ -368,7 +376,14 @@ block size, while a bind of it runs.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
-routes. A route of the ENI in a table other
+routes. A bind refuses an ENI that is a port of a bond, bridge or VRF
+with `master`, and one that another device is stacked on with `upper`.
+An IPv4 address of the ENI refuses the bind with `label` under a label
+other than the ENI's name, as `ens6:1` is, with `scope` at a scope other
+than `global` or inside 127.0.0.0/8, with `peer` where it names a peer,
+and with `deprecated` where it is deprecated; an IPv6 address of the ENI
+other than one link-local address refuses it with `ipv6`. A route of the
+ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
 unless release replays it as the same route. Where the ENI carries a

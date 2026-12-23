@@ -18,6 +18,11 @@
 //! slot's generation, record and retirement, of the high-water mark and of
 //! the order the free slots are reused in.
 //!
+//! The array is built by the collecting constructor. The fallible
+//! constructor fills the room it reserved from the same definition of a
+//! fresh array, and the array's cases hold the two constructors to one
+//! array; the proof runs neither that constructor nor its reservations.
+//!
 //! A call under a stale handle returns nothing and leaves the live and
 //! retired counts, each live record's generation and the high-water mark as
 //! the shadow holds them, and an insertion later in the history lands on

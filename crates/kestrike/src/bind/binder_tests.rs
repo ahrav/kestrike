@@ -7114,18 +7114,22 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
 fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_any_driver_write() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
-    let parsed = super::wc::WcManifest::parse("kernel=k\nconfig_sha256=c\npatch=wc-1\r");
-    let patch = parsed
-        .expect("premise: the parser takes the manifest")
-        .patch;
+    let approved = Fixture::manifest_of(&binder.host);
+    let modules: String = approved
+        .modules
+        .iter()
+        .map(|module| format!("module={}\n", module.format()))
+        .collect();
+    let text = format!(
+        "kernel={}\nconfig_sha256={}\n{modules}patch=wc-1\r",
+        approved.kernel, approved.config_sha256
+    );
+    let manifest =
+        super::wc::WcManifest::parse(&text).expect("premise: the parser takes the manifest");
     assert_eq!(
-        patch, "wc-1\r",
+        manifest.patch, "wc-1\r",
         "premise: the value keeps its carriage return"
     );
-    let manifest = super::wc::WcManifest {
-        patch,
-        ..Fixture::manifest_of(&binder.host)
-    };
     let request = BindRequest {
         device: Some(DeviceRequest::ebs(VOLUME)),
         eni: None,
@@ -7144,5 +7148,12 @@ fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_an
     };
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
-    assert!(!mappings_path(&fixture.state_dir()).exists());
+    for name in ["mappings", "mappings.tmp"] {
+        let found = fs::symlink_metadata(fixture.state_dir().join(name));
+        assert_eq!(
+            found.map(drop).map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound),
+            "{name}"
+        );
+    }
 }
