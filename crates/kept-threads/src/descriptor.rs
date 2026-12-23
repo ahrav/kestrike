@@ -52,7 +52,7 @@
 //! The checks rest on two premises they do not establish. `/proc` is the
 //! kernel's process file system: the type `fstatfs` reports does not
 //! authenticate a mount. And the kernel itself answers the calls the
-//! checks make (the opens, `fstat`, `fstatfs`, `read`, `waitid`): the
+//! checks make: the
 //! module refuses 0 from an open, a status call that wrote nothing and a
 //! read longer than it asked for, and trusts every other answer.
 //!
@@ -543,6 +543,7 @@ pub(crate) struct Record {
 /// `STATX_MNT_ID` in `stx_mask` marks `stx_mnt_id` as valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
+    kind: libc::mode_t,
     device: (u32, u32),
     inode: u64,
     mount: Option<u64>,
@@ -586,6 +587,7 @@ pub(crate) fn seen(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<Se
         ));
     }
     Ok(Seen {
+        kind,
         device: (found.stx_dev_major, found.stx_dev_minor),
         inode: found.stx_ino,
         mount: (found.stx_mask & STATX_MNT_ID != 0).then_some(found.stx_mnt_id),
@@ -780,23 +782,11 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-/// `kind` returns the file type bits and the device ID that one `fstat` of `fd` reports, in that order.
-/// Where `fstat` returns 0 and leaves the zeroed `stat` unwritten, `kind`
-/// returns type 0, so `regular` and `proc_root` each return an `InvalidData` error.
+/// `kind` returns `(file type bits, device ID)` for the file at `fd`.
 pub(crate) fn kind(fd: RawFd) -> io::Result<(libc::mode_t, u64)> {
-    let found = status(fd)?;
-    Ok((found.st_mode & libc::S_IFMT, found.st_dev))
-}
-
-fn status(fd: RawFd) -> io::Result<libc::stat> {
-    // SAFETY: `stat` holds integers alone, so all-zero bytes are a value
-    // of it.
-    let mut found: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `fstat` takes `fd` by value and writes `found`, storage for
-    // one `stat`. The kernel returns `EBADF` for an unassigned descriptor
-    // number.
-    wrapped("fstat", || unsafe { libc::fstat(fd, &raw mut found) })?;
-    Ok(found)
+    let found = seen(fd, c"", libc::AT_EMPTY_PATH)?;
+    let (major, minor) = found.device;
+    Ok((found.kind, libc::makedev(major, minor)))
 }
 
 /// `regular` returns the device ID of the regular file at `fd`, which `record`

@@ -108,13 +108,44 @@ fn a_failed_call_carries_an_os_code_only_beside_its_own_error_number() {
     );
     let numbered = io::Error::from_raw_os_error(libc::EBADF);
     assert_eq!(
-        read(libc::EBADF, "fstat", -1),
+        read(libc::EBADF, "statx", -1),
         (numbered.kind(), Some(libc::EBADF), numbered.to_string())
     );
 }
 
-/// `NARROWED` lies outside the kernel's error range. A wrapper that narrows
-/// `NARROWED` to a C `int` returns `-1` and leaves `errno` unchanged.
+#[test]
+fn the_kind_of_a_descriptor_is_the_file_type_and_the_device_that_fstat_reports() {
+    let dir = fs::File::open("/").expect("premise: the case opens the root directory");
+    let record = fs::File::open("/proc/self/status").expect("premise: the case opens its status");
+    let (pipe, _write) = io::pipe().expect("premise: the case makes a pipe");
+    let rows = [
+        (dir.as_raw_fd(), libc::S_IFDIR),
+        (record.as_raw_fd(), libc::S_IFREG),
+        (pipe.as_raw_fd(), libc::S_IFIFO),
+    ];
+    for (held, wanted) in rows {
+        // SAFETY: `stat` holds integers alone, so all-zero bytes are a value
+        // of it.
+        let mut found: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fstat` takes `held` by value and writes `found`, storage
+        // for one `stat`.
+        let read = unsafe { libc::fstat(held, &raw mut found) };
+        assert_eq!(
+            (read, found.st_mode & libc::S_IFMT),
+            (0, wanted),
+            "premise: `fstat` reads the file type of descriptor {held}"
+        );
+        assert_eq!(
+            kind(held).map_err(|error| error.to_string()),
+            Ok((wanted, found.st_dev)),
+            "descriptor {held}"
+        );
+    }
+}
+
+/// `NARROWED` lies outside the kernel's error range. A wrapper that checks
+/// the kernel's result for an error number before it narrows the result to a
+/// C `int` returns `-1` for `NARROWED` and leaves `errno` unchanged.
 const NARROWED: i64 = 0xFFFF_FFFF;
 
 /// Each row pairs the call's result with the number of replies the
@@ -141,8 +172,6 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
         let filter = reporting(&[
             (libc::SYS_waitid, &second),
             (libc::SYS_fstatfs, &first),
-            (libc::SYS_fstat, &first),
-            (libc::SYS_newfstatat, &first),
             (libc::SYS_statx, &first),
             (libc::SYS_read, &first),
             (libc::SYS_fcntl, &query),
@@ -182,11 +211,8 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
         };
         let mut rows: Vec<(String, Forged, Forged)> = Vec::new();
         type Made = fn(RawFd) -> io::Result<()>;
-        let narrowing: [(&str, Made); 3] = [
-            ("waitid", crate::descriptor::waits),
-            ("fstatfs", in_proc),
-            ("fstat", |number| kind(number).map(drop)),
-        ];
+        let narrowing: [(&str, Made); 2] =
+            [("waitid", crate::descriptor::waits), ("fstatfs", in_proc)];
         for (call, made) in narrowing {
             for (result, read) in [(NARROWED, -1), (BELOW_ERRORS, BELOW_ERRORS)] {
                 rows.push((
@@ -203,17 +229,22 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
         }
         let below = Some(value(BELOW_ERRORS));
         rows.push((
-            format!("`statx` answered {BELOW_ERRORS}"),
-            row(libc::ECHILD, below, &|| {
-                seen(held, c"", libc::AT_EMPTY_PATH).map(drop)
+            format!("`statx` answered {NARROWED}"),
+            row(libc::ECHILD, Some(value(NARROWED)), &|| {
+                kind(held).map(drop)
             }),
+            invalid(format!(
+                "`statx` returned {NARROWED} and wrote no file type and inode"
+            )),
+        ));
+        rows.push((
+            format!("`statx` answered {BELOW_ERRORS}"),
+            row(libc::ECHILD, below, &|| kind(held).map(drop)),
             undecoded("statx", BELOW_ERRORS),
         ));
         rows.push((
             "`statx` of a number with no descriptor".to_owned(),
-            row(libc::ECHILD, None, &|| {
-                seen(vacant, c"", libc::AT_EMPTY_PATH).map(drop)
-            }),
+            row(libc::ECHILD, None, &|| kind(vacant).map(drop)),
             numbered(libc::EBADF, 0),
         ));
         rows.push((
