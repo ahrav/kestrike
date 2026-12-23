@@ -1106,6 +1106,30 @@ fence, the loss evidence turning, the bounds passing and a peer's end
 (`LOSS_FENCE_LIVE` in `crates/kestrike-tools/src/tla_check/loss_fence.rs`).
 The clock stays at its last tick, and surveys go on there.
 
+The two loops are model values, and the statement `SYMMETRY LoopSymmetry` of
+`LossFence.cfg` names the symmetric set: `LoopSymmetry` in
+[LossFenceMC.tla](LossFenceMC.tla), the permutations of `Loops`. TLC then
+checks one state of each class of states that differ by an exchange of the
+loops. The reduction is sound for an invariant and for an action property,
+since the loops are interchangeable in every expression the search reads.
+`Init`, `Next`, each invariant and each witness take a loop from a quantifier
+over `Loops`, use it as the index of a function over `Loops`, and test only
+whether it is another loop, a member of a set of loops, or the writer, which
+is `None` where no loop writes. No variable holds a loop, no expression orders
+loops or computes with one, and none takes one by `CHOOSE`. So an exchange of
+the loops turns each run into a run, and a run breaks an invariant or a
+witness where its exchange does. `loss-fence`, `loss-fence-turning` and
+`loss-fence-stalled` run with the symmetry, and so do the witnesses and the
+controls over their settings, since the judge holds a control to a passing
+case of the same symmetry. A symmetry reduction can hide a failure of
+liveness, a cycle that the merged states no longer show, so `loss-fence-live`
+and the two temporal controls run without it. So do `LfNoRestartedAlarm`,
+which has one loop, and `loss-fence-late` with its control, whose graph is
+small. A count of a case with the symmetry is a count of classes of states:
+75,671,503 for `loss-fence`, 153,041,813 for `loss-fence-turning` and
+6,552,126 for `loss-fence-stalled`, which reach 151,035,529, 305,453,602 and
+13,074,393 states without it.
+
 The model abstracts these things, and each bounds what a pass shows:
 
 - A listing shows exactly the attached instances: a failed or unreadable
@@ -1205,7 +1229,7 @@ The model abstracts these things, and each bounds what a pass shows:
   write-back and the first request does not stop that request;
   `LfNoHeldRequest` reaches it in 8 states. A hold that latches
   between a later request's reread and that request does not stop it;
-  `LfNoHeldLaterRequest` reaches it in 16 states. The code rereads both
+  `LfNoHeldLaterRequest` reaches it in 15 states. The code rereads both
   records at the barrier's end as well, ahead of the first request
   (`Reconciler::bar_marked`), which shortens that window; the model leaves
   that reread out, a superset of the code's runs. One detach request goes out
@@ -1627,7 +1651,7 @@ attempt lands a tick short. Where the abandon writes neither record, a
 commit the earlier attempt parked lands on the next attempt; and a flip that
 goes out while its loop reads the spare's host lost lands on that spare.
 
-The thirty-seven cases run in the `pr` tier. With 28 workers on a 32-vCPU
-aarch64 host, coverage on and other runs beside it, `loss-fence` took about
-1,650 seconds (151,035,529 distinct states), `loss-fence-turning` about 2,860
-(305,453,602), and each other case under 140 seconds.
+The thirty-seven cases run in the `pr` tier. In one run of the tier with the
+lane's 8 workers on a 32-vCPU aarch64 host, coverage on, they took about 7,760
+seconds together: `loss-fence` about 1,910 (75,671,503 classes of states),
+`loss-fence-turning` about 4,040 (153,041,813), and each other case under 230.

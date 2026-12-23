@@ -9,7 +9,10 @@
 (* or a return whose barrier has yet to run, a commit between a hold's two *)
 (* writes, and a detach request behind a hold that latched behind its      *)
 (* barrier or its reread.                                                  *)
-EXTENDS LossFence
+EXTENDS LossFence, TLC
+
+\* The exchanges of the loops, for the SYMMETRY of LossFence.cfg.
+LoopSymmetry == Permutations(Loops)
 
 LfNoFlip == ~flipped
 \* The stated limit: a commit applied between the relisting and any loop's

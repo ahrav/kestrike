@@ -12,7 +12,7 @@ pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Look", "Witness", "Wait",
                            "Rebar", "Rewrite", "Send", "Keep", "Flip", "Land", "Restart", "Elapse", "Age", "End", "Hold", "HoldBack",
                            "Relist", "Evidence", "SpareLost", "Abandon", "Tick", "Leave"];
 #[rustfmt::skip]
-pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
+pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{l1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
                          ("Ends", "1"), ("Turns", "1"), ("Aheads", "1"), ("Alarms", "1"), ("Floor", "0")];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_TURNING: &[(&str, &str)] = &[("Turns", "1")];
@@ -54,6 +54,15 @@ pub(super) fn loss_fence(
     }
 }
 
+/// A case over both loops that checks no temporal property. It keeps the `SYMMETRY` statement of
+/// `LossFence.cfg`, and `baseline` holds a control to a passing case of the same symmetry.
+fn symmetric(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
+    Case {
+        symmetry: true,
+        ..loss_fence(name, settings, coverage)
+    }
+}
+
 /// Each violation case names in `ends` the actions that can take its counterexample's last step,
 /// and the temporal control expects a lasso.
 #[rustfmt::skip]
@@ -64,23 +73,23 @@ pub(super) fn cases() -> Vec<Case> {
     let stalled = pairs(LOSS_FENCE_STALLED);
     let late = pairs(LOSS_FENCE_LATE);
     let mut all = vec![
-        loss_fence("loss-fence", &none, None),
-        loss_fence("loss-fence-turning", &turning, Some(LOSS_FENCE_TURNING_ACTIONS)),
-        loss_fence("loss-fence-stalled", &stalled, Some(LOSS_FENCE_STALLED_ACTIONS)),
+        symmetric("loss-fence", &none, None),
+        symmetric("loss-fence-turning", &turning, Some(LOSS_FENCE_TURNING_ACTIONS)),
+        symmetric("loss-fence-stalled", &stalled, Some(LOSS_FENCE_STALLED_ACTIONS)),
         loss_fence("loss-fence-late", &late, Some(LOSS_FENCE_LATE_ACTIONS)),
         Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
                extra: "PROPERTY AlarmAtBound\n".to_owned(), ..loss_fence("loss-fence-live", &live, Some(LOSS_FENCE_LIVE_ACTIONS)) },
     ];
     for (case, last) in [("LfNoFlip", "Land"), ("LfNoBoundFlip", "Land"), ("LfNoNextFlip", "Land")] {
         all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ends: owned(&[last]),
-                        ..loss_fence(case, &none, Some(&[])) });
+                        ..symmetric(case, &none, Some(&[])) });
     }
     for (case, last) in [("LfNoLandOverRelisting", "Land"), ("LfNoStaleLanding", "Land"), ("LfNoHeldRefusal", "Detach"),
                          ("LfNoLandBehindListing", "Land"), ("LfNoLandBehindReturn", "Land"), ("LfNoHeldRequest", "Send"),
                          ("LfNoLandInsideHold", "Land"), ("LfNoHeldLaterRequest", "Send")] {
         all.push(Case { extra: format!("PROPERTY {case}\n"),
                         expected: format!("Error: Action property {case} is violated."), ends: owned(&[last]),
-                        ..loss_fence(case, &none, Some(&[])) });
+                        ..symmetric(case, &none, Some(&[])) });
     }
     all.push(Case { invariant: Some("TypeOK".to_owned()), extra: "PROPERTY LfNoRestartedAlarm\n".to_owned(),
                     expected: "Error: Action property LfNoRestartedAlarm is violated.".to_owned(), ends: owned(&["Wait"]),
@@ -119,7 +128,7 @@ pub(super) fn cases() -> Vec<Case> {
     ];
     for (name, invariant, last, (old, new)) in mutations {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
-                        ends: owned(last), ..loss_fence(name, &none, Some(&[])) });
+                        ends: owned(last), ..symmetric(name, &none, Some(&[])) });
     }
     let turned: [(&str, &str, &str, (&str, &str)); 2] = [
         ("origin-at-the-moved-survey", "FlipBehindDetaches", "Land",
@@ -129,7 +138,7 @@ pub(super) fn cases() -> Vec<Case> {
     ];
     for (name, invariant, last, (old, new)) in turned {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
-                        ends: owned(&[last]), ..loss_fence(name, &turning, Some(&[])) });
+                        ends: owned(&[last]), ..symmetric(name, &turning, Some(&[])) });
     }
     all.push(Case { invariant: Some("FlipBehindDetaches".to_owned()),
                     mutation: mutation("Pending \\/ (Pends = 1 /\\ ~held[l]) THEN Pending ELSE None", "Pending THEN Pending ELSE None"),
@@ -139,7 +148,7 @@ pub(super) fn cases() -> Vec<Case> {
                     mutation: mutation("    /\\ ~cur[l]\n    /\\ Rebarred(l)\n",
                                        "    /\\ ~cur[l]\n    /\\ Over(l) /\\ Shown(l) /\\ Unbarred\n"),
                     expected: violation("FlipUnreachable"), ends: owned(&["Land"]),
-                    ..loss_fence("refusal-without-second-write", &stalled, Some(&[])) });
+                    ..symmetric("refusal-without-second-write", &stalled, Some(&[])) });
     all.push(Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
                     extra: "PROPERTY AlarmAtBound\n".to_owned(),
                     mutation: mutation("    /\\ held' = [m \\in Loops |-> held[m] \\/ m = l]\n", "    /\\ held' = held\n"),

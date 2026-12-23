@@ -12379,7 +12379,7 @@
           "violation": "DetachUnheld"
         }
       ],
-      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry, with the loss evidence confirmed and, in loss-fence-turning, turning; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
+      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on, no constraint and the symmetry of the two loops, LoopSymmetry of tla/LossFenceMC.tla, with the loss evidence confirmed and, in loss-fence-turning, turning; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
     },
     {
       "id": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
@@ -12443,7 +12443,7 @@
           "violation": "FlipOnLive"
         }
       ],
-      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry, with the loss evidence confirmed and, in loss-fence-turning, turning, and, in loss-fence-stalled, over the settings LOSS_FENCE_STALLED, with a fence step that can outlast its tick; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
+      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on, no constraint and, but in loss-fence-late, the symmetry of the two loops, LoopSymmetry of tla/LossFenceMC.tla, with the loss evidence confirmed and, in loss-fence-turning, turning, and, in loss-fence-stalled, over the settings LOSS_FENCE_STALLED, with a fence step that can outlast its tick; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
     },
     {
       "id": "loss-flip-settles-behind-every-detach",
@@ -12484,7 +12484,7 @@
           "violation": "FlipBehindDetaches"
         }
       ],
-      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on and no constraint or symmetry, with the loss evidence confirmed and, in loss-fence-turning, turning; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
+      "reference": "The safety cases in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg: two loops, a settle period of one tick, the clock to tick 3, deadlock checking on, no constraint and, but in loss-fence-late, the symmetry of the two loops, LoopSymmetry of tla/LossFenceMC.tla, with the loss evidence confirmed and, in loss-fence-turning, turning; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
     },
     {
       "id": "loss-host-loss-and-correlated-hold-model",
