@@ -232,13 +232,18 @@ generations only rise across it. A shard record that names no checkpoint where t
   from step 2 with a wave of this rollback installed, each end it gives is taken by step 2's end, whose rule
   for that wave applies first.
   The park over a wide shard record: where the earlier artifact's set declares reads of shard record formats up
-  to 7 and no write of format 5, 6 or 7, record each shard whose stored record reads format 5, 6 or 7, from the
-  listing and the reads above. The earlier artifact takes no tenure over such a record: an
-  owner that starts under it parks at its first record check with no write and serves no hit, and each rerun
-  parks again (What the code does). The
+  to 7, record each shard whose stored record reads a format of 5, 6 or 7 that lies outside the shard record
+  write range that set declares, as format 6 does for a set that writes shard formats 2 to 5, from the listing
+  and the reads above. The earlier artifact stores no record of that format, and an owner's first write over
+  the record keeps its format, so no owner under the earlier artifact takes a tenure over the record: the shard
+  serves no hit behind its owner's restart, and each rerun ends the same way. An owner under a build that holds
+  this revision's limit check parks at its first record check with no write (What the code does). The
   rollback's end on each recorded shard is that park: the shard's owner serves until its restart and serves
-  nothing behind it. Where the list holds a shard, send no `Rollback` until `{approver}` has accepted the list
-  on record; with no such acceptance the procedure ends here with the current artifact in place. The park's repair is an artifact that writes shard formats 5 to 7, and the act that starts a parked owner under it is
+  nothing behind it. The list names the shards that cannot serve under the earlier artifact and does not show
+  that a shard left off it serves: a declared row states formats and no last LSN. Where the list holds a shard,
+  send no `Rollback` until `{approver}` has accepted the list on record; with no such acceptance the procedure
+  ends here with the current artifact in place. The park's repair is an artifact whose declared shard record
+  write range holds the stored format of each listed shard, and the act that starts a parked owner under it is
   `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. A record whose chain ends at
   `2^32 - 1` is stored in format 2, 3 or 4 and is no such record: it passes the earlier artifact's limit check.
 - **Expected invariant:** each build reads every version the other writes, in every family, against every
@@ -294,7 +299,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   step made it, each shard row that read `Replacing` at `Issued`, and each `nvme` or `hdd` device the deviation
   records. Keep the format comparison record with the release id, target digest and whole format list,
   or record why it did not pass the check. If a fresh digest has no verified set, keep that digest. Keep the
-  list of the shards whose stored record reads format 5, 6 or 7 where the park over a wide shard record applies.
+  list of the shards that the park over a wide shard record names, each with its stored format.
 
 ### Step 2: Submit the rollback
 
