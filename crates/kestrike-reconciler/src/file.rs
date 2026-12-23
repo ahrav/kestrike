@@ -66,6 +66,14 @@ fn trusted(owner: u32, user: u32) -> bool {
     owner == 0 || owner == user
 }
 
+/// `holder` identifies the parent directory of `path` by the directory's device and inode numbers.
+pub(crate) fn holder(path: &Path) -> Result<(u64, u64), FileError> {
+    let real = std::fs::canonicalize(path).map_err(FileError::Io)?;
+    let parent = real.parent().unwrap_or(&real);
+    let meta = std::fs::metadata(parent).map_err(FileError::Io)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
 /// The bytes of the regular file at the absolute `path`, at most `limit` of them, under the rule `access` names.
 ///
 /// # Errors

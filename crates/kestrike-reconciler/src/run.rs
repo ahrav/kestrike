@@ -36,10 +36,10 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
 
 use crate::change::{self, Keyed};
-use crate::config::Service;
+use crate::config::{ConfigError, Service};
 use crate::directory::SUCCESSION;
 use crate::sources::{NoReports, Sources};
-use crate::state::{State, StateError, Watermarks};
+use crate::state::{LockedState, StateError, Watermarks};
 use crate::{cli, directory, signal, status};
 
 /// How a run ended.
@@ -55,6 +55,7 @@ pub enum Exit {
     /// The stop handlers failed to install, the store table failed to open, the boot clock failed to read, or the
     /// status writer's boot nonce draw failed; the text names which.
     Open(String),
+    Config(ConfigError),
 }
 
 impl Exit {
@@ -66,6 +67,7 @@ impl Exit {
             Self::Withdrawn(_) => cli::EXIT_WITHDRAWN,
             Self::State(_) => cli::EXIT_STATE,
             Self::Open(_) => cli::EXIT_OPEN,
+            Self::Config(_) => cli::EXIT_CONFIG,
         }
     }
 }
@@ -82,6 +84,7 @@ impl fmt::Display for Exit {
             }
             Self::State(error) => write!(f, "state directory: {error}"),
             Self::Open(error) => f.write_str(error),
+            Self::Config(error) => write!(f, "{error}"),
         }
     }
 }
@@ -172,7 +175,14 @@ where
     if let Err(error) = signal::install().and_then(|()| kestrike::soak::limits_as_errors()) {
         return Exit::Open(format!("signal handlers: {error}"));
     }
-    let state = match State::open(&service.state) {
+    let locked = match LockedState::open(&service.state) {
+        Ok(locked) => locked,
+        Err(error) => return Exit::State(error),
+    };
+    if let Err(error) = service.outside(&locked) {
+        return Exit::Config(error);
+    }
+    let state = match locked.swept() {
         Ok(state) => state,
         Err(error) => return Exit::State(error),
     };

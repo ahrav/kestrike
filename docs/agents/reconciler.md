@@ -332,6 +332,20 @@ the mount point as the state directory. The configured path names the
 directory itself: a symlink there is refused, with or without a trailing
 `/`.
 
+Keep the three input files outside the state directory: the configuration
+file, the directory file and the status key file. The service writes
+`watermark`, `status.json`, `status.sealed` and their staged names there,
+so an input under one of those names would be replaced. `init` and `run`
+refuse an input whose file stands in the state directory, with exit 2 and
+a line that names the field, as
+`configuration field "directory": its file stands in the state directory /var/lib/kestrike-reconciler, which the service writes`,
+or `configuration file: it stands in the state directory ...` for the
+configuration file itself. They compare the directory that holds each
+file, behind every symbolic link of its path, with the state directory
+they opened and locked, by device and inode number, ahead of their first
+write there. `verdict` and `check` open no state directory and make no
+such comparison.
+
 Keep the directory on a read-write xfs mount or a journaled ext4 mount
 (`data=ordered` or `data=journal`, barriers on), whose syncs make a renamed
 file and its directory entry durable; the service checks the mount type at

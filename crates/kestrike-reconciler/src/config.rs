@@ -22,6 +22,7 @@ use serde::Deserialize;
 
 use crate::directory::{self, DirectoryError, LayoutFile, Object};
 use crate::file::{self, Access, FileError};
+use crate::state::LockedState;
 
 pub const FORMAT: u32 = 1;
 pub const LIMIT: u64 = 64 << 10;
@@ -45,6 +46,9 @@ pub struct Service {
     pub(crate) status_key: StatusKey,
     /// The validated zone configuration; its `directory` is the fleet directory file's path.
     pub(crate) bounds: ZoneBounds,
+    /// `inputs` records each file's parent directory as a `(device, inode)` pair, starting with the configuration
+    /// file (`None`), then the files its fields `directory` and `status_key` name.
+    pub(crate) inputs: [(Option<&'static str>, (u64, u64)); 3],
 }
 
 impl Service {
@@ -56,6 +60,14 @@ impl Service {
     /// The validated zone configuration.
     pub fn bounds(&self) -> &ZoneBounds {
         &self.bounds
+    }
+
+    /// `outside` rejects an input file in the directory held by `state`.
+    pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
+        match self.inputs.iter().find(|(_, held)| state.holds(*held)) {
+            Some((field, _)) => Err(ConfigError::InState(*field, self.state.clone())),
+            None => Ok(()),
+        }
     }
 
     pub fn times(&self) -> String {
@@ -157,6 +169,7 @@ pub enum ConfigError {
     StatusKey(FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
     StatusKeyDigits,
+    InState(Option<&'static str>, PathBuf),
 }
 
 impl fmt::Display for ConfigError {
@@ -178,6 +191,17 @@ impl fmt::Display for ConfigError {
             Self::StatusKey(error) => write!(f, "status key file: {error}"),
             Self::StatusKeyDigits => {
                 f.write_str("status key file: expected 64 lowercase hexadecimal digits")
+            }
+            Self::InState(field, state) => {
+                match field {
+                    Some(field) => write!(f, "configuration field {field:?}: its file")?,
+                    None => f.write_str("configuration file: it")?,
+                }
+                let state = state.display();
+                write!(
+                    f,
+                    " stands in the state directory {state}, which the service writes"
+                )
             }
         }
     }
@@ -392,6 +416,18 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     }
     let bounds = config.validate().map_err(ConfigError::Zone)?;
     let status_key = status_key(&parsed.status_key)?;
+    let directory_file = |error| ConfigError::Directory(DirectoryError::File(error));
+    let inputs = [
+        (None, file::holder(path).map_err(ConfigError::File)?),
+        (
+            Some("directory"),
+            file::holder(&parsed.directory).map_err(directory_file)?,
+        ),
+        (
+            Some("status_key"),
+            file::holder(&parsed.status_key).map_err(ConfigError::StatusKey)?,
+        ),
+    ];
     let service = Service {
         state: parsed.state,
         dynamodb,
@@ -401,6 +437,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         writer,
         status_key,
         bounds,
+        inputs,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;
     Ok(service)

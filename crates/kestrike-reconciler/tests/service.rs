@@ -516,6 +516,30 @@ mod init {
     }
 
     #[test]
+    fn init_and_run_refuse_an_input_file_inside_the_state_directory_with_exit_2() {
+        let scratch = Scratch::new("aliased");
+        let state = scratch.path().join("state");
+        let config = scratch.config(|_| {});
+        assert_eq!(command("init", &config).status.code(), Some(0));
+        let inside = state.join("status.json");
+        scratch.config(|config| config["directory"] = json!(inside));
+        fs::rename(scratch.path().join("directory.json"), &inside).unwrap();
+        let before = fs::read(&inside).unwrap();
+        let line = format!(
+            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {}, \
+             which the service writes\n",
+            state.display()
+        );
+        for name in ["init", "run"] {
+            let output = command(name, &config);
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            assert_eq!(fs::read(&inside).unwrap(), before, "{name}");
+        }
+    }
+
+    #[test]
     fn a_refused_command_line_exits_2() {
         let scratch = Scratch::new("command-line");
         let config = scratch.config(|_| {});
