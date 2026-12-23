@@ -1898,6 +1898,8 @@ pub(crate) const PARKED_DEVICE: &str =
 pub(crate) const PARKED_PERIOD: &str =
     "a parked process issued a reservation command in a view period";
 pub(crate) const PARKED_STATUS: &str = "a parked process published a status";
+pub(crate) const UNHELD_SILENT: &str =
+    "a restart parked for want of a holder published no parked status";
 
 /// The outcomes every zone scenario requires of its [`ZoneLog`](super::zones::ZoneLog): each commit the down zone
 /// takes during the outage ends one non-role entry of a volume record or is the loop's release of an ended entry it
@@ -2683,6 +2685,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     if let Some((round, host, shard)) = log.parked_published.first() {
         let at = format!("shard {shard} host {host} round {round}");
         return Err(Verdict::Fail(PARKED_STATUS, at));
+    }
+    let unheld = crate::host::Exit::Refused(crate::host::Refusal::Restart(
+        crate::failover::restart::Check::Unheld,
+    ));
+    let silent = |park: &&super::handoff::Park| {
+        park.exit == unheld && park.periods > 0 && park.published == 0
+    };
+    if let Some(park) = log.parks.iter().find(silent) {
+        let at = format!("shard {} host {}", park.shard, park.host);
+        return Err(Verdict::Fail(UNHELD_SILENT, at));
     }
     let config = report.config;
     let scenario = config.scenario;
@@ -4711,6 +4723,13 @@ impl<'c> Fleet<'c> {
         for parked in self.parks.iter().filter(restarts) {
             let cell = &self.cells[parked.at];
             let (shard, volume) = (cell.placement.shard, cell.placement.volume);
+            let silent = self.park_unpublished || super::ended::silent();
+            if let Some(status) = parked.refused.filter(|_| !silent)
+                && !statuses.iter().any(|built| built.volume == status.volume)
+            {
+                statuses.push(status);
+                self.log.parks[parked.entry].published += 1;
+            }
             if self.config.planted_at(Plant::ParkedWithdraws, parked.at) {
                 let pid = self.run_or_start(member, parked.at);
                 statuses.push(LinkStatus::idle(shard, volume, pid, OwnerPhase::Withdrawn));
@@ -4844,7 +4863,9 @@ impl<'c> Fleet<'c> {
             let shard = self.cells[parked.at].placement.shard;
             let pid = self.run_or_start(member, parked.at);
             // The `Withdrawn` that follows the ended wait's last status is the wait's, not the park's.
-            let parks = |status: &&LinkStatus| status.shard == shard && status.run() == pid;
+            let parks = |status: &&LinkStatus| {
+                status.shard == shard && status.run() == pid && Some(**status) != parked.refused
+            };
             if statuses[..stopped].iter().any(|status| parks(&status)) {
                 let host = self.topology.members[member].host.get();
                 self.log.parked_published.push((since, host, shard.get()));
@@ -5507,6 +5528,7 @@ impl<'c> Fleet<'c> {
                 && !self.fresh_first()
                 && fresh.is_empty()
                 && !self.double_win_due()
+                && !self.ended_open()
             {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
                 // below, and a rerun queued meanwhile takes its turn at the top of the loop.
@@ -5649,7 +5671,7 @@ impl<'c> Fleet<'c> {
         // Past the bound the run ends for the settle oracle to judge, except while every shard is settled and a
         // reclaim is due: that run goes on until the reclaim completes or the host loop's horizon names the stall.
         let late = turns > REPAIR_SETTLE_ROUNDS && !(done && unwinding);
-        self.recon.settled = ended || late;
+        self.recon.settled = ended || late || self.ended_done();
         let quiet = self.quiet() && !unwinding && !self.end_due();
         self.recon.sample(done, quiet);
     }
@@ -6244,6 +6266,7 @@ impl<'c> Fleet<'c> {
                 // The next incarnation opens its own store client over the host's durable watermark log: a takeover
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.
                 let mut client = self.owner_client(member, at);
+                let restart_from = self.cells[at].world.reservation.borrow().log.len();
                 let cell = (&self.cells[at], of, pair);
                 let started = self.start(member, at);
                 let (incarnation, role, _) =
@@ -6277,7 +6300,13 @@ impl<'c> Fleet<'c> {
                         (tenure, control, now)
                     }
                     super::owners::Incarnation::Ended(exit, refusal) => {
-                        slots.put_back(member, ground.0);
+                        let unheld = crate::host::Exit::Refused(crate::host::Refusal::Restart(
+                            crate::failover::restart::Check::Unheld,
+                        ));
+                        match exit == unheld {
+                            true => self.park(slots, (at, member, restart_from), ground.0, &exit),
+                            false => slots.put_back(member, ground.0),
+                        }
                         drop(client);
                         self.end_wait(at, member);
                         self.queue_rerun(at, member, &exit, true);
