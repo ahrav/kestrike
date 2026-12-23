@@ -1785,3 +1785,36 @@ fn a_failed_volume_listing_reads_the_volume_flag_alone_false() {
         assert_eq!(fired_on_parts(row, &failed), 0, "{row}");
     }
 }
+
+#[test]
+fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again_once_the_first_left_state_error()
+ {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let warning = super::observe::condition(ListedVolumeState::InUse, VolumeStatus::Warning);
+    let lost_counts = |recovers: bool| -> (Vec<u32>, usize) {
+        let mut fixture = Fixture::new(3, 2);
+        warm(&mut fixture, 12);
+        fixture.world.volume(volume(1), super::observe::error());
+        let mut parts = Vec::new();
+        for step in 0..6 {
+            fixture.world.faults.volumes = step == 2;
+            if step == 3 {
+                fixture.world.volume(volume(2), super::observe::error());
+                if recovers {
+                    fixture.world.volume(volume(1), warning);
+                }
+            }
+            let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+            assert!(part.flags.store, "step {step}: the store reads complete");
+            parts.push(part);
+        }
+        let lost = (parts.iter())
+            .map(|part| part.volumes[health_at(Some(Health::Lost))])
+            .collect();
+        (lost, fired_on_parts("volume-lost", &parts))
+    };
+    assert_eq!(lost_counts(true), (vec![0, 1, 1, 0, 1, 1], 2));
+    assert_eq!(lost_counts(false), (vec![0, 1, 1, 1, 2, 2], 1));
+}

@@ -1,9 +1,12 @@
 use super::block::FormatId;
+use super::block::Layout;
 use super::root::{
     self, Decision, Labeled, Probed, Root, decide, decide_under, warm_gate, warm_gate_under,
 };
+use super::unwritten_tests::{armed, atomic_area, led_root, probed, seed};
 use super::{MetadataOutcome, Slot, Undecodable};
 use crate::storage::recovery::session_at;
+use crate::storage::seeded::SplitMix64;
 
 const OWN: FormatId = FormatId([0x11; 16]);
 const OTHER: FormatId = FormatId([0x22; 16]);
@@ -460,6 +463,58 @@ impl Drop for Reset {
     fn drop(&mut self) {
         root::PLANT.with(|plant| plant.set(None));
     }
+}
+
+const ARBITRARY: u64 = 0x0B1A_4C0D_E5EE_D002;
+
+const SLOTS: Layout = Layout {
+    unit: 4096,
+    metadata_units: 16,
+};
+
+fn gated(a: &[u8], b: &[u8]) -> (Option<MetadataOutcome>, Decision) {
+    let area = atomic_area(SLOTS.metadata_units);
+    let (a, b) = (probed(&area, a, Slot::A), probed(&area, b, Slot::B));
+    let label = Labeled::Committed(OWN);
+    (
+        warm_gate_under(&a, &b, label),
+        decide_under(&a, &b, &session(), label),
+    )
+}
+
+fn arbitrary_slots_read_blank() {
+    let blank = (
+        Some(MetadataOutcome::BlankDevice),
+        refused(MetadataOutcome::BlankDevice),
+    );
+    let zeroed = vec![0; SLOTS.unit as usize];
+    assert_eq!(gated(&zeroed, &zeroed), blank, "two zeroed slots");
+    let mut words = SplitMix64::new(ARBITRARY);
+    let mut seeded = [zeroed.clone(), zeroed];
+    seeded.iter_mut().for_each(|slot| seed(&mut words, slot));
+    let led = [led_root(&mut words, SLOTS), led_root(&mut words, SLOTS)];
+    for (bytes, [a, b]) in [("seeded", &seeded), ("behind the root magic", &led)] {
+        assert!(
+            [a, b].iter().all(|slot| slot.iter().any(|&byte| byte != 0)),
+            "seed {ARBITRARY:#x}: each {bytes} slot holds nonzero bytes"
+        );
+        assert_eq!(
+            gated(a, b),
+            blank,
+            "seed {ARBITRARY:#x}: two slots of arbitrary bytes, {bytes}, read blank under a committed label (Plant::MagicAlone fails here)"
+        );
+    }
+}
+
+/// With `armed`, the seeded slots carrying the root magic fail the `BlankDevice` assertion.
+#[test]
+fn two_slots_of_arbitrary_bytes_read_blank_under_a_committed_label_as_zeroed_slots_do() {
+    arbitrary_slots_read_blank();
+    let failed = armed(arbitrary_slots_read_blank);
+    assert!(
+        failed.contains("behind the root magic, read blank under a committed label (Plant::MagicAlone fails here)"),
+        "{failed}"
+    );
 }
 
 #[path = "label_position_tests.rs"]

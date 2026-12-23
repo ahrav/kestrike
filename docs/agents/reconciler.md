@@ -201,8 +201,9 @@ that volume's record. The restart read and the lookups of
 consistent `GetItem` with a deadline of 1 s
 (`crates/kestrike-aws/src/config.rs`), sent once.
 
-A tick reads its shards once round the directory's list and starts one
-shard on from the start of the tick before it: the first tick of a run
+A tick reads its shards once round the directory's list and, while the
+directory lists the same shards, starts one shard on from the start of the
+tick before it: the first tick of a run
 starts at the list's first shard, the second at its second, and a tick
 whose start passes the list's end starts at the first shard again
 (READ-ROTATION in `crates/kestrike/src/failover/zone_loop/observe.rs`).
@@ -229,13 +230,22 @@ Two readings wait on a tick that leaves a shard unread:
   `zones.flags.store` holds only a status that counts no lost volume. A
   volume whose last judgement read lost stays counted through a tick whose
   volume listing failed, and through the first complete listing behind it
-  where the volume reads impaired or has no health, so `volume-lost` keeps
-  one firing across failed listings (LOST-CARRIED in
+  where the volume still shows state `error` and reads impaired or has no
+  health, so `volume-lost` keeps one firing across a run of failed
+  listings and the one complete listing behind it for a volume that stays
+  in state `error`. A failed listing right behind that complete listing
+  finds no kept volume and counts none lost, so the row can fire again
+  for the same volume. A volume that left state `error`
+  counts by that listing's judgement at once, and a loss that begins while
+  another volume counts as lost raises no page of its own, since the row
+  reads the zone's count (LOST-CARRIED in
   `crates/kestrike/src/failover/report/status/build.rs`).
 
-The share of ticks that leave a shard unread grows with the zone. Where one
-read in 1,000 fails, a zone of 100 shards reads every shard on three ticks
-in four, and a zone of 1,000 shards on one tick in twenty.
+The share of ticks that leave a shard unread grows with the zone. As an
+example, where each read fails independently with one chance in 1,000 and a
+tick makes its 1 + 3 x shards reads, a zone of 100 shards reads every shard
+on three ticks in four, and a zone of 1,000 shards on one tick in twenty.
+Failures with one cause cluster, so the same rate can give another share.
 
 The store table has to give a tick's reads inside each tick period: for
 1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
@@ -587,8 +597,12 @@ the collection delay, below that window, or deploy the evaluator with that
 row's window raised to match. Keep the unit's `RestartSec` above that window:
 the unit restarts a run that ended 75 s later, so the next run's first
 status arrives more than 60 s after the last status of the run before it,
-and the row fires once for each run that published a status and ended, a
-single restart among them. A run that ends before its first publish adds
+and the row fires once for each run that published a status, ended and
+was restarted by the unit, a single restart among them, where the
+evaluator received the two statuses more than 60 s apart. A last status
+whose collection delay exceeds the next run's first by more than the 15 s
+between the delay and the window can keep the row quiet. A run that ends
+before its first publish adds
 its time to the gap of the run before it. A case of
 `crates/kestrike-reconciler/src/cli_tests.rs` holds the unit's delay above
 the row's window. The two times count on two clocks. The delay counts on

@@ -385,7 +385,8 @@ the same tick seals as its member `part`, under those field names and
 labels: a field the contract names `zones.<path>` stands at `part.<path>`,
 so `zones.stale_serving` reads `jq .part.stale_serving`, `zones.budgets.lsn`
 reads `jq .part.budgets.lsn` and `zones.events.refused.tag` reads
-`jq .part.events.refused.tag`. Each count table holds one member per label,
+`jq .part.events.refused.tag`. A label that holds a hyphen takes the
+bracket form, as `jq '.part.blockers["store-unavailable"]'` does. Each count table holds one member per label,
 a gauge reads `used` and `limit` or `null` while it is unavailable, and
 `part.rows` names at most 32 shards outside the served class or served with
 no standby past their target, each with its `class`, `standby` and
@@ -395,7 +396,21 @@ first publish the document of a lower format stands, so read `format` first
 and take the next tick's document for a field of `part`. `part` carries no
 tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
 still writes `status.json` with its `part`. An absent or `null` member of
-`part` does not mean its condition ended.
+`part` does not mean its condition ended. Three rules bound what a member
+shows. A document that prints no `part`, on a zone that runs an earlier
+executable or whose unit stopped before its first publish of format 5 as
+well as in the upgrade gap, leaves the member unread: where no document of
+format 5 arrives inside the step's timeout, record the member as unread,
+and never as zero or unchanged. A member that reads zero, lower or `null`
+beside `complete.store` false in the same document is no end of a condition
+whose alarm row guards on `zones.flags.store`: such a record is held, so
+read a document whose `complete.store` reads true, and go on with the
+step's other reads meanwhile. A count under `part.events` rises from zero
+in each run of the service, so compare it only across two documents of one
+run, by the unit's `InvocationID` as
+[RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+reads it; a count that fell is a new run's count and shows nothing of the
+events between.
 
 ### Reading a host report
 
@@ -717,17 +732,55 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   operators never edit one zone's file at once.
 - Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
   is later than the file's last modification, its `directory_version` equals the
-  file's `version`, no shard reads `Unobserved` with source `Succession` or
+  file's `version`, `{directory_file}` is the path that the running unit loaded,
+  no shard reads `Unobserved` with source `Succession` or
   `Directory`, and the change from the current file holds only this step's edit
-  and the `version` raised by one. This proof does not cover a writer that
-  ignores `{directory_lock}`, or the first directory a restarted run admits.
+  and the `version` raised by one. Hold the times as counts of whole seconds
+  since the Unix epoch, which read the same in every time zone.
+  `observed_at_us` counts microseconds since that epoch, and
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a
+  document's `tick`, its whole seconds and its time in UTC, a line each. Take
+  those lines from the read of the document that gives the proof's other
+  parts, since a second read can meet a later tick's document.
+  `stat -c '%F %Y' -- {directory_file}` and `stat -L -c %Y -- {directory_file}`
+  print the last modification of the name and of the file it resolves to. The
+  tick is later only where its whole seconds read above both counts. The three
+  counts are readings of one clock, the wall clock of `{reconciler_host}`,
+  where that host's kernel stamped each file time at a write: a time that a
+  tool set or a file server stamped is no such reading and shows no order.
+  Record each count with its time in UTC, which `date -u -d @<seconds>` prints
+  for a count of `stat`. This
+  proof does not cover a writer that
+  ignores `{directory_lock}`, or the first directory a restarted run admits. The
+  path is shown where `{directory_file}` is the `directory` that `{config}`
+  names and `{config}` has not changed since the unit's start, by the comparison
+  that
+  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+  makes: each tick rereads the directory file at the path that the unit loaded
+  at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
+  `status.json` prints no path. Where `{config}` changed since the start, or the
+  change cannot be read, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)).
 - Expected result: the next document reads the new `directory_version`. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check), and the journal names the
-  check; restore the previous content at a version above both and stop.
+  check. With `{directory_lock}` held, and behind the rename where this edit
+  made one, read `date -u +%s` on `{reconciler_host}`. A refusal is one of this
+  file only on a document whose whole seconds read above that reading and above
+  both counts of `stat`, as the target proof takes them: no rename follows the
+  reading under the lock, and the loop takes a tick's time ahead of its read of
+  the file. Every other refusal changes nothing: read the next tick's document.
+  The wait for such a document ends with the timeout of the step that called
+  for this proof, or behind two ticks where that step gives no time of its own:
+  then release `{directory_lock}`, change nothing, and escalate to the contact
+  that the runbook's Escalation row names, with the counts and the last
+  document. The document reads the same for a file that the loop could not
+  read, and the journal's line for that tick names the cause: where it names a
+  failed read, or cannot be read, keep the file as it is and escalate the same
+  way. Only where the journal names a check that this file failed, restore the
+  previous content at a version above both and stop.
 
 ## Production reach on this tree
 

@@ -139,3 +139,33 @@ fn every_status_signal_and_filter_of_the_alarm_catalog_stands_at_its_path_of_the
     }
     assert!(rows > 0, "the catalog holds no status row");
 }
+
+#[test]
+fn each_flag_of_the_part_reads_true_at_its_own_name_of_the_contract_s_table_alone() {
+    let names = labels(&contract(), "flags");
+    let sets: [fn(&mut ZonePart); 8] = [
+        |part| part.flags.reports = true,
+        |part| part.flags.instances = true,
+        |part| part.flags.volumes = true,
+        |part| part.flags.store = true,
+        |part| part.flags.warm_up = true,
+        |part| part.flags.zone_host = true,
+        |part| part.flags.operator = true,
+        |part| part.flags.cap_below = true,
+    ];
+    assert_eq!(names.len(), sets.len());
+    for (at, set) in sets.into_iter().enumerate() {
+        let mut part = blank();
+        set(&mut part);
+        let flags = view(&part)["flags"].clone();
+        let read = flags.as_object().unwrap();
+        assert_eq!(read.len(), names.len(), "{flags}");
+        for (place, name) in names.iter().enumerate() {
+            assert_eq!(
+                flags[name.as_str()],
+                place == at,
+                "{name} with flag {at} set"
+            );
+        }
+    }
+}
