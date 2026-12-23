@@ -4,12 +4,15 @@
 //! bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>
 //! ```
 //!
-//! The tool reads the fence's row from the ledger and removes the fence's receipt,
-//! `chaos/receipts/fences/<fence-id>.json` under the checkout's top. Ahead of the removal, and
-//! again ahead of the write, it holds the receipt's directory to its place: under
-//! `chaos/receipts/` of the top, with no link on the way down to it. The removal and the write
-//! take the receipt by its name, and the removal is synced through the directory that judgment
-//! opened, so that a crash of the host does not bring the earlier receipt back.
+//! The tool reads the fence's row from the ledger of the checkout it is started from and removes
+//! the fence's receipt, `chaos/receipts/fences/<fence-id>.json` under the checkout's top. The
+//! ledger it is given is that checkout's own: its last name is `ledger.json` and its directory
+//! resolves to the `chaos` directory of the top's resolved form, and the tool reads the file at
+//! that place.
+//! Ahead of the removal, and again ahead of the write, the tool holds the receipt's directory to
+//! its place: under `chaos/receipts/` of the top, with no link on the way down to it. The removal
+//! and the write take the receipt by its name, and the removal is synced through the directory
+//! that judgment opened, so that a crash of the host does not bring the earlier receipt back.
 //!
 //! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
 //! that order. Each string is split into words by `split` of the crate's module `shell`, whose
@@ -29,27 +32,28 @@
 //! the fence with no receipt, a failed write apart, so a receipt the tool wrote records its row's
 //! two strings as the tool started them and a refusal. An ending ahead of the removal starts no
 //! command and leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool
-//! cannot read, a fence the ledger does not hold, a start with SIGCHLD ignored, a receipts'
-//! directory that is absent or that stands outside its place or behind a link, and a receipt the
-//! tool cannot remove. The judgment of the receipts' directory comes a second time, ahead of the
-//! write: where the directory was moved or put behind a link while the commands ran, the tool
-//! ends there with exit 2, behind both commands, with the earlier receipt gone and none written.
-//! The tool compares no receipt with a row: whether a stored receipt is stale is the validator's
-//! judgment.
+//! cannot read, a ledger that is not the checkout's own or whose place cannot be resolved, a
+//! fence the ledger does not hold, a start with SIGCHLD ignored, a
+//! receipts' directory that is absent or that stands outside its place or behind a link, and a
+//! receipt the tool cannot remove. The judgment of the receipts' directory comes a second time,
+//! ahead of the write: where the directory was moved or put behind a link while the commands
+//! ran, the tool ends there with exit 2, behind both commands, with the earlier receipt gone and
+//! none written. The tool compares no receipt with a row: whether a stored receipt is stale is
+//! the validator's judgment.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,
 //! with sorted keys, two spaces a level and one line feed at its end. The text goes whole into a
 //! new file beside the receipt's path, which takes that path once the file is synced.
 //!
-//! The tool runs the strings of the ledger it is given and writes under the checkout it is
-//! started from; the chaos guide's step names that checkout's own ledger. One run of the tool at
-//! a time records a fence: `replace_file`, which puts the receipt in place, takes one caller at a
-//! time for a path.
+//! The tool runs the strings of its checkout's own ledger and writes under that checkout; the
+//! chaos guide's step names that ledger. One run of the tool at a time records a fence:
+//! `replace_file`, which puts the receipt in place, takes one caller at a time for a path.
 //!
 //! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
 //! probe that was not refused, and 2 for words it cannot read, an id of another form than the
-//! ledger's ids, a ledger or a row it cannot read, a receipts' directory out of its place, a
+//! ledger's ids, a ledger that is not the checkout's own, a ledger or a row it cannot read, a
+//! receipts' directory out of its place, a
 //! receipt it cannot remove or write, a removal it cannot sync, a command that does not start or
 //! that it does not see end within 120 seconds, and an identity command that fails or prints
 //! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
@@ -65,10 +69,10 @@ pub use recorder::run;
 
 #[cfg(target_os = "linux")]
 mod recorder {
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io::ErrorKind;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -144,6 +148,34 @@ mod recorder {
         Ok((returncode(output.status), Text::from(kept)))
     }
 
+    /// `own` is the path of the ledger of the checkout at `top`, `chaos/ledger.json` under the
+    /// top's resolved form, where `asked` names that file: its last name is `ledger.json` and
+    /// its directory resolves to that checkout's `chaos` directory. The tool reads the returned
+    /// path, so the ledger of another checkout gives it no row.
+    fn own(top: &Path, asked: &Path) -> Result<PathBuf, Stop> {
+        let other = |why: String| {
+            let (asked, top) = (asked.display(), top.display());
+            unrecorded(format!(
+                "{asked} is not the ledger of the checkout at {top}: {why}"
+            ))
+        };
+        if asked.file_name() != Some(OsStr::new("ledger.json")) {
+            return Err(other("its last name is not ledger.json".to_owned()));
+        }
+        let resolved = |path: &Path| {
+            fs::canonicalize(path)
+                .map_err(|error| other(format!("{} cannot be resolved: {error}", path.display())))
+        };
+        let folder = asked.parent().filter(|folder| *folder != Path::new(""));
+        let chaos = resolved(top)?.join("chaos");
+        if resolved(folder.unwrap_or(Path::new(".")))? != chaos {
+            return Err(other(
+                "its directory is not that checkout's chaos directory".to_owned(),
+            ));
+        }
+        Ok(chaos.join("ledger.json"))
+    }
+
     fn record(top: &Path, args: &[OsString]) -> Result<String, Stop> {
         let [ledger, fence] = args else {
             return Err(Stop::exit(2, USAGE));
@@ -156,7 +188,7 @@ mod recorder {
                 fence.repr()
             )));
         }
-        let ledger = read_json(Path::new(ledger), LEDGER_BYTES)
+        let ledger = read_json(&own(top, Path::new(ledger))?, LEDGER_BYTES)
             .map_err(|fault| unrecorded(fault.words().to_string()))?;
         let rows = rows_by_id(get(as_dict(&ledger), "fences"));
         let Some(row) = rows.get(&fence) else {

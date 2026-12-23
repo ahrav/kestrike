@@ -123,8 +123,9 @@ A new or changed probe string, and a new or changed file among those paths, wait
 for review of that exact revision before the tool runs; the reviewed commit
 then serves as `<base>`. This rule binds an operator, and a deliberate edit by the
 same identity stays the reach that `trusted_base` lists. The command runs from the
-repository root and names that checkout's own ledger, since the tool runs the strings of
-the ledger it is given and writes under the checkout it is started from. One run of the
+repository root and names that checkout's own ledger: the tool takes its row from
+`chaos/ledger.json` of the checkout it is started from, and refuses a ledger at another
+place. One run of the
 tool at a time records a fence, since the function that puts a receipt in place takes one
 caller at a time for a path.
 
@@ -139,8 +140,10 @@ receipt, that a command did not start or ran past 120 seconds, or that the ident
 command failed. Either writes one line of cause on standard error. Exit 1 leaves the
 fence with no receipt, and so does an exit 2 behind the tool's removal of the earlier
 receipt. An exit 2 ahead of the removal starts no command and leaves an earlier receipt
-as it stands: the tool could not read its words, the ledger or the row, the ledger holds
-no such fence, the tool was started with SIGCHLD ignored, the directory
+as it stands: the tool could not read its words, the ledger or the row, the ledger is
+not that checkout's own `chaos/ledger.json` or its place cannot be resolved, the ledger
+holds no such fence, the tool was started with SIGCHLD
+ignored, the directory
 `chaos/receipts/fences/` is absent or is reached through a link, or the receipt could
 not be removed. The tool judges that directory a second time ahead of its write: where
 the directory was moved or put behind a link while the commands ran, exit 2 comes behind

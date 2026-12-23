@@ -125,6 +125,20 @@ fn probed(top: &Path, fence: &str) -> Output {
     bounded(command, RUN)
 }
 
+/// `probed_from` runs the tool for [`FENCE`] with `top` as its top level and `folder` as its
+/// working directory, the ledger named from there as the chaos guide's step names it, and
+/// returns its ending.
+fn probed_from(top: &Path, folder: &Path) -> Output {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top)
+        .arg("probe-fence")
+        .arg("chaos/ledger.json")
+        .arg(FENCE)
+        .current_dir(folder);
+    bounded(command, RUN)
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).expect("the stream is UTF-8")
 }
@@ -393,4 +407,30 @@ fn a_fences_directory_that_is_a_link_or_absent_ends_the_tool_ahead_of_both_comma
             assert!(!tree.0.join(made).exists(), "{row}: {made}");
         }
     }
+}
+
+/// The tool takes its row from the ledger of the checkout it is started from and from no other:
+/// the ledger it is given is that checkout's own `chaos/ledger.json`. Two tops hold the same
+/// valid row and the same stand-ins. With the first as the tool's top and the second as its
+/// working directory, the ledger's relative name leads to the second top's file, and the tool
+/// ends with status 2 and one line ahead of its removal and of both commands: the first top's
+/// earlier receipt holds its bytes, and neither stand-in made its file there. A tool that reads
+/// the ledger where its argument leads starts that row in the first top and replaces the receipt
+/// there. Started in its own top, the same name leads to that top's ledger, and the tool starts
+/// the probe and records its refusal.
+#[test]
+fn a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands() {
+    let own = tree(IDENTITY, REFUSED, EXPECT);
+    let other = tree(IDENTITY, REFUSED, EXPECT);
+    earlier(&own.0);
+    let name = "the ledger of another top";
+    stopped(&probed_from(&own.0, &other.0), 2, name);
+    let kept = fs::read_to_string(own.0.join(PLACE)).ok();
+    assert_eq!(kept.as_deref(), Some("{}\n"), "{name}");
+    for made in [ASKED, STARTED] {
+        assert!(!own.0.join(made).exists(), "{name}: {made}");
+    }
+    assert_eq!(probed_from(&own.0, &own.0).status.code(), Some(0));
+    assert!(own.0.join(STARTED).exists(), "the top's own ledger");
+    assert_eq!(receipts(&own.0), ["one-fence.json"]);
 }
