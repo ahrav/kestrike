@@ -3712,7 +3712,7 @@ fn a_polling_thread_that_unwinds_closes_admission() {
     resumed(runtime);
 }
 
-/// The limits of the one-entry table under the two cases of a start's wait, which submit no request.
+/// The limits of the one-entry table under the two cases of a start's wait that spawn a polling thread, which submit no request.
 const WORD_ONLY: Limits = Limits {
     metadata_cap: 1,
     body_cap: 0,
