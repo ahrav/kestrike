@@ -108,7 +108,7 @@ while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EV
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  kani | genmc | miri | sweep | toolchains) guarded=$1 ;;
+  kani | genmc | miri | sweep | toolchains | asan | qemu) guarded=$1 ;;
   summary)
     case ${2:-} in
       '' | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) guarded=summary ;;
