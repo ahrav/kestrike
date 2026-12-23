@@ -950,6 +950,7 @@ pub(crate) struct Quiet {
     _guard: MutexGuard<'static, u32>,
 }
 
+#[must_use = "the spawn guard ends where this value drops"]
 pub(crate) fn spawn_quiet() -> Quiet {
     Quiet {
         _guard: bind::fixture::spawn_quiet(),
@@ -970,6 +971,7 @@ pub(crate) fn spawned(
 ///
 /// The caller meets the conditions of `libc::unshare` for `flags`.
 #[cfg(test)]
+#[must_use = "a result other than 0 is a refused call"]
 pub(crate) unsafe fn unshared(_quiet: &mut Quiet, flags: libc::c_int) -> libc::c_int {
     // SAFETY: The caller meets the conditions of `libc::unshare` for `flags`.
     unsafe { libc::unshare(flags) }
