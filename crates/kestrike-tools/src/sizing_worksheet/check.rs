@@ -12,7 +12,7 @@ use std::path::Path;
 
 use super::input::listed;
 use super::{Constants, check_input, malformed, names};
-use crate::hit_gate::{Form, QUANTILES, Refusal, integer, parse, read_file};
+use crate::hit_gate::{Form, QUANTILES, Refusal, integer, parse, positive, read_file};
 use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::{
     CLASSES, COLD as FRAME_COLD, COLUMNS, RecordKind, Records, Sources, pin, text as is_text,
@@ -61,13 +61,14 @@ const AT: [&str; 3] = ["envelope", "structural", "owner"];
 /// A row's `level` is one of these.
 pub const LEVELS: [&str; 2] = ["host", "shared"];
 
-const RESOURCES: [&str; 14] = [
+const RESOURCES: [&str; 15] = [
     "attachments",
     "census",
     "cpu",
     "extents",
     "io-share",
     "iops",
+    "journal",
     "link",
     "quota",
     "ram",
@@ -78,8 +79,13 @@ const RESOURCES: [&str; 14] = [
     "volume-iops",
 ];
 
-/// A row holds these keys and may hold `assumptions` beside them.
+/// Every row requires all keys of [`ROW_KEYS`] and permits the keys of [`ROW_OPTIONAL`] beside
+/// them.
 const ROW_KEYS: [&str; 5] = ["level", "meaning", "resource", "unit", "value"];
+
+/// `assumptions` lists worksheet assumption names; `life` names the owner duration over which a
+/// ratio row's occupancy accrues.
+const ROW_OPTIONAL: [&str; 2] = ["assumptions", "life"];
 
 /// A refusal lists these keys in code point order.
 const SCENARIO_KEYS: [&str; 6] = [
@@ -471,6 +477,24 @@ fn row_reads<'w>(tables: &Tables<'w>) -> Result<Rows<'w>, Refusal> {
                 " sizes RAM from persisted extent rows, which are no runtime memory estimate"
             ));
         }
+        if let Some(life) = row.get("life")
+            && !lasting(tables, row, &read, life)?
+        {
+            return refused(text!(
+                "row ",
+                name,
+                " names as its life no owner input in s that its ratio reads"
+            ));
+        }
+        if let Some(life) = row.get("life")
+            && spent(tables, life)?
+        {
+            return refused(text!(
+                "row ",
+                name,
+                " names a life whose recorded value is not above zero"
+            ));
+        }
         rows.insert(
             name,
             Row {
@@ -483,9 +507,9 @@ fn row_reads<'w>(tables: &Tables<'w>) -> Result<Rows<'w>, Refusal> {
 }
 
 /// `shaped` returns the row and its expression where `row` is an object of the keys of
-/// [`ROW_KEYS`], with `assumptions` as the only optional key, a `level` of [`LEVELS`], a
-/// `resource` of [`RESOURCES`], a `unit` of `s` or `ratio`, a non-empty text as `meaning` and a
-/// text as `value`.
+/// [`ROW_KEYS`], with the keys of [`ROW_OPTIONAL`] as the only optional keys, a `level` of
+/// [`LEVELS`], a `resource` of [`RESOURCES`], a `unit` of `s` or `ratio`, a non-empty text as
+/// `meaning` and a text as `value`.
 ///
 /// # Errors
 ///
@@ -497,7 +521,8 @@ fn shaped<'r>(name: &Text, row: &'r Value) -> Result<Option<(&'r Object, &'r Tex
     };
     let keyed = ROW_KEYS.iter().all(|key| row.get(key).is_some())
         && row.iter().all(|(key, _)| {
-            *key == "assumptions" || ROW_KEYS.iter().any(|row_key| *key == *row_key)
+            ROW_OPTIONAL.iter().any(|optional| *key == *optional)
+                || ROW_KEYS.iter().any(|row_key| *key == *row_key)
         });
     if !keyed || !spells(row.get("level"), &LEVELS) {
         return Ok(None);
@@ -515,6 +540,37 @@ fn shaped<'r>(name: &Text, row: &'r Value) -> Result<Option<(&'r Object, &'r Tex
         Some(Value::String(value)) => Ok(Some((row, value))),
         _ => Ok(None),
     }
+}
+
+/// `lasting` holds for a `ratio` row whose `life` names an owner input of unit `s` among `read`,
+/// the inputs the row's expression reads.
+///
+/// # Errors
+///
+/// `lasting` returns the fault of [`Tables::lookup`].
+fn lasting(
+    tables: &Tables<'_>,
+    row: &Object,
+    read: &BTreeSet<Text>,
+    life: &Value,
+) -> Result<bool, Refusal> {
+    let Some((name, input)) = tables.lookup(life)? else {
+        return Ok(false);
+    };
+    Ok(spells(row.get("unit"), &["ratio"])
+        && read.contains(name)
+        && spells(input.get("kind"), &["owner"])
+        && spells(input.get("unit"), &["s"]))
+}
+
+fn spent(tables: &Tables<'_>, life: &Value) -> Result<bool, Refusal> {
+    let Some((_, input)) = tables.lookup(life)? else {
+        return Ok(false);
+    };
+    Ok(match input.get("value") {
+        None | Some(Value::Null) => false,
+        Some(value) => !positive(value),
+    })
 }
 
 /// `known` holds where every member of `held` is a text that names an assumption of the worksheet.

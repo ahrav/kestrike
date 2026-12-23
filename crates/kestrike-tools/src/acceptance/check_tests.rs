@@ -222,6 +222,24 @@ fn lists(gates: Vec<Text>, unrun: Vec<Text>) -> Value {
     Value::Object(lists)
 }
 
+const PINS: &str = "malformed acceptance record: the record pins are not the committed frame, \
+                    statistics, policy and sizing worksheet";
+
+/// The values file records only [`PINS`] when the library appends `: records.` details for missing
+/// or mismatched pins.
+fn recorded_sentence(sentence: &Text) -> Text {
+    match sentence.to_str() {
+        Some(found)
+            if found
+                .strip_prefix(PINS)
+                .is_some_and(|named| named.starts_with(": records.")) =>
+        {
+            Text::from(PINS)
+        }
+        _ => sentence.clone(),
+    }
+}
+
 /// `outcome` writes a result as the values file records it: `result` with both lists, `refused`
 /// with the sentence, or `raised` for a fault, whose class the library leaves unnamed.
 fn outcome(result: Result<(Vec<Text>, Vec<Text>), Refusal>) -> Value {
@@ -229,7 +247,10 @@ fn outcome(result: Result<(Vec<Text>, Vec<Text>), Refusal>) -> Value {
     match result {
         Ok((gates, unrun)) => outcome.insert("result", lists(gates, unrun)),
         Err(refusal) if refusal.kind() == Kind::Refused => {
-            outcome.insert("refused", Value::String(refusal.sentence().clone()));
+            outcome.insert(
+                "refused",
+                Value::String(recorded_sentence(refusal.sentence())),
+            );
         }
         Err(_) => outcome.insert("raised", Value::Null),
     }
@@ -1234,4 +1255,69 @@ fn unread_finds_a_field_in_text_cells_as_a_substring_and_in_array_cells_as_a_mem
     assert_eq!(lines(r#""xab""#), text);
     let array = format!("ab {none}; q {none}; {}", row("xab"));
     assert_eq!(lines(r#"["xab"]"#), array);
+}
+
+fn set(path: &[&str], value: Value) -> Value {
+    let path = path.iter().map(|step| Value::String(Text::from(*step)));
+    Value::Array(vec![
+        Value::String(Text::from("set")),
+        Value::Array(path.collect()),
+        value,
+    ])
+}
+
+fn pin_refusal(edits: &[Value]) -> (String, Context) {
+    let (record, ctx) = edited(edits);
+    let refusal = check(&record, &ctx).expect_err("the pins are refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    (refusal.sentence().to_string(), ctx)
+}
+
+#[test]
+fn a_moved_sizing_pin_is_refused_with_its_member_and_the_digest_to_write() {
+    let zeros = Value::String(Text::from("0".repeat(64)));
+    let (sentence, ctx) = pin_refusal(&[set(&["record", "records", "sizing"], zeros)]);
+    assert_eq!(
+        sentence,
+        format!("{PINS}: records.sizing takes \"{}\"", ctx.sizing_sha256)
+    );
+}
+
+#[test]
+fn each_moved_pin_is_named_in_the_order_of_the_record_kinds_then_the_worksheet() {
+    let zeros = Value::String(Text::from("0".repeat(64)));
+    let (sentence, ctx) = pin_refusal(&[
+        set(&["record", "records", "sizing"], zeros),
+        set(
+            &["record", "records", "policy", "version"],
+            Value::Integer(crate::json::Integer::from(1_u64)),
+        ),
+    ]);
+    let policy = mf::pin(&ctx.records, RecordKind::Policy).expect("the policy pins");
+    assert_eq!(
+        sentence,
+        format!(
+            "{PINS}: records.policy takes {}, records.sizing takes \"{}\"",
+            json::line(&policy),
+            ctx.sizing_sha256
+        )
+    );
+}
+
+#[test]
+fn records_that_are_no_object_name_every_pin() {
+    let (sentence, _) = pin_refusal(&[set(&["record", "records"], Value::Null)]);
+    for name in ["frame", "statistics", "policy", "sizing"] {
+        assert!(
+            sentence.contains(&format!("records.{name} takes ")),
+            "{sentence}"
+        );
+    }
+}
+
+#[test]
+fn a_member_beside_the_four_pins_is_refused_with_the_rule_s_sentence_alone() {
+    let extra = Value::String(Text::from("kept"));
+    let (sentence, _) = pin_refusal(&[set(&["record", "records", "other"], extra)]);
+    assert_eq!(sentence, PINS);
 }
