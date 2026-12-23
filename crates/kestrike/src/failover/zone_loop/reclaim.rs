@@ -62,9 +62,9 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, listing, records,
 };
-use crate::failover::zone_loop::evidence::ListedVolumeState;
+use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{marked, nominated, pending};
+use crate::failover::zone_loop::plan::{hold_due, marked, nominated, pending};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
@@ -115,6 +115,7 @@ pub(crate) struct Fencing {
     last: Option<Sent>,
     kept: Option<(u64, Vec<String>)>,
     sent: BTreeMap<InstanceId, u64>,
+    evidence: Option<Target>,
     bar_due: bool,
     origin: u64,
     inherited: bool,
@@ -130,11 +131,12 @@ impl Fencing {
             last: None,
             kept: None,
             sent: BTreeMap::new(),
+            evidence: None,
             bar_due: false,
             origin: made_us,
             inherited,
             restarted: false,
-            pending: false,
+            pending: true,
         }
     }
 
@@ -195,11 +197,23 @@ impl Fencing {
         let attempt = (witness.request(), witness.attempt(), created);
         held.record.active == witness.volume() && receipt == Some(attempt)
     }
+
+    pub(super) fn abandoned(&self, held: &ShardRecords) -> Option<(Request, VolumeId)> {
+        let entry = (self.witness.request(), self.witness.volume());
+        (!self.sent.is_empty() && serves(entry, held)).then_some(entry)
+    }
+}
+
+pub(super) fn serves((request, volume): (Request, VolumeId), held: &ShardRecords) -> bool {
+    let pending = pending(held).map(|receipt| receipt.request);
+    held.record.active == volume && pending == Some(request)
 }
 
 pub(crate) type Fences = BTreeMap<Shard, Fencing>;
 
 pub(crate) type Unfenced = BTreeMap<Shard, VolumeId>;
+
+pub(crate) type Abandoned = BTreeMap<Shard, (Request, VolumeId)>;
 
 #[derive(Debug)]
 pub(super) enum Fenced {
@@ -1092,6 +1106,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if fencing.pending {
             return Fenced::Stop(settling);
         }
+        if !overdue {
+            tick.settling.insert(shard);
+        }
         fencing.origin = fencing.origin.max(requested);
         let requested = fencing.origin;
         if at.saturating_sub(requested) < settle_us {
@@ -1167,6 +1184,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fencing.last = Some(sent);
             (fencing.kept, fencing.restarted) = (None, false);
             fencing.sent.insert(instance, now_us);
+            fencing.evidence = Some(witness.target());
             fencing.bar_due = true;
         }
     }
@@ -1264,6 +1282,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         fencing.is_some_and(|fencing| !fencing.sent.is_empty() || fencing.inherited)
     }
 
+    pub(super) fn detach_abandoned(&self, request: Request) -> bool {
+        let entry = self.abandoned.get(&request.shard);
+        entry.is_some_and(|&(abandoned, _)| abandoned == request)
+    }
+
     pub(super) fn fence_detached(&self, shard: Shard, held: &ShardRecords) -> bool {
         match self
             .fences
@@ -1275,12 +1298,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub(super) fn loss_kept(&self, shard: Shard, held: &ShardRecords, needed: u32) -> bool {
+    pub(super) fn hold_due(&self, held: &ShardRecords) -> bool {
+        hold_due(held, self.loss_kept(held.record.shard, held))
+    }
+
+    pub(super) fn losses_kept(&self, view: Option<&ZoneView>) -> BTreeSet<Shard> {
+        let kept = |shard: &Shard| {
+            let records = view.and_then(|view| super::actuate::records(view, *shard));
+            records.is_some_and(|held| self.loss_kept(*shard, held))
+        };
+        self.fences.keys().copied().filter(kept).collect()
+    }
+
+    pub(super) fn loss_kept(&self, shard: Shard, held: &ShardRecords) -> bool {
+        let needed = loss_run(self.bounds.config().loss_ticks);
         let fencing = self
             .fences
             .get(&shard)
             .filter(|fencing| fencing.stands(held));
-        let Some(fencing) = fencing.filter(|fencing| !fencing.sent.is_empty()) else {
+        let own = Some(Target::of(&held.record));
+        let Some(fencing) = fencing.filter(|fencing| fencing.evidence == own) else {
             return false;
         };
         marked(held)
@@ -1319,10 +1356,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let surveyed = listing(tick.view, volume).is_none_or(|ids| !ids.is_empty());
         let sighted = tick.fresh.get(&volume).is_some_and(|ids| !ids.is_empty());
         (surveyed || sighted) && self.fence_overdue(tick, shard, held)
-    }
-
-    pub(super) fn fence_stands(&self, shard: Shard, held: &ShardRecords) -> bool {
-        (self.fences.get(&shard)).is_some_and(|fencing| fencing.stands(held))
     }
 
     pub(super) fn fence_overdue(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {

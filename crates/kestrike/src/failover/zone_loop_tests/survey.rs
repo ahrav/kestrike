@@ -313,6 +313,8 @@ fn plan_holding(
         debts: &Debts::default(),
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -355,6 +357,8 @@ fn plan_at(
         debts: &Debts::default(),
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -389,6 +393,8 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
         debts: &Debts::default(),
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -417,6 +423,8 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         debts: &Debts::default(),
         moving,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -703,6 +711,8 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         debts,
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(&observation, &context)
 }
@@ -1284,6 +1294,8 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             debts: &Debts::default(),
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
+            kept: &BTreeSet::new(),
+            stalled: &BTreeSet::new(),
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -2198,6 +2210,8 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         debts: &Debts::default(),
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -2877,6 +2891,8 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             debts: &Debts::default(),
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
+            kept: &BTreeSet::new(),
+            stalled: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -6341,6 +6357,8 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         debts: &Debts::default(),
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -6563,6 +6581,8 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             debts: &Debts::default(),
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
+            kept: &BTreeSet::new(),
+            stalled: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -8657,6 +8677,8 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         debts: &Debts::default(),
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
@@ -9114,6 +9136,8 @@ fn plan_stuck_of(
         debts: &Debts::default(),
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(observation, &context)
 }

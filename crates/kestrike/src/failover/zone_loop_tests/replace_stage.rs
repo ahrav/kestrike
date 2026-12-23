@@ -252,3 +252,185 @@ fn an_unconfirmed_wait_behind_an_unnamed_created_spare_alarms_fence_at_the_stage
     });
     assert!(alarms > 2, "{alarms}");
 }
+
+fn past_the_stage(cell: &mut Cell, lost: &ShardRecord) -> u64 {
+    let bound = stage_bound(cell);
+    while cell.now_us < bound {
+        turn(cell);
+        assert!(!flipped(cell, lost), "{}", cell.now_us);
+    }
+    bound
+}
+
+fn lingering() -> (Cell, super::Lost) {
+    use super::super::world::DetachFault;
+    let (mut cell, lost) = lost_zone();
+    let faults = &mut cell.fixture.world.faults;
+    faults.detach.extend([DetachFault::Lingers; 256]);
+    named(&mut cell);
+    (cell, lost)
+}
+
+#[test]
+fn a_wait_of_the_standing_fence_alarms_fence_from_the_stage_s_bound() {
+    let (mut cell, lost) = lingering();
+    turn(&mut cell);
+    let bound = stage_bound(&cell);
+    let mut fenced = None;
+    while cell.now_us <= bound + TICK_US {
+        let waited = turn(&mut cell);
+        fenced = fenced.or(cell.zone.fence_from(shard(1)));
+        let expected = match waited.at >= bound {
+            true => Verdict::Alarm(Reason::Fence),
+            false => Verdict::Wait(Reason::Settling),
+        };
+        assert_eq!(waited.verdict, Some(expected), "{} {bound}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+    }
+    let fenced = fenced.expect("the fence's start") + cell.bounds.fence_us();
+    assert!(bound < fenced, "{bound} {fenced}");
+}
+
+#[test]
+fn a_step_another_step_of_its_shard_stops_alarms_fence_from_the_stage_s_bound() {
+    let (mut cell, lost) = lingering();
+    past_the_stage(&mut cell, &lost);
+    let mut survey = cell.survey();
+    let ended = Step::End {
+        shard: shard(1),
+        host: crate::failover::sim::host(900),
+    };
+    survey.edit().plan.steps.insert(0, ended);
+    let outcomes = cell.actuate(&survey);
+    let stopping = outcomes.iter().find(|held| held.step == ended).unwrap();
+    assert_eq!(stopping.verdict, Verdict::Wait(Reason::Moved));
+    let stopped = replace_of(&outcomes, 1).map(|step| step.verdict);
+    assert_eq!(stopped, Some(Verdict::Alarm(Reason::Fence)));
+}
+
+#[test]
+fn a_read_that_shows_a_hold_a_flip_or_a_later_attempt_keeps_its_own_verdict_past_the_stage_s_bound()
+{
+    use crate::failover::loss::Receipt;
+    use crate::storage::store::Key;
+    type Behind = fn(&mut Cell);
+    let held: Behind = |cell| {
+        let mut other = super::super::actuate::reconciler_client(cell.store());
+        let read = other.read::<Receipt>(Key::Replacement(shard(1))).unwrap();
+        let next = Receipt {
+            held: true,
+            ..read.value().clone()
+        };
+        other.replace(&read, next).unwrap();
+    };
+    let later: Behind = |cell| {
+        let mut other = super::super::actuate::reconciler_client(cell.store());
+        let read = other.read::<Receipt>(Key::Replacement(shard(1))).unwrap();
+        let next = Receipt {
+            attempt: read.value().attempt + 1,
+            phase: Phase::Open,
+            fence: None,
+            ..read.value().clone()
+        };
+        other.replace(&read, next).unwrap();
+    };
+    let flips: Behind = |cell| {
+        let record = cell.shard(1);
+        let target = crate::failover::retire::Target::of(&record);
+        let flipped = super::peer_flip(cell, target, record.spare.unwrap());
+        assert!(matches!(
+            flipped,
+            Ok(crate::failover::reconcile::Flip::Flipped(_))
+        ));
+    };
+    let rewritten: Behind = |cell| {
+        let mut other = super::super::actuate::reconciler_client(cell.store());
+        let read = other.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+        let next = ShardRecord {
+            spare: None,
+            ..*read.value()
+        };
+        other.replace(&read, next).unwrap();
+    };
+    let moved = Verdict::Wait(Reason::Moved);
+    for (case, behind, expected) in [
+        ("a hold", held, Verdict::Wait(Reason::Held)),
+        ("a later attempt", later, moved),
+        ("a committed flip", flips, moved),
+        (
+            "a spare another writer dropped",
+            rewritten,
+            Verdict::Alarm(Reason::Fence),
+        ),
+    ] {
+        let (mut cell, lost) = lingering();
+        past_the_stage(&mut cell, &lost);
+        let survey = cell.survey();
+        behind(&mut cell);
+        let outcomes = cell.actuate(&survey);
+        let step = replace_of(&outcomes, 1).map(|step| step.verdict);
+        assert_eq!(step, Some(expected), "{case}");
+    }
+}
+
+#[test]
+fn an_abandon_behind_the_loop_s_own_detach_alarms_fence_on_each_wait_of_the_next_attempt() {
+    for (requests, made) in [(true, false), (true, true), (false, false)] {
+        let case = (requests, made);
+        let (mut cell, lost) = lost_zone();
+        let spare = named(&mut cell);
+        if !requests {
+            clean(&mut cell, lost.active);
+        }
+        let first = turn(&mut cell);
+        assert_eq!(first.detached.is_empty(), !requests, "{case:?}");
+        clean(&mut cell, lost.active);
+        cell.fixture.world.volume(spare, error());
+        for _ in 0..FLIP_TICKS {
+            if receipt(&cell, 1).is_some_and(|held| held.attempt == 2) {
+                break;
+            }
+            turn(&mut cell);
+        }
+        let next = receipt(&cell, 1).unwrap();
+        assert_eq!((next.attempt, next.phase), (2, Phase::Open), "{case:?}");
+        let waits = match made {
+            true => {
+                let (next, _) = created(&mut cell, 2);
+                cell.fixture.world.volume(next, warning());
+                Verdict::Wait(Reason::Unhealthy)
+            }
+            false => {
+                cell.fixture.world.volume(lost.active, in_use());
+                Verdict::Wait(Reason::Unconfirmed)
+            }
+        };
+        let expected = match requests {
+            true => Verdict::Alarm(Reason::Fence),
+            false => waits,
+        };
+        for _ in 0..4 {
+            let waited = turn(&mut cell);
+            assert_eq!(waited.verdict, Some(expected), "{case:?} {}", waited.at);
+            assert!(waited.detached.is_empty(), "{case:?} {}", waited.at);
+        }
+        assert_eq!(receipt(&cell, 1).unwrap().attempt, 2, "{case:?}");
+        cell.fixture.world.volume(lost.active, error());
+        if let Some(made) = receipt(&cell, 1).unwrap().phase.volume() {
+            cell.fixture.world.volume(made, in_use());
+        }
+        let mut settled = 0;
+        for _ in 0..FLIP_TICKS {
+            if flipped(&cell, &lost) {
+                break;
+            }
+            let quiet = turn(&mut cell).verdict == Some(Verdict::Wait(Reason::Settling));
+            settled += usize::from(quiet && cell.zone.fence_attempt(shard(1)) == Some(2));
+        }
+        assert!(flipped(&cell, &lost), "{case:?}");
+        assert!(
+            settled > 50,
+            "{case:?}: the next attempt's fence settles in quiet: {settled}"
+        );
+    }
+}

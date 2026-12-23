@@ -246,6 +246,34 @@ fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts
     }
 }
 
+#[test]
+fn a_fence_detach_ahead_of_the_owners_end_fails_the_order_check() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    let (volume, bound) = (cell.shard(1).active, instance(owner.get()));
+    assert!(cell.volume(1).live(owner).is_some());
+    cell.fixture.world.check_deposed(volume, bound);
+    let breaks = std::mem::take(&mut cell.fixture.world.breaks);
+    assert_eq!(breaks.len(), 1, "a fence detach of a live entry");
+    assert!(
+        breaks[0].contains("outside a takeover's fence"),
+        "{breaks:?}"
+    );
+    cell.lose(owner.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        cell.volume(1).ended(owner)
+    });
+    let held = cell.volume(1);
+    let (seq, ended) = held.latest(owner).unwrap();
+    assert_eq!(
+        (ended.kind, ended.instance),
+        (EventKind::Ended, Some(bound))
+    );
+    assert!(held.pinned(owner, seq).is_some());
+    cell.fixture.world.check_deposed(volume, bound);
+    cell.clean();
+}
+
 /// Planning the owner's End requires the active volume's survey listing to include the nominated standby's
 /// instance. Until then, the owner stays attached whether live or lost; the End and the mark follow once the listing
 /// shows it.
@@ -2724,6 +2752,54 @@ fn a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_back_to_the_
         "the loss fence sent no detach: {rows:?}"
     );
     assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_takeover_the_loss_stage_defers_with_no_fence_alarms_fence_from_the_stage_s_bound_with_no_replace_step()
+ {
+    use super::replace::{flipped, lost_zone, named};
+    use super::turns::replace_of;
+    for ended in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        named(&mut cell);
+        let (owner, shard) = (lost.owner, lost.shard);
+        let host = owner;
+        let deferred = match ended {
+            false => Step::End { shard, host },
+            true => {
+                plant_volume(&cell, 1, |held| {
+                    let seq = held.live(owner).unwrap();
+                    let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+                    entry.unwrap().kind = EventKind::Ended;
+                });
+                (cell.fixture.world).detach(lost.active, instance(owner.get()));
+                Step::ReleaseAttach { shard, host }
+            }
+        };
+        let mut held = cell.fixture.listing.clone().unwrap();
+        held.version += 1;
+        held.zone_hold = true;
+        cell.fixture.listing = Some(held);
+        let bound = cell.zone.stage_from(shard).expect("the loss stage") + cell.bounds.fence_us();
+        let mut alarms = 0;
+        while cell.now_us < bound + 30_000_000 {
+            let at = cell.now_us;
+            let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
+            assert!(awaits, "{ended} {at}");
+            assert_eq!(steps, (false, false), "{ended} {at}: the deferral stays");
+            assert_eq!(replace_of(&outcomes, 1), None, "{ended} {at}");
+            let lines = outcomes.iter().filter(|line| owner_step(owner)(line));
+            let lines: Vec<(Step, Verdict)> = lines.map(|line| (line.step, line.verdict)).collect();
+            match at >= bound {
+                true => assert_eq!(lines, [(deferred, Verdict::Alarm(Reason::Fence))]),
+                false => assert_eq!(lines, [], "{ended} {at} {bound}"),
+            }
+            alarms += usize::from(at >= bound);
+        }
+        assert_eq!(alarms, 3, "{ended}");
+        assert_eq!(cell.zone.fence_from(shard), None, "{ended}");
+        assert!(!flipped(&cell, &lost), "{ended}");
+    }
 }
 
 #[test]

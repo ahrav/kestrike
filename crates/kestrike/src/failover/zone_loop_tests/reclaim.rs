@@ -2333,6 +2333,8 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         debts: &Debts::default(),
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     let planned = plan(&observation, &context);
     let end = |number: u32, host: Host| Step::End {
