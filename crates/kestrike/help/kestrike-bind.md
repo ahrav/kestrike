@@ -35,10 +35,9 @@ the controller's serial. The bind finds the controller by the stated
 serial, or by the `vol` form of the volume ID where none is stated, among
 the controllers on the kernel's `nvme` driver, and refuses with
 `identity: not-found` where none of them reports it, as where the volume
-is not attached, where the `--volume` or the `--serial` is another than
-the one its controller reports, or where its controller is bound to
-another driver, as a bind under another state directory leaves it on
-`vfio-pci`. Of a
+is not attached, where the serial looked up is another than the one its
+controller reports, or where its controller is bound to another driver,
+as a bind under another state directory leaves it on `vfio-pci`. Of a
 controller it found whose model and PCI pair match a row of the kind, a
 controller of an EBS volume (kind `ebs`, or
 `hdd` on an EBS volume) reports the volume ID as its serial, and the bind
