@@ -494,6 +494,11 @@ impl HeldDirectory {
         Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 
+    pub(crate) fn links_placed(&self, name: &OsStr, file: &File) -> io::Result<bool> {
+        let (named, own) = (self.placed(name)?.metadata()?, file.metadata()?);
+        Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
+    }
+
     /// `readable` opens the held directory for reading: a directory sync and a listing need such a descriptor.
     ///
     /// # Errors

@@ -918,8 +918,8 @@ impl FileLog {
                 .map_err(refused)?;
         let (mark, _, slots, _) = Watermark::decode_slots(&bytes)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
-        if !held.links(&self.name, &file).map_err(refused)? {
-            return Err(refused(replaced(&held, &self.name)));
+        if !held.links_placed(&self.name, &file).map_err(refused)? {
+            return Err(refused(io::ErrorKind::NotFound.into()));
         }
         if file.metadata().map_err(refused)?.nlink() > 1 {
             return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
@@ -1054,8 +1054,8 @@ impl FileLog {
                 .write_all_at(&slot(index, entry, held), offset as u64)?;
         }
         table.file.sync_data()?;
-        if !self.dir.links(&self.name, &table.file)? {
-            return Err(replaced(&self.dir, &self.name));
+        if !self.dir.links_placed(&self.name, &table.file)? {
+            return Err(io::ErrorKind::NotFound.into());
         }
         table
             .slots
@@ -1188,8 +1188,8 @@ impl WatermarkLog for FileLog {
                 written(&self.dir, &self.name, &mark, capacity, Some(&file)).map_err(unconverted)?
             }
         };
-        if !self.dir.links(&self.name, &table.file)? {
-            return Err(replaced(&self.dir, &self.name));
+        if !self.dir.links_placed(&self.name, &table.file)? {
+            return Err(io::ErrorKind::NotFound.into());
         }
         self.table = Some(table);
         Ok(mark)
@@ -1334,20 +1334,13 @@ pub(crate) fn unshared(
     name: &std::ffi::OsStr,
     file: &File,
 ) -> io::Result<()> {
-    if !dir.links(name, file)? {
-        return Err(replaced(dir, name));
+    if !dir.links_placed(name, file)? {
+        return Err(io::ErrorKind::NotFound.into());
     }
     if file.metadata()?.nlink() > 1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
     }
     Ok(())
-}
-
-fn replaced(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr) -> io::Error {
-    match dir.placed(name) {
-        Ok(_) => io::ErrorKind::NotFound.into(),
-        Err(error) => error,
-    }
 }
 
 #[cfg(test)]

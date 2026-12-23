@@ -645,6 +645,56 @@ fn a_log_under_a_covered_descriptor_directory_reads_its_held_directory_s_file_or
     );
 }
 
+fn log_bound_over_its_replaced_name(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other] = ["store", "other"].map(|dir| root.join(dir));
+    let held = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let mut log = HeldLog::in_dir(&held).map_err(|_| NO_STORE)?;
+    let own = log.reload().map_err(|_| NO_STORE)?;
+    let aside = root.join("aside");
+    fs::rename(log_of(&store), &aside).map_err(|_| NO_STORE)?;
+    fs::copy(log_of(&other), log_of(&store)).map_err(|_| NO_STORE)?;
+    mount_code(&aside, &log_of(&store), c"", libc::MS_BIND)?;
+    let file = |path: &Path| fs::metadata(path).map(|file| (file.dev(), file.ino()));
+    let bound =
+        file(&log_of(&store)).map_err(|_| NO_STORE)? == file(&aside).map_err(|_| NO_STORE)?;
+    let raised = log.raise(&own, &[Key::Shard(Shard::new(SHARD).unwrap())]);
+    Ok(vec![
+        format!("premise: the log's name resolves to the file the log holds open: {bound}"),
+        format!(
+            "a raise into the log bound over its replaced name: {:?}",
+            raised.map_err(|error| cause(&error))
+        ),
+    ])
+}
+
+/// A look by device and inode passes the log's open file when a mount binds that file over its own name.
+/// Unmounting the bind exposes the replacement at the log's name. A raise written through the bind would remain
+/// in `aside`.
+#[test]
+fn a_raise_into_a_log_bound_over_its_replaced_name_is_refused() {
+    run_body(
+        "soak::store::tests::record_mount::a_raise_into_a_log_bound_over_its_replaced_name_is_refused",
+        DEADLINE,
+        || {
+            let root = logs("watermark-bound-over-name");
+            let seen = rows_of(&root, log_bound_over_its_replaced_name);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            assert_eq!(
+                seen,
+                [
+                    "premise: the log's name resolves to the file the log holds open: true",
+                    "a raise into the log bound over its replaced name: Err(\"OtherMount\")",
+                ],
+                "a raise's look at the log's name compares the mount as the open does"
+            );
+        },
+    );
+}
+
 type Look = Result<Result<(), String>, i32>;
 
 fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
