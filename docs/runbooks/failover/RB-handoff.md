@@ -716,9 +716,9 @@ restart then refuses `Local::Ended` and parks, and publishes no status (an owner
 production caller of `Status::parked` exists on this tree to show it). One park of it publishes: where the
 volume's record names another shard at the park's first role read, while the shard record still names this host
 owner and that volume active, the park publishes a parked status and the host reads healthy, until a role read
-returns the restart role again. That read ends the park, the supervisor starts the process's next incarnation
-behind its backoff, and its restart refuses and parks again, with no status once the name is gone. The zone
-counts `need-fresh` and `owner-attach-ended`
+shows the volume's record free of that name. That read ends the park, the supervisor starts the process's next
+incarnation behind its backoff, and its restart refuses and parks again, with no status once the name is gone.
+The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
 unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
