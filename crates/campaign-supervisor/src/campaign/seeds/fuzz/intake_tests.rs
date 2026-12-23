@@ -5546,11 +5546,14 @@ fn a_directory_at_a_key_s_name_waits_for_the_intake_that_stages_the_key() {
     );
 }
 
+fn whole(key: &str) -> Value {
+    json!({"key": key, "run": 0, "build": "b".repeat(64), "rerun": "not run"})
+}
+
 fn recorded_at(root: &Path, key: &str) -> PathBuf {
     let stored = root.join("failures").join(id(key));
     std::fs::create_dir_all(&stored).unwrap();
-    let record = json!({"key": key, "run": 0, "build": "b".repeat(64), "rerun": "not run"});
-    std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
+    std::fs::write(stored.join("record.json"), whole(key).to_string()).unwrap();
     stored
 }
 
@@ -5624,12 +5627,13 @@ fn a_directory_without_a_whole_record_of_its_key_admits_no_repeat() {
     let artifacts = left(&session, "w0", &files);
     let stored = plan.root.join("failures").join(id("a claim"));
     std::fs::create_dir_all(&stored).unwrap();
-    let other = json!({"key": "another claim", "run": 0, "build": "b", "rerun": "not run"});
+    let mut unnumbered = whole("a claim");
+    unnumbered.as_object_mut().unwrap().remove("run");
     let records = [
         None,
         Some("no record".to_owned()),
-        Some(other.to_string()),
-        Some(json!({"key": "a claim"}).to_string()),
+        Some(whole("another claim").to_string()),
+        Some(unnumbered.to_string()),
     ];
     for record in records {
         if let Some(record) = &record {
