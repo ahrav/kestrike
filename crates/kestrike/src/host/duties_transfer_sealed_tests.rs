@@ -492,3 +492,83 @@ fn each_exit_label_meets_the_rows_that_name_it() {
     }
     assert_eq!(counts, [6, 2]);
 }
+
+fn self_targeted_second(record: &ShardRecord) -> Vec<u8> {
+    sealed(
+        record,
+        Kind::Transfer {
+            target: record.owner,
+        },
+        2,
+    )
+}
+
+#[test]
+fn a_self_targeted_transfer_binds_as_the_ledger_binds_every_operation() {
+    let _ = bindings();
+    let mut sent = false;
+    let over_a_drain = requested_with(
+        (warm(), transfer_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        long(),
+        |_| {},
+        |slot| {
+            let duties = slot.as_mut().unwrap();
+            if !sent && duties.planned_state().is_some() {
+                let record = *duties.read.as_ref().unwrap().value();
+                duties.deliver(&self_targeted_second(&record));
+                sent = true;
+            }
+        },
+    );
+    assert!(sent, "the drain ran a turn");
+    assert_eq!(bindings(), [Binding::Accept, Binding::Busy]);
+    assert_eq!(over_a_drain.exit, Exit::Stopped);
+    assert_eq!(over_a_drain.status, Some(ExitStatus::Exited));
+    assert_eq!(over_a_drain.record.owner, c_host());
+
+    let mut sent = false;
+    let ahead_of_a_late_copy = requested_with(
+        (warm(), self_targeted_second, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        long(),
+        |_| {},
+        |slot| {
+            let resumed = super::super::roll_tests::resumed_reason().is_some();
+            let duties = slot.as_mut().unwrap();
+            if !sent && resumed {
+                let record = *duties.read.as_ref().unwrap().value();
+                duties.deliver(&transfer_request(&record));
+                sent = true;
+            }
+        },
+    );
+    assert!(sent, "the self-targeted request resumed");
+    assert_eq!(bindings(), [Binding::Accept, Binding::LowSequence]);
+    assert_eq!(ahead_of_a_late_copy.exit, Exit::Stopped);
+    assert_eq!(
+        ahead_of_a_late_copy.status,
+        Some(ExitStatus::Resumed(Resume::Standby))
+    );
+    assert!(!ahead_of_a_late_copy.drained);
+    println!(
+        "SELF\tover-a-drain\towner={}\tE={}\tahead-of-a-late-copy\towner={}\tE={}",
+        over_a_drain.record.owner.get(),
+        over_a_drain.record.attempts,
+        ahead_of_a_late_copy.record.owner.get(),
+        ahead_of_a_late_copy.record.attempts,
+    );
+}
+
+#[test]
+fn a_transfer_and_a_takeover_by_the_named_standby_write_the_same_record() {
+    let read = record_of(&warm().0);
+    let standby = read.standby.expect("the warm record names a standby");
+    let own = crate::failover::retire::Target::of(&read);
+    let transferred = crate::failover::flip::transferred(&read, (read.shard, own), standby);
+    let taken = crate::failover::flip::taken_over(&read, own, standby);
+    assert_eq!(transferred.as_ref().map(|record| record.owner), Ok(standby));
+    assert_eq!(transferred, taken);
+}

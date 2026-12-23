@@ -66,7 +66,10 @@ no case. K2 cannot be reached through the ledger. K7 is a wait and no end.
 
 `transfer/self-target` is a transfer request whose target is the owner itself. No shipped part sends one. The
 record names no owner as its own standby, so the request ends at K4 on its first view, `resumed-standby`, with
-no drain stage and `E` unchanged.
+no drain stage and `E` unchanged. The case `a_self_targeted_transfer_binds_as_the_ledger_binds_every_operation`
+holds two more readings, both by a run. Delivered while another transfer's drain runs, it binds `Busy` and
+starts nothing, and that transfer goes on to its write and moves the shard. Delivered first, it is accepted,
+and a copy of a lower sequence that arrives behind its resume binds `LowSequence`.
 
 ## Rows that carry risk, fixed ahead of the walk
 
