@@ -639,6 +639,26 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
 }
 
 #[test]
+fn a_signal_while_the_row_s_cargo_runs_replays_the_output_the_row_captured() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    let (held, _) = row(&fx);
+    let printed = "running 1 test\ntest host_stop::held has been running for over 60 seconds\n";
+    let head = fx.commit(&[("row-output", printed)]);
+    let tool = fx.start(&Fixture::input(&[(&head, &held)]));
+    let leader = process_id(&fx.logged(".leader"));
+    signal(tool.id(), libc::SIGTERM);
+    let run = finished(tool);
+    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
+    assert_eq!(run.stdout, printed, "{}", run.stderr);
+    assert!(group_ended(leader), "the row's cargo ends");
+    assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
 fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_waits_for_it() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);

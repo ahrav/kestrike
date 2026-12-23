@@ -202,7 +202,7 @@ pub(super) enum Ended {
 /// `cargo` starts gives its command, `: ` and the refusal's reason.
 /// Each check starts in `environ` with the worktree as its working directory and
 /// its own process group. Contract and judge rows capture standard output and compare it with
-/// each selecting ref's base. Other rows use the tool's three streams and fail on nonzero exit.
+/// each selecting ref's base.
 /// For an admission with a planned base, `--base` and that commit follow its command.
 ///
 /// When any check satisfies `placed(*check, linux)`, `run_checks` calls `row_lock` for
@@ -589,7 +589,7 @@ fn checks_in(
             continue;
         }
         let paired = matches!(check, Check::Contract | Check::Judges);
-        let output = paired
+        let output = (paired || row.tools_target)
             .then(|| comparison::capture(tree))
             .transpose()
             .map_err(|error| Ended::Fault(format!("{command}: {error}")))?;
@@ -676,10 +676,21 @@ fn checks_in(
                 }
             }
         };
-        let code = code.map_err(|unwaited| ended(program, unwaited))?;
-        if let Some(file) = output {
+        let code = match code {
+            Ok(code) => code,
+            Err(unwaited) => {
+                if !paired
+                    && let Some(file) = output
+                    && let Ok(text) = comparison::text(file)
+                {
+                    let _ = super::said(io::stdout().as_fd(), &text);
+                }
+                return Err(ended(program, unwaited));
+            }
+        };
+        let read = output.map(comparison::text);
+        if let Some(read) = read.as_ref().filter(|_| paired) {
             let held = failures.len();
-            let read = comparison::text(file);
             let report = read
                 .as_ref()
                 .map_err(String::clone)
@@ -727,15 +738,25 @@ fn checks_in(
             // When a row adds a failure and `read` succeeds, the hook replays the tip's output on
             // standard output, where a row that inherits the stream prints it.
             if failures.len() > held
-                && let Ok(text) = &read
+                && let Ok(text) = read
             {
                 super::said(io::stdout().as_fd(), text).map_err(Ended::Stream)?;
             }
-        } else if code != Some(0) {
+            continue;
+        }
+        if let Some(Ok(text)) = &read {
+            super::said(io::stdout().as_fd(), text).map_err(Ended::Stream)?;
+        }
+        if code != Some(0) {
             let mut failure = command;
-            if row.tools_target {
-                failure = format!("{failure}: {}", selected::clause(plan, tip, *check, None));
+            if let Some(read) = read {
+                let by = selected::clause(plan, tip, *check, None);
                 cancel::check().map_err(Ended::Cancelled)?;
+                let cases = read.map_or_else(
+                    |error| format!("its output was not read: {error}"),
+                    |text| comparison::failed(&text),
+                );
+                failure = format!("{failure}: {by}; {cases}");
             }
             failures.push(match advice(*check) {
                 Some(advice) => format!("{failure}: {advice}"),

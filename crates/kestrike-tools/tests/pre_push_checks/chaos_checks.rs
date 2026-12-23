@@ -449,7 +449,9 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         let last = run.stderr.lines().last().unwrap_or_default();
-        let failed = format!("pre-push: failed: {TLA_CHECK_RUN}: {selected}: {advice}");
+        let failed = format!(
+            "pre-push: failed: {TLA_CHECK_RUN}: {selected}; its output holds no test summary: {advice}"
+        );
         assert_eq!(last, failed, "{}", run.stderr);
         assert_eq!(
             run.stderr.contains("no comparison base"),
@@ -493,6 +495,67 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let run = fx.push(&[(&model, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cargo_row_replays_its_report_and_its_refusal_names_the_failed_cases() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
+    let report = |failed: &[&str]| {
+        let lines: String = failed
+            .iter()
+            .map(|name| format!("test {name} ... FAILED\n"))
+            .collect();
+        let count = failed.len();
+        format!(
+            "\nrunning {} tests\ntest tla_check::passes ... ok\n{lines}\ntest result: FAILED. 1 passed; {count} failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n\n",
+            count + 1
+        )
+    };
+    let two = report(&["tla_check::a", "judge_tlc::b"]);
+    let five = report(&["a", "b", "c", "d", "e"]);
+    let passed = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let cut = "running 2 tests\ntest tla_check::passes ... ok\n";
+    for (output, code, cases) in [
+        (
+            two.as_str(),
+            101,
+            Some("failed: tla_check::a, judge_tlc::b"),
+        ),
+        (five.as_str(), 101, Some("failed: a, b, c and 2 more")),
+        (cut, 101, Some("its output holds no test summary")),
+        (passed, 101, Some("its output names no failed case")),
+        (passed, 0, None),
+    ] {
+        let tip = fx.commit(&[("row-output", output), ("mark", cases.unwrap_or("passes"))]);
+        fx.clear();
+        let run = fx.push_with(&[(&tip, &held)], &[("cargo", code)]);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert_eq!(run.stdout, output, "{}", run.stderr);
+        let failed: Vec<String> = cases
+            .iter()
+            .map(|cases| {
+                format!(
+                    "{TLA_CHECK_RUN}: selected by tla/Lifecycle.cfg; {cases}: check the TLC registry, model inputs and recorded answers against the runner and judge"
+                )
+            })
+            .collect();
+        assert_eq!(run.failures(), failed, "{}", run.stderr);
+        assert_eq!(run.code, Some(i32::from(cases.is_some())), "{}", run.stderr);
+    }
+    let tracked = fx.commit(&[(".pre-push-output", "the tip's own file\n")]);
+    fx.clear();
+    let run = fx.push(&[(&tracked, &held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+    let last = run.stderr.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with(&format!("pre-push-checks: {TLA_CHECK_RUN}: File exists")),
+        "{}",
+        run.stderr
+    );
 }
 
 /// `root_reads` pushes `tip` over `base` and checks the exit status against `code`. It returns the
