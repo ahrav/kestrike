@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EniError, EniRequest, Host,
-    IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, ManifestStep, MappingsError,
-    ModuleLine, PathFault, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture,
-    WcError, WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id,
-    mappings_path, prepare_state_dir, serial_of,
+    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EniClass, EniClasses, EniError,
+    EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, ManifestStep,
+    MappingsError, ModuleLine, PathFault, StateDirFault, StateDirRefusal, SysfsKernel,
+    VFIO_MODULES, VfioPosture, WcError, WcManifest, identities, is_cache_volume, is_eni_id,
+    is_serial, is_volume_id, mappings_path, prepare_state_dir, serial_of,
 };
 use kestrike::net::MAX_PEERS;
 
@@ -635,9 +635,154 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
     }
 }
 
-fn eni_slip(error: &EniError, arguments: &Arguments) -> Option<Slip> {
+const ESCALATE: &str = "escalate with this output to the owner of the host's bindings";
+
+const LISTED: usize = 8;
+
+fn class_text(label: &str, class: &EniClass) -> String {
+    let shown: Vec<&str> = (class.listed.iter().take(LISTED))
+        .map(String::as_str)
+        .collect();
+    let mut text = match (shown.is_empty(), class.whole) {
+        (true, true) => "none".to_owned(),
+        (true, false) => "unread".to_owned(),
+        (false, _) => shown.join(", "),
+    };
+    if class.listed.len() > LISTED {
+        text += &format!(", and {} more", class.listed.len() - LISTED);
+    }
+    if !shown.is_empty() && !class.whole {
+        text += ", and the rest unread";
+    }
+    format!("{label}: {text}")
+}
+
+fn classes_slip(condition: &str, classes: &EniClasses) -> Option<Slip> {
+    Slip::of(
+        format!(
+            "{condition}; of that interface this run read {}; {}; {}",
+            class_text("main-table default routes", &classes.defaults),
+            class_text("routes of other tables", &classes.tables),
+            class_text("rules that name it", &classes.rules),
+        ),
+        format!(
+            "{ESCALATE}: a bind takes the interface only while none of the three classes holds \
+             an entry, and what keeps the routes and the rule away on a host whose network \
+             service configures the interface is not yet shown (RB-bind-volume step 3)"
+        ),
+    )
+}
+
+fn unverifiable(what: &str) -> Option<&'static str> {
+    let namespace = "the tool could not show that its thread and its process hold one network \
+                     namespace";
+    Some(match what {
+        "ip" => {
+            "an ip program of the network read could not be started, failed, was flagged as \
+             interrupted or ran past its bound, the device's name cannot pass to ip -batch as \
+             one word, or the IPv6 program's output holds no link line of the device or two"
+        }
+        "master" => {
+            "the device is a port of a bond, a bridge or a VRF, or its master link could not be \
+             read as absent"
+        }
+        "upper" => {
+            "another device of its network namespace is stacked on the device, as a VLAN or a \
+             macvlan is, or the device's sysfs directory could not be listed"
+        }
+        "flags" => "the device's flags could not be read or are no hexadecimal number",
+        "mtu" => "the device's MTU could not be read, is zero or is no number of 32 bits",
+        "addresses" => {
+            "the IPv6 address table could not be read whole or holds a malformed line, an IPv4 \
+             address line of the device holds a brd or a metric with no valid value, a word a \
+             release does not replay or whitespace outside ASCII, or the tool could not show \
+             that its thread and its process hold one network namespace"
+        }
+        "ipv6" => "the device holds an IPv6 address other than one link-local address",
+        "label" => {
+            "an IPv4 address of the device carries a label other than the device's name, as \
+             ens6:1 is, or none"
+        }
+        "scope" => {
+            "an IPv4 address of the device has a scope other than global, or lies inside \
+             127.0.0.0/8"
+        }
+        "peer" => "an IPv4 address of the device names a peer",
+        "deprecated" => "an IPv4 address of the device is deprecated",
+        "text" => {
+            "a line behind the routes of an ip listing opens with no index, as the words behind \
+             a newline in an address's label, in the device name of a rule or in a link's alias \
+             print"
+        }
+        "tables" => {
+            "no route of the IPv4 route listings lists a table, or none of the IPv6 route \
+             listings in a network namespace that holds an IPv6 address, as where the host's \
+             table names file names a table all"
+        }
+        "name" => {
+            "the host's count of device events could not be read, or moved while the network \
+             state was read, as a rename of a network device moves it"
+        }
+        "route" => {
+            "the kernel's IPv4 route table, its list of network devices or the host's count of \
+             device events could not be read, the device's name left that list or the count \
+             moved through every pass of the read, or the tool could not show that its thread \
+             and its process hold one network namespace"
+        }
+        "ipv6_route" => {
+            "the kernel's IPv6 route table could not be read, or no two listings of it agreed"
+        }
+        "class/net" => {
+            "the host's network devices could not be listed, or the device that carried the \
+             ENI's MAC no longer carries it on the PCI function read for it"
+        }
+        "neighbors" => {
+            "the device's neighbor entries could not be listed or name an entry by a malformed \
+             address, the device's name cannot pass to ip -batch as one word, or the tool \
+             could not show that its thread and its process hold one network namespace"
+        }
+        "network" => namespace,
+        _ => return None,
+    })
+}
+
+fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Option<Slip> {
     let eni = arguments.eni.as_deref().unwrap_or_default();
     match error {
+        EniError::Management => classes_slip(
+            &format!(
+                "the kernel's route tables hold a default route of the main IPv4 table or an \
+                 IPv6 default route on the interface of --eni {eni}, as on an interface that \
+                 manages the host"
+            ),
+            classes,
+        ),
+        EniError::Unverifiable("routes") => classes_slip(
+            &format!(
+                "a route of the interface of --eni {eni}, or a route of the host beside which a \
+                 release could not restore one of its routes, lies outside what a release \
+                 restores, or a route line could not be read; kestrike-bind --help states the \
+                 routes a bind admits"
+            ),
+            classes,
+        ),
+        EniError::Unverifiable("rules") => classes_slip(
+            &format!(
+                "an IPv4 or IPv6 rule names the interface of --eni {eni}, one of its altnames \
+                 or one of its addresses"
+            ),
+            classes,
+        ),
+        EniError::Unverifiable(what) => {
+            let remedy = match arguments.action {
+                Action::Release => format!(
+                    "{ESCALATE}, and leave the record {} in place",
+                    arguments.record()
+                ),
+                Action::Bind(_) => ESCALATE.to_owned(),
+            };
+            Slip::of(unverifiable(what)?, remedy)
+        }
         EniError::NotFound => Slip::of(
             format!(
                 "the instance metadata lists no interface {eni}, or no network device of this host \
@@ -666,8 +811,6 @@ fn eni_slip(error: &EniError, arguments: &Arguments) -> Option<Slip> {
         | EniError::Duplicate
         | EniError::Attribute(_)
         | EniError::NotEna
-        | EniError::Management
-        | EniError::Unverifiable(_)
         | EniError::Neighbor(_)
         | EniError::Limit(_) => None,
     }
@@ -677,6 +820,7 @@ fn bind_slip(
     error: &BindError,
     arguments: &Arguments,
     manifest: Option<&WcManifest>,
+    classes: &EniClasses,
 ) -> Option<Slip> {
     let dir = arguments.state_dir.display();
     let record = arguments.record();
@@ -748,7 +892,7 @@ fn bind_slip(
         BindError::Wc(WcError::Module(name)) => module_slip(name, arguments, manifest),
         BindError::Posture => posture_slip(arguments),
         BindError::Identity(error) => identity_slip(error, arguments),
-        BindError::Eni(error) => eni_slip(error, arguments),
+        BindError::Eni(error) => eni_slip(error, arguments, classes),
         BindError::Wc(
             WcError::Manifest(_)
             | WcError::ManifestFile { .. }
@@ -990,20 +1134,25 @@ fn interface_slip(
         ),
         _ => return None,
     };
-    let escalate = "escalate with this output to the owner of the host's bindings";
     let remedy = match (symbol, &arguments.action) {
+        ("iommu", Action::Release) => format!(
+            "run the release in the host's own mount namespace, where /sys/class/iommu reads \
+             the kernel's own class; where the refusal stays, {ESCALATE}, and leave the record \
+             {} in place",
+            arguments.record()
+        ),
         (_, Action::Release) => format!(
-            "{escalate}, and leave the record {} in place",
+            "{ESCALATE}, and leave the record {} in place",
             arguments.record()
         ),
         ("iommu", Action::Bind(_)) => format!(
             "run kestrike-bind in the host's own mount namespace, where /sys/class/iommu reads \
-             the kernel's own class; where the refusal stays, {escalate}"
+             the kernel's own class; where the refusal stays, {ESCALATE}"
         ),
         (_, Action::Bind(_)) => format!(
             "{RELEASED}, boot a kernel whose configuration meets the rule kestrike-bind --help \
              states, with the manifest the approving deployment wrote for that kernel; where \
-             no such kernel is approved, {escalate}"
+             no such kernel is approved, {ESCALATE}"
         ),
     };
     Slip::of(cause, remedy)
@@ -1396,6 +1545,7 @@ fn main() -> ExitCode {
         state_dir: arguments.state_dir.clone(),
     };
     let mut approved = None;
+    let mut classes = EniClasses::default();
     let (result, kept) = match &arguments.action {
         Action::Release => {
             let (released, kept) = binder.release_kept(&arguments.others);
@@ -1458,12 +1608,14 @@ fn main() -> ExitCode {
                 wc: manifest,
                 others: &arguments.others,
             };
-            let (bound, kept) = binder.bind_kept(&request);
+            let (bound, kept, read) = binder.bind_listed(&request);
+            classes = read;
             (bound.map(|mappings| format!("bound {mappings:?}")), kept)
         }
     };
     let report = located(&kept, &arguments.state_dir);
-    ExitCode::from(reported(result, report, &arguments, approved.as_ref()))
+    let approved = approved.as_ref();
+    ExitCode::from(reported(result, report, &arguments, approved, &classes))
 }
 
 fn reported(
@@ -1471,12 +1623,13 @@ fn reported(
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
     arguments: &Arguments,
     approved: Option<&WcManifest>,
+    classes: &EniClasses,
 ) -> u8 {
     let outcome = match result {
         Ok(verdict) => Ok(verdict),
         Err(ref error) => Err(Refusal {
             error,
-            slip: bind_slip(error, arguments, approved),
+            slip: bind_slip(error, arguments, approved, classes),
         }),
     };
     ended(outcome, kept, one_pipe)
@@ -2106,9 +2259,18 @@ mod tests {
         arguments: &Arguments,
         manifest: Option<&WcManifest>,
     ) -> Vec<String> {
+        eni_lines(error, arguments, manifest, &EniClasses::default())
+    }
+
+    fn eni_lines(
+        error: &BindError,
+        arguments: &Arguments,
+        manifest: Option<&WcManifest>,
+        classes: &EniClasses,
+    ) -> Vec<String> {
         let refusal = Refusal {
             error,
-            slip: bind_slip(error, arguments, manifest),
+            slip: bind_slip(error, arguments, manifest, classes),
         };
         let printed = format!("kestrike-bind: {refusal}");
         printed.lines().map(str::to_owned).collect()
@@ -2889,6 +3051,177 @@ mod tests {
         );
     }
 
+    fn eni_request() -> Arguments {
+        request(&[
+            "--wc-manifest",
+            MANIFEST,
+            "--eni",
+            "eni-0123456789abcdef0",
+            "--peer",
+            "10.0.0.2",
+        ])
+    }
+
+    fn class(listed: &[&str], whole: bool) -> EniClass {
+        EniClass {
+            listed: listed.iter().map(|entry| (*entry).to_owned()).collect(),
+            whole,
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_a_configured_interface_lists_each_class_as_the_run_read_it() {
+        let eni = eni_request();
+        let default = "default via 10.0.1.1 proto dhcp src 10.0.1.5 metric 513";
+        let policy = [
+            "default via 10.0.1.1 table 10001 proto dhcp src 10.0.1.5 metric 513",
+            "10.0.1.0/24 table 10001 proto dhcp scope link src 10.0.1.5 metric 513",
+        ];
+        let rule = "32765: from 10.0.1.5 lookup 10001";
+        let every = EniClasses {
+            defaults: class(&[default], true),
+            tables: class(&policy, true),
+            rules: class(&[rule], true),
+        };
+        let read = format!(
+            "of that interface this run read main-table default routes: {default}; routes of \
+             other tables: {}, {}; rules that name it: {rule}",
+            policy[0], policy[1]
+        );
+        let codes: [(EniError, &str, &str); 3] = [
+            (
+                EniError::Management,
+                "kestrike-bind: Eni(Management)",
+                "a default route of the main IPv4 table or an IPv6 default route on the \
+                 interface of --eni eni-0123456789abcdef0",
+            ),
+            (
+                EniError::Unverifiable("routes"),
+                "kestrike-bind: Eni(Unverifiable(\"routes\"))",
+                "a route of the interface of --eni eni-0123456789abcdef0",
+            ),
+            (
+                EniError::Unverifiable("rules"),
+                "kestrike-bind: Eni(Unverifiable(\"rules\"))",
+                "rule names the interface of --eni eni-0123456789abcdef0",
+            ),
+        ];
+        for (error, first, condition) in codes {
+            let lines = eni_lines(&BindError::Eni(error), &eni, None, &every);
+            assert_slip(
+                &lines,
+                first,
+                &[condition, &read],
+                &[
+                    "escalate with this output to the owner of the host's bindings",
+                    "only while none of the three classes holds an entry",
+                    "is not yet shown (RB-bind-volume step 3)",
+                ],
+            );
+            for word in ["remove", "delete", "flush", " del "] {
+                assert!(!lines[2].contains(word), "{word}: {lines:#?}");
+            }
+        }
+        let many: Vec<String> = (0..10).map(|n| format!("10.{n}.0.0/16 table 7")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let rows: [(EniClasses, &str); 3] = [
+            (
+                EniClasses::default(),
+                "main-table default routes: unread; routes of other tables: unread; rules that \
+                 name it: unread",
+            ),
+            (
+                EniClasses {
+                    defaults: class(&[], true),
+                    tables: class(&[policy[0]], false),
+                    rules: class(&[], true),
+                },
+                "main-table default routes: none; routes of other tables: default via 10.0.1.1 \
+                 table 10001 proto dhcp src 10.0.1.5 metric 513, and the rest unread; rules \
+                 that name it: none",
+            ),
+            (
+                EniClasses {
+                    defaults: class(&[default], true),
+                    tables: class(&many, true),
+                    rules: class(&[], false),
+                },
+                "routes of other tables: 10.0.0.0/16 table 7, 10.1.0.0/16 table 7, 10.2.0.0/16 \
+                 table 7, 10.3.0.0/16 table 7, 10.4.0.0/16 table 7, 10.5.0.0/16 table 7, \
+                 10.6.0.0/16 table 7, 10.7.0.0/16 table 7, and 2 more; rules that name it: \
+                 unread",
+            ),
+        ];
+        for (classes, read) in rows {
+            let management = BindError::Eni(EniError::Management);
+            let lines = eni_lines(&management, &eni, None, &classes);
+            assert_slip(&lines, "kestrike-bind: Eni(Management)", &[read], &[]);
+        }
+    }
+
+    #[test]
+    fn each_unverifiable_word_of_an_eni_refusal_names_its_condition_and_the_escalation() {
+        let (eni, release) = (eni_request(), release_request(&[]));
+        let escalate = "kestrike-bind: remedy: escalate with this output to the owner of the \
+                        host's bindings";
+        let rows: [(&str, &str); 6] = [
+            ("master", "a port of a bond, a bridge or a VRF"),
+            ("upper", "stacked on the device"),
+            (
+                "label",
+                "a label other than the device's name, as ens6:1 is",
+            ),
+            ("ipv6", "an IPv6 address other than one link-local address"),
+            ("text", "opens with no index"),
+            ("tables", "lists a table"),
+        ];
+        for (word, condition) in rows {
+            let error = BindError::Eni(EniError::Unverifiable(word));
+            let first = format!("kestrike-bind: Eni(Unverifiable(\"{word}\"))");
+            let lines = bind_lines(&error, &eni, None);
+            assert_slip(&lines, &first, &[condition], &[]);
+            assert_eq!(lines[2], escalate, "{word}");
+        }
+        let network = BindError::Eni(EniError::Unverifiable("network"));
+        assert_slip(
+            &bind_lines(&network, &release, None),
+            "kestrike-bind: Eni(Unverifiable(\"network\"))",
+            &["its thread and its process hold one network namespace"],
+            &[
+                "escalate with this output",
+                "leave the record /run/kb/mappings in place",
+            ],
+        );
+        let unknown = BindError::Eni(EniError::Unverifiable("other"));
+        assert_eq!(
+            bind_lines(&unknown, &eni, None),
+            ["kestrike-bind: Eni(Unverifiable(\"other\"))"]
+        );
+        let mut words = std::collections::BTreeSet::new();
+        for file in ["eni.rs", "binder.rs"] {
+            let path = format!("{}/src/bind/{file}", env!("CARGO_MANIFEST_DIR"));
+            let source = std::fs::read_to_string(path).expect("premise: the bind module's source");
+            for mark in ["EniError::Unverifiable(\"", "leader_network(\""] {
+                for (at, _) in source.match_indices(mark) {
+                    let word = &source[at + mark.len()..];
+                    words.insert(word[..word.find('"').unwrap_or(0)].to_owned());
+                }
+            }
+        }
+        assert!(words.len() >= 21, "premise: the library's words: {words:?}");
+        let unnamed: Vec<&String> = (words.iter())
+            .filter(|word| {
+                let word: &'static str = Box::leak((*word).clone().into_boxed_str());
+                let error = BindError::Eni(EniError::Unverifiable(word));
+                bind_lines(&error, &eni, None).len() != 3
+            })
+            .collect();
+        assert_eq!(
+            unnamed, [""; 0],
+            "(the words the library refuses with that print no cause and remedy)"
+        );
+    }
+
     #[test]
     fn an_eni_refusal_names_the_eni_or_peer_to_correct() {
         let args = [
@@ -2940,7 +3273,7 @@ mod tests {
         };
         let state_line =
             "DeviceState { bdf: \"0000:00:1f.0\", driver: None, driver_override: None }";
-        let alone: [(BindError, String); 29] = [
+        let alone: [(BindError, String); 27] = [
             (
                 BindError::OtherOwner {
                     bdf: "0000:00:1f.0".into(),
@@ -3017,10 +3350,6 @@ mod tests {
                 "kestrike-bind: Eni(Neighbor(10.0.0.1))".into(),
             ),
             (
-                BindError::Eni(EniError::Unverifiable("routes")),
-                "kestrike-bind: Eni(Unverifiable(\"routes\"))".into(),
-            ),
-            (
                 BindError::Eni(EniError::Limit("deadline")),
                 "kestrike-bind: Eni(Limit(\"deadline\"))".into(),
             ),
@@ -3045,10 +3374,6 @@ mod tests {
             (
                 BindError::Identity(IdentityError::InUse("nvme1n1".into())),
                 "kestrike-bind: identity: in-use device=nvme1n1".into(),
-            ),
-            (
-                BindError::Eni(EniError::Management),
-                "kestrike-bind: Eni(Management)".into(),
             ),
             (
                 BindError::Mappings(MappingsError::Boot),
@@ -3725,12 +4050,14 @@ mod tests {
         let status = match std::env::var(REPORT_CHILD).as_deref() {
             Ok("a release over a record of another boot") => {
                 let error = BindError::Mappings(MappingsError::Boot);
-                reported(Err(error), KEPT, &release_request(&[]), None)
+                let unread = EniClasses::default();
+                reported(Err(error), KEPT, &release_request(&[]), None, &unread)
             }
             Ok("a bind whose module file differs from its line") => {
                 let manifest = approving("module=vfio_pci:/m/vfio_pci.ko:ab12:CD34\n");
                 let error = BindError::Wc(WcError::Module("vfio_pci".into()));
-                reported(Err(error), [""; 0], &bind_request(&[]), Some(&manifest))
+                let (bind, unread) = (bind_request(&[]), EniClasses::default());
+                reported(Err(error), [""; 0], &bind, Some(&manifest), &unread)
             }
             other => panic!("premise: a scenario of this case: {other:?}"),
         };
