@@ -2255,7 +2255,9 @@ impl Gate {
                 generation,
                 attempts,
             } => {
-                let held = self.actions[self.row(*id)?].action;
+                let tenure = (*shard, *generation, *attempts);
+                let moves = |row: &Action| target(row).is_some() && row.shard == tenure;
+                let held = self.actions[self.row(*id, moves)?].action;
                 let same =
                     target(&held).is_some() && held.shard == (*shard, *generation, *attempts);
                 Some(match same {
@@ -2281,7 +2283,11 @@ impl Gate {
 
     /// The row an `Abandon` of `id` acts on: the action's own, or its retry's where the retry replaced it.
     fn abandon_target(&self, id: ExitOperation) -> Option<usize> {
-        let at = self.row(id)?;
+        let named = |row: &Action| match row.kind {
+            ActionKind::Restart { release, .. } => identity(release, row.host, row.shard) == id,
+            ActionKind::Transfer { .. } => true,
+        };
+        let at = self.row(id, named)?;
         let retry = (self.actions[at].progress == Progress::Replaced)
             .then(|| self.find(retry_identity(id, 1)))
             .flatten();
@@ -2402,10 +2408,11 @@ impl Gate {
         find(&self.actions, id)
     }
 
-    fn row(&self, id: ExitOperation) -> Option<usize> {
+    fn row(&self, id: ExitOperation, follows: impl Fn(&Action) -> bool) -> Option<usize> {
         let retry = || {
             let at = self.find(retry_identity(id, 1))?;
-            (self.actions[at].action.retry == 1).then_some(at)
+            let row = &self.actions[at].action;
+            (row.retry == 1 && follows(row)).then_some(at)
         };
         self.find(id).or_else(retry)
     }
@@ -3717,7 +3724,7 @@ impl Gate {
                     admitted_us: observation.now_us,
                     retry: 0,
                 })
-                .find(|action| self.row(action.id).is_none());
+                .find(|action| self.row(action.id, |row| replaces(action, row)).is_none());
             out.extend(next);
         }
         let begun: BTreeSet<Host> = (self.actions.iter())

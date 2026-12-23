@@ -2096,3 +2096,40 @@ fn a_late_copy_of_a_handoff_answers_from_the_retry_that_the_gate_holds_alone() {
         "the copy answers from the row of the handoff's retry and admits no second transfer"
     );
 }
+
+#[test]
+fn a_row_of_another_shard_under_a_retry_identity_stands_for_no_missing_parent() {
+    let (mut world, action, retry) = retried();
+    world.entry(1).exit = None;
+    let other = world.records[&shard(5)];
+    let row = Action {
+        shard: (other.shard, other.generation, other.attempts),
+        ..retry
+    };
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([row], [], [], None, world.now_us), Ok(()));
+    world.later(1);
+    let abandon = Command::Abandon { id: action.id };
+    let named = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(
+        (named.decisions, unreleased_rows(&gate)),
+        (vec![Decision::Refused(Reason::Unknown)], vec![row]),
+        "the row restarts shard 5, so an abandon under the id of shard 1's restart names no row"
+    );
+    world.later(1);
+    let installed = tick(&mut gate, &mut world, vec![rollback(A, u64::MAX)]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    world.later(20);
+    world.complete(&row);
+    let mut admitted = tick(&mut gate, &mut world, Vec::new()).admitted;
+    world.later(1);
+    admitted.extend(tick(&mut gate, &mut world, Vec::new()).admitted);
+    assert_eq!(
+        admitted
+            .iter()
+            .map(|next| (next.id, next.shard))
+            .collect::<Vec<_>>(),
+        [(action.id, action.shard)],
+        "the wave restarts shard 1 at its tenure under the first identity, which the gate holds no row of"
+    );
+}
