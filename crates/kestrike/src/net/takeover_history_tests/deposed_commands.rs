@@ -520,7 +520,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
     /// submissions its driver keeps, admitted or refused, does not move. The media changes only where the script
     /// is cleared. Under the script C's authority withdraws on the conflict.
     fn fenced(&mut self, world: &World, window: Window, submitted: u64) {
-        self.c.scripts_conflict = window != Window::Unfenced;
+        self.c.fence(window != Window::Unfenced);
         let media = world.a.media.borrow().clone();
         // The driver counts each read and write submitted to it ahead of forwarding it, so the count holds a
         // submission its device refuses.
@@ -683,6 +683,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
         let noted = capturing.open(world);
         let mut held = None;
         let dropped = (carried == Carried::Dropped).then_some(noted.suffix.0.session);
+        capturing.c.detaches = false;
         let taken = takeover_around(world, (d_host(), dropped), |world| {
             let moved = world.record_version() == noted.version + 2;
             assert!(
