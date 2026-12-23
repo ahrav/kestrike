@@ -8676,6 +8676,36 @@ fn a_get_reusing_the_wire_slot_of_a_silently_cancelled_get_is_refused_busy() {
     );
 }
 
+/// A fenced owner of the scene that holds one INVALIDATE of `key(1)`: the store, the tenure's store client, which
+/// fenced every page, and the key of the entry's coverage page.
+fn held_entry(
+    scene: &mut super::put_tests::Scene<'_, '_>,
+) -> (
+    crate::storage::store::sim::Shared,
+    crate::storage::store::Client<
+        crate::storage::store::sim::Shared,
+        crate::storage::store::sim::MemLog,
+    >,
+    crate::storage::store::Key,
+) {
+    use super::put_tests::fenced_coverage;
+    use crate::storage::page_coverage::{Interval, page_of};
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{record_under, seeded_under};
+    use crate::storage::{CacheVersion, WorkBudget};
+    let store = seeded_under(scene.owner.tenure());
+    let (fencing, tenure) = fenced_coverage(&store, scene.owner.tenure());
+    scene.owner.install_coverage(fencing).unwrap();
+    let mut budget = WorkBudget::new(1 << 12);
+    let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
+    (scene.owner)
+        .invalidate_interval(&key(1), versions, 4, &mut budget)
+        .unwrap();
+    let record = record_under(scene.owner.tenure());
+    let page = Key::Page(record.shard, page_of(&key(1), record.pages));
+    (store, tenure, page)
+}
+
 /// The tenure client observes the newer coverage page version while the owner's fencing retains the earlier
 /// version. This mismatch makes the next conditional page write fail and triggers a reread.
 fn held_entry_under_a_later_page_version(
@@ -8688,22 +8718,9 @@ fn held_entry_under_a_later_page_version(
     >,
     crate::storage::store::Key,
 ) {
-    use super::put_tests::fenced_coverage;
     use crate::failover::records::CoveragePage;
-    use crate::storage::page_coverage::{Interval, page_of};
-    use crate::storage::store::Key;
-    use crate::storage::store_tests::{client, record_under, seeded_under};
-    use crate::storage::{CacheVersion, WorkBudget};
-    let store = seeded_under(scene.owner.tenure());
-    let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-    scene.owner.install_coverage(fencing).unwrap();
-    let mut budget = WorkBudget::new(1 << 12);
-    let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
-    (scene.owner)
-        .invalidate_interval(&key(1), versions, 4, &mut budget)
-        .unwrap();
-    let record = record_under(scene.owner.tenure());
-    let page = Key::Page(record.shard, page_of(&key(1), record.pages));
+    use crate::storage::store_tests::client;
+    let (store, mut tenure, page) = held_entry(scene);
     let mut other = client(&store);
     let read = other.read::<CoveragePage>(page).unwrap();
     let rewritten = read.value().clone();
@@ -8786,6 +8803,86 @@ fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_ca
             ),
             (State::Withdrawn, Some(Cause::Regression), None, 0),
             "the later call leaves the withdrawal as the first call left it"
+        );
+        scene.polls(4);
+        assert_eq!(
+            scene.owner.report().sent,
+            sent,
+            "nothing is sent after the withdrawal"
+        );
+    });
+}
+
+/// The store shows the held entry's page saturated beside an entry under a fence one below the tenure's session, to
+/// model a lost fence write, and rejects the entry's page write for its size. The fencing reads the page again through
+/// a client that holds no mark of it and answers the regression ahead of the form check. The call returns that
+/// regression as the withdrawal, leaves the authority withdrawn for the regression with peer 0's session ended, drops
+/// the one held entry before it returns, leaves `acknowledged` empty in that call and the next, commits no write of
+/// the page, does not withdraw the client that read and keeps the owner's sent count where it was.
+#[test]
+fn a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_that_call() {
+    use super::put_tests::scene;
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::failover::serving::{Cause, State};
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::{Interval, Withdraw, encode_entries, page_len};
+    use crate::storage::store::{Outcome, Regression, Store, StoreError, Write};
+    use crate::storage::store_tests::client;
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, _, page) = held_entry(&mut scene);
+        let fenced = store.0.borrow().current(&page).cloned().unwrap();
+        let versions = Interval::new(CacheVersion(5), CacheVersion(9)).unwrap();
+        let planted = CoveragePage {
+            fence: scene.owner.tenure().get() - 1,
+            saturated: true,
+            entries: encode_entries(&[(key(1), versions)]),
+        };
+        let write = Write::Exact {
+            expect: fenced.version,
+            value: planted.encode(),
+        };
+        assert!(matches!(
+            store.clone().write(&page, &write),
+            Outcome::Committed(_)
+        ));
+        store.0.borrow_mut().limit = page_len(0);
+        let commits = store.0.borrow().commit_count(&page);
+        let report = scene.owner.authority_report();
+        assert_eq!(
+            (report.state, report.withdrawal),
+            (State::Serving, None),
+            "the owner serves while it holds the entry"
+        );
+        assert!(scene.owner.session_epoch(PeerId(0)).is_some());
+        assert_eq!(scene.owner.held_invalidations(), 1);
+
+        let sent = scene.owner.report().sent;
+        let mut acknowledged = Vec::new();
+        let now = scene.turn * 100;
+        let mut lane = client(&store);
+        let regression = Withdraw::Store(StoreError::Regression(Regression::Value(page)));
+        for (call, answer) in [("the call", Err(regression)), ("the next call", Ok(()))] {
+            let covered = (scene.owner).cover_pending(&mut lane, &mut acknowledged, now);
+            assert_eq!(covered, answer, "the answer of {call}");
+            assert!(!lane.withdrawn(), "the regression is the fencing's");
+            let report = scene.owner.authority_report();
+            assert_eq!(
+                (
+                    report.state,
+                    report.withdrawal,
+                    scene.owner.session_epoch(PeerId(0)),
+                    scene.owner.held_invalidations(),
+                ),
+                (State::Withdrawn, Some(Cause::Regression), None, 0),
+                "behind {call} the authority is withdrawn for the regression, peer 0's session is \
+                 ended and the held entry is dropped"
+            );
+            assert!(acknowledged.is_empty(), "{call} acknowledges nothing");
+        }
+        assert_eq!(
+            store.0.borrow().commit_count(&page),
+            commits,
+            "no write of the page commits"
         );
         scene.polls(4);
         assert_eq!(

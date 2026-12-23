@@ -173,11 +173,16 @@ Pull requests and pushes to `main` run, in dependency order:
    `unit_test!` ahead of its module declarations, no file of `host` defines
    one of its own, and a test of `host` that a lane, a registry row, a
    hardware profile or the inventory places in the library's target is
-   refused; a path of `host` at any depth, a filter among them, on a line
-   of `scripts/rust-lane.sh` outside the line's comment or in a string of
-   the keyops driver counts as one a lane places there; on such a line of
-   the script a documentation case's filter behind `--doc` and a counted
-   entry of the lane's list of documentation cases are read as none.
+   refused; a path of `host` or of `storage` at any depth, a filter among
+   them, read by the check on a line of `scripts/rust-lane.sh` before the
+   check's per-line comment cutoff or in a string of the keyops driver is
+   judged by the package and the targets of the command the check assigns to
+   the path: on a command of the kernel package it is refused where, by the
+   check's rules, no target that the command selects builds it, on a command
+   of another package it places nothing, and one whose command the check does
+   not read is refused; the entry of 2026-12-21 on `select-tests check` in
+   `docs/DECISIONS.md` gives examples of the commands the check reads, what
+   it reads as no path, and its limits.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -3470,11 +3475,16 @@ library's test target, holds the modules of `storage`, of `failover`, of `host` 
 three trees of `cell_unit` below `storage/device/spdk/hardware_tests/`
 that define their own `unit_test!` to its lists of them, holds `host` to
 `failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
-that defines its own, refuses a name of `storage` that `storage_unit` or
-`cell_unit` builds and each path of `host` in a line of the lane script outside its
-comment (a documentation case's filter behind `--doc` and a counted entry of
-the lane's list of documentation cases are read as none) and in a string of
-the keyops driver, and requires in
+that defines its own, judges a path of `storage` or of `host` that it reads,
+in a line of the lane script before the check's per-line comment cutoff and
+in a string of the keyops driver, by the package and the targets of the
+command it assigns to the path, so that it refuses such a path on a command
+of the kernel package where, by the check's rules, no target that the
+command selects builds it, passes one on a command of another package, and
+refuses one whose command it does not read, as the entry of 2026-12-21 on
+`select-tests check` in `docs/DECISIONS.md` illustrates with examples of the
+commands it reads, what it reads as no path, and its limits,
+and requires in
 the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
 each test of that target a `workspace` record cites; the pre-push hook
 starts it for a change at or under
@@ -4008,7 +4018,13 @@ and on a host where `$HOME/.cache` did not exist before that build Cargo
 makes that directory too, with the same mode. So on a host whose lanes run
 under a umask of 002, run
 `chmod go-w "$HOME/.cache" "$HOME/.cache/kestrike-target"` once after that
-build.
+build. The cases of `spdk-sys` that take their directory from `scratch` of
+`crates/spdk-sys/src/generators_tests.rs` judge every directory from `/` down
+to the build's output directory and change no mode, so a host runs the lanes
+that build that crate's tests under a umask that clears 022. The umask governs
+the directories that Cargo makes from then on, so a host that built under a
+umask of 002 removes the lane's target directory once. The hand step above the
+target directory stays as it is.
 
 Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
 `crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's
