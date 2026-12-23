@@ -286,6 +286,76 @@ fn a_repeated_pair_and_one_mac_under_two_addresses_are_read_in_the_file_s_order(
     );
 }
 
+/// A peer at the address of the subnet's router, `10.0.1.1` in `10.0.1.0/24`, is its own hop, and that address
+/// is the hop of every peer outside the subnet. So a file that gives it one MAC and a peer behind the router
+/// another names two stations for one hop address and is refused naming the field, and a file that gives the
+/// two one MAC is read as written. A decode that holds the peers outside the subnet to one MAC, and each peer
+/// of the subnet to its own, admits the first text.
+#[test]
+fn a_peer_at_the_router_s_own_address_shares_the_hop_of_the_peers_behind_the_router() {
+    let two = "10.0.1.1@0a:00:00:00:01:00;10.0.2.7@0a:00:00:00:01:01";
+    let read = read_with_next_hops("router-address-two-macs", two);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+    let router = [0x0a, 0, 0, 0, 1, 0];
+    let one = "10.0.1.1@0a:00:00:00:01:00;10.0.2.7@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-address-one-mac", one).unwrap(),
+        [
+            ([10, 0, 1, 1].into(), router),
+            ([10, 0, 2, 7].into(), router)
+        ]
+    );
+}
+
+/// A start addresses each peer to the MAC of the first next hop the record holds under the peer's address
+/// (`native::stations`), and over the next hops of a file the read admits that MAC is the address's
+/// only one. The text holds a peer of the subnet under a MAC of its own beside two peers behind the router, at
+/// two addresses, under the router's MAC, and then the peer of the subnet once more. The second routed peer's
+/// MAC and the repeat's are spelled in uppercase, which the read takes as the same bytes. The start is given
+/// the three peers in another order than the file's, so stations paired with the recorded MACs by position
+/// would address each peer to another's.
+#[test]
+fn a_start_s_stations_send_each_peer_to_the_one_mac_the_read_admits_for_its_address() {
+    let (own, router) = ([0x0a, 0, 0, 0, 1, 1], [0x0a, 0, 0, 0, 1, 0]);
+    let hops = "10.0.1.9@0a:00:00:00:01:01;10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0A:00:00:00:01:00;\
+                10.0.1.9@0A:00:00:00:01:01";
+    let read = read_with_next_hops("stations", hops).unwrap();
+    assert_eq!(
+        read,
+        [
+            ([10, 0, 1, 9].into(), own),
+            ([10, 0, 2, 7].into(), router),
+            ([10, 0, 3, 8].into(), router),
+            ([10, 0, 1, 9].into(), own),
+        ]
+    );
+    let mut record = sample(None);
+    let mut binding = eni(0);
+    binding.next_hops = read;
+    record.eni = Some(binding);
+    let peers = [
+        ([10, 0, 3, 8].into(), 9100),
+        ([10, 0, 1, 9].into(), 9200),
+        ([10, 0, 2, 7].into(), 9300),
+    ];
+    let (_, sent) = crate::native::stations(&record, 7000, &peers).unwrap();
+    let addressed: Vec<_> = sent
+        .iter()
+        .map(|station| (station.ip, station.port, station.mac))
+        .collect();
+    assert_eq!(
+        addressed,
+        [
+            ([10, 0, 3, 8], 9100, router),
+            ([10, 0, 1, 9], 9200, own),
+            ([10, 0, 2, 7], 9300, router),
+        ]
+    );
+}
+
 /// A client's record, the ENI alone, and an owner's, the ENI beside a controller, each with one next hop. Under
 /// a second next hop, the sample's two peers would stand behind the router of a changed subnet under two MACs,
 /// and the next hops' rule would refuse a row ahead of the ENI's own fields.
