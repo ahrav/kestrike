@@ -3151,14 +3151,16 @@ fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate
     let name = "test_a_lifted_runbooks_gate_with_operator_procedures_ungraded_is_contradicted";
     let (judgment, planted) = (judgment_of(name), planted());
     let digest = "d".repeat(64);
-    let judged = |supplied: bool, more: &str| {
+    let judged_under = |source: &str, supplied: bool, more: &str| {
         let mut full = full(judgment, None);
         let mut edit = |key: &str, steps: String| {
             apply(full.get_mut(key).expect("a member"), &parsed(&steps));
         };
-        let sourced = r#"[["set", ["items", 24, "kind"], "rehearsal"],
-            ["set", ["items", 24, "source"], "runbooks"]]"#;
-        edit("record", sourced.to_owned());
+        let sourced = format!(
+            r#"[["set", ["items", 24, "kind"], "rehearsal"],
+            ["set", ["items", 24, "source"], {source}]]"#
+        );
+        edit("record", sourced);
         edit("inputs", r#"[["drop", ["reviews", 9]]]"#.to_owned());
         if supplied {
             let record = format!(r#"{{"value": {{"record_sha256": "{digest}"}}}}"#);
@@ -3199,6 +3201,7 @@ fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate
             .cloned();
         (item, lift)
     };
+    let judged = |supplied: bool, more: &str| judged_under(r#""runbooks""#, supplied, more);
     let (item, lift) = judged(true, "");
     let identity = parsed(&format!(
         r#"{{"record_sha256": "{digest}", "date": "2026-11-21"}}"#
@@ -3226,4 +3229,7 @@ fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate
     let uncovered = "alarm t-none names runbook RB-none, which has no index entry";
     assert_eq!(item.get("reason"), Some(&word(uncovered)));
     assert_eq!(lift, None);
+    let (item, lift) = judged_under("null", false, "");
+    assert_eq!(item.get("grade"), Some(&word("MISSING")));
+    assert_eq!(lift, Some(word(both)), "a null source");
 }

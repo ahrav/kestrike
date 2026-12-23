@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use super::record::listed;
 use super::{
     CELL_GRADES, DELEGATE, EXCEPTION_KEYS, GAMEDAY, KINDS, OLDEST, REAL_PATH, RESOLVED,
-    RUNBOOKS_SOURCE, acceptance_cell, acceptance_stop, dated, dated_source, filled, same_person,
-    worst,
+    RUNBOOKS_ITEM, RUNBOOKS_SOURCE, acceptance_cell, acceptance_stop, dated, dated_source, filled,
+    same_person, worst,
 };
 use crate::hit_gate::Refusal;
 use crate::host_stop::{civil_from_days, days_from_civil};
@@ -625,12 +625,8 @@ fn monitor_item(_: &Text, item: &Value) -> Result<bool, Refusal> {
     Ok(is(read("domain")?, "observability") || is(read("floor")?, "safety-alarms"))
 }
 
-/// The items a lift of the `runbooks` gate rests on: `operator-procedures`, each item of one
-/// runbook (`runbook:<id>`) and the item that cites [`RUNBOOKS_SOURCE`].
 fn runbook_item(id: &Text, item: &Value) -> Result<bool, Refusal> {
-    Ok(*id == "operator-procedures"
-        || prefixed(item, "runbook:")?
-        || is(field(item, "source", AN_ITEM)?, RUNBOOKS_SOURCE))
+    Ok(*id == "operator-procedures" || *id == RUNBOOKS_ITEM || prefixed(item, "runbook:")?)
 }
 
 fn hit_gate_item(_: &Text, item: &Value) -> Result<bool, Refusal> {
