@@ -1335,6 +1335,7 @@ pub struct Gate {
     /// [`Gate::succeeding`] sets it, and the next successful rebuild clears it and abandons each unverified row
     /// that its log leaves out ([`Gate::staged`]).
     unsupplied: bool,
+    omitted: bool,
     /// A fitting tick read the owner of a listed shard changed, with no transfer that explains it
     /// ([`Gate::taken`]), while the engaged gate held a halt of another reason than `Takeover`. The latch behind the
     /// `Resume` that ends that halt latches `Takeover` for it and clears it, and an install clears it.
@@ -1480,6 +1481,7 @@ impl Gate {
             superseded: BTreeSet::new(),
             unkept: false,
             unsupplied: false,
+            omitted: false,
             changed: false,
         }
     }
@@ -1621,6 +1623,11 @@ impl Gate {
                         self.dispatched.insert(admitted.action.id.bytes());
                     }
                 }
+                let abandoned = |(held, staged): (&Admitted, &Admitted)| {
+                    held.progress == Progress::Unverified
+                        && matches!(staged.progress, Progress::Abandoned { .. })
+                };
+                self.omitted |= self.actions.iter().zip(&actions).any(abandoned);
                 self.actions = actions;
                 self.unsupplied = false;
                 if !self.seeded {
@@ -2536,7 +2543,8 @@ impl Gate {
 
     fn begin(&mut self, observation: &Observation<'_>) {
         self.began = Began::default();
-        let engaged = self.engaged();
+        let ended = !self.refused && std::mem::take(&mut self.omitted);
+        let engaged = self.engaged() || ended;
         let watched = (self.watched(observation))
             .map(|admitted| admitted.action.id)
             .collect();

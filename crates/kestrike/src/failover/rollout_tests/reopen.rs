@@ -2155,3 +2155,47 @@ fn a_halted_gate_names_the_one_cap_that_a_reopen_lowers() {
         "a host cap of two under the gate's three, a handoff cap of one under its two, its own caps, higher caps"
     );
 }
+
+#[test]
+fn a_rebuild_that_ends_the_gate_s_last_row_leaves_the_next_tick_engaged() {
+    let mut world = World::new();
+    let mut replaced = gate();
+    let command = handoff(&world, 1, 7);
+    let moved = replaced.tick(&world.observation(), vec![command]).admitted;
+    assert_eq!(pairs(&moved), [(1, 1)]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = replaced.tick(&world.observation(), Vec::new());
+    assert_eq!(
+        read(&halted),
+        ALARMED,
+        "the store halt latches ahead of the handoff's first copy, so the handoff explains no owner"
+    );
+    world.inputs.store_alarm = false;
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+
+    let mut standing = replaced.clone();
+    let abandon = Command::Abandon { id: moved[0].id };
+    let abandoned = standing.tick(&world.observation(), vec![abandon]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
+    gate.tick(&world.observation(), Vec::new());
+    assert_eq!(
+        (gate.unreleased().count(), standing.unreleased().count()),
+        (0, 0),
+        "the rebuild and the abandon each end the gate's one unreleased row"
+    );
+    world.later(1);
+    let on_replaced = standing.tick(&world.observation(), vec![Command::Resume]);
+    let on_reopened = gate.tick(&world.observation(), vec![Command::Resume]);
+    assert_eq!(
+        (read(&on_replaced), read(&on_reopened)),
+        (TAKEOVER, TAKEOVER),
+        "the tick behind the rebuild begins engaged, as the replaced gate's tick with the abandon does, and notes host 3"
+    );
+}
