@@ -3353,6 +3353,21 @@ fn the_side_list_flag_reads_bit_6_beside_an_abandoned_count_and_bit_7_refuses() 
     assert_eq!(VolumeEntry::decode(&bytes), Ok(marked));
     let report = Reader::default().accept(&sealed(1, &state, &[marked]), key_of);
     assert_eq!(report.map(|report| report.entries), Ok(vec![marked]));
+    let unserved = VolumeEntry {
+        captures: Captures {
+            refused: None,
+            abandoned: Some(1),
+            side_list: true,
+        },
+        ..bare("vol-0c", RecordedRole::Owner)
+    };
+    let bytes = unserved
+        .encode()
+        .expect("a side-list flag with no serving state encodes");
+    assert_eq!(bytes[37], 0x40);
+    assert_eq!(VolumeEntry::decode(&bytes), Ok(unserved));
+    let report = Reader::default().accept(&sealed(1, &state, &[unserved]), key_of);
+    assert_eq!(report.map(|report| report.entries), Ok(vec![unserved]));
     let at = HEADER_LEN + HOST_LEN + 37;
     for abandoned in [Some(0), None] {
         let counts = Captures {
