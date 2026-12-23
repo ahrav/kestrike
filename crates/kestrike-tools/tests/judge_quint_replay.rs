@@ -4245,12 +4245,16 @@ fn a_row_file_beneath_an_earlier_link_entry_is_refused_before_its_write() {
 #[test]
 fn a_row_path_of_an_empty_dot_or_parent_part_is_refused_before_any_entry() {
     let made = Scratch::within(scratch_root(), "judge-quint-parts");
-    let rooted = Rooted::opened(&made.0);
+    let row = made.0.join("row");
+    make(&row);
+    let rooted = Rooted::opened(&row);
     let document = recorded();
+    let beside = made.0.join("out");
+    let beside = beside.to_str().expect("a UTF-8 scratch path");
     let paths = [
         "",
         "out/",
-        "/out",
+        beside,
         "out//escape.txt",
         "./out",
         "out/./escape.txt",
@@ -4277,8 +4281,10 @@ fn a_row_path_of_an_empty_dot_or_parent_part_is_refused_before_any_entry() {
                 &format!("{path:?} is no path of file names below the row's directory"),
                 "{kind}"
             );
-            let written = fs::read_dir(&made.0).expect("the row's directory lists");
+            let written = fs::read_dir(&row).expect("the row's directory lists");
             assert_eq!(written.count(), 0, "{kind} {path:?}");
+            let around = fs::read_dir(&made.0).expect("the scratch directory lists");
+            assert_eq!(around.count(), 1, "{kind} {path:?}");
         }
     }
 }
