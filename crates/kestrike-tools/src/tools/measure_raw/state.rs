@@ -3,6 +3,9 @@
 //! Admission opens the state directory with `O_NOFOLLOW` on the final path component.
 //! Admission requires a directory of mode 0700 owned by the effective user.
 //! Admission locks the directory exclusively before checking that it is empty.
+//! `Locked` holds the directory from that check until `Locked::probed` returns the `State`.
+//! `Locked::probed` repeats the owner, mode and emptiness checks and returns an error before
+//! creating the probe if one fails.
 //! Admission then makes one probe file, moves it with the rename that each removal starts with,
 //! and unlinks it: a directory whose file system refuses that rename is refused ahead of fio.
 //! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
@@ -43,6 +46,12 @@ pub(super) struct State {
     /// The unlink of a file at its `.withdrawn` name, the last step of `retire`.
     unlink: Unlink,
 }
+
+/// `Locked` holds the state directory between its lock and its probe: the directory is open,
+/// owned by the effective user at mode 0700 and locked exclusively. `Locked::of` checks for
+/// emptiness before returning. The lock stands until the `Locked`, or the `State` that
+/// `probed` returns, is dropped.
+pub(super) struct Locked(State);
 
 /// `Unretired` is the refusal of `retire`, stated by `error`. `aside` is the `.withdrawn` name
 /// where the unlink failed behind the move: the file stands there unless that unlink took
@@ -232,12 +241,8 @@ fn renamed(directory: &File, from: &str, to: &str) -> io::Result<()> {
     }
 }
 
-impl State {
-    pub(super) fn admitted(path: &Path, go: Go<'_>) -> Result<State, String> {
-        State::admitted_by(path, go, &renamed)
-    }
-
-    fn admitted_by(path: &Path, go: Go<'_>, rename: Rename<'_>) -> Result<State, String> {
+impl Locked {
+    pub(super) fn of(path: &Path) -> Result<Locked, String> {
         let named = |error: io::Error| format!("the state directory {path:?}: {error}");
         let text = path.as_os_str().as_encoded_bytes();
         let last = text.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
@@ -252,19 +257,14 @@ impl State {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(named)?;
-        let meta = held.metadata().map_err(named)?;
-        // SAFETY: `geteuid` takes no argument and always succeeds.
-        let user = unsafe { libc::geteuid() };
-        if meta.uid() != user || meta.mode() & 0o7777 != STATE_MODE {
-            return Err(format!(
-                "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
-                 directory of user {user} with mode {STATE_MODE:o}",
-                meta.uid(),
-                meta.mode() & 0o7777
-            ));
-        }
-        // SAFETY: `held` keeps the directory descriptor valid throughout `flock`.
-        if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let state = State {
+            path: path.to_owned(),
+            held,
+            unlink: removed,
+        };
+        state.private()?;
+        // SAFETY: `state` keeps the directory descriptor valid throughout `flock`.
+        if unsafe { libc::flock(state.held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let error = io::Error::last_os_error();
             return Err(match error.kind() {
                 io::ErrorKind::WouldBlock => format!(
@@ -273,23 +273,59 @@ impl State {
                 _ => named(error),
             });
         }
-        let mut entries = fs::read_dir(procfs_name(&held)).map_err(named)?;
-        if let Some(entry) = entries.next() {
-            let entry = entry.map_err(named)?;
-            return Err(format!(
-                "the state directory {path:?} holds {:?}: a raw measure starts in an empty \
-                 state directory",
-                entry.file_name()
-            ));
-        }
-        let state = State {
-            path: path.to_owned(),
-            held,
-            unlink: removed,
-        };
+        state.empty()?;
+        state.stands()?;
+        Ok(Locked(state))
+    }
+
+    pub(super) fn home(&self) -> String {
+        self.0.home()
+    }
+
+    pub(super) fn probed(self, go: Go<'_>) -> Result<State, String> {
+        self.probed_by(go, &renamed)
+    }
+
+    fn probed_by(self, go: Go<'_>, rename: Rename<'_>) -> Result<State, String> {
+        let state = self.0;
+        state.private()?;
+        state.empty()?;
         state.stands()?;
         state.probed(go, rename)?;
         Ok(state)
+    }
+}
+
+impl State {
+    fn private(&self) -> Result<(), String> {
+        let path = &self.path;
+        let named = |error: io::Error| format!("the state directory {path:?}: {error}");
+        let meta = self.held.metadata().map_err(named)?;
+        // SAFETY: `geteuid` takes no argument and always succeeds.
+        let user = unsafe { libc::geteuid() };
+        match meta.uid() == user && meta.mode() & 0o7777 == STATE_MODE {
+            true => Ok(()),
+            false => Err(format!(
+                "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
+                 directory of user {user} with mode {STATE_MODE:o}",
+                meta.uid(),
+                meta.mode() & 0o7777
+            )),
+        }
+    }
+
+    fn empty(&self) -> Result<(), String> {
+        let path = &self.path;
+        let named = |error: io::Error| format!("the state directory {path:?}: {error}");
+        let mut entries = fs::read_dir(procfs_name(&self.held)).map_err(named)?;
+        match entries.next() {
+            None => Ok(()),
+            Some(entry) => Err(format!(
+                "the state directory {path:?} holds {:?}: a raw measure starts in an empty \
+                 state directory",
+                entry.map_err(named)?.file_name()
+            )),
+        }
     }
 
     /// `probed` creates `PROBE`, moves it to `PROBED` with `rename` and unlinks the file under

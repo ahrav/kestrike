@@ -47,7 +47,7 @@
 //! part's open reading, at whether the unanswered page command had ended by then. A part that
 //! began while that command stood unanswered may hold one command beside its rows that no row shows: the part
 //! whose open reading did not return or came out of sequence, and each part whose look reads `not ended`. The
-//! record holds the
+//! record holds the page's
 //! readings as the case took them and no difference of two: a pair stands around its part with the part's
 //! drain and not around a span of `saturation_s`, the page's queue length stands in no member, and a return's
 //! stamp is no age of the page. No part of the wire holds these members.
@@ -65,17 +65,47 @@
 //! line is a quantile of sums, which the volume's quantiles
 //! and the wire's medians give only where the line counts one record size: the large object's line is its reads'
 //! p99 plus the median of its hits, the two figures under `large`, which take the rows of every class of the
-//! large object's body size together. No line's `low` and `high` stand in the record: the sums at the two ranks
-//! of the 95 percent interval and the least and the greatest of a part's ten tenth rates stand on the printed
-//! lines alone, and the ten rates themselves are written nowhere.
+//! large object's body size together. No line's `low` and `high` stand in the record as such: the sums at the
+//! two ranks of the 95 percent interval stand on the printed lines alone. The printed `low` and `high` of a
+//! throughput line are the least and the greatest tenth rate of the slower file's part, each held to the
+//! row's cap: where a figure is capped, the figures ahead of the cap stand in the note on standard error
+//! alone, a volume's part's among them. The record
+//! holds the rate of each part as the rows give it, uncapped.
+//!
+//! The record states what an order passed `lines` for the kind's value rules and what the tool computed from
+//! it, under `allowance`: the rule's name under `rule`, the client class's sustained and peak rates in bits a
+//! second under `sustained_bits_per_s` and `peak_bits_per_s` and the share under `share` as its two whole
+//! numbers, each as given, and under `hit` and under `fill` the cap as `cap_bytes_per_s`, the peak's term as
+//! `peak_bytes_per_s` and the threshold as `threshold_bytes_per_s`, in body bytes a second, each rounded
+//! down, as `allowance::Mix` derives them from the two
+//! rates and the workload's sizes and weights: `peak_bytes_per_s` is the body bytes a second that the peak
+//! rate carries, and not that rate over 8. The rounded figures are for reading: the tests of the regime
+//! take the unrounded terms.
+//!
+//! Each rate part of the wire also holds the readings the regime's rule reads, the two controls as the two
+//! throughput parts. `counters` holds the snapshots of both ports' allowance counters as the file holds them,
+//! `begin` from the part's opening line and `end` from its closing line, each port's five counts in the order
+//! of `raw::COUNTER_NAMES` or `null`, and under `differences` each count's rise between the two, `null` for a
+//! count where either snapshot holds none of the port or the count stands lower at the end than at the begin:
+//! the rise of a count that is missing or was reset is written as missing and never as zero, and each snapshot
+//! states its counts as the file holds them. `tenths_bytes_per_s` holds
+//! the ten tenth rates of the part's first `saturation_s` in the window's order, as `derive::tenths` gives
+//! them, or `null` where no counting row ends in that span; their least and greatest are the line's `low` and
+//! `high` ahead of the cap where the wire's part gives the line. `cap_bytes_per_s` is the cap of the part's
+//! direction. `regime` is the part's word, `baseline` or `peak`, or `null`, and `reasons` gives in words each
+//! reason for which the part names none, as `allowance::named` names it for a throughput part and
+//! `allowance::control` for a control, and is empty beside a word.
 //!
 //! The record's last member, `reference`, holds the `commit` and the `patches` of the run's reference: the
 //! commit and the digest of its patch set that both files met.
 
 use std::fmt::Write;
 
-use super::derive::{by_class, large, latencies, lost_slots, placed, ranked, rate};
-use super::raw::{Page, Pages, Part, Raw, Sample, Which, saturation_us};
+use super::allowance::{self, Given, Mix, risen};
+use super::derive::{
+    by_class, large, latencies, lost_slots, per_second, placed, ranked, rate, tenths,
+};
+use super::raw::{Counts, Page, Pages, Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{P50, P90, P99, Quantile};
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
@@ -172,6 +202,75 @@ fn lost_share(part: &Part, window_us: u64) -> String {
     format!("{}.{:03}", share / 1000, share % 1000)
 }
 
+/// One port's counts as JSON: the array of them, or `null` for a port a snapshot holds none of.
+fn counts(port: Counts) -> String {
+    port.map_or("null".to_owned(), |counts| listed(&counts))
+}
+
+/// `numbers` as a JSON array.
+fn listed<T: ToString>(numbers: &[T]) -> String {
+    let numbers: Vec<String> = numbers.iter().map(T::to_string).collect();
+    format!("[{}]", numbers.join(","))
+}
+
+/// The members that the wire's rate `part` holds for the regime's rule, as the module's text states them:
+/// `counters`, `tenths_bytes_per_s`, `cap_bytes_per_s`, `regime` and `reasons`. `above` names the part's
+/// operation, and `control` is set for the first rate part of that operation in the file's order, `hit-1` or
+/// `fill-1`, whatever the workload's concurrency.
+///
+/// # Panics
+///
+/// If the part holds no snapshots, which each rate part of an accepted wire's file holds.
+fn readings(
+    part: &Part,
+    (above, control): (bool, bool),
+    workload: &Workload,
+    given: &Given,
+) -> String {
+    let bounds = part
+        .counters()
+        .expect("a rate part of the wire's file holds its two snapshots");
+    // A snapshot as the file holds it, and each count's rise between the two.
+    let snapshot = |at: usize| {
+        let (client, owner) = (counts(bounds[at].client), counts(bounds[at].owner));
+        format!("{{\"client\":{client},\"owner\":{owner}}}")
+    };
+    let rises = |ahead: Counts, behind: Counts| {
+        let rises =
+            risen(ahead, behind).map(|rise| rise.map_or("null".to_owned(), |n| n.to_string()));
+        listed(&rises)
+    };
+    let (begin, end) = (snapshot(0), snapshot(1));
+    let client = rises(bounds[0].client, bounds[1].client);
+    let owner = rises(bounds[0].owner, bounds[1].owner);
+    let mix = Mix::of(workload, above);
+    let cap = mix.carried(given.sustained_bits);
+    let window_us = saturation_us(workload);
+    let rates = tenths(part, workload.object_bytes(), window_us)
+        .map(|(total, rates)| (per_second(total, window_us), rates));
+    let tenths = rates.map_or("null".to_owned(), |(_, rates)| listed(&rates));
+    let named = match control {
+        true => Err(allowance::control(
+            part.name(),
+            rates.map(|(per_s, _)| per_s),
+            cap,
+        )),
+        false => allowance::named(above, bounds, rates, given, &mix),
+    };
+    let (regime, reasons) = match named {
+        Ok(regime) => (quoted(regime.word()), Vec::new()),
+        Err(reasons) => ("null".to_owned(), reasons),
+    };
+    let reasons: Vec<String> = reasons.iter().map(|reason| quoted(reason)).collect();
+    let reasons = reasons.join(",");
+    format!(
+        "\"counters\":{{\"begin\":{begin},\"end\":{end},\
+         \"differences\":{{\"client\":{client},\"owner\":{owner}}}}},\
+         \"tenths_bytes_per_s\":{tenths},\"cap_bytes_per_s\":{cap},\
+         \"regime\":{regime},\"reasons\":[{reasons}]"
+    )
+}
+
 /// One reading of the volume's statistics page as a JSON object: the page's stamps, counters and bins, or
 /// `failed` with the reason of a reading that gave none.
 fn page(page: &Page) -> String {
@@ -230,7 +329,7 @@ fn pages(pages: Option<&Pages>) -> String {
 }
 
 /// One file's member of the record.
-fn file(raw: &Raw, workload: &Workload) -> String {
+fn file(raw: &Raw, workload: &Workload, given: &Given) -> String {
     let which = raw.which();
     let mut parts = Vec::new();
     for (at, part) in raw.parts().iter().enumerate() {
@@ -268,7 +367,9 @@ fn file(raw: &Raw, workload: &Workload) -> String {
             }
         } else if which == Which::Wire {
             let share = lost_share(part, saturation_us(workload));
-            write!(text, ",\"lost_share\":{share}").expect("a string takes every write");
+            // The parts behind the open part: the hit's control and the hits, then the fill's and the fills.
+            let readings = readings(part, (held[0], at % 2 == 1), workload, given);
+            write!(text, ",\"lost_share\":{share},{readings}").expect("a string takes every write");
         }
         if which == Which::Volume {
             text.push_str(&pages(part.pages()));
@@ -288,24 +389,52 @@ fn file(raw: &Raw, workload: &Workload) -> String {
     )
 }
 
+/// What an order passed for the kind's value rules, as given, and the terms of each direction that the tool
+/// computed from it and `workload`, each rounded down: the record's member `allowance`.
+fn allowance(workload: &Workload, given: &Given) -> String {
+    let terms = |above: bool| {
+        let mix = Mix::of(workload, above);
+        format!(
+            "{{\"cap_bytes_per_s\":{},\"peak_bytes_per_s\":{},\"threshold_bytes_per_s\":{}}}",
+            mix.carried(given.sustained_bits),
+            mix.carried(given.peak_bits),
+            mix.carried(given.peak_bits) / 2
+        )
+    };
+    let (rule, sustained, peak) = (quoted(&given.rule), given.sustained_bits, given.peak_bits);
+    let (share, of) = given.share;
+    let (hit, fill) = (terms(false), terms(true));
+    format!(
+        "{{\"rule\":{rule},\"sustained_bits_per_s\":{sustained},\"peak_bits_per_s\":{peak},\
+         \"share\":[{share},{of}],\"hit\":{hit},\"fill\":{fill}}}"
+    )
+}
+
 /// The record of `workload`'s ceiling run from the volume's file and the wire's, in that order: one line that
-/// holds one JSON object with the members `kind`, `volume`, `wire` and `reference`, the last an object of
-/// `commit` and `patches`, the commit and the patch-set digest of the run's reference as `reference` gives
-/// them. The two files are a pair the reader
-/// accepted against `workload`.
+/// holds one JSON object with the members `kind`, `volume`, `wire`, `allowance` and `reference`, the fourth
+/// from what an order passed as `given` and the last the run's `reference`, its commit and the digest of
+/// its patch set in that order. The two files are a pair the reader accepted against `workload`.
 ///
 /// # Panics
 ///
 /// If the files stand out of their places, as [`placed`] states, or hold a class the workload has no size for,
 /// which no file accepted against `workload` does.
-pub fn text(workload: &Workload, volume: &Raw, wire: &Raw, reference: (&str, &str)) -> String {
+pub fn text(
+    workload: &Workload,
+    volume: &Raw,
+    wire: &Raw,
+    given: &Given,
+    reference: (&str, &str),
+) -> String {
     placed(volume, wire);
     let (commit, patches) = reference;
     format!(
-        "{{\"kind\":{},\"volume\":{},\"wire\":{},\"reference\":{{\"commit\":{},\"patches\":{}}}}}\n",
+        "{{\"kind\":{},\"volume\":{},\"wire\":{},\"allowance\":{},\
+         \"reference\":{{\"commit\":{},\"patches\":{}}}}}\n",
         quoted(workload.kind()),
-        file(volume, workload),
-        file(wire, workload),
+        file(volume, workload, given),
+        file(wire, workload, given),
+        allowance(workload, given),
         quoted(commit),
         quoted(patches)
     )
