@@ -466,12 +466,13 @@ statements, and what does not:
   in `{region}` for the one volume `{volume_id}`, under `{ec2_read_role}`.
 - **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller
   name, one namespace name, one PCI address and a driver link that ends in `/nvme`. For the second form, the
-  reply meets five expectations: its status is 200; it holds exactly one volume, and that one is `{volume_id}`;
-  that volume's `volumeType` reads `io2`; its `multiAttachEnabled` reads `true`; and the reply holds no error
-  element. A reply of the second form that meets every expectation stands for the first form's one line, here
-  and wherever this runbook names what step 1's read printed. Every other outcome of the second form, a reply
-  that misses an expectation, an error and no reply among them, stands for a line that is not printed, so the
-  Timeout's sentence and the Deviation hold for the second form as they stand.
+  reply meets five expectations: its HTTP status is 200; its `volumeSet` holds exactly one item, and that
+  item's `volumeId` is `{volume_id}`; that item's `volumeType` reads `io2`; its `multiAttachEnabled` reads
+  `true`; and the reply holds no error element. A reply of the second form that meets every expectation stands
+  for the first form's one line, here and wherever this runbook names what step 1's read printed. Every other
+  outcome of the second form, a reply that misses an expectation, an error and no reply among them, stands for
+  a line that is not printed, so the Timeout's sentence and the Deviation hold for the second form as they
+  stand.
 - **Timeout:** none; the block's reads return at once. No wait stands in for the line of the volume's read:
   while that line is not printed, the Deviation holds.
 - **Deviation:** the read printed anything but that one line (another type, `False`, an error line, an empty
@@ -490,9 +491,9 @@ statements, and what does not:
   conditions' reads of a hosted client as run, with their output and time, and the operator's
   account of the client use of the host since the boot began. For the second form, in the place of the command
   and its line: the request as made, which is its action, the region, the volume and the role's name, with the
-  reply's status, the id of each volume in it, `volumeType` and `multiAttachEnabled` as the reply holds them,
-  and whether it holds an error element, with that element's code alone; where no reply came, that none came.
-  The kept form holds no credential, signature, token, account or endpoint.
+  reply's HTTP status, the `volumeId` of each item of its `volumeSet`, `volumeType` and `multiAttachEnabled` as
+  the reply holds them, and whether it holds an error element, with that element's code alone; where no reply
+  came, that none came. The kept form holds no credential, signature, token, account or endpoint.
 
 ```sh
 serial=$(printf %s '{volume_id}' | tr -d -)
