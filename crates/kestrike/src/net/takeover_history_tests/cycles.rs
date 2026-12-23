@@ -2264,7 +2264,8 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let suffix = serving.open_suffix(&world.records);
+    let ends = serving.owner.certified().unwrap_or_default();
+    let suffix = serving.open_suffix(&world.records, &ends);
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;

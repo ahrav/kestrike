@@ -856,12 +856,18 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
     assert_eq!(published, Ok(()));
     // The same image with the first tenure's first suffix block lost, for the recovery's control.
     let mut lost = bytes.clone();
-    let mut chain = Vec::new();
+    let mut chain: Vec<Suffix> = Vec::new();
+    let mut landed = 0;
     for attempts in 1..=MAX_CHAIN as u32 {
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), session(attempts)), layout, None);
         let own = Target { attempts, ..own() };
-        let current = read(&mut host);
+        let mut current = read(&mut host);
+        if let Some(last) = chain.last_mut() {
+            last.certified = landed;
+            let end = (last.session, landed);
+            current = certify(&mut host, &mut possible, (&current, own), end).unwrap();
+        }
         let start = suffix_start(current.value());
         let own_suffix = suffix(session(attempts), start, start, start + 3);
         reserve_unbound(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
@@ -891,6 +897,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
                 land_block(&layout, &mut lost, lsn, &block);
             }
             log.written(lsn);
+            landed = lsn + 1;
         }
         // The tenure fails; its successor's bump consumes the next attempt and keeps the chain.
         let current = read(&mut host);

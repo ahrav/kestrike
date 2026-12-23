@@ -113,7 +113,7 @@ fn run(others: u64, arrangement: u8) -> Seen {
         |world, serving, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
             assert!(
-                serving.open_suffix(&world.records),
+                serving.open_suffix(&world.records, &[]),
                 "premise: C's suffix opens"
             );
             let pages = restart_tests::shard_now(&world.records).pages;

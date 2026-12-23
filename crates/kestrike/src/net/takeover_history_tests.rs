@@ -2744,14 +2744,14 @@ impl<'w> Serving<'w> {
 
     /// The tenure records its suffix and opens its log through `checkpoint::open_suffix` over the store double, once
     /// per tenure. A warm load requires the log, so a membership change of the tenure publishes only once the log is
-    /// open. The call passes no certified ends, so it raises no predecessor suffix's certified end. Returns true when
+    /// open. Returns true when
     /// the call recorded the suffix and opened the log, and false when the store refused the reservation `Chain`.
     ///
     /// # Panics
     ///
     /// On any other refusal, and when the store recorded the suffix and the log stayed closed.
-    fn open_suffix(&self, records: &Shared) -> bool {
-        self.open_suffix_under(records, suffix_bounds())
+    fn open_suffix(&self, records: &Shared, ends: &[(u64, u64)]) -> bool {
+        self.open_suffix_under(records, suffix_bounds(), ends)
     }
 
     /// [`Serving::open_suffix`] under `bounds` in the place of the world's ([`suffix_bounds`]). `bounds.step` is the
@@ -2761,6 +2761,7 @@ impl<'w> Serving<'w> {
         &self,
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
     ) -> bool {
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused, open_suffix};
         let mut host = store_client(records);
@@ -2776,7 +2777,7 @@ impl<'w> Serving<'w> {
             &mut host,
             &mut possible,
             (read, own),
-            (self.storage, &[]),
+            (self.storage, ends),
             bounds,
         )
         .0;
@@ -5114,7 +5115,7 @@ fn control_fills_opened_before_the_allocator_holds_the_cut_overwrite_it_and_fail
                 HOLD_SKIPS_RESTORE.with(|plant| plant.set(false));
                 assert_eq!(outcome, MetadataOutcome::Open);
                 assert!(
-                    serving.open_suffix(&world.records),
+                    serving.open_suffix(&world.records, &[]),
                     "the tenure's suffix opens"
                 );
                 let mut restored = Vec::new();

@@ -454,7 +454,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
         ..suffix_bounds()
     };
     assert!(
-        serving.open_suffix_under(&world.records, bounds),
+        serving.open_suffix_under(&world.records, bounds, &[]),
         "premise: C's suffix opens"
     );
     let asked = if let Arm::NoFill(asked) = arm {
