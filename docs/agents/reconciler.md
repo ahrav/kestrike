@@ -331,7 +331,10 @@ named standby or of an enrolled host, so a write that waited on such an
 entry would wait for good. Two stuck entries end in either order. Two rows
 that name different instances for one host account for no listed instance.
 
-Where every row is true, no end and no first record is refused. Where
+Where every row and every binding is true and the listing shows no
+attachment of an unknown machine, which is an instance that no attach or
+ended entry binds and that no row gives a host whose newest entry names no
+instance, no end and no first record is refused. Where
 exactly one row is wrong, no end and no first record binds an entry by it
 while the listing can show the row wrong: the row names another entry's
 instance, or the listing shows the host's own. A wrong row that names an
@@ -365,7 +368,10 @@ of a slot's host, the slot holds no in-flight unit and takes no `Attach`
 step. It keeps its census place and asks for a unit again on the first
 survey whose plan refuses the end no longer. A slot whose planned end waits
 for a listing that the survey does not hold reads the same until a survey
-reads the listing. An end step that meets the same
+reads the listing. While that end waits, the plan starts no other host for
+the shard: the slot's host stays in the census, where the reservation of
+another host returns `Taken`. A slot host that reads lost or yields its slot
+is replaced as before. An end step that meets the same
 state over a record that moved behind its survey returns the same alarm and
 returns its write to the tick. On a survey with no listing of the volume the
 end step of an unbound entry waits `Unlisted` and returns its write. The
