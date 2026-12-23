@@ -254,7 +254,7 @@ impl Manager {
         }
         let quiet = spawn_quiet();
         owner.stdin(Stdio::piped()).stderr(Stdio::piped());
-        let spawned = owner.stdout(Stdio::piped()).spawn();
+        let spawned = super::binding::spawned(&quiet, owner.stdout(Stdio::piped()));
         drop(quiet);
         let mut main = Owner(spawned.unwrap());
         let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Child| {

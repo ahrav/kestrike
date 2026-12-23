@@ -8488,7 +8488,7 @@ fn stalled_by<L>(
     command.envs(extra_env);
     command.env_remove(super::extend::NOTIFY_SOCKET);
     let quiet = super::binding::spawn_quiet();
-    let spawned = command.stdout(printed).spawn();
+    let spawned = super::binding::spawned(&quiet, command.stdout(printed));
     drop(quiet);
     drop(command);
     let mut child = Ended(spawned.unwrap(), case);

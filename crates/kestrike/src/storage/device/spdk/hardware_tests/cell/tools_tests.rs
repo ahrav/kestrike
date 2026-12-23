@@ -1325,11 +1325,13 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
         let quiet = super::binding::spawn_quiet();
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(exits)
-            .stderr(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn();
+        let mut child = super::binding::spawned(
+            &quiet,
+            std::process::Command::new("/bin/sh")
+                .args(exits)
+                .stderr(Stdio::null())
+                .stdout(Stdio::null()),
+        );
         drop(quiet);
         let child = child.as_mut().unwrap();
         let began = Instant::now();
@@ -1347,7 +1349,8 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
 }
 
 /// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` calls whose own method
-/// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call.
+/// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call. It reports a
+/// `spawned(..)` call when the method chain of its last argument leaves stdout unset.
 fn unset_outputs(text: &str) -> Vec<usize> {
     let tokens = crate::oracle::guard_tests::tokens(text);
     let line = |token: &str| {
@@ -1356,12 +1359,26 @@ fn unset_outputs(text: &str) -> Vec<usize> {
     };
     let mut unset = Vec::new();
     for (at, start) in tokens.iter().enumerate() {
-        if at == 0 || !matches!(*start, "status" | "spawn") || tokens.get(at + 1) != Some(&"(") {
+        if at == 0 || tokens.get(at + 1) != Some(&"(") {
             continue;
         }
-        let set = match tokens[at - 1] {
-            "." if tokens.get(at + 2) == Some(&")") => chain_sets_stdout(&tokens[..at - 1]),
-            "::" if at >= 2 && tokens[at - 2] == "Command" => false,
+        let set = match (*start, tokens[at - 1]) {
+            ("status" | "spawn", ".") if tokens.get(at + 2) == Some(&")") => {
+                chain_sets_stdout(&tokens[..at - 1])
+            }
+            ("status" | "spawn", "::") if at >= 2 && tokens[at - 2] == "Command" => false,
+            ("spawned", before) if !matches!(before, "." | "fn") => {
+                let mut depth = 0_usize;
+                let close = tokens[at + 1..].iter().position(|token| {
+                    depth += usize::from(*token == "(");
+                    depth -= usize::from(*token == ")");
+                    depth == 0
+                });
+                close.is_some_and(|close| {
+                    let last = &tokens[..at + 1 + close];
+                    chain_sets_stdout(last.strip_suffix(&[","]).unwrap_or(last))
+                })
+            }
             _ => continue,
         };
         if !set {
@@ -1497,6 +1514,21 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         unset_outputs(unseen),
         [4, 5, 6, 7, 8],
         "a branch, a second command of a statement, a path call, spaced and commented calls"
+    );
+    let lent = concat!(
+        "fn lent() {\n",
+        "    let set = super::binding::spawned(&quiet, command.stdout(Stdio::null()));\n",
+        "    let unset = super::binding::spawned(&quiet, &mut command);\n",
+        "    let other = spawned(&quiet, command.arg(\"x\").stderr(Stdio::null()));\n",
+        "    let wrapped = spawned(\n        &quiet,\n        command.stdout(out).stderr(err),\n    );\n",
+        "    let first = spawned(command.stdout(out), &mut second);\n",
+        "    let named = spawned.map_err(drop);\n",
+        "}\n",
+    );
+    assert_eq!(
+        unset_outputs(lent),
+        [3, 4, 9],
+        "starts through the start function: a named command, a chain with no output, a first argument's output"
     );
 }
 
@@ -2036,12 +2068,14 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     assert_eq!(closed, Err(io::ErrorKind::BrokenPipe));
 
     let quiet = super::binding::spawn_quiet();
-    let spawned = Command::new("/bin/sh")
-        .args(["-c", ":"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn();
+    let spawned = super::binding::spawned(
+        &quiet,
+        Command::new("/bin/sh")
+            .args(["-c", ":"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null()),
+    );
     drop(quiet);
     let mut child = spawned.unwrap();
     let began = Instant::now();
@@ -2120,7 +2154,7 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
         command.args(["-c", &body]).stdin(Stdio::null());
         command.stderr(Stdio::null());
         let quiet = super::binding::spawn_quiet();
-        let spawned = command.stdout(out).spawn();
+        let spawned = super::binding::spawned(&quiet, command.stdout(out));
         drop(quiet);
         drop(command);
         spawned.map_err(|error| format!("{:?}", error.kind()))
