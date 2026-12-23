@@ -931,7 +931,7 @@ pub const START_READS: (&str, &str) = (
 
 /// Each plant holds the text it replaces in [`START_FORM`], its replacement and the starts of the
 /// planted source read as a binding form.
-pub const START_PLANTS: [(&str, &str, &str); 27] = [
+pub const START_PLANTS: [(&str, &str, &str); 34] = [
     (
         "spawned(quiet: &mut Quiet,",
         "spawned(quiet: &mut Held,",
@@ -1066,6 +1066,41 @@ pub const START_PLANTS: [(&str, &str, &str); 27] = [
         "pub(crate) fn spawned(quiet: &mut Quiet, command: &mut Command) -> io::Result<Child> {\n    command.spawn()\n}\n",
         "mod inner {\n    pub(crate) fn spawned(quiet: &mut Quiet, command: &mut Command) -> io::Result<Child> {\n        command.spawn()\n    }\n}\n",
         "11|.spawn(), 16|unshare",
+    ),
+    (
+        "pub(crate) struct Quiet {\n    _guard: MutexGuard<'static, u32>,\n}\n",
+        "",
+        "7|.spawn(), 11|unshare",
+    ),
+    (
+        "pub(crate) fn spawn_quiet() -> Quiet {\n    Quiet {\n        _guard: bind::fixture::spawn_quiet(),\n    }\n}\n",
+        "",
+        "5|.spawn(), 9|unshare",
+    ),
+    (
+        "spawned(quiet: &mut Quiet,",
+        "spawned(#[cfg(any())] quiet: &mut Quiet,",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "spawned(quiet: &mut Quiet,",
+        "spawned(mut quiet: &mut Quiet,",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "spawned(quiet: &mut Quiet,",
+        "spawned(ref quiet: &mut Quiet,",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "spawned(quiet: &mut Quiet,",
+        "spawned(quiet @ _: &mut Quiet,",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "spawned(quiet: &mut Quiet,",
+        "spawned<'a>(quiet: &'a mut Quiet,",
+        "10|.spawn(), 14|unshare",
     ),
 ];
 
