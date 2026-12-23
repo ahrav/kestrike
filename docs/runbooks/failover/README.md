@@ -189,22 +189,29 @@ only on the form it can read in full, and every other form is held:
 
 ### Recording a rehearsal
 
-A rehearsal enters `index.json` as an edit of its runbook's entry. Ahead of
-that edit the recorder compares the tree the entry is recorded in with the
-commit the rehearsal ran against, the entry's `verified_revision`: the
-runbook, the parts of this README its digest covers with each source they
-cite, each action's source, and each file a rehearsed step runs or hands to
-outside those, such as a script, a unit file or another runbook the step
-delegates to, read as they read at that commit.
-`git diff <verified_revision>` over those files shows it. The recorder makes
-the comparison before setting the runbook's `Status` and `Revision` rows:
-only that edit of the two rows stands outside it, and a `Revision` raised
-since the rehearsed commit is a change like any other. A step, a part of this
-README, a source or such a file that changed since goes back to rehearsal, or
-the entry records it as a limitation. This comparison is the recorder's and
-the reviewer's: `check` and `judge` hold the recorded digests to the tree they
-run in, and neither shows that those bytes are the ones the executor met. The
-entry then takes these members:
+A rehearsal enters `index.json` as an edit of its runbook's entry. Before
+that edit is committed the recorder compares the commit that will hold the
+entry with the commit the rehearsal ran against, the entry's
+`verified_revision`: the runbook, the parts of this README its digest covers
+with each source they cite, each action's source, and each file a rehearsed
+step runs, loads or hands to outside those, such as a script, a unit file, a
+data file that a rehearsed unit or script loads (an `EnvironmentFile`, for
+one) or another runbook the step delegates to, read as they read at that
+commit. The recorder stages the whole change and runs
+`git diff --cached <verified_revision>` over those files, or commits it and
+runs `git diff <verified_revision> <commit>` over them.
+`git diff <verified_revision>` with neither reads the worktree, and misses
+content that is staged and stands in no file of the worktree. The recorder's
+own edit of the runbook's `Status` and `Revision` rows is the one difference
+that stands outside the comparison, and a `Revision` raised since the
+rehearsed commit is a change like any other. Every other difference has one
+of two outcomes: what changed goes back to rehearsal, or the entry records it
+as a limitation. That holds for a step, a part of this README, a source and
+such a file, and for any other change of the runbook, such as one of its
+`Global abort` row. This comparison is the recorder's and the reviewer's:
+`check` and `judge` hold the recorded digests to the tree they run in, and
+neither shows that those bytes are the ones the executor met. The entry then
+takes these members:
 
 - `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
   a text of `limitations`. `VERIFIED` keeps `limitations` empty. A rehearsal
