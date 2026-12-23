@@ -5,14 +5,15 @@ use crate::failover::reconcile::{
     Deposition, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
 };
 use crate::failover::records::{
-    ERA, EventKind, Host, Namespace, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
-    VolumeState,
+    AttachmentEvent, ERA, EventKind, Host, Namespace, Reach, Record, RecordedPair, ShardRecord,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::restart::Check;
 use crate::failover::restart::tests::{self as restart_tests, shard_now};
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
-    b_host, c_host, d_host, instance_of, rewrite, shard_record, volume_now, with_c, with_c_and_b,
+    b_host, b_pair, c_host, d_host, instance_of, rewrite, shard_record, volume_now, with_c,
+    with_c_and_b,
 };
 use crate::net::ownership::Shard;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
@@ -1101,4 +1102,302 @@ fn a_fence_step_over_a_volume_record_that_names_another_shard_refuses_foreign_vo
 /// A volume the shard record's fixture does not name.
 fn other_volume() -> VolumeId {
     VolumeId::new("vol-0d").unwrap()
+}
+
+fn event(kind: EventKind, host: Host, instance: Option<InstanceId>) -> AttachmentEvent {
+    AttachmentEvent {
+        seq: 0,
+        kind,
+        host,
+        era: ERA,
+        instance,
+    }
+}
+
+fn version(store: &Shared) -> crate::storage::store::Version {
+    let key = Key::Volume(shard_now(store).active);
+    store.0.borrow().current(&key).unwrap().version
+}
+
+fn capped(
+    front: &[AttachmentEvent],
+    behind: &[AttachmentEvent],
+    len: usize,
+    ended: bool,
+) -> Shared {
+    let store = world();
+    let owner = shard_now(&store).owner;
+    rewrite_volume(&store, |volume| {
+        let shift = front.len() as u32;
+        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += shift);
+        volume.events.splice(0..0, front.iter().copied());
+        volume.events.extend(behind);
+        (volume.events.iter_mut().zip(0..)).for_each(|(entry, seq)| entry.seq = seq);
+        volume.next = volume.events.len() as u32;
+        while volume.events.len() < len {
+            volume.push(EventKind::Detach, d_host(), ERA).unwrap();
+        }
+        if ended {
+            let live = |entry: &&mut AttachmentEvent| {
+                entry.host == owner && entry.kind == EventKind::Attach
+            };
+            let own = volume.events.iter_mut().find(live).unwrap();
+            (own.kind, own.instance) = (EventKind::Ended, Some(instance_of(owner)));
+        }
+    });
+    store
+}
+
+fn rows_of(ids: &[InstanceId]) -> Vec<String> {
+    ids.iter().map(|id| id.as_str().to_owned()).collect()
+}
+
+#[test]
+fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_neither() {
+    use EventKind::{Detach, Ended, Gone};
+    let (b, c) = (instance_of(b_host()), instance_of(c_host()));
+    let (shows_c, shows_both) = (rows_of(&[c]), rows_of(&[b, c]));
+    let (shows_c, shows_both, none) = (shows_c.as_slice(), shows_both.as_slice(), &[][..]);
+    let gone_b = event(Gone, b_host(), Some(b));
+    let mark_b = event(Detach, b_host(), None);
+    let gone_c = event(Gone, c_host(), Some(c));
+    let ended_b = event(Ended, b_host(), Some(b));
+    type Events<'a> = &'a [AttachmentEvent];
+    type Row<'a> = (
+        &'a str,
+        Events<'a>,
+        Events<'a>,
+        usize,
+        [&'a [String]; 2],
+        Option<usize>,
+    );
+    let rows: [Row<'_>; 10] = [
+        (
+            "an orphaned mark",
+            &[mark_b],
+            &[],
+            16,
+            [shows_c; 2],
+            Some(1),
+        ),
+        (
+            "a gone entry and its mark",
+            &[gone_b, mark_b],
+            &[],
+            16,
+            [shows_c; 2],
+            Some(2),
+        ),
+        (
+            "no run and one gone entry",
+            &[],
+            &[gone_b],
+            16,
+            [shows_c; 2],
+            Some(1),
+        ),
+        ("no run and no gone entry", &[], &[], 16, [shows_c; 2], None),
+        (
+            "a run below the cap",
+            &[gone_b, mark_b],
+            &[],
+            15,
+            [shows_c; 2],
+            Some(0),
+        ),
+        (
+            "a mark behind an ended entry",
+            &[ended_b, mark_b],
+            &[],
+            16,
+            [shows_both; 2],
+            None,
+        ),
+        (
+            "a gone entry the first listing shows",
+            &[gone_c],
+            &[],
+            16,
+            [shows_c, none],
+            None,
+        ),
+        (
+            "a gone entry the second listing shows",
+            &[gone_c],
+            &[],
+            16,
+            [none, shows_c],
+            None,
+        ),
+        (
+            "a gone entry no listing shows",
+            &[gone_c],
+            &[],
+            16,
+            [none; 2],
+            Some(1),
+        ),
+        (
+            "a listed gone entry behind an orphaned mark",
+            &[mark_b, gone_c],
+            &[],
+            16,
+            [shows_c; 2],
+            Some(1),
+        ),
+    ];
+    for (row, front, behind, len, listed, dropped) in rows {
+        let store = capped(front, behind, len, true);
+        let mut steps = steps(&store);
+        let witness = witness(&mut steps, &store).unwrap();
+        let (before, at) = (volume_now(&store), version(&store));
+        assert_eq!(before.events.len(), len, "{row}");
+        let wrote = mark(
+            &mut steps,
+            &witness,
+            [(15, listed[0]), (20, listed[1])],
+            SETTLE,
+        );
+        let after = volume_now(&store);
+        let Some(dropped) = dropped else {
+            assert_eq!(wrote, Err(ReconcileError::Conflict), "{row}");
+            assert_eq!((&after, version(&store)), (&before, at), "{row}: a write");
+            continue;
+        };
+        assert_eq!((wrote, marked(&store)), (Ok(()), true), "{row}");
+        let kept: Vec<&AttachmentEvent> = match front.is_empty() {
+            true => (before.events.iter())
+                .filter(|entry| entry.kind != Gone)
+                .collect(),
+            false => before.events[dropped..].iter().collect(),
+        };
+        let (mark, earlier) = after.events.split_last().unwrap();
+        assert_eq!(earlier.iter().collect::<Vec<_>>(), kept, "{row}");
+        let pushed = (mark.kind, mark.host, mark.seq, mark.instance);
+        assert_eq!(
+            pushed,
+            (Detach, witness.owner(), before.next, None),
+            "{row}"
+        );
+        assert_eq!(
+            (after.next, &after.pairs),
+            (before.next + 1, &before.pairs),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn a_mark_behind_an_ended_entry_at_a_full_record_s_start_stays_through_a_later_mark() {
+    use EventKind::{Detach, Ended, Gone};
+    let b = instance_of(b_host());
+    let front = [
+        event(Ended, b_host(), Some(b)),
+        event(Detach, b_host(), None),
+    ];
+    let behind = [event(Gone, d_host(), Some(instance_of(d_host())))];
+    let store = capped(&front, &behind, 16, true);
+    rewrite_volume(&store, |volume| {
+        volume.pairs.push(RecordedPair {
+            host: b_host(),
+            pair: b_pair(),
+            attach: 0,
+        });
+    });
+    let mut steps = steps(&store);
+    let witness = witness(&mut steps, &store).unwrap();
+    let before = volume_now(&store);
+    assert_eq!(before.deposed(b_host()), Some((0, b)));
+    let shown = rows_of(&[b, instance_of(c_host())]);
+    let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &shown)], SETTLE);
+    let after = volume_now(&store);
+    assert_eq!((wrote, marked(&store)), (Ok(()), true));
+    assert_eq!(after.deposed(b_host()), Some((0, b)));
+    assert_eq!(after.events[..2], before.events[..2]);
+    assert!(!after.events.iter().any(|entry| entry.kind == Gone));
+}
+
+#[test]
+fn the_mark_s_room_at_the_cap_counts_the_leading_run_under_the_end_s_listing() {
+    use crate::failover::reconcile::{UNREAD, mark_room};
+    use EventKind::{Detach, Gone};
+    let owner = shard_record().owner;
+    let (own, b, c) = (
+        instance_of(owner),
+        instance_of(b_host()),
+        instance_of(c_host()),
+    );
+    let (shows_c, shows_b, shows_own) = (rows_of(&[c]), rows_of(&[b, c]), rows_of(&[own, c]));
+    let (shows_c, shows_b, shows_own) =
+        (shows_c.as_slice(), shows_b.as_slice(), shows_own.as_slice());
+    let mark_b = event(Detach, b_host(), None);
+    let gone_b = event(Gone, b_host(), Some(b));
+    let rows: [(&str, &[AttachmentEvent], &[String], bool); 9] = [
+        ("an orphaned mark", &[mark_b], shows_c, true),
+        (
+            "an orphaned mark under an unread listing",
+            &[mark_b],
+            UNREAD,
+            true,
+        ),
+        ("an unlisted gone entry", &[gone_b], shows_c, true),
+        ("a listed gone entry", &[gone_b], shows_b, false),
+        (
+            "a gone entry under an unread listing",
+            &[gone_b],
+            UNREAD,
+            false,
+        ),
+        (
+            "a gone entry on the standby's instance",
+            &[event(Gone, c_host(), Some(c))],
+            &[],
+            false,
+        ),
+        (
+            "a gone entry on the owner's listed instance",
+            &[event(Gone, owner, Some(own))],
+            shows_own,
+            true,
+        ),
+        (
+            "a gone entry with no instance",
+            &[event(Gone, b_host(), None)],
+            shows_c,
+            false,
+        ),
+        ("no run", &[], shows_c, false),
+    ];
+    let peers = [Peer {
+        host: owner,
+        instance: own,
+    }];
+    for (row, front, listing, room) in rows {
+        let store = capped(front, &[], 16, false);
+        let held = volume_now(&store);
+        assert!(
+            held.live(owner).is_some() && held.events.len() == 16,
+            "{row}"
+        );
+        assert_eq!(
+            mark_room(&held, owner, Some(own), &peers, listing),
+            room,
+            "{row}"
+        );
+        let mut steps = steps(&store);
+        let read = witness(&mut steps, &store).unwrap();
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(own), &peers, listing);
+        let expected = match (listing == UNREAD, room) {
+            (true, _) => Err(ReconcileError::Stale),
+            (false, true) => Ok(()),
+            (false, false) => Err(ReconcileError::Conflict),
+        };
+        assert_eq!(ended, expected, "{row}");
+        assert_eq!(
+            volume_now(&store).live(owner).is_none(),
+            ended.is_ok(),
+            "{row}"
+        );
+    }
 }
