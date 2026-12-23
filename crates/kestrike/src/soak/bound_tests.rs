@@ -125,6 +125,124 @@ fn a_sigterm_closes_the_run_behind_one_notice_that_starts_close_requested_by_sig
     );
 }
 
+const BANNER: &str = "owner serving until 600s or SIGTERM\n";
+
+fn piped_standard_error() -> (
+    std::os::fd::OwnedFd,
+    std::io::PipeReader,
+    std::io::PipeWriter,
+) {
+    use std::os::fd::{AsFd, AsRawFd};
+    let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: `writer` keeps the source descriptor open during `dup2`; the redirection affects descriptor 2 in
+    // the child process.
+    assert_eq!(unsafe { libc::dup2(writer.as_raw_fd(), 2) }, 2);
+    (saved, reader, writer)
+}
+
+fn filled(writer: &mut std::io::PipeWriter, held: usize) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    // SAFETY: `writer` is a live pipe descriptor, and `F_GETPIPE_SZ` reads its capacity.
+    let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let capacity = usize::try_from(capacity).expect("the pipe states its capacity");
+    writer.write_all(&vec![b'.'; capacity - held]).unwrap();
+    let mut full = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `full` is one initialized `pollfd`, which `poll` reads and writes.
+    let ready = unsafe { libc::poll(&raw mut full, 1, 0) };
+    assert_eq!(ready, 0, "premise: the pipe is at its capacity");
+}
+
+fn drained(
+    saved: std::os::fd::OwnedFd,
+    mut reader: std::io::PipeReader,
+    writer: std::io::PipeWriter,
+) -> Vec<u8> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    // SAFETY: `saved` is a live descriptor this function owns, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+    drop(writer);
+    let mut held = Vec::new();
+    reader.read_to_end(&mut held).unwrap();
+    held
+}
+
+#[test]
+fn a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_the_banner_and_nobody_reads()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_the_banner_and_nobody_reads",
+        Duration::from_secs(120),
+        || {
+            let (saved, reader, mut writer) = piped_standard_error();
+            let serving = super::bound::announced(Duration::from_secs(600));
+            filled(&mut writer, BANNER.len());
+            // SAFETY: `raise` targets the calling thread after `announced` installs the process's SIGTERM handler.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            let (done, ended) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                let _ = done.send(silent_gate_outcome(PATIENT));
+            });
+            let outcome = ended.recv_timeout(Duration::from_secs(30));
+            let held = drained(saved, reader, writer);
+            assert_eq!(
+                outcome,
+                Ok(Ok(Some(SoakFailure::Interrupted))),
+                "the close notice ends at its bound, and the run records the interrupt, stops its controller \
+                 and drains"
+            );
+            run.join().unwrap();
+            let (banner, filler) = held.split_at(BANNER.len());
+            assert_eq!(banner, BANNER.as_bytes(), "the banner keeps its bytes");
+            assert!(
+                filler.iter().all(|byte| *byte == b'.'),
+                "the close notice the bound ended left no byte in the pipe"
+            );
+            drop(serving);
+        },
+    );
+}
+
+#[test]
+fn the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads() {
+    crate::exact_child::run(
+        "soak::bound_tests::the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads",
+        Duration::from_secs(120),
+        || {
+            let (saved, reader, mut writer) = piped_standard_error();
+            filled(&mut writer, 0);
+            let (done, announced) = std::sync::mpsc::channel();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let owner = std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                let serving = super::bound::announced(Duration::from_secs(600));
+                let _ = done.send(began.elapsed());
+                let _ = held.recv();
+                drop(serving);
+            });
+            let waited = announced.recv_timeout(Duration::from_secs(30));
+            let filler = drained(saved, reader, writer);
+            let waited = waited.expect("the banner's write ends at its bound");
+            assert!(
+                waited >= Duration::from_secs(1),
+                "the banner had its one second: {waited:?}"
+            );
+            assert!(
+                filler.iter().all(|byte| *byte == b'.'),
+                "the banner the bound ended left no byte in the pipe"
+            );
+            drop(release);
+            owner.join().unwrap();
+        },
+    );
+}
+
 const GATE_ADDRESS: &str = "scripted:soak-authority";
 
 /// Drives a 50 ms run under `config` whose controller samples enabled and

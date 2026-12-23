@@ -338,12 +338,16 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 /// stopped it before it ran.
 type Outcome = Result<Option<SoakFailure>, String>;
 
-/// Writes one `soak: ` line to standard error and ignores a failed write. A
-/// run may close after its notice, so a standard error that refuses the line
-/// must not unwind past the close, as `eprintln!` would; a park writes its own
-/// line through [`hold`].
+/// `notice` ignores write errors so the run can proceed to close. Its write ends within [`STARTUP_PATIENCE`]; a
+/// park writes its own line through [`hold`].
 fn notice(line: std::fmt::Arguments<'_>) {
-    let _ = writeln!(std::io::stderr().lock(), "soak: {line}");
+    startup_notice(format_args!("soak: {line}"));
+}
+
+pub(super) fn announced(run: Duration) -> Serving {
+    let serving = Serving::installed();
+    startup_notice(Serving::banner(run));
+    serving
 }
 
 pub fn complain(line: impl std::fmt::Display) {
@@ -680,7 +684,7 @@ fn bound_run<W: Write>(
     // SIGTERM asks the run to close while the arena is registered or the
     // controller attached; the default disposition would end the process
     // with both live, and in no-IOMMU mode that proves nothing about DMA.
-    let _serving = Serving::start(bound.run);
+    let _serving = announced(bound.run);
     let mut registration = ArenaRegistration::register(&env, &arena, policy)
         .map_err(|error| format!("registration: {}", error.refusal()))?;
     let metadata = crate::bind::Imds::connect(60).map_err(|error| unconnected(&error))?;
