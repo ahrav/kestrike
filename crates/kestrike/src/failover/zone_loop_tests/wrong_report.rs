@@ -154,6 +154,7 @@ struct Lab {
     ailing: Vec<u64>,
     refusals: usize,
     starting: Vec<(u64, u32)>,
+    quiet: Vec<(u64, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +213,7 @@ impl Lab {
             ailing: Vec::new(),
             refusals: 0,
             starting: Vec::new(),
+            quiet: Vec::new(),
         }
     }
 
@@ -495,6 +497,7 @@ impl Lab {
         if let Some((_, muted)) = self.mute.filter(|(host, _)| *host == number) {
             entries.retain(|entry| entry.shard.get() != muted);
         }
+        entries.retain(|entry| !self.quiet.contains(&(number, entry.shard.get())));
         entries
     }
 }

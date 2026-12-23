@@ -262,6 +262,11 @@ struct Case {
     forgets: bool,
     loses: [Option<usize>; 2],
     ends_again: Option<usize>,
+    heir_ends: Option<usize>,
+    heir_again: Option<usize>,
+    heir_waits: usize,
+    owner_drops: bool,
+    returns: Option<usize>,
 }
 
 fn case(owner: Owner) -> Case {
@@ -279,6 +284,11 @@ fn case(owner: Owner) -> Case {
         forgets: false,
         loses: [None; 2],
         ends_again: None,
+        heir_ends: None,
+        heir_again: None,
+        heir_waits: 0,
+        owner_drops: false,
+        returns: None,
     }
 }
 
@@ -314,6 +324,15 @@ struct Start {
     stops: Vec<String>,
     late: usize,
     taken: Vec<String>,
+    heir: Option<u64>,
+    heir_process: Process,
+    heir_tick: usize,
+    heir_starts: Vec<String>,
+    heir_stops: Vec<String>,
+    takeovers: usize,
+    served_since: Option<usize>,
+    tables: Vec<String>,
+    mark: BTreeMap<String, usize>,
 }
 
 impl Start {
@@ -358,6 +377,15 @@ impl Start {
             stops: Vec::new(),
             late: 0,
             taken: Vec::new(),
+            heir: None,
+            heir_process: Process::Unstarted,
+            heir_tick: 0,
+            heir_starts: Vec::new(),
+            heir_stops: Vec::new(),
+            takeovers: 0,
+            served_since: None,
+            tables: Vec::new(),
+            mark: BTreeMap::new(),
         }
     }
 
@@ -377,6 +405,7 @@ impl Start {
         let mut road = Road::settled(Self::plain(case));
         road.lab.parts = true;
         road.lab.syncs = case.syncs;
+        road.lab.cell.drops = !case.owner_drops;
         Self::over(road, case).rounds()
     }
 
@@ -450,6 +479,9 @@ impl Start {
             self.road.succeed();
         }
         let (survey, outcomes) = self.road.lab.round();
+        if self.case.owner_drops {
+            self.owner_drops();
+        }
         self.road.tick += 1;
         let first = self.road.script.first;
         let staged = self.road.staged_at.is_some();
@@ -707,6 +739,12 @@ impl Start {
         } else {
             self.owned_since = None;
         }
+        if owned && self.sealed() {
+            self.served_since.get_or_insert(tick);
+        } else {
+            self.served_since = None;
+        }
+        let lab = &self.road.lab;
         if lab.covered(first) {
             self.covered_since.get_or_insert(tick);
         } else {

@@ -320,6 +320,47 @@ fn parks(refused: &restart::Refused) -> (&'static str, bool) {
     }
 }
 
+fn outcome(end: &End, ends: Option<usize>, active: VolumeId) -> (String, Process) {
+    let done = match ends {
+        Some(_) => (", and the process ended behind it", Process::Ended),
+        None => ("", Process::Serving),
+    };
+    match end {
+        End::Died => (
+            "the process ended inside its sequence".to_owned(),
+            Process::Ended,
+        ),
+        End::Activated => (format!("fresh: activated{}", done.0), done.1),
+        End::Restarted => (format!("restart: completed{}", done.0), done.1),
+        End::Fresh(refused) => {
+            let retires = refused.retirement(active).is_some();
+            let label = format!(
+                "fresh: refused {:?}, flip at E {:?}",
+                refused.check,
+                refused.flip.map(|flip| flip.attempts)
+            );
+            match retires {
+                true => (label, Process::Parked),
+                false => (label, Process::Ended),
+            }
+        }
+        End::Restart(refused) => {
+            let (exit, parked) = parks(refused);
+            let label = format!(
+                "restart: refused {:?}, {exit}, flip at E {:?}, recovery at E {:?}",
+                refused.check,
+                refused.flip.map(|flip| flip.attempts),
+                refused.recovery.map(|hint| hint.attempts)
+            );
+            match parked {
+                true => (label, Process::Parked),
+                false => (label, Process::Ended),
+            }
+        }
+        End::Role(role) => (format!("role {role}: no sequence"), Process::Parked),
+    }
+}
+
 impl Start {
     pub(super) fn runs(&self) -> bool {
         matches!(self.case.owner, Owner::Runs { .. })
@@ -417,44 +458,7 @@ impl Start {
         if self.stops.is_empty() {
             self.stops = life.trace.borrow().clone();
         }
-        let done = match ends {
-            Some(_) => (", and the process ended behind it", Process::Ended),
-            None => ("", Process::Serving),
-        };
-        let (label, process) = match &end {
-            End::Died => (
-                "the process ended inside its sequence".to_owned(),
-                Process::Ended,
-            ),
-            End::Activated => (format!("fresh: activated{}", done.0), done.1),
-            End::Restarted => (format!("restart: completed{}", done.0), done.1),
-            End::Fresh(refused) => {
-                let retires = refused.retirement(record.active).is_some();
-                let label = format!(
-                    "fresh: refused {:?}, flip at E {:?}",
-                    refused.check,
-                    refused.flip.map(|flip| flip.attempts)
-                );
-                match retires {
-                    true => (label, Process::Parked),
-                    false => (label, Process::Ended),
-                }
-            }
-            End::Restart(refused) => {
-                let (exit, parked) = parks(refused);
-                let label = format!(
-                    "restart: refused {:?}, {exit}, flip at E {:?}, recovery at E {:?}",
-                    refused.check,
-                    refused.flip.map(|flip| flip.attempts),
-                    refused.recovery.map(|hint| hint.attempts)
-                );
-                match parked {
-                    true => (label, Process::Parked),
-                    false => (label, Process::Ended),
-                }
-            }
-            End::Role(role) => (format!("role {role}: no sequence"), Process::Parked),
-        };
+        let (label, process) = outcome(&end, ends, record.active);
         let number = self.starts.len() + 1;
         self.starts.push(format!("start {number}: {label}"));
         *self.attempts.entry(label).or_default() += 1;
@@ -495,6 +499,7 @@ impl Start {
                 self.road.lab.mute = None;
             }
             self.dark = false;
+            self.heir_turn(since);
             return;
         }
         if self.road.lab.dead.contains(&named) {
@@ -529,7 +534,13 @@ impl Start {
             host: standby,
             instance: instance(standby.get()),
         };
-        let life = Life::of(None);
+        self.takeovers += 1;
+        if self.takeovers == 1 {
+            self.mark = self.flat();
+        }
+        let cell = &self.road.lab.cell;
+        let ends = self.case.heir_ends.filter(|_| self.takeovers == 1);
+        let life = Life::of(ends);
         let store = Wire {
             inner: cell.store().clone(),
             life: life.clone(),
@@ -575,14 +586,18 @@ impl Start {
             life: life.clone(),
             cntlid: standby.get() as u16,
         };
-        let result = takeover.run(&mut client, &desk, &mut plug).map(drop);
+        let result = guarded(|| takeover.run(&mut client, &desk, &mut plug).map(drop));
         let from = record.owner.get();
         let label = match &result {
-            Ok(()) => format!(
+            None => format!(
+                "takeover by host {} over host {from}: the process ended inside it",
+                standby.get()
+            ),
+            Some(Ok(())) => format!(
                 "takeover by host {} over host {from}: completed",
                 standby.get()
             ),
-            Err(refused) => format!(
+            Some(Err(refused)) => format!(
                 "takeover by host {} over host {from}: refused {:?}, a restart is next {}",
                 standby.get(),
                 refused.check,
@@ -597,9 +612,25 @@ impl Start {
             self.taken
                 .push(format!("{at}: {label}; effects: {effects}"));
         }
-        if result.is_ok() {
+        if self.takeovers == 1 {
+            self.heir_stops = life.trace.borrow().clone();
+        }
+        self.late += life.late.get();
+        let completed = matches!(result, Some(Ok(())));
+        let named = self.road.lab.cell.shard(first).owner == standby;
+        let rerun = matches!(&result, Some(Err(refused)) if refused.restarts()) && named;
+        if completed || result.is_none() || rerun {
             self.road.moves.push((tick, first, from, standby.get()));
             self.road.lab.moved.push(first);
+        }
+        if result.is_none() || (completed && ends.is_some()) || rerun {
+            if let Some(earlier) = self.heir {
+                self.road.lab.quiet.retain(|(host, _)| *host != earlier);
+            }
+            self.heir = Some(standby.get());
+            self.heir_process = Process::Ended;
+            self.heir_tick = tick;
+            self.road.lab.quiet.push((standby.get(), first));
         }
     }
 
@@ -1047,3 +1078,5 @@ fn a_restart_that_ends_at_any_of_its_own_stops_is_completed_by_the_third_start()
         }
     }
 }
+
+mod takeover_ends;
