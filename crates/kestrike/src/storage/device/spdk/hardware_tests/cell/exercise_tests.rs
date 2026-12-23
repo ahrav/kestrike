@@ -4543,3 +4543,53 @@ fn a_cycle_whose_root_names_another_directory_publishes_its_records_into_the_dir
         assert!(held.contains(&name.clone().into()), "{name}: {held:?}");
     }
 }
+
+#[test]
+fn the_cell_s_and_the_storage_s_host_time_checks_give_one_answer_for_each_made_proc_tree() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let kind = |read: std::io::Result<bool>| read.map_err(|error| error.kind());
+    let both = |proc: &Path, what: &str| {
+        let cell = kind(in_host_time(proc));
+        let storage = kind(crate::storage::os::in_host_time(proc));
+        assert_eq!(cell, storage, "{what}");
+        cell
+    };
+    let scratch = Scratch::new();
+    let root = |name: &str| scratch.path().join(name);
+    let tree = |name: &str| {
+        let ns = root(name).join("self/ns");
+        std::fs::create_dir_all(&ns).unwrap();
+        ns
+    };
+    let absent = Err(ErrorKind::NotFound);
+    assert_eq!(both(&root("absent"), "no proc root"), absent);
+    tree("neither");
+    assert_eq!(both(&root("neither"), "neither entry"), absent);
+    std::fs::write(tree("uts").join("uts"), "").unwrap();
+    assert_eq!(both(&root("uts"), "uts and no time entry"), Ok(true));
+    std::fs::write(tree("other").join("time"), "").unwrap();
+    assert_eq!(both(&root("other"), "another inode"), Ok(false));
+    symlink("time:[4026531834]", tree("dangling").join("time")).unwrap();
+    let nameless = Err(ErrorKind::InvalidData);
+    assert_eq!(
+        both(&root("dangling"), "an entry that names no file"),
+        nameless
+    );
+    let own = Path::new("/proc/self/ns/time");
+    if std::fs::metadata(own).is_ok() {
+        symlink(own, tree("linked").join("time")).unwrap();
+        let linked = both(&root("linked"), "this process's entry");
+        assert_eq!(linked, both(Path::new("/proc"), "this process's proc"));
+    }
+    let closed = tree("closed");
+    std::fs::write(closed.join("time"), "").unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = both(&root("closed"), "an unreadable entry");
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let denied = Err(ErrorKind::PermissionDenied);
+    assert!(
+        unreadable == denied || unreadable == Ok(false),
+        "{unreadable:?}"
+    );
+}

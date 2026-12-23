@@ -15,7 +15,6 @@ use super::rules::{
     Answer, Arm, Case, Composition, Event, Opening, Peer, UNREAD, admitted, unwritten,
 };
 use super::state;
-pub(crate) use crate::storage::os::in_host_time;
 use crate::storage::warm_cycle::{Patience, Rig};
 
 pub(crate) const USAGE: &str = "\
@@ -1067,6 +1066,33 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
 pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bool) -> Option<u64> {
     let shared = host_time && started.host_time && boot == Some(started.boot_id.as_str());
     shared.then_some(started.monotonic_us)
+}
+
+/// `in_host_time` reports whether this process reads the host's clocks. Each time namespace offsets
+/// `CLOCK_MONOTONIC` by its own amount under one boot id, and the kernel gives the initial time namespace's
+/// `ns/time` file under `proc` the fixed inode `PROC_TIME_INIT_INO`. A kernel with no time namespaces lists `uts`
+/// and no `time` entry in `self/ns`, and every process there reads the host's clocks.
+///
+/// # Errors
+///
+/// `in_host_time` returns the I/O error of a `time` entry or a `uts` entry it cannot read. A `time` entry that names no file is `InvalidData`, and a `self/ns` with no `time` entry and no `uts` entry is `NotFound`.
+pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+    const PROC_TIME_INIT_INO: u64 = 0xEFFF_FFFA;
+    let ns = proc.join("self/ns");
+    let time = ns.join("time");
+    match std::fs::metadata(&time) {
+        Ok(meta) => return Ok(meta.ino() == PROC_TIME_INIT_INO),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    match std::fs::symlink_metadata(&time) {
+        Ok(_) => return Err(ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::symlink_metadata(ns.join("uts")).map(|_| true)
 }
 
 /// `clean` reads whether the tenure before `ordinal` ended in a clean stop: the judged open's owner-file note, or
