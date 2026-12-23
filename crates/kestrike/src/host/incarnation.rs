@@ -32,7 +32,7 @@
 //!   Where that read returns such a pair the
 //!   park publishes from it on, and the status stays its status for the park's life. Where the name then
 //!   leaves the volume's record while the shard record still names this host owner, the role read returns the
-//!   role the park waits in, so the park stays and goes on publishing, and the process's restart is its
+//!   role the park waits in, and the park ends with [`Rerun::RoleChanged`]: the process's restart is its
 //!   supervisor's or an operator's act. Where that read returns any other pair, or fails, the park publishes
 //!   nothing for its life: a name that lands behind the judged read leaves the host silent to the agent past the
 //!   restart grace, so its standby can be declared. A first read that fails on a usable client closes the
@@ -2080,6 +2080,7 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// role reads alone. A role read that fails on a withdrawn client ends it [`Rerun::Records`], one that fails on
 /// a usable client is read again a period later, and a role read that unwinds, the first or a later one, ends
 /// it [`Rerun::Unwound`].
+/// A park that stored `named` as its status ends with [`Rerun::RoleChanged`] at its first later read of `role`.
 ///
 /// A park that begins with no parked status judges one of its role reads for another shard's name on the volume
 /// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: its first, whether
@@ -2089,9 +2090,8 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// request between. The status stays the park's for its life, also where a later read returns no such pair
 /// (ONE-EXIT). Where that read returns any other pair, or fails, the park takes no status, at that read or at a
 /// later one: a name that lands behind the judged read publishes nothing, and the agent's silence rule reads the
-/// process silent past the restart grace. One read is judged because a status once taken is kept: judged at
-/// each read, a name that landed during the park and was then corrected would exempt the host from that rule
-/// for the park's life. A first read that fails on a usable client closes the judgment too: the park reads its
+/// process silent past the restart grace.
+/// A first read that fails on a usable client closes the judgment too: the park reads its
 /// role again a period later, and that read is not judged, since a judgment that stayed open while reads fail
 /// would stretch the one read's window to the length of a store outage. The judged read is one of the park's
 /// own role reads, which stand
@@ -2132,24 +2132,27 @@ fn parked<S: Store, L: WatermarkLog>(
     // that read returns one. The period publishes it ahead of the next call of `park`, which follows the read
     // at once: a read of such a pair returns the retired role, which keeps the park. The first read spends
     // `named` whatever it holds, a failure on a usable client included, so no later read takes a status.
+    // After the park stores `named` in `status`, the first subsequent read of `waiting` ends the park with
+    // `Exit::Rerun(Rerun::RoleChanged)`.
+    let waiting = Role::from(role);
+    let mut took = false;
     let seen = |read: &Surveyed| {
-        if let Some(named) = named.take()
-            && let Ok((_, volume, record)) = read
-            && status.get().is_none()
-            && named_elsewhere(holder, record, volume)
-        {
-            status.set(Some(named));
+        if let Some(named) = named.take() {
+            if let Ok((_, volume, record)) = read
+                && status.get().is_none()
+                && named_elsewhere(holder, record, volume)
+            {
+                status.set(Some(named));
+                took = true;
+            }
+            return None;
+        }
+        match read {
+            Ok((read, ..)) if took && *read == waiting => Some(Exit::Rerun(Rerun::RoleChanged)),
+            _ => None,
         }
     };
-    let left = wait_seen(
-        gate,
-        role.into(),
-        (shard, holder),
-        client,
-        stop,
-        period,
-        seen,
-    );
+    let left = wait_seen(gate, waiting, (shard, holder), client, stop, period, seen);
     (left, status.get().map(|status| (status, taken.get())))
 }
 

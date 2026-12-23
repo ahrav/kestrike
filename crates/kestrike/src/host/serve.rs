@@ -1361,7 +1361,9 @@ pub fn wait<S: Store, L: WatermarkLog>(
     stop: &AtomicBool,
     period: impl FnMut(),
 ) -> Exit {
-    wait_seen(gate, waiting, (shard, holder), client, stop, period, |_| {})
+    wait_seen(gate, waiting, (shard, holder), client, stop, period, |_| {
+        None
+    })
 }
 
 /// [`wait`], with each role read shown to `seen` ahead of the park's judgment of it: every read that returned, and
@@ -1369,6 +1371,7 @@ pub fn wait<S: Store, L: WatermarkLog>(
 /// ends the park and reaches no `seen`. `seen` sees the reads [`wait`] makes and no other. Each of them, the first
 /// among them, follows a call of `period` and the stop check, so a `stop` that is set by then ends the park with
 /// no read and no call of `seen`. `seen` runs outside the read's unwind boundary, as `period` does.
+/// An `Exit` from `seen` takes precedence over [`wait`]'s role judgment.
 pub(super) fn wait_seen<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     waiting: Role,
@@ -1376,10 +1379,12 @@ pub(super) fn wait_seen<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     stop: &AtomicBool,
     period: impl FnMut(),
-    mut seen: impl FnMut(&Surveyed),
+    mut seen: impl FnMut(&Surveyed) -> Option<Exit>,
 ) -> Exit {
     let parked = |read: Surveyed, _: &mut Client<S, L>| {
-        seen(&read);
+        if let Some(exit) = seen(&read) {
+            return Some(Err(exit));
+        }
         match read {
             Ok((Role::Standby { .. } | Role::Unnamed, ..)) => {
                 Some(Err(Exit::Rerun(Rerun::RoleChanged)))
