@@ -67,7 +67,7 @@ compares.
 The recovery block's read range holds the root versions a build's decoders read (the same table). A build of this
 revision declares reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone: its attach writes
 the sealed root `0x8005` only on a device admitted as sealed blocks, a device of kind `nvme` or `hdd`, and outside
-the crate's test build it attaches no device of those kinds. The gate admits a rollback to it from a build that
+the crate's test build and its `measure` build it attaches no device of those kinds. The gate admits a rollback to it from a build that
 reads `0x8004` and `0x8005` and declares writes within those two, a writer of `0x8005` included. That decision
 shows no attach, and the wave it installs restarts no host that owns a shard of `Instance` or `Attached` reach:
 the shard's record names no standby, so every check of that host's candidate ends in a refusal, `no-standby`
@@ -220,7 +220,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   An earlier artifact whose declared read range holds recovery block version `0x8005` passes the second list's
   stop whatever kinds it attaches; the comparison of that family must still pass in both directions. Where it
   attaches no `nvme` or `hdd` device, as a build of this revision outside the crate's test
-  build, record each such device a build of the second list attached, with its host; the read that lists those
+  build and its `measure` build, record each such device a build of the second list attached, with its host; the read that lists those
   devices: `TBD - BLOCKS EXECUTION`. The wave restarts no host that owns a shard of `Instance` or `Attached` reach
   and can stand `Held` on it, so such a host keeps running its build with the device attached (What
   the code does). A device that comes under the earlier artifact is refused under it ahead of any root read, with
