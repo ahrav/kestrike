@@ -443,7 +443,9 @@ stores the copy at `assignments/<sha256>.json` in its state directory and
 records that SHA-256 in `state.json` after the copy is synced, then
 removes every other copy. A copy whose encoding would pass 1,052,672
 bytes (1 MiB plus 4 KiB), or that cannot be stored, is refused and the
-previous copy stays in force. A read that fails
+previous copy stays in force. A copy also waits for the
+[profile probe](#the-profile-probe) of its build and profiles, and a copy
+the probe refuses leaves the previous copy in force. A read that fails
 or does not parse leaves the copy that `state.json` names in force, and
 the health record names the error under `assignment_error` until a read
 parses. A read still running after the 15 seconds goes on beside the
@@ -472,9 +474,62 @@ sets on its roots after a restart.
 
 Any other field makes the document unreadable. The build comes from
 `current.json`. A change to the build, `name` or `counts` opens a new root
-at the next stint that has the build on disk, because a root binds one
-build, one campaign and one set of counts. A change to any other field
-applies to the next stint of the same root.
+at the next stint that has the build on disk and probed, because a root
+binds one build, one campaign and one set of counts. A change to the set
+of `profiles` applies to the first stint that starts after its probe
+admits it. A change to any other field applies to the next stint of the
+same root.
+
+### The profile probe
+
+A sweep freezes a profile only when the archive's worker lists it with
+its held bounds, implemented and unqualified; a family member's name has
+no profile line of its own and is refused. The runner asks the build that
+question before a copy comes into force, so a document that names a
+profile the build cannot sweep is refused once, by name, and no host
+opens a root for it.
+
+A verdict belongs to a pair: the build and the document's profiles,
+sorted and distinct. When the copy the runner would put in force has a
+pair without a verdict, the runner probes it on its own thread, one probe
+at a time: it checks the build against `builds/<build>/record.json` and
+runs
+
+```sh
+builds/<build>/campaign sim capabilities --archive builds/<build>/archive \
+  --artifacts <state>/probe --profile <names>
+```
+
+with the names joined by commas, waits at most 600 seconds on the
+monotonic clock, and removes `probe/` when the command ends. The probe
+judges the profiles alone. The sweep's other refusals, such as a count
+outside its listed range, a control that declares no failure or a
+history that expects no pass, still end the sweep itself.
+
+| Probe | What follows |
+| --- | --- |
+| exit 0 | the pair is admitted |
+| exit 2 with `usage: campaign sim` first on standard error | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until the runner restarts |
+| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses; a launcher that refuses the archive itself also exits 2, with that reason |
+| any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait |
+
+A verdict takes effect when the runner next builds the copy, which it
+does at its start and at the start of each stint. A document that names a
+new set of profiles therefore waits for its probe and for the next stint
+after it, and a fetched build is probed when its fetch returns. While a
+probe runs, the previous copy stays in force and `assignment_error` reads
+as before. With no copy in force, as at a first start, the runner stays
+in phase `blocked` and starts its stint when the verdict arrives. A
+refused pair is not probed again while the runner keeps its verdict: it
+keeps the verdicts of the build it would sweep next and of the build in
+force, and a restart forgets them. After a restart the pair of the copy
+that `state.json` names counts as admitted without a probe. A probe that
+returns after the store's documents moved to another build or another
+set of profiles is dropped, whatever it says.
+
+The unprobed note and a probe's refusal or failure are assignment
+errors, so [`status`](#health-and-status) exits 1 while the record names
+one.
 
 ### Fetching a build
 
@@ -520,10 +575,11 @@ the old `builds/<build>/` before its rename, so a failed rename leaves no
 build there, and a failed sync after the rename removes the new
 `builds/<build>/`; either way the next fetch publishes it again; the
 host keeps sweeping the build it has, and the fetch is tried again after
-one stint length. A fetched build is adopted at the next stint, also when
-`current.json` has moved again since. A new commit on `main` reaches a
-host within two stints when the download finishes within the stint that
-read it.
+one stint length. A fetched build is [probed](#the-profile-probe) when
+its fetch returns and adopted at the next stint that starts after the
+probe admits it, also when `current.json` has moved again since. A new
+commit on `main` reaches a host within two stints when the download and
+the probe finish within the stint that read it.
 
 A build already at `builds/<build>/` is admitted when its build record
 and binary have the digests of its own `record.json` and that record
@@ -540,10 +596,11 @@ length, inode and change times are unchanged is not read again.
 
 Each stint the runner:
 
-1. Reads the assignment as above, and starts the store pass and a fetch
-   on their own threads. With no assignment in force, it records phase
-   `blocked` and tries again after 60 seconds or when a fetch adopts a
-   build.
+1. Reads the assignment as above, and starts the store pass, a fetch and
+   a [profile probe](#the-profile-probe) on their own threads. With no
+   assignment in force, it records phase `blocked` and tries again after
+   60 seconds, or when a fetch adopts a build or a probe returns a
+   verdict.
 2. Checks that `builds/<build>/` holds the assigned build and binary; when
    it does not, it records phase `blocked` and tries again after one
    stint length. The current root stays current.
@@ -1280,6 +1337,7 @@ so a stopped watch stops the summaries, and a missing summary shows it.
 | `builds/.fetch-<build>/` | runner | a fetch in progress |
 | `uploads/<campaign>/` | runner | the local copy of each of a root's three objects, and `receipt`, the digest of the snapshot whose upload of all three completed |
 | `store/` | runner | downloads of `assignment.json` and `current.json` in progress, and the staged copy of the health record an upload reads |
+| `probe/` | runner, `campaign` | the artifact directory of a running [profile probe](#the-profile-probe), removed when the probe ends and before the next one starts |
 | `roots/<campaign>/` | `campaign` | a sweep root and its `confirm/state` |
 
 The runner replaces `state.json`, each assignment copy, `health.json`

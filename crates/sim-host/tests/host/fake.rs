@@ -234,14 +234,44 @@ fn archive(case: &Path, args: &[String]) -> u64 {
 
 fn capabilities(case: &Path, args: &[String]) -> u64 {
     let archive = PathBuf::from(flag(args, "--archive").unwrap_or_default());
+    let profile = flag(args, "--profile");
     log(
         case,
         &json!({"event": "capabilities", "command": "campaign", "t": now_ms(),
-                "archive": archive}),
+                "archive": archive, "profile": profile}),
     );
     if fs::read(archive.join("worker")).ok().as_deref() != Some(b"worker".as_slice()) {
         eprintln!("campaign sim capabilities: the archive's worker differs from its record");
         return 2;
+    }
+    if let Some(names) = &profile {
+        if case.join("capabilities.usage").exists() {
+            eprintln!("usage: campaign sim archive --output DIR [--cargo PATH]");
+            return 2;
+        }
+        let ended = |class: &str, reason: String| {
+            println!(
+                "{}",
+                json!({"artifact": flag(args, "--artifacts"), "capabilities": null,
+                       "class": class, "reason": reason})
+            );
+        };
+        let code = scripted(case, "capabilities.codes", ordinal(case, "capabilities"), 0);
+        if code != 0 {
+            ended("incomplete", format!("a scripted failure with code {code}"));
+            return code;
+        }
+        let refused = fs::read_to_string(case.join("capabilities.refused")).unwrap_or_default();
+        let refused = names
+            .split(',')
+            .find(|name| refused.split_whitespace().any(|listed| listed == *name));
+        if let Some(name) = refused {
+            ended(
+                "rejected",
+                format!("profile {name} has no listed held bounds"),
+            );
+            return 2;
+        }
     }
     println!("{{\"capabilities\":\"profile: a\"}}");
     0

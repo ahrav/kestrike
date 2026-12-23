@@ -26,6 +26,7 @@ use crate::cli::Run;
 use crate::health::{Health, Phase};
 use crate::lines::Lines;
 use crate::pass::{self, Output};
+use crate::probe::{self, Pair, Verdict};
 use crate::snapshot::{self, Observation};
 use crate::state::{Confirmation, Retry, Root, State};
 use crate::store::Bucket;
@@ -213,6 +214,11 @@ struct Fetching {
     handle: JoinHandle<Result<(), String>>,
 }
 
+struct Probing {
+    pair: Pair,
+    handle: JoinHandle<Result<Verdict, String>>,
+}
+
 enum RootChoice {
     Ready(String),
     Blocked(String),
@@ -228,9 +234,11 @@ pub struct Runner {
     fetched: Option<Commit>,
     assignment: Option<Assignment>,
     /// Why the runner works from an earlier copy or from none: the stored
-    /// copy did not load, or `compose` refused the copy of the latest read.
-    /// Only a copy that `compose` accepts clears it, so every health record
-    /// written until then, the `stopped` record included, names it.
+    /// copy did not load, `compose` refused the copy of the latest read, or
+    /// that copy's profile probe gave no verdict. When `compose` accepts a
+    /// copy, it sets `copy_error` to [`probe::UNPROBED`] or clears the
+    /// field, so every health record written until then, the `stopped`
+    /// record included, names the error.
     copy_error: Option<String>,
     /// The error of the last read of the store's documents. A read that
     /// parses clears it and leaves `copy_error` as it is.
@@ -242,6 +250,14 @@ pub struct Runner {
     docs: Option<JoinHandle<Result<(Document, Commit), String>>>,
     fetch: Option<Fetching>,
     fetch_after: Option<Instant>,
+    /// The verdict of each probed pair whose build is the candidate's or
+    /// the build of the copy in force. `load_copy` records the stored
+    /// copy's pair as admitted.
+    probed: BTreeMap<Pair, Verdict>,
+    probe: Option<Probing>,
+    /// The pair whose probe gave no verdict, and when its next probe may
+    /// start.
+    probe_after: Option<(Pair, Instant)>,
     adopted: bool,
     observed: Option<Result<Observation, String>>,
     confirmed_since: BTreeSet<String>,
@@ -345,6 +361,9 @@ fn start(options: Run) -> Result<Runner, String> {
         docs: None,
         fetch: None,
         fetch_after: None,
+        probed: BTreeMap::new(),
+        probe: None,
+        probe_after: None,
         adopted: false,
         observed: None,
         confirmed_since: BTreeSet::new(),
@@ -370,7 +389,7 @@ fn start(options: Run) -> Result<Runner, String> {
 impl Runner {
     fn serve(&mut self) -> u8 {
         let mut outcome = self.restore_assignment();
-        let after = deadline(self.stint_length());
+        let after = deadline(self.read_stint());
         for (campaign, root) in &self.state.roots {
             if root.instance == self.instance
                 && (root.confirmation != Confirmation::Idle || root.pending)
@@ -401,7 +420,7 @@ impl Runner {
 
     /// Loads the recorded assignment copy, then reads the store's documents
     /// for at most [`DOCS_WAIT`] and composes the copy, so
-    /// [`Runner::stint_length`] is the stint of the assignment in force when
+    /// [`Runner::read_stint`] is the stint of that read's document when
     /// `serve` sets the restart waits. No poll runs during that read, so no
     /// `confirm` starts before those waits are set.
     fn restore_assignment(&mut self) -> Result<(), String> {
@@ -419,6 +438,16 @@ impl Runner {
 
     fn stint_length(&self) -> Duration {
         self.stint_seconds().map_or(IDLE, Duration::from_secs)
+    }
+
+    /// Restart waits and fetch retries use the latest parsed document's
+    /// stint even when an earlier assignment remains in force.
+    fn read_stint(&self) -> Duration {
+        self.latest
+            .as_ref()
+            .map_or(self.stint_length(), |(document, _)| {
+                Duration::from_secs(document.stint)
+            })
     }
 
     fn stint_seconds(&self) -> Option<u64> {
@@ -467,7 +496,9 @@ impl Runner {
                 path.display()
             ));
         }
-        self.assignment = Some(Assignment::parse(&bytes)?);
+        let assignment = Assignment::parse(&bytes)?;
+        self.probed.insert(Pair::of(&assignment), Verdict::Admitted);
+        self.assignment = Some(assignment);
         Ok(())
     }
 
@@ -488,6 +519,30 @@ impl Runner {
             .is_some_and(|fetching| fetching.commit.build == build)
     }
 
+    fn usable(&self, commit: &Commit) -> bool {
+        !self.fetching(commit) && self.on_disk(commit)
+    }
+
+    /// `compose` pairs the latest read's document with the selected commit,
+    /// even when that commit comes from an earlier read.
+    fn commit(&self) -> Option<&Commit> {
+        let (_, latest) = self.latest.as_ref()?;
+        if self.usable(latest) {
+            return Some(latest);
+        }
+        if let Some(fetched) = &self.fetched
+            && self.usable(fetched)
+        {
+            return Some(fetched);
+        }
+        self.assignment.as_ref().map(|previous| &previous.commit)
+    }
+
+    fn wanted(&self) -> Option<Pair> {
+        let (document, _) = self.latest.as_ref()?;
+        Some(Pair::new(&self.commit()?.build, &document.profiles))
+    }
+
     /// Puts in force the copy of the latest read's document with the
     /// commit of the build to sweep, once the copy is stored and recorded.
     /// With no read yet, or no build on disk and no earlier copy to take the
@@ -495,23 +550,40 @@ impl Runner {
     /// be stored is refused: the previous copy stays in force, and
     /// `copy_error` names the refusal until a later call accepts a copy.
     fn compose(&mut self) -> Result<(), String> {
-        let Some((document, latest)) = self.latest.clone() else {
-            return Ok(());
-        };
-        let commit = if !self.fetching(&latest) && self.on_disk(&latest) {
-            self.fetched = None;
-            latest
-        } else if let Some(fetched) = self.fetched.clone()
-            && !self.fetching(&fetched)
-            && self.on_disk(&fetched)
+        if self
+            .latest
+            .as_ref()
+            .is_some_and(|(_, latest)| self.usable(latest))
         {
-            fetched
-        } else if let Some(previous) = &self.assignment {
-            previous.commit.clone()
-        } else {
+            self.fetched = None;
+        }
+        let Some((document, _)) = &self.latest else {
             return Ok(());
         };
-        let assignment = Assignment { document, commit };
+        let Some(commit) = self.commit() else {
+            return Ok(());
+        };
+        let assignment = Assignment {
+            document: document.clone(),
+            commit: commit.clone(),
+        };
+        let pair = Pair::of(&assignment);
+        let in_force = self.assignment.as_ref().map(Assignment::build);
+        self.probed.retain(|probed, _| {
+            probed.build == pair.build || Some(probed.build.as_str()) == in_force
+        });
+        let note = match self.probed.get(&pair) {
+            None => return Ok(()),
+            Some(Verdict::Refused(reason)) => {
+                self.copy_error = Some(format!(
+                    "the profile probe of builds/{} refused the copy: {reason}",
+                    pair.build
+                ));
+                return Ok(());
+            }
+            Some(Verdict::Admitted) => None,
+            Some(Verdict::Unprobed) => Some(probe::UNPROBED.to_owned()),
+        };
         let bytes = serde_json::to_vec(&assignment).map_err(|error| error.to_string())?;
         if bytes.len() as u64 > crate::assignment::COPY_BOUND {
             self.copy_error = Some(format!(
@@ -538,7 +610,7 @@ impl Runner {
             self.save()?;
         }
         self.assignment = Some(assignment);
-        self.copy_error = None;
+        self.copy_error = note;
         Ok(())
     }
 
@@ -749,16 +821,63 @@ impl Runner {
             Err(error) if signal::stopping() => drop(error),
             Err(error) => {
                 self.fetch_error = Some(error);
-                let wait = self
-                    .latest
-                    .as_ref()
-                    .map_or(self.stint_length(), |(document, _)| {
-                        Duration::from_secs(document.stint)
-                    });
-                self.fetch_after = Some(deadline(wait));
+                self.fetch_after = Some(deadline(self.read_stint()));
             }
         }
         self.write_health();
+        Ok(())
+    }
+
+    fn start_probe(&mut self) {
+        if self.probe.is_some() || signal::stopping() {
+            return;
+        }
+        let Some(pair) = self.wanted() else {
+            return;
+        };
+        let waits = self
+            .probe_after
+            .as_ref()
+            .is_some_and(|(failed, after)| *failed == pair && Instant::now() < *after);
+        if waits || self.probed.contains_key(&pair) {
+            return;
+        }
+        let state = self.options.state.clone();
+        let probed = pair.clone();
+        let handle = std::thread::spawn(move || probe::probe(&state, &probed, Halt::OnStop));
+        self.probe = Some(Probing { pair, handle });
+    }
+
+    fn poll_probe(&mut self) -> Result<(), String> {
+        if !self
+            .probe
+            .as_ref()
+            .is_some_and(|probing| probing.handle.is_finished())
+        {
+            return Ok(());
+        }
+        let probing = self.probe.take().expect("a finished probe");
+        let judged = probing
+            .handle
+            .join()
+            .map_err(|_| "the profile probe panicked".to_owned())?;
+        if signal::stopping() || self.wanted().as_ref() != Some(&probing.pair) {
+            return Ok(());
+        }
+        match judged {
+            Ok(verdict) => {
+                self.probed.insert(probing.pair, verdict);
+                self.adopted = true;
+            }
+            Err(error) => {
+                self.copy_error = Some(format!(
+                    "the profile probe of builds/{} gave no verdict: {error}",
+                    probing.pair.build
+                ));
+                self.probe_after = Some((probing.pair, deadline(self.stint_length())));
+                self.write_health();
+            }
+        }
         Ok(())
     }
 
@@ -1279,8 +1398,10 @@ impl Runner {
         self.poll_pass()?;
         self.poll_docs()?;
         self.poll_fetch()?;
+        self.poll_probe()?;
         self.poll_record();
         self.start_fetch();
+        self.start_probe();
         if self.confirm.is_none()
             && !signal::stopping()
             && let Some(campaign) = self.next_confirm()
@@ -1619,6 +1740,9 @@ impl Runner {
         if let Some(fetching) = self.fetch.take() {
             let _ = fetching.handle.join();
         }
+        if let Some(probing) = self.probe.take() {
+            let _ = probing.handle.join();
+        }
         if let Some(record) = self.record.take() {
             let _ = record.join();
         }
@@ -1698,14 +1822,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        Report, Runner, Usage, backlog_only, record_period, report, retry_wait, stop_deadlines,
-        used,
+        Probing, Report, Runner, Usage, backlog_only, record_period, report, retry_wait,
+        stop_deadlines, used,
     };
     use crate::assignment::{Assignment, Document};
     use crate::build::{self, Commit};
     use crate::cgroup::Layout;
     use crate::cli::{Host, Run};
     use crate::health::{Health, Phase};
+    use crate::probe::{Pair, Verdict};
     use crate::state::{Confirmation, Retry, Root, State};
     use crate::store::Bucket;
 
@@ -1743,6 +1868,9 @@ mod tests {
             docs: None,
             fetch: None,
             fetch_after: None,
+            probed: BTreeMap::new(),
+            probe: None,
+            probe_after: None,
             adopted: false,
             observed: None,
             confirmed_since: BTreeSet::new(),
@@ -2482,7 +2610,8 @@ mod tests {
             processes: 64,
             stint: 600,
         };
-        runner.latest = Some((document, commit.clone()));
+        runner.latest = Some((document.clone(), commit.clone()));
+        admit(&mut runner, &document, &commit);
         let (release, released) = std::sync::mpsc::channel::<()>();
         runner.fetch = Some(super::Fetching {
             commit: commit.clone(),
@@ -2533,6 +2662,112 @@ mod tests {
         }
     }
 
+    fn admit(runner: &mut Runner, document: &Document, commit: &Commit) {
+        let pair = Pair::new(&commit.build, &document.profiles);
+        runner.probed.insert(pair, Verdict::Admitted);
+    }
+
+    /// While a probe runs, `compose` keeps the previous copy in force with
+    /// `copy_error` unchanged, and `start_probe` retains the active probe.
+    /// Once the latest document names a different profile set, the returned
+    /// probe's verdict or error leaves `probed`, `copy_error` and the retry
+    /// wait unchanged.
+    #[test]
+    fn a_probe_that_returns_for_a_pair_the_documents_left_is_dropped() {
+        for returned in [
+            Ok(Verdict::Refused(
+                "profile b has no listed held bounds".to_owned(),
+            )),
+            Err("campaign sim capabilities exited 3: a failure".to_owned()),
+        ] {
+            let dir = crate::file::scratch("stale-probe");
+            let mut runner = runner(&dir);
+            crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+            let commit = installed(&mut runner);
+            let first = document(vec!["a".into()]);
+            admit(&mut runner, &first, &commit);
+            runner.latest = Some((first, commit.clone()));
+            runner.compose().expect("the stint composes");
+            let previous = runner.assignment.clone();
+            assert!(previous.is_some(), "the first copy is accepted");
+
+            let second = document(vec!["b".into()]);
+            let pair = Pair::new(&commit.build, &second.profiles);
+            runner.latest = Some((second, commit.clone()));
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let verdict = returned.clone();
+            runner.probe = Some(Probing {
+                pair: pair.clone(),
+                handle: std::thread::spawn(move || {
+                    let _ = released.recv();
+                    verdict
+                }),
+            });
+            runner.compose().expect("the stint composes");
+            assert_eq!(runner.assignment, previous, "the previous copy stays");
+            assert_eq!(runner.copy_error, None, "the error reads as before");
+            runner.start_probe();
+            assert_eq!(
+                runner.probe.as_ref().map(|probing| &probing.pair),
+                Some(&pair),
+                "one probe runs at a time"
+            );
+
+            let third = document(vec!["c".into()]);
+            admit(&mut runner, &third, &commit);
+            runner.latest = Some((third, commit));
+            release.send(()).expect("the probe returns");
+            while !runner
+                .probe
+                .as_ref()
+                .is_some_and(|probing| probing.handle.is_finished())
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            runner.poll_probe().expect("the probe is joined");
+            assert!(runner.probe.is_none(), "the poll took the probe's result");
+            assert!(!runner.probed.contains_key(&pair), "{returned:?}");
+            assert_eq!(runner.copy_error, None, "{returned:?}");
+            assert!(runner.probe_after.is_none(), "{returned:?}");
+            std::fs::remove_dir_all(&dir).expect("cleanup");
+        }
+    }
+
+    #[test]
+    fn a_probe_error_delays_the_next_probe_of_its_own_pair() {
+        let dir = crate::file::scratch("probe-wait");
+        let mut runner = runner(&dir);
+        let commit = installed(&mut runner);
+        let failed = document(vec!["a".into()]);
+        let pair = Pair::new(&commit.build, &failed.profiles);
+        runner.latest = Some((failed, commit.clone()));
+        runner.probe = Some(Probing {
+            pair,
+            handle: finished(Err(
+                "campaign sim capabilities exited 3: a failure".to_owned()
+            )),
+        });
+        runner.poll_probe().expect("the probe is joined");
+        assert_eq!(
+            runner.copy_error,
+            Some(format!(
+                "the profile probe of builds/{} gave no verdict: campaign sim capabilities \
+                 exited 3: a failure",
+                commit.build
+            ))
+        );
+        runner.start_probe();
+        assert!(runner.probe.is_none(), "the failed pair waits");
+        let other = document(vec!["b".into()]);
+        let wanted = Pair::new(&commit.build, &other.profiles);
+        runner.latest = Some((other, commit));
+        runner.start_probe();
+        let probing = runner.probe.take().expect("the other pair is probed");
+        assert_eq!(probing.pair, wanted);
+        let _ = probing.handle.join();
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
     /// The two ways `compose` refuses a copy.
     #[derive(Clone, Copy, Debug)]
     enum Refusal {
@@ -2554,7 +2789,9 @@ mod tests {
             let mut runner = runner(&dir);
             crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
             let commit = installed(&mut runner);
-            runner.latest = Some((document(vec!["a".into()]), commit.clone()));
+            let first = document(vec!["a".into()]);
+            admit(&mut runner, &first, &commit);
+            runner.latest = Some((first, commit.clone()));
             runner.compose().expect("the stint composes");
             let previous = runner
                 .assignment
@@ -2584,6 +2821,7 @@ mod tests {
                 None => "the stored copy would hold ".to_owned(),
             };
             runner.latest = Some((next.clone(), commit.clone()));
+            admit(&mut runner, &next, &commit);
             runner.compose().expect("the stint composes");
             assert_eq!(
                 runner.assignment.as_ref(),
@@ -2658,6 +2896,7 @@ mod tests {
                 }
                 None => document(vec!["c".into()]),
             };
+            admit(&mut runner, &accepted, &commit);
             runner.latest = Some((accepted.clone(), commit));
             runner.compose().expect("the stint composes");
             assert_eq!(
@@ -2715,7 +2954,9 @@ mod tests {
                 .is_some_and(|error| error.ends_with(" is missing")),
             "{named:?}"
         );
-        runner.latest = Some((document(vec!["a".into()]), on_disk));
+        let read = document(vec!["a".into()]);
+        admit(&mut runner, &read, &on_disk);
+        runner.latest = Some((read, on_disk));
         runner.compose().expect("the stint composes");
         assert!(runner.assignment.is_some(), "the copy is written again");
         runner.write_health();

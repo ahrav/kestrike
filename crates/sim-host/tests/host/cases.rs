@@ -71,6 +71,18 @@ pub const CASES: &[(&str, fn())] = &[
         an_unreadable_assignment_leaves_the_stored_copy_in_force,
     ),
     (
+        "a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it",
+        a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it,
+    ),
+    (
+        "a_launcher_without_the_profile_flag_admits_the_copy_unprobed",
+        a_launcher_without_the_profile_flag_admits_the_copy_unprobed,
+    ),
+    (
+        "a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint",
+        a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint,
+    ),
+    (
         "a_lost_or_altered_copy_is_rewritten_from_the_source",
         a_lost_or_altered_copy_is_rewritten_from_the_source,
     ),
@@ -1277,6 +1289,11 @@ fn stints_a_kill_and_a_restart_keep_one_root() {
         "{campaigns:?}"
     );
     assert_eq!(case.roots(), [campaigns[0].clone()]);
+    assert_eq!(
+        probed(&case),
+        ["a"],
+        "the restart takes the stored copy's pair as probed"
+    );
     let state = case.runner_state();
     assert_eq!(state["roots"].as_object().expect("roots").len(), 1);
     assert!(
@@ -1624,16 +1641,25 @@ fn a_replaced_assignment_changes_the_next_stint_only() {
         !case.events("sweep", "start").is_empty()
     });
     case.assign(&build, &["c"], 2);
-    case.wait_for("the second stint and a confirm", |case| {
-        case.events("sweep", "start").len() >= 2 && !case.events("confirm", "start").is_empty()
+    case.wait_for("a stint of the replaced assignment and a confirm", |case| {
+        swept_profiles(case).iter().any(|profiles| profiles == "c")
+            && !case.events("confirm", "start").is_empty()
     });
     stop(runner);
     let starts = case.events("sweep", "start");
     let exits = case.events("sweep", "exit");
-    assert_eq!(arg(&starts[0], "--profiles"), "a,a,b");
-    assert_eq!(arg(&starts[1], "--profiles"), "c");
+    let swept = swept_profiles(&case);
+    let replaced = swept
+        .iter()
+        .position(|profiles| profiles == "c")
+        .expect("a stint of the replaced assignment");
+    assert!(
+        replaced >= 1 && swept[..replaced].iter().all(|profiles| profiles == "a,a,b"),
+        "{swept:?}"
+    );
+    assert_eq!(probed(&case), ["a,b", "c"], "each set is probed once");
     let campaign = arg(&starts[0], "--campaign");
-    assert_eq!(arg(&starts[1], "--campaign"), campaign);
+    assert_eq!(arg(&starts[replaced], "--campaign"), campaign);
     assert_eq!(exits[0]["terminated"], false);
     assert!(
         time(&exits[0]) - time(&starts[0]) >= 2_000,
@@ -1766,6 +1792,143 @@ fn stored_copy(case: &Case) -> PathBuf {
     case.state()
         .join("assignments")
         .join(format!("{digest}.json"))
+}
+
+fn probed(case: &Case) -> Vec<String> {
+    probes(case)
+        .iter()
+        .map(|entry| entry["profile"].as_str().expect("a value").to_owned())
+        .collect()
+}
+
+fn probes(case: &Case) -> Vec<Value> {
+    case.log()
+        .into_iter()
+        .filter(|entry| entry["event"] == "capabilities" && entry["profile"].is_string())
+        .collect()
+}
+
+fn stored_assignment_error(case: &Case) -> Option<String> {
+    stored_record(case, RECORD)?["assignment_error"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn swept_profiles(case: &Case) -> Vec<String> {
+    case.events("sweep", "start")
+        .iter()
+        .map(|entry| arg(entry, "--profiles"))
+        .collect()
+}
+
+fn a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it() {
+    let case = Case::new("probe-refused");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 1);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let digest = case.runner_state()["assignment"].clone();
+    case.script("capabilities.refused", "x");
+    case.assign(&build, &["x", "a", "x"], 1);
+    let refusal = format!(
+        "the profile probe of builds/{build} refused the copy: profile x has no listed held bounds"
+    );
+    case.wait_for("the refusal in the stored record", |case| {
+        stored_assignment_error(case).as_deref() == Some(refusal.as_str())
+    });
+    let refused = case.events("sweep", "start").len();
+    case.wait_for("two stints behind the refusal", |case| {
+        case.events("sweep", "start").len() >= refused + 2
+    });
+    assert_eq!(
+        case.runner_state()["assignment"],
+        digest,
+        "the old copy stays recorded"
+    );
+    assert_eq!(probed(&case), ["a", "a,x"], "each pair is probed once");
+    case.assign(&build, &["b"], 1);
+    case.wait_for("a stint of the repaired assignment", |case| {
+        swept_profiles(case).iter().any(|profiles| profiles == "b")
+    });
+    case.wait_for("the stored record to clear", |case| {
+        stored_record(case, RECORD).is_some_and(|record| record["assignment_error"].is_null())
+    });
+    stop(runner);
+    let swept = swept_profiles(&case);
+    let repaired = swept
+        .iter()
+        .position(|profiles| profiles == "b")
+        .expect("a stint of the repaired assignment");
+    assert!(
+        swept[..repaired].iter().all(|profiles| profiles == "a"),
+        "{swept:?}"
+    );
+}
+
+fn a_launcher_without_the_profile_flag_admits_the_copy_unprobed() {
+    const NOTE: &str = "the build's launcher takes no --profile; its profiles went unprobed";
+    let case = Case::new("probe-usage");
+    let build = case.build("one");
+    case.script("capabilities.usage", "");
+    case.assign(&build, &["a"], 1);
+    let runner = case.start();
+    case.wait_for("three stints and the note in the stored record", |case| {
+        case.events("sweep", "exit").len() >= 3
+            && stored_assignment_error(case).as_deref() == Some(NOTE)
+    });
+    stop(runner);
+    let stopped = stored_record(&case, RECORD).expect("the stopped record");
+    assert_eq!(stopped["phase"], "stopped", "{stopped:#}");
+    assert_eq!(stopped["assignment_error"], NOTE, "{stopped:#}");
+    let swept = swept_profiles(&case);
+    assert!(swept.iter().all(|profiles| profiles == "a"), "{swept:?}");
+    assert_eq!(probed(&case), ["a"]);
+}
+
+fn a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint() {
+    let case = Case::new("probe-no-verdict");
+    let build = case.build("one");
+    case.script("capabilities.codes", "0 3 0");
+    case.assign(&build, &["a"], 3);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let digest = case.runner_state()["assignment"].clone();
+    case.assign(&build, &["c"], 1);
+    let failure = format!(
+        "the profile probe of builds/{build} gave no verdict: campaign sim capabilities \
+         exited 3: a scripted failure with code 3"
+    );
+    case.wait_for("the failure in the stored record", |case| {
+        stored_assignment_error(case).as_deref() == Some(failure.as_str())
+    });
+    assert_eq!(
+        case.runner_state()["assignment"],
+        digest,
+        "the old copy stays recorded"
+    );
+    case.wait_for("a stint of the new assignment", |case| {
+        swept_profiles(case).iter().any(|profiles| profiles == "c")
+    });
+    case.wait_for("the stored record to clear", |case| {
+        stored_record(case, RECORD).is_some_and(|record| record["assignment_error"].is_null())
+    });
+    stop(runner);
+    assert_eq!(probed(&case), ["a", "c", "c"]);
+    let probes = probes(&case);
+    let waited = time(&probes[2]) - time(&probes[1]);
+    assert!(
+        waited >= 3_000,
+        "the second probe came {waited} ms after the first, inside the 3 s stint in force"
+    );
+    let swept = swept_profiles(&case);
+    let admitted = swept
+        .iter()
+        .position(|profiles| profiles == "c")
+        .expect("a stint of the new assignment");
+    assert!(
+        swept[..admitted].iter().all(|profiles| profiles == "a"),
+        "{swept:?}"
+    );
 }
 
 fn a_lost_or_altered_copy_is_rewritten_from_the_source() {
@@ -1982,8 +2145,11 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
     let build = case.install("one");
     case.assign(&build, &["a"], 2);
     let program = sim_host::build::campaign(&case.state(), &build);
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
     let runner = case.start();
+    case.wait_for("the first stint", |case| {
+        !case.events("sweep", "start").is_empty()
+    });
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
         health["phase"] == "waiting"
@@ -1993,11 +2159,9 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
     });
     let restored = fake::now_ms();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
-    case.wait_for("the retry", |case| {
-        !case.events("sweep", "start").is_empty()
-    });
+    case.wait_for("the retry", |case| case.events("sweep", "start").len() >= 2);
     stop(runner);
-    let start = time(&case.events("sweep", "start")[0]);
+    let start = time(&case.events("sweep", "start")[1]);
     assert!(
         start - restored >= 1_500,
         "the retry came {} ms after the fake returned",
@@ -3401,8 +3565,12 @@ fn a_published_build_is_fetched_and_swept() {
             .any(|entry| arg(entry, "--archive").contains(&build))
     });
     stop(runner);
-    let probes = case.events("campaign", "capabilities");
-    assert_eq!(probes.len(), 1, "the fetch checked the archive once");
+    let checks = case
+        .events("campaign", "capabilities")
+        .into_iter()
+        .filter(|entry| entry["profile"].is_null())
+        .count();
+    assert_eq!(checks, 1, "the fetch checked the archive once");
     let record = read_json(&sim_host::build::record(&case.state(), &build));
     assert_eq!(record["commit"], head);
 }

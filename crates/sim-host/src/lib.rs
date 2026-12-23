@@ -15,6 +15,7 @@ pub mod instance;
 pub mod lenient;
 pub mod lines;
 pub mod pass;
+pub mod probe;
 pub mod publish;
 pub mod report;
 pub mod runner;
