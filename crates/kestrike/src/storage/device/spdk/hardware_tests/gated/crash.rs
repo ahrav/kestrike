@@ -1567,8 +1567,18 @@ pub(super) struct Stream {
     pub(super) written: u64,
 }
 
+/// `unjudged` names a start that was armed with a pass instant, which `check` holds no judgment for.
+fn unjudged(interrupted: &Interrupted) -> Option<String> {
+    let instant = interrupted.instant().filter(|instant| instant.pass())?;
+    Some(format!(
+        "start {} was armed with {}, and check judges no pass instant",
+        interrupted.ordinal,
+        instant.word()
+    ))
+}
+
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with a
-/// pass instant, which `check` holds no judgment for; the start was armed with an
+/// pass instant, as [`unjudged`] names it; the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
 /// device operations of the instant's kind; the instant is `streaming` and the record does not read asked with
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
@@ -1583,10 +1593,8 @@ pub(super) fn unreached(
 ) -> Option<String> {
     let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
     let word = instant.word();
-    if instant.pass() {
-        return Some(format!(
-            "start {start} was armed with {word}, and check judges no pass instant"
-        ));
+    if let Some(why) = unjudged(interrupted) {
+        return Some(why);
     }
     let Some(record) = &interrupted.record else {
         return Some(format!(
@@ -2660,7 +2668,8 @@ fn ledger_named(dir: &Path) -> Result<(), String> {
 /// `withheld` names the rule that withholds a result for a cycle behind `interrupted`, where one does, in the
 /// order [`ruled`] holds them: an interrupted start that opened under the session of another interrupted start
 /// or of another start of `opens`; a ledger row under a session that no start of `opens` names, as [`unbound`]
-/// reads the rows; what [`unreached`] names for the latest interrupted start and `reused`, its reuse record;
+/// reads the rows; an interrupted start, the latest or an older one, that was armed with a pass instant, as
+/// [`unjudged`] names it; what [`unreached`] names for the latest interrupted start and `reused`, its reuse record;
 /// an interrupted session that holds ledger rows and whose owner left no record; and an interrupted session
 /// whose rows cannot be placed against its record's acknowledged acts. The doc of [`ruled`] states each rule.
 /// [`ruled`] holds the judged start to them, and [`unserved`] holds an earlier recovery to them ahead of its
@@ -2763,6 +2772,7 @@ fn withheld(
     };
     doubled
         .or_else(|| unbound(ledger, opens))
+        .or_else(|| interrupted.iter().find_map(unjudged))
         .or_else(|| unreached(latest, reused, stream, ledger))
         .or_else(unrecorded)
         .or_else(short)
@@ -2795,7 +2805,8 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// of another start or of counts that no `reuse` writes is; where an interrupted start
 /// opened under the session of another interrupted start or of another start of `opens`, so that session's
 /// rows and its debt cannot be told apart between them; where a ledger row stands under a session that no
-/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where
+/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where an interrupted
+/// start of the cycle, the latest or an older one, was armed with a pass instant, as [`unjudged`] names it; where
 /// `unreached` names a reason; where an interrupted session holds ledger rows and its owner left no record, so
 /// what that session owes is unknown; where an interrupted session's rows cannot be placed against its record's
 /// acknowledged acts; and where the count of filled keys among `missed` is another than the report's

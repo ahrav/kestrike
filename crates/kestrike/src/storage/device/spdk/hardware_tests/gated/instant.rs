@@ -11,7 +11,9 @@
 //! - ONE-WORD-TWO-READERS: The instant's variable also names the instant of a crash exercise's kill, which
 //!   [`super::instants::Given::read`] reads, and that reader refuses a word outside its eight: the two held
 //!   instants, `streaming` and the five pass instants. It takes the five pass words as words of a crash; the
-//!   crash exercise's `fill` refuses a pass word, and its `check` judges no cycle armed with one. The gated start
+//!   crash exercise's `fill` refuses a pass word, and its `check` gives a cycle with a pass-armed interruption
+//!   at any of its starts no result. A standing failure of that check's first or second rule, or a reuse hit
+//!   with other bytes, keeps its precedence over the refusal and prints its failing `RESULT`. The gated start
 //!   and its owner observe the variable once ([`observed`]) and route that one value: they hand it to the
 //!   crash's reader through [`crash_words`], where a word of the nine reads as absent, and
 //!   [`named`] reads an empty word and a word of that reader's eight as no state. So a command arms by at most
@@ -52,7 +54,10 @@ The gated start and its owner also read:
                              exits 2 for a word of a crash's instant, since it then judges a state's reading and
                              takes no pass on such a word. A crash exercise's cycle is judged by
                              gated::crash::check, which reads no instant's word and takes each interrupted
-                             start's instant from its cell-armed.<ordinal> record under either arm
+                             start's instant from its cell-armed.<ordinal> record under either arm. A pass
+                             word at any interrupted start gives the cycle no RESULT, but for a standing
+                             failure of that check's first or second rule or a reuse hit with other bytes,
+                             whose failing RESULT it prints
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then,
 where the tenure arms a hold, a line of the regions that hold was armed by, a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache

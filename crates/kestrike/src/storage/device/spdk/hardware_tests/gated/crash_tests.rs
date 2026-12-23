@@ -8112,6 +8112,70 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     assert!(sent.contains("the stream's last act"), "{sent}");
 }
 
+/// `twice_interrupted` rules a cycle of two interrupted starts with no ledger row and no record, start 1 armed
+/// with the first word and start 2 with the second, an empty word for none, behind the standing `result`. It
+/// returns the verdict with the report's `result` and `no_result`.
+fn twice_interrupted(words: [&str; 2], result: &Value) -> (Result<Value, String>, Value, Value) {
+    let (older, judging) = (SESSION - (1 << 32), SESSION + (1 << 32));
+    let start = |ordinal: u64, session: u64, word: &str| Interrupted {
+        ordinal,
+        session: Some(session),
+        armed: (!word.is_empty()).then(|| armed(word, None)),
+        record: None,
+    };
+    let interrupted = [start(1, older, words[0]), start(2, SESSION, words[1])];
+    let opens = [(1, older), (2, SESSION), (3, judging)];
+    let none = Stream {
+        acts: 0,
+        refilled: 0,
+        written: 0,
+    };
+    let report = json!({"missed_fills": 0, "result": result});
+    let (report, verdict) = ruled(
+        (&interrupted, &opens),
+        None,
+        (&rows_of(&[]), none, None),
+        &BTreeSet::new(),
+        (result.clone(), report),
+    );
+    (
+        verdict,
+        report["result"].clone(),
+        report["no_result"].clone(),
+    )
+}
+
+#[test]
+fn a_pass_armed_interruption_at_an_older_start_is_no_result_as_one_at_the_latest_is() {
+    let passing = json!({"ok": true, "reason_code": "opened warm"});
+    assert_eq!(
+        twice_interrupted(["", ""], &passing),
+        (Ok(passing.clone()), passing.clone(), Value::Null),
+        "premise: two interruptions with no instant and no row leave the standing result"
+    );
+    for (words, start) in [(["walk-done", ""], 1), (["", "walk-done"], 2)] {
+        let why =
+            format!("start {start} was armed with walk-done, and check judges no pass instant");
+        assert_eq!(
+            twice_interrupted(words, &passing),
+            (Err(why.clone()), Value::Null, json!(why)),
+            "{words:?}: a pass instant at any interrupted start of the cycle withholds the result"
+        );
+    }
+}
+
+#[test]
+fn a_standing_failure_of_the_first_rule_stands_ahead_of_the_refusal_of_a_pass_armed_cycle() {
+    let failing = json!({"ok": false, "reason_code": "check:1"});
+    for words in [["", "publish-committed"], ["publish-committed", ""]] {
+        assert_eq!(
+            twice_interrupted(words, &failing),
+            (Ok(failing.clone()), failing.clone(), Value::Null),
+            "{words:?}: the failure that the record holds is printed, and the refusal hides none"
+        );
+    }
+}
+
 #[test]
 fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_check_1() {
     let interrupted = Interrupted {
