@@ -16301,6 +16301,33 @@
       "reference": "12 committed traces, 147 steps, each trace naming the sha256 of the model's text; at each step the replay compares the action the trace's label names with the event's, the production call's outcome and the buffer and incarnation it names with the trace's event, and each buffer's obligation class, incarnation and device reference count, the free stack, the mismatched-return count, the retired count and the ended-hold count with the model's state, model incarnation i being production incarnation base + i; the six listed pairs are, at this head, every outcome an action of the model names; the test pins the two lines of the model's step, which name the actions and no outcome: a change of the model's text fails the replay at the digest first, and once the traces are written again for the changed model, an outcome added to an action that no trace reaches would not fail the comparison of the reached outcomes with the list; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs on one thread; the model's lent, raw, issued and reissued are not compared"
     },
     {
+      "id": "port-attach-opens-the-function-s-own-config-and-reset",
+      "property": "port-attach-opens-the-function-s-own-config-and-reset",
+      "transition": "the port's open of its PCI function (native/pci.rs Function::open), which EnaPort::attach calls with the host and the address, over a scratch host whose sys shows the function's config and reset as ordinary files: under a mount table that lists a mount at the function's config, under one that lists a mount at its reset, and under one that shows no mount over either",
+      "invariant": "under a mount that the calling thread's mount table lists at the function's config or at its reset, the open is refused with the bind module's refusal of a cover, so neither the clear of bus mastering nor the reset is written to a covering file; under a table that shows no cover, the open of a function whose config is an ordinary file is refused at the read of that descriptor, with an error of another kind than the cover's, also where the file holds no byte to read and where the host shows no reset; and the one function that opens and reads each descriptor refuses the scratch config and the scratch reset alike, each opened as the opener opens it",
+      "job": "workspace",
+      "tests": [
+        "native::pci_tests::a_mount_at_config_is_refused_by_the_rule_of_covers",
+        "native::pci_tests::a_mount_at_reset_is_refused_by_the_rule_of_covers",
+        "native::pci_tests::ordinary_files_are_refused_by_the_descriptor_s_read"
+      ],
+      "controls": [
+        {
+          "test": "native::pci_tests::negative_control_an_opener_that_asks_no_door_fails_the_case_of_a_mount_at_config",
+          "violation": "the open under a mount at `config` came to Err((InvalidInput"
+        },
+        {
+          "test": "native::pci_tests::negative_control_an_opener_that_asks_no_door_fails_the_case_of_a_mount_at_reset",
+          "violation": "the open under a mount at `reset` came to Err((InvalidInput"
+        },
+        {
+          "test": "native::pci_tests::negative_control_an_opener_that_reads_no_descriptor_takes_ordinary_files",
+          "violation": "the open of ordinary files under a table that shows no cover came to Ok(())"
+        }
+      ],
+      "reference": "the bind module's rule of covers (bind/identity.rs Host::shown under the table Mounts::of checked, through Host::function_attributes), whose refusal of a covered entry each cover case reads from the opener's error by its kind and its text; the scratch host's mount table, written in the table format of the bind fixture's mountinfo with a root, a proc and a whole sysfs ahead of the case's mount; the kind the opener's own function refuses a descriptor with (native/pci.rs attribute), which the third case reads from the opener, over a whole config, over one of no bytes and over one with no reset beside it, and from that function over each scratch file, by its kind and its text. The controls run the same three checks over two planted openers of native/pci_tests.rs: open_with_no_door, the port's opener with the call of Host::function_attributes removed, which opens each attribute by its unjudged path through the opener's own function, would drop the two descriptors and build the function through Function::file_backed, and is refused at the scratch config, so each cover case reads that refusal in the rule's place and fails; and open_with_no_descriptor_read, the opener with the read of each descriptor removed, which calls Host::function_attributes, discards the two paths and builds the function through Function::file_backed over the same two ordinary files, so the third case reads an open function and fails. Neither planted opener keeps a descriptor it judged, so each differs from the port's opener by more than the one call. The limits: on a scratch host the open ends at config, so no case reaches the opener's open or read of the reset descriptor, nor a FIFO or a terminal at either path; no case opens a real function for writing, so none shows the whole open accepting; and a mount made behind the read of the table, a table that is not the kernel's text, another regular file of sysfs at either path and a file system that reports the type of sysfs and is none, as one served from outside the kernel can, are outside what the two judgments tell"
+    },
+    {
       "id": "port-start-requires-a-ready-registration",
       "property": "port-start-requires-a-ready-registration",
       "transition": "EnaPort::start of a configured, detached, leased port on a valid lcore of a no-PCI, no-hugepages EAL child, over its own registration and a receive pool with room for an MTU frame, with the registration unverified, verified, failed at a recheck and verified again",
