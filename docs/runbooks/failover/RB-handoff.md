@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -35,6 +35,45 @@
   write is the point of no return.**
 - The target activates only through its own restart's acknowledged bump, at `E + 2`, and serves warm. The
   ordinary enrollment path then designates a new standby for the shard; this procedure has no standby step.
+  The planner counts the former owner for that role from its first accepted report whose entry for the volume
+  reads no standing serving machine, `entries.serving` `withdrawn` or `closed` or no serving state (DEPOSED-WAITS
+  in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
+  seals behind that turn reads `withdrawn` or `closed`, or holds no entry of the shard once its process has
+  ended. The planner counts the former owner on each of the three. It counts it from the first such report
+  whose advance counts for the first survey that reads the record's present tenure (`Zone::undated`): an
+  advance the loop stamps in that survey, or one behind it that follows a read of the owner's report source
+  that answered at or behind that survey, with a report, with the same report again or with no publication.
+  The present tenure is the transfer's, the new owner at `E + 1`, until a survey reads the target's bump to
+  `E + 2`, and the bump's from then on. The planner dates a former owner against that survey also where the
+  shard's exposure clock stood open ahead of the transfer.
+  So a former
+  owner whose agent sealed a report since the record's last change of owner or attempt is counted on the
+  first survey that reads that change where the loop accepts the
+  report in it; where the loop first reads the report later, with no answered read of the owner's report
+  source since that survey, the planner counts the owner from its next advance behind an answered read.
+  `status.json` shows no host's last advance, so no document shows that comparison. Read the former owner's
+  own report twice instead: note its `writer.boot` and `sequence` once the shard record shows the new owner at
+  its present attempt, and again after the target's bump to `E + 2`,
+  and count the former owner once a later report of the same `writer.boot` carries a `sequence` higher by
+  two. That count is an estimate, since the loop reads a host's latest publication alone and can pass over
+  the first of the two. The shard record's standby naming the former owner proves that the planner counted
+  it. A census entry naming it proves that a reservation exists, which another writer can have made, and
+  shows this loop's count only where the entry stands at the shard record's target and the shard row reads
+  `Enrolling` with no blocker.
+  On a tick that still holds an earlier
+  report, where no census entry of the shard names the former owner, the planner reserves another host that
+  passes its filters, and with no other live, active host the
+  shard row reads `NoCandidate` with `NoEligibleHost` until the later report arrives; where another host fails
+  a later filter the row carries that filter's blocker, `Placement`, `DeviceFailureHold`, `PerHostCap`,
+  `ControlPlaneUnavailable`, `NoEligibleHost`, `Headroom`, or `Closed` with `AttachClosed`. A census entry
+  that names the former owner keeps its place on such a tick, until the later report arrives or the planner
+  moves the entry from the host, as it does once the host reads `Lost`. At the shard record's
+  target the entry takes no step (`Zone::enroll`): the shard row reads
+  `Enrolling`, with `NoEligibleHost` where no earlier blocker of the plan stands. At an earlier target, which
+  an owner bump leaves, the entry fixes the shard's start to the former owner (`Zone::incumbent`), and the row
+  reads `NoCandidate` with `NoEligibleHost` whatever other hosts pass. Where the volume record
+  closes the former owner's attach the row reads `Closed` with `AttachClosed`, and on a full volume the
+  capacity end for its new attach waits (`Zone::crowded`).
 - A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
   record decodes only without one: it is retained by the volume-loss decision, given no standby need by
   `standbys::need` and refused by the flip with `SingleReach`, so it has no handoff target, and the loop ends,

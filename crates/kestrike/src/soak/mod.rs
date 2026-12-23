@@ -57,7 +57,7 @@ pub(crate) mod store;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Unjudged, device_acceptance, exit_status, limits_as_errors, selected,
+    Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,
 };
 #[cfg(test)]
 pub(crate) use bound::complain_within;
@@ -68,12 +68,12 @@ pub use bound::{
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
+pub use receipt::Receipt;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault};
 #[cfg(test)]
 pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
 
-pub use receipt::Receipt;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
 pub use store::{Locked, STORE_DIR};
