@@ -280,8 +280,17 @@ fn a_restart_refused_run_after_run_seals_what_its_page_reads_only_behind_an_unkn
                     let fired = fired(&watcher.reports);
                     let reports = watcher.reports.len();
                     let span_us = watcher.now;
+                    let turned = (watcher.reports.iter()).position(|report| !report.healthy);
+                    let turned_us = turned.map(|at| watcher.reports[at].at_us);
+                    let carried: String = (watcher.reports.iter())
+                        .map(|report| {
+                            let own = report.entries.iter().any(|entry| entry.shard == shard());
+                            if own { 'E' } else { '-' }
+                        })
+                        .collect();
                     println!(
-                        "{tag}\tsummary\tspan_us={span_us}\treports={reports}\twith_entry={with_entry}\tunhealthy={unhealthy}\tfired={fired:?}"
+                        "{tag}\tsummary\tspan_us={span_us}\treports={reports}\twith_entry={with_entry}\tunhealthy={unhealthy}\tfired={fired:?}\tfirst_unhealthy={:?}\tfirst_unhealthy_us={turned_us:?}\tcarried={carried}",
+                        turned.map(|at| at + 1)
                     );
                     let count = |row: &str| {
                         (fired.iter())
