@@ -88,11 +88,8 @@ pub(super) struct Spent {
     pub(super) entry_spent: Option<bool>,
     pub(super) fill: Option<Result<(), FillPublishError>>,
     pub(super) invalidate: Option<Result<(), InvalidateError>>,
-    /// The `invalidate_interval` result for object 9, a key outside the warm load's residents.
     pub(super) absent: Option<Result<(), InvalidateError>>,
     pub(super) direct: Option<Result<(), InvalidateError>>,
-    /// The direct and the interval INVALIDATE of object 9 on the turn that adopted the tenure's first open, where
-    /// that open left the tenure's open short of `Stopped`; `None` where the first open stopped it.
     pub(super) meanwhile: Option<(Result<(), InvalidateError>, Result<(), InvalidateError>)>,
     pub(super) wire_sent: Option<bool>,
     pub(super) invalidated: bool,
@@ -105,7 +102,6 @@ pub(super) struct Spent {
     pub(super) attempts: u32,
 }
 
-/// The wire INVALIDATE and `invalidate_interval` use `ABSENT` for object 9.
 pub(crate) const ABSENT: (u64, u64) = (0, 1 << 20);
 
 fn absent_interval() -> Interval {
@@ -464,12 +460,22 @@ fn a_spent_open_certifies_the_block_its_load_read_and_a_later_hole_in_it_holds_t
             Fell::Back(Fallback::Held(Held::Spent)),
             "restart {restart}: the cold fallback holds on the spent record"
         );
-        let entry = settled
-            .handed
-            .expect("the held final status reaches the cell");
+        let entry = (settled.handed.and_then(|last| last.entry))
+            .expect("the held final status reaches the cell with its entry");
+        let saved = Some(crate::storage::LoadCause::Saved);
         assert_eq!(
-            (entry.held_load(), entry.load_refusal, entry.spent),
-            (true, Some(crate::storage::LoadRefusal::StaleWrite), false),
+            (
+                entry.held_load(),
+                entry.load_refusal,
+                entry.load_cause,
+                entry.spent
+            ),
+            (
+                true,
+                Some(crate::storage::LoadRefusal::StaleWrite),
+                saved,
+                false
+            ),
             "restart {restart}: the entry reads a held load, and no serving state carries the spent flag"
         );
     }
@@ -523,9 +529,8 @@ struct SettledRestart {
     /// For a refused load, `cause` contains the refusal code and recorded cause in settlement display format.
     cause: String,
     fallback: Fell,
-    /// `handed` is the entry of the held final status in the link's cell after settlement, or `None` if the cell is
-    /// empty.
-    handed: Option<crate::failover::report::VolumeEntry>,
+    /// `handed` is the status in the link's cell after settlement, or `None` if the cell is empty.
+    handed: Option<crate::host::link::Status>,
 }
 
 /// The restart uses `store`'s record, `media`, and reservation table `registry`, and hands the bring-up that ended
@@ -573,11 +578,15 @@ fn restart_settled(
             bounded,
         )
     });
+    assert!(
+        matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
+        "the settlement releases the custody down to its driver"
+    );
     SettledRestart {
         exit: settled.exit,
         cause: settled.cause.to_string(),
         fallback: settled.fallback,
-        handed: link.status.take().and_then(|last| last.entry),
+        handed: link.status.take(),
     }
 }
 

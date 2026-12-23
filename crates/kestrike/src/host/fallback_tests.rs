@@ -128,11 +128,6 @@ fn the_decision_drops_exactly_when_every_condition_holds() {
         Ok(REFUSALS.len() * 2 * 3),
         "each refusal code, two causes and three standing authority states drop, over a record that is not spent"
     );
-    let spent = Account {
-        spent: true,
-        ..dropping()
-    };
-    assert_eq!(decide(&spent), Verdict::Hold(Held::Spent));
 }
 
 pub(super) struct Planted;

@@ -469,6 +469,7 @@
             "failover::flip::drop_tests::negative_control_a_rule_that_admits_every_unnamed_record_admits_one_that_keeps_a_suffix",
             "failover::flip::drop_tests::negative_control_a_rule_that_admits_every_unnamed_record_passes_a_rolled_back_one",
             "failover::flip::drop_tests::negative_control_an_adopted_entry_erased_on_admission_lets_an_older_checkpoint_pass",
+            "failover::flip::drop_tests::the_drop_of_a_spent_record_is_refused_before_any_request_and_a_record_with_one_lsn_left_clears",
             "failover::flip::drop_tests::the_drop_writes_the_cleared_record_and_refuses_on_its_rule",
             "failover::flip::tests::a_bound_bump_commits_the_binding_on_its_read_version_alone",
             "failover::flip::tests::a_bound_bump_whose_reply_is_lost_or_whose_commit_stands_at_another_version_yields_no_witness",

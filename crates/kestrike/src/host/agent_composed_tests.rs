@@ -1249,7 +1249,7 @@ fn the_control_whose_held_restart_takes_every_store_class_reports_the_denied_bum
 
 type Sealed = Vec<(bool, Vec<(Option<crate::failover::serving::State>, bool)>)>;
 
-fn sealed_beside(volume: (Shared, Media)) -> Sealed {
+fn sealed_beside(volume: (Shared, Media), stops: bool) -> Sealed {
     let store = volume.0.clone();
     staged_over(volume, |mut stage| {
         let mut owner = Owner {
@@ -1257,17 +1257,23 @@ fn sealed_beside(volume: (Shared, Media)) -> Sealed {
             link: Box::leak(Box::default()),
         };
         let mut duties = linked_duties(&stage, records(), owner.link);
+        let record = shard_now(&store);
+        let tenure = crate::failover::report::held_tenure(Target::of(&record));
+        let mut reader = Reader::default();
         let sealed = RefCell::new(Sealed::new());
+        let (mut stopped, mut behind) = (false, false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
-                if sealed.borrow().len() >= 4 {
+                let sealed = sealed.borrow();
+                if sealed.iter().filter(|(behind, _)| *behind == stops).count() >= 4 {
                     stop.store(true, Ordering::Release);
                 }
             },
             |a: &mut TestOwner<'_>, now| {
                 let exit = duties.turn(a, now);
-                let stopped = duties.observed().spent;
                 let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                behind |= stopped && !statuses.is_empty();
+                stopped = duties.observed().spent;
                 let out = owner.agent.turn(
                     now,
                     Inputs {
@@ -1277,13 +1283,20 @@ fn sealed_beside(volume: (Shared, Media)) -> Sealed {
                     },
                 );
                 if let Some(bytes) = &out.report {
-                    let report = Reader::default().accept(bytes, reader_key);
+                    let report = reader.accept(bytes, reader_key);
                     let report = report.expect("the reader accepts the sealed report");
                     let own = (report.entries.iter())
                         .filter(|entry| entry.shard == shard())
-                        .map(|entry| (entry.serving, entry.spent))
+                        .map(|entry| {
+                            assert_eq!(
+                                (entry.volume, entry.tenure),
+                                (record.active, tenure),
+                                "the entry names the record's active volume and the tenure's (g, 2E)"
+                            );
+                            (entry.serving, entry.spent)
+                        })
                         .collect();
-                    sealed.borrow_mut().push((stopped, own));
+                    sealed.borrow_mut().push((behind, own));
                 }
                 exit
             },
@@ -1297,16 +1310,14 @@ fn sealed_beside(volume: (Shared, Media)) -> Sealed {
 fn a_spent_stop_reaches_the_report_the_owners_agent_seals_from_the_linked_status() {
     use crate::failover::serving::State;
     let serving = |spent| vec![(Some(State::Serving), spent)];
-    let spent = sealed_beside(crate::host::duties::spent_tests::spent_volume());
+    let spent = sealed_beside(crate::host::duties::spent_tests::spent_volume(), true);
+    let behind: Vec<_> = spent.iter().filter(|(behind, _)| *behind).collect();
     assert!(
-        spent.len() >= 4 && spent.iter().all(|(stopped, _)| *stopped),
-        "premise: the open stopped ahead of each report the stage sealed: {spent:?}"
+        behind.len() >= 4 && behind.iter().all(|(_, own)| *own == serving(true)),
+        "each report sealed from a status built behind the stop holds the tenure's entry with the spent flag: \
+         {spent:?}"
     );
-    assert!(
-        spent.iter().all(|(_, own)| *own == serving(true)),
-        "each report sealed behind the stop holds the tenure's entry with the spent flag: {spent:?}"
-    );
-    let unspent = sealed_beside(warm_volume_certified(0));
+    let unspent = sealed_beside(warm_volume_certified(0), false);
     assert!(
         unspent.len() >= 4
             && unspent
