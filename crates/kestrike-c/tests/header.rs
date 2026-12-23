@@ -8,7 +8,12 @@
 //! library [`shipped::library`] builds and holds each line the two programs
 //! print to the number the header states beside it, and does the same with
 //! `header/first.c`, a caller's first program, whose one line is the answer
-//! of a start from a whole record. The source case reads
+//! of a start from a whole record. The scripted case links that program
+//! against `header/scripted.c`, a stand-in for the library whose calls
+//! answer what the case scripts, and holds what the program does behind
+//! each answer of the start, of the get and of the stop to the header's
+//! table "When the process may end": it keeps itself alive, or it ends
+//! with a status that says whether each call answered. The source case reads
 //! this crate's root: it opens with its import of the boundary and its
 //! refusal of a build whose panics do not unwind, every exported item is one call
 //! of the boundary's
@@ -21,7 +26,11 @@
 //!
 //! The cases need `cc` and `c++` beside the native install, and have no
 //! skip: a host without one of them fails the case that starts it, with
-//! that compiler's name in the failure.
+//! that compiler's name in the failure. The probe case also needs a CPU
+//! below the native environment's limit on a core's number for the start's
+//! polling thread: on a host that allows that thread none, the first
+//! program's start answers the thread's stage ahead of the mappings' read,
+//! and the case fails and says so.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 mod shipped;
@@ -78,6 +87,62 @@ const LINES: [&str; 29] = [
 /// refused.
 const FIRST: [&str; 1] = ["start"];
 
+/// The status the stand-in ends a process with from its `pause`: the first
+/// program reached its hold.
+const HELD: i32 = 77;
+
+/// The status the stand-in's start ends a process with where the action of
+/// `SIGPIPE` or of `SIGXFSZ` is not ignore.
+const UNGUARDED: i32 = 78;
+
+/// One script of the stand-in: the words its calls read from the
+/// environment, and what the first program then does, its exit status and
+/// the name that opens each line it prints.
+type Script = (
+    &'static [(&'static str, &'static str)],
+    i32,
+    &'static [&'static str],
+);
+
+/// What the first program does behind each answer of the start, of the get
+/// and of the stop, read off the header's table "When the process may end".
+/// It holds behind a panicked start, behind a stop that panicked or was
+/// refused, which shows no stopped runtime, and behind a stop that left a
+/// stage held with no outcome, and it prints no line between such an answer
+/// and its hold. Behind every other answer it ends: with 0 where each call
+/// answered, a refused start among them, and with 1 behind a get the hosted
+/// client refused, whose cause it prints.
+const SCRIPTS: [Script; 8] = [
+    (&[("KESTRIKE_SCRIPT_START", "panicked")], HELD, &[]),
+    (&[("KESTRIKE_SCRIPT_START", "refused")], 0, &["start"]),
+    (&[], 0, &["start", "get-outcome", "stop-outcome-present"]),
+    (
+        &[("KESTRIKE_SCRIPT_GET", "refused")],
+        1,
+        &["start", "get-cause", "stop-outcome-present"],
+    ),
+    (
+        &[("KESTRIKE_SCRIPT_STOP", "panicked")],
+        HELD,
+        &["start", "get-outcome"],
+    ),
+    (
+        &[("KESTRIKE_SCRIPT_STOP", "refused")],
+        HELD,
+        &["start", "get-outcome"],
+    ),
+    (
+        &[("KESTRIKE_SCRIPT_STOP", "held")],
+        HELD,
+        &["start", "get-outcome"],
+    ),
+    (
+        &[("KESTRIKE_SCRIPT_STOP", "held-with-outcome")],
+        0,
+        &["start", "get-outcome", "stop-outcome-present"],
+    ),
+];
+
 /// The directory of the header, which a program names to its compiler.
 fn include() -> PathBuf {
     shipped::crate_dir().join("include")
@@ -119,6 +184,42 @@ fn probe(library: &Path, compiler: &str, language: &[&str], name: &str) -> Strin
     compile.args(language).args(STRICT).arg("-I").arg(include());
     compile.arg(shipped::crate_dir().join(format!("tests/header/{name}.c")));
     shipped::program(library, "header", name, &mut compile, &["-lkestrike_c"])
+}
+
+/// What `first`, the text of the first program, does against the stand-in
+/// for the library under each script of [`SCRIPTS`], in their order: its
+/// exit status and the name that opens each line it printed. The stand-in,
+/// `header/scripted.c`, is built as C under [`STRICT`] with the library's
+/// file name in a directory of this call's own, and the program is built
+/// the same way from a copy of `first` there and linked against it. Each
+/// run's environment holds its script's words and nothing else.
+fn scripted(first: &str) -> Vec<(Option<i32>, Vec<String>)> {
+    let own = shipped::own_dir("header");
+    let (compiler, language) = LANGUAGES[0];
+    let mut library = Command::new(compiler);
+    library.args(language).args(STRICT).arg("-I").arg(include());
+    library.args(["-shared", "-fPIC"]);
+    library.arg(shipped::crate_dir().join("tests/header/scripted.c"));
+    shipped::output(library.arg("-o").arg(own.join("libkestrike_c.so")));
+    let source = own.join("first.c");
+    std::fs::write(&source, first).expect("the program's source is written");
+    let binary = own.join("first");
+    let mut program = Command::new(compiler);
+    program.args(language).args(STRICT).arg("-I").arg(include());
+    program.arg(&source).arg("-o").arg(&binary).arg("-L").arg(&own);
+    program.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(&own);
+    shipped::output(program.arg("-lkestrike_c"));
+    let run = |(script, ..): &Script| {
+        let mut run = Command::new(&binary);
+        let run = run.env_clear().envs(script.iter().copied()).output();
+        let run = run.expect("the first program starts");
+        let printed = String::from_utf8(run.stdout).expect("the first program prints UTF-8");
+        let name = |line: &str| line.split(' ').next().unwrap_or_default().to_owned();
+        (run.status.code(), printed.lines().map(name).collect())
+    };
+    let runs = SCRIPTS.iter().map(run).collect();
+    std::fs::remove_dir_all(&own).expect("the program's directory is removed");
+    runs
 }
 
 /// Checks what a program printed: each line is a name of `lines`, in that
@@ -250,8 +351,8 @@ mod interface {
     use std::fs;
 
     use super::{
-        FIRST, LADDER, LANGUAGES, LINES, agreed, compiled, declared, exported, include, probe,
-        shipped, stated,
+        FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, declared, exported,
+        include, probe, scripted, shipped, stated,
     };
 
     /// The crate's root, as the checkout under test holds it: read where the
@@ -259,6 +360,12 @@ mod interface {
     /// cases build.
     fn root() -> String {
         fs::read_to_string(shipped::crate_dir().join("src/lib.rs")).expect("the crate's root")
+    }
+
+    /// The first program's text, as the checkout under test holds it.
+    fn first() -> String {
+        let source = shipped::crate_dir().join("tests/header/first.c");
+        fs::read_to_string(source).expect("the first program")
     }
 
     /// The header alone is valid C11 and valid C++17, pedantic and with
@@ -298,8 +405,23 @@ mod interface {
             assert_eq!(
                 agreed(&first, &FIRST),
                 Ok(()),
-                "{compiler}: the first program printed {first:?}"
+                "{compiler}: the first program printed {first:?}; its start answers the thread's stage, \
+                 and not the mappings' number, on a host that allows its polling thread no CPU below \
+                 the native environment's limit on a core's number, and this case needs such a CPU"
             );
+        }
+    }
+
+    /// The first program keeps itself alive or ends as the header's table
+    /// "When the process may end" asks, behind each answer of the start, of
+    /// the get and of the stop that the stand-in scripts: [`SCRIPTS`] states
+    /// each. Its start finds both signals' actions at ignore, or the
+    /// stand-in ends the run with a status of its own.
+    #[test]
+    fn the_first_program_stays_alive_or_ends_as_the_header_s_table_asks() {
+        for ((script, status, names), run) in SCRIPTS.iter().zip(scripted(&first())) {
+            let names = names.iter().map(|name| (*name).to_owned()).collect();
+            assert_eq!(run, (Some(*status), names), "under {script:?}");
         }
     }
 
@@ -451,5 +573,46 @@ mod interface {
         let other = header.replacen(&own, &format!("#define {name} {}", engine + 1), 1);
         assert_eq!(stated(&other, name), Some(engine + 1));
         assert_eq!(stated(&header.replacen(&own, "", 1), name), None);
+
+        // The first program with one of its decisions taken out, each under the script that decision answers: the status is the one a program without it gives, and not the one the table asks.
+        let first = first();
+        let plants = [
+            (
+                "\tif (answer == KESTRIKE_PANICKED)\n\t\tstay_alive();\n",
+                "",
+                0,
+                0,
+            ),
+            (
+                "\tif (answer != KESTRIKE_OK)\n\t\tstay_alive();\n",
+                "\tif (answer != KESTRIKE_OK)\n\t\treturn failed;\n",
+                4,
+                0,
+            ),
+            (
+                "\tif (report.held_present == KESTRIKE_PRESENT &&\n\t    report.outcome_present == KESTRIKE_ABSENT)\n\t\tstay_alive();\n",
+                "",
+                6,
+                0,
+            ),
+            (
+                "signal(SIGXFSZ, SIG_IGN) == SIG_ERR",
+                "0",
+                2,
+                UNGUARDED,
+            ),
+            (
+                "\t\tprintf(\"get-cause %u\\n\", (unsigned)submitted.cause);\n\t\treturn 0;\n",
+                "\t\treturn 1;\n",
+                3,
+                0,
+            ),
+        ];
+        for (decision, without, script, status) in plants {
+            assert!(first.contains(decision), "the first program holds `{decision}`");
+            assert_ne!(SCRIPTS[script].1, status, "`{decision}` decides script {script}");
+            let planted = scripted(&first.replacen(decision, without, 1));
+            assert_eq!(planted[script].0, Some(status), "without `{decision}`");
+        }
     }
 }

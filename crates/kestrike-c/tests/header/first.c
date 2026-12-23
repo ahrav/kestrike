@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * A caller's first program, valid as C11 and as C++17: one configuration
- * record written out whole, the start, one get and the stop.
+ * record written out whole, the start, one get and the stop, with the
+ * decision the header's table "When the process may end" asks behind the
+ * start and behind the stop.
  *
  * The record passes every check a start makes ahead of a native step and
  * names a mappings' file that does not stand. So the start is refused
@@ -12,16 +14,20 @@
  * KESTRIKE_START_STAGE_THREAD ahead of that.
  *
  * The program prints one line for the start: `start`, the number the start
- * returned and the number the header states for that refusal. A caller
- * whose record names the mappings' file of a bound device reads KESTRIKE_OK
- * there, and the program then goes on through the calls below.
+ * returned and the number the header states for that refusal. A record
+ * that names the mappings' file of a bound device goes on to the start's
+ * native stages, each of which can still refuse with its
+ * KESTRIKE_START_STAGE_* number; behind KESTRIKE_OK the program goes on
+ * through the calls below.
  */
 
 #include <kestrike.h>
 
 #include <inttypes.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * The arena: one buffer a put's fragments leave from, the receive buffers
@@ -44,17 +50,77 @@ static const char mappings[] = "/nonexistent/kestrike/mappings";
 static const uint8_t credential[KESTRIKE_KEY_LEN] = { 0x5a };
 static const uint8_t object[KESTRIKE_OBJECT_KEY_LEN] = { 0x11 };
 
+/*
+ * Keeps the process alive behind an answer for which the header's table
+ * reads "stays alive": the device may still reach memory that an exit
+ * would hand back, until the host or the device is contained from outside.
+ * It does not return. A signal whose handler returns ends one pause, so
+ * the pause stands in a loop.
+ */
+static void stay_alive(void)
+{
+	for (;;)
+		pause();
+}
+
+/*
+ * One get through `handle`: a deadline as an instant on the runtime's
+ * clock, the get, its completion and the completion's release. It prints
+ * the get's outcome, or the call that did not answer, and returns whether
+ * each call answered. A record is read only behind KESTRIKE_OK. With no
+ * owner in reach the get ends KESTRIKE_OUTCOME_OWNER_UNAVAILABLE, which is
+ * an answer and no failure.
+ */
+static int got(kestrike_handle_token handle)
+{
+	kestrike_submit_result submitted;
+	kestrike_taken taken;
+	uint64_t now = 0;
+	int32_t answer;
+
+	answer = kestrike_now_us(handle, &now);
+	if (answer != KESTRIKE_OK) {
+		printf("now %" PRId32 "\n", answer);
+		return 0;
+	}
+	answer = kestrike_get(handle, object, now, now + 1000000, &submitted);
+	if (answer != KESTRIKE_OK) {
+		printf("get %" PRId32 "\n", answer);
+		return 0;
+	}
+	/* A get the hosted client refused: its cause stands in the record. */
+	if (submitted.ticket_present != KESTRIKE_PRESENT) {
+		printf("get-cause %u\n", (unsigned)submitted.cause);
+		return 0;
+	}
+	answer = kestrike_wait(handle, submitted.ticket, &taken);
+	if (answer != KESTRIKE_OK) {
+		printf("wait %" PRId32 "\n", answer);
+		return 0;
+	}
+	if (taken.state != KESTRIKE_TAKEN_DONE) {
+		printf("wait-state %" PRIu32 "\n", taken.state);
+		return 0;
+	}
+	printf("get-outcome %u\n", (unsigned)taken.completion.outcome);
+	/* A completion is released once, by its ticket. */
+	answer = kestrike_completion_release(handle, submitted.ticket);
+	if (answer != KESTRIKE_OK) {
+		printf("release %" PRId32 "\n", answer);
+		return 0;
+	}
+	return 1;
+}
+
 int main(void)
 {
 	kestrike_config config = KESTRIKE_CONFIG_INIT;
 	kestrike_client client;
 	kestrike_start_result result;
 	kestrike_handle_token handle;
-	kestrike_submit_result submitted;
-	kestrike_taken taken;
 	kestrike_stop_report report;
-	uint64_t now = 0;
 	int32_t answer;
+	int failed = 0;
 
 	/* One client for the one peer, under the runtime's principal. */
 	memset(&client, 0, sizeof client);
@@ -101,14 +167,22 @@ int main(void)
 	config.batch = 8;
 	config.recovery_us = 30000000;
 	config.teardown_us = 60000000;
-	/* At least the entries' buffers and their fixed bytes. */
+	/*
+	 * At least the entries' buffers and their fixed bytes, which the
+	 * checks at load charge; the stages charge the same budget behind them.
+	 */
 	config.engine_bytes = 64 * 1024 * 1024;
 	config.idle_sleep_us = 0;
 	/* At least (`bootstrap_attempts` + 1) times `bootstrap_retry_us`. */
 	config.backoff_ceiling_us = 1000000;
 	/* At least the larger of `fetch_retry_us` and `upload_retry_us`. */
 	config.silence_floor_us = 1000000;
-	/* Below the receive buffers' count, at least the client's `batch`. */
+	/*
+	 * Below the receive buffers' count and at least the client's `batch`,
+	 * which the checks at load hold; and at least the started port's
+	 * receive ring plus that batch, which the start judges at its driver's
+	 * stage.
+	 */
 	config.reserve = 600;
 	config.descriptors = 256;
 	config.principal = 7;
@@ -119,31 +193,50 @@ int main(void)
 	config.body_cap = 65536;
 	config.port = 9000;
 
+	/*
+	 * The two signals a write can raise whose default action ends the
+	 * process, set to ignore ahead of the start, as the header asks of a
+	 * host: no line of this program on standard output and no line of the
+	 * library on the error stream then ends the process with the runtime
+	 * up. The table's decisions below stand as they read all the same.
+	 */
+	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
+	    signal(SIGXFSZ, SIG_IGN) == SIG_ERR)
+		return 1;
+
 	answer = kestrike_start(&config, &result);
+	/* A panicked start: the process stays alive, with no line written. */
+	if (answer == KESTRIKE_PANICKED)
+		stay_alive();
 	printf("start %" PRId32 " %d\n", answer, KESTRIKE_START_CONFIG_MAPPINGS);
+	/* Every other refusal of a first start lets the process end. */
 	if (answer != KESTRIKE_OK)
 		return 0;
 
-	/*
-	 * The handle ahead of the stop, a deadline as an instant on the
-	 * runtime's clock, one get, its completion and the completion's
-	 * release. With no owner in reach the get ends
-	 * KESTRIKE_OUTCOME_OWNER_UNAVAILABLE.
-	 */
-	if (kestrike_handle(result.runtime, &handle) == KESTRIKE_OK &&
-	    kestrike_now_us(handle, &now) == KESTRIKE_OK &&
-	    kestrike_get(handle, object, now, now + 1000000, &submitted) ==
-		    KESTRIKE_OK &&
-	    submitted.ticket_present == KESTRIKE_PRESENT &&
-	    kestrike_wait(handle, submitted.ticket, &taken) == KESTRIKE_OK &&
-	    taken.state == KESTRIKE_TAKEN_DONE) {
-		printf("get-outcome %u\n", (unsigned)taken.completion.outcome);
-		kestrike_completion_release(handle, submitted.ticket);
+	/* The handle ahead of the stop, and one get through it. */
+	answer = kestrike_handle(result.runtime, &handle);
+	if (answer != KESTRIKE_OK) {
+		printf("handle %" PRId32 "\n", answer);
+		failed = 1;
+	} else if (!got(handle)) {
+		failed = 1;
 	}
 
-	/* A program ends through the stop, in ordinary code. */
-	if (kestrike_stop(result.runtime, &report) == KESTRIKE_OK)
-		printf("stop-outcome-present %" PRIu32 "\n",
-		       report.outcome_present);
-	return 0;
+	/*
+	 * A program ends through the stop, in ordinary code, and reads the
+	 * stop's answer ahead of its exit. A stop that did not return
+	 * KESTRIKE_OK wrote no report: a panicked one may have left the
+	 * polling thread ended with no release run, and a refused one stopped
+	 * nothing. A report with a stage held and no outcome leaves memory the
+	 * device may still reach. The process stays alive behind each, with no
+	 * line written ahead of the hold.
+	 */
+	answer = kestrike_stop(result.runtime, &report);
+	if (answer != KESTRIKE_OK)
+		stay_alive();
+	if (report.held_present == KESTRIKE_PRESENT &&
+	    report.outcome_present == KESTRIKE_ABSENT)
+		stay_alive();
+	printf("stop-outcome-present %" PRIu32 "\n", report.outcome_present);
+	return failed;
 }
