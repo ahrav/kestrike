@@ -471,7 +471,7 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                         "the lane holds the View's completion, the log is required and closed, and the owner holds no INVALIDATE"
                     );
                 }
-                if !opened.get() && log_open(storage) {
+                if !opened.get() && duties.open == Open::Opened && log_open(storage) {
                     opened.set(true);
                 }
                 exit
