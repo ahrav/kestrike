@@ -841,6 +841,54 @@ Leave the `builds/<build>/` directory of every root in `state.json` on
 disk: a root is swept and confirmed with its own build, and the runner
 removes the directory, as above, once no root names it.
 
+### Clear a failing build's roots from a host
+
+A build whose runs fail leaves each host with roots whose findings stay
+unresolved, so the fifth condition above keeps those roots and their
+`builds/<build>/` on disk after the assignment has moved on. Clear them
+host by host, as `sim`, with `jq` on `PATH`. `STATE` is the runner's
+`--state` and `BUILD` the failing build's SHA-256:
+
+```sh
+NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
+test "$NEW" != "$BUILD"
+jq -r --arg build "$BUILD" \
+  '.roots | to_entries[] | select(.value.build == $build) | .key' "$STATE/state.json" |
+while read -r CAMPAIGN; do
+  ROOT="$STATE/roots/$CAMPAIGN/confirm/state"
+  test -d "$ROOT" || continue
+  "$STATE/builds/$BUILD/campaign" findings --state "$ROOT" |
+    jq -r '.findings[] | select(.resolved == false) | .id' |
+    while read -r ID; do
+      "$STATE/builds/$BUILD/campaign" dispose --state "$ROOT" --finding "$ID" \
+        --disposition resolved --evidence "the assignment moved to build $NEW" ||
+        echo "dispose of $ID in $CAMPAIGN exited $?"
+    done
+done
+```
+
+`NEW` is the build of the copy in force. Stop at the `test` when it is
+still the failing build: the runner keeps a root of the assigned build,
+so wait until the host sweeps another build. The evidence is the text
+above with the new build's SHA-256 in it, and `dispose` records it as
+written.
+
+| `dispose` exit | What to do |
+| --- | --- |
+| 0 | the finding is resolved |
+| 2 | `dispose` refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
+| 3 (`another process holds the state directory lock`) | a `confirm` of the root is running, or the runner is deleting the root: run the step again after the runner's next pass, and skip a root the runner has removed |
+| 4 | a record under the root's `confirm/state` does not read or verify: leave the root and read the line `dispose` printed |
+
+A root with no `confirm/state` has no finding to dispose. A row that
+carries `held` in place of `resolved` names a record the listing could
+not verify; the step leaves it, and its root stays until a person has
+read it. The step writes dispositions under each root's own
+`confirm/state` and nothing else: the next store pass stores the root's
+new findings, and the runner then deletes the root and, once no root
+names it, the build, when all six conditions above hold, the assigned
+build among them. The bucket keeps every object.
+
 ## Run a stored suspect line again
 
 A suspect line names the `build`, `campaign`, `profile`, `run` and
