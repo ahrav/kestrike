@@ -362,7 +362,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text.
-const LAB_SOURCES: [&str; 18] = [
+const LAB_SOURCES: [&str; 19] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     ASSIGNMENT,
@@ -375,6 +375,7 @@ const LAB_SOURCES: [&str; 18] = [
     SERVING,
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
+    WATERMARK,
     DEVICE_MOD,
     PORTABLE,
     SCRIPTED,
@@ -391,6 +392,7 @@ const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
 const PROVISION: &str = "crates/kestrike/src/host/provision.rs";
 const SERVING: &str = "crates/kestrike/src/net/serving.rs";
 const STORE: &str = "crates/kestrike/src/soak/store.rs";
+const WATERMARK: &str = "crates/kestrike/src/storage/store/watermark.rs";
 const PORTABLE: &str = "crates/kestrike/src/storage/portable/mod.rs";
 const SCRIPTED: &str = "crates/kestrike/src/storage/portable/scripted.rs";
 /// The storage driver's files that name the lab cfg: the module that declares the withheld attach's lab items,
