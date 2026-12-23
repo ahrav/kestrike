@@ -27,6 +27,48 @@ pub(crate) struct Place {
     pub(crate) ino: u64,
 }
 
+/// The `InvalidData` cause of [`HeldDirectory::regular_placed`]. Each variant holds the entry's name.
+#[derive(Debug)]
+pub(crate) enum Misplaced {
+    /// The opened file's mount ID differs from the directory's.
+    OtherMount(OsString),
+    /// [`HeldDirectory::shares_mount`] returned `Unsupported`; either descriptor's `statx` result can omit the
+    /// mount ID or inode.
+    NoMountId(OsString),
+    /// The parent directory's open or a mount ID read failed with the held error.
+    Unread(OsString, io::Error),
+}
+
+impl Misplaced {
+    pub(crate) fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl std::fmt::Display for Misplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OtherMount(name) => write!(
+                f,
+                "the file {} stands on another mount than its directory",
+                Path::new(name).display()
+            ),
+            Self::NoMountId(name) => write!(
+                f,
+                "the kernel reports no mount ID for the file {} or for its directory",
+                Path::new(name).display()
+            ),
+            Self::Unread(name, error) => write!(
+                f,
+                "the mount of the file {} or of its directory could not be read: {error}",
+                Path::new(name).display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Misplaced {}
+
 #[cfg(test)]
 thread_local! {
     /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
@@ -39,6 +81,10 @@ thread_local! {
     pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(super) static PINNED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+    /// The next metadata read of a pin in [`reopened_regular`] on the calling thread fails with this errno.
+    pub(crate) static UNEXAMINED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `UNREAD` to `Some(errno)` makes the next mount comparison in [`HeldDirectory::placed`] on this thread fail with that errno.
+    pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -198,12 +244,16 @@ impl HeldDirectory {
     /// `regular` propagates errors from pinning `name`, including `NotFound` for a missing entry, and from
     /// [`reopened_regular`].
     pub(crate) fn regular(&self, name: &OsStr, write: bool) -> io::Result<File> {
+        reopened_regular(name, &self.pinned(name)?, write)
+    }
+
+    fn pinned(&self, name: &OsStr) -> io::Result<File> {
         let pinned = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
         #[cfg(test)]
         if let Some(act) = PINNED.take() {
             act();
         }
-        reopened_regular(&pinned, write)
+        Ok(pinned)
     }
 
     /// `regular_at` opens `path` for data as [`regular`](Self::regular) opens an entry of a held directory.
@@ -216,7 +266,7 @@ impl HeldDirectory {
         let named = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         let pinned = opened_at(None, &named, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
-        reopened_regular(&pinned, write)
+        reopened_regular(path.file_name().unwrap_or(path.as_os_str()), &pinned, write)
     }
 
     /// `mode` specifies the requested permissions when `flags` create an entry.
@@ -374,6 +424,38 @@ impl HeldDirectory {
         Ok(self.place()?.mount == Place::of(other)?.mount)
     }
 
+    pub(crate) fn placed(&self, name: &OsStr) -> io::Result<File> {
+        let pinned = self.pinned(name)?;
+        #[cfg(test)]
+        let failed = UNREAD.take().map(io::Error::from_raw_os_error);
+        #[cfg(not(test))]
+        let failed = None;
+        let cause = match failed.map_or_else(|| self.shares_mount(&pinned), Err) {
+            Ok(true) => return Ok(pinned),
+            Ok(false) => Misplaced::OtherMount(name.to_owned()),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                Misplaced::NoMountId(name.to_owned())
+            }
+            Err(error) => Misplaced::Unread(name.to_owned(), error),
+        };
+        Err(io::Error::new(io::ErrorKind::InvalidData, cause))
+    }
+
+    /// `regular_placed` pins `name`, requires the pinned entry to share this directory's mount
+    /// ([`shares_mount`](Self::shares_mount)), and then opens it for data as [`regular`](Self::regular) does. A
+    /// file mounted at `name` stands on a different mount.
+    ///
+    /// # Errors
+    ///
+    /// `regular_placed` propagates errors from pinning `name`, including `NotFound` for a missing entry, and
+    /// from [`reopened_regular`]. It returns `InvalidData` carrying [`Misplaced::OtherMount`] when the mounts
+    /// differ, [`Misplaced::NoMountId`] when [`shares_mount`](Self::shares_mount) returns `Unsupported`, and
+    /// [`Misplaced::Unread`] for every other error of [`shares_mount`](Self::shares_mount).
+    /// `regular_placed` returns an error when the reopened file and the pinned file have different [`Place`] values.
+    pub(crate) fn regular_placed(&self, name: &OsStr, write: bool) -> io::Result<File> {
+        reopened_regular(name, &self.placed(name)?, write)
+    }
+
     /// # Errors
     ///
     /// `unlink` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
@@ -485,15 +567,30 @@ impl HeldDirectory {
     }
 }
 
+/// `past_pin` maps `NotFound` from `step` to `Other` so callers can distinguish a failed step behind a pin from a missing entry.
+pub(crate) fn past_pin(step: &'static str) -> impl Fn(io::Error) -> io::Error {
+    move |error| match error.kind() {
+        io::ErrorKind::NotFound => io::Error::other(format!("the {step} found no entry: {error}")),
+        _ => error,
+    }
+}
+
 /// `pinned` must be an `O_PATH` descriptor. For a symbolic link, `reopened_regular` returns `ELOOP`, matching an
 /// `O_NOFOLLOW` open. For a directory it returns `EISDIR` under `write`, matching a write open of a directory, and
 /// `InvalidData` otherwise. Other nonregular files also yield `InvalidData`.
 ///
 /// # Errors
 ///
-/// `reopened_regular` propagates errors from `pinned.metadata()` and [`reopened`].
-pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
-    let kind = pinned.metadata()?.file_type();
+/// `reopened_regular` maps `NotFound` from `pinned.metadata()` to `Other` through [`past_pin`] and propagates errors from [`reopened`].
+pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::Result<File> {
+    #[cfg(test)]
+    let failed = UNEXAMINED.take().map(io::Error::from_raw_os_error);
+    #[cfg(not(test))]
+    let failed = None;
+    let meta = failed.map_or_else(|| pinned.metadata(), Err);
+    let kind = meta
+        .map_err(past_pin("metadata read of a pinned entry"))?
+        .file_type();
     if kind.is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
     }
@@ -503,7 +600,7 @@ pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
     if !kind.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    reopened(pinned, write)
+    reopened(name, pinned, write)
 }
 
 /// `pinned` must be an `O_PATH` descriptor; its `/proc/thread-self/fd` path names the pinned file while `pinned`
@@ -514,7 +611,9 @@ pub(crate) fn reopened_regular(pinned: &File, write: bool) -> io::Result<File> {
 /// `reopened` maps `NotFound` from the descriptor-path open to `Other` so callers can distinguish a missing
 /// descriptor path from a missing record. It returns `Interrupted` when `EINTR` ends the first open attempt and
 /// each of its [`OPEN_RETRIES`] retries. It propagates all other open errors unchanged.
-pub(crate) fn reopened(pinned: &File, write: bool) -> io::Result<File> {
+/// When the opened file's [`Place`] differs from the pin's, `reopened` returns `InvalidData` carrying [`Misplaced::Unread`] with an `Other` error describing the mismatch.
+/// When a [`Place`] read fails, `reopened` returns `InvalidData` carrying [`Misplaced::Unread`] with that read's error.
+pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<File> {
     let access = match write {
         true => libc::O_RDWR,
         false => libc::O_RDONLY,
@@ -522,11 +621,49 @@ pub(crate) fn reopened(pinned: &File, write: bool) -> io::Result<File> {
     let named = CString::new(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
         .expect("a decimal descriptor path holds no NUL byte");
     let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;
-    opened_at(None, &named, flags, 0).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => io::Error::other(format!(
-            "the reopen of a pinned entry through /proc/thread-self/fd found no entry: {error}"
+    let reopen = past_pin("reopen of a pinned entry through /proc/thread-self/fd");
+    let file = opened_at(None, &named, flags, 0).map_err(reopen)?;
+    let same = same_place(&file, pinned).and_then(|same| match same {
+        true => Ok(()),
+        false => Err(io::Error::other(
+            "the reopen through /proc/thread-self/fd reached another file than the pinned entry",
         )),
-        _ => error,
+    });
+    match same {
+        Ok(()) => Ok(file),
+        Err(error) => {
+            let cause = Misplaced::Unread(name.to_owned(), error);
+            Err(io::Error::new(io::ErrorKind::InvalidData, cause))
+        }
+    }
+}
+
+fn same_place(one: &File, other: &File) -> io::Result<bool> {
+    let (first, second) = (one.metadata()?, other.metadata()?);
+    if (first.dev(), first.ino()) != (second.dev(), second.ino()) {
+        return Ok(false);
+    }
+    match (Place::of(one), Place::of(other)) {
+        (Ok(first), Ok(second)) => Ok(first.mount == second.mount),
+        (Err(error), _) | (_, Err(error)) if error.kind() != io::ErrorKind::Unsupported => {
+            Err(error)
+        }
+        _ => Ok(true),
+    }
+}
+
+pub fn reaches_held(path: &Path, held: BorrowedFd<'_>) -> io::Result<()> {
+    let held = File::from(held.try_clone_to_owned()?);
+    let same = HeldDirectory::open(path).and_then(|opened| same_place(&opened.0, &held));
+    let same = same.and_then(|same| match same {
+        true => Ok(()),
+        false => Err(io::Error::other(
+            "the path reached another directory than the held one",
+        )),
+    });
+    same.map_err(|error| {
+        let cause = Misplaced::Unread(path.as_os_str().to_owned(), error);
+        io::Error::new(io::ErrorKind::InvalidData, cause)
     })
 }
 
