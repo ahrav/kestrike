@@ -421,16 +421,27 @@ fn status_fields_and_fixtures() {
             "the unit of the {budget} limit names its constant and states its value"
         );
     }
-    for unit in [
-        "zones.budgets",
-        "zones.budgets.generation",
-        "zones.budgets.generation.used",
-    ] {
-        assert!(
-            (units[unit].as_str()).is_some_and(|unit| unit.contains("capped at GENERATION_MAX")),
-            "the unit of {unit} states the cap on the generation"
-        );
-    }
+    let opening = "the highest attempt counter, generation and next LSN among the zone's shard records, the \
+                   generation capped at GENERATION_MAX; ";
+    assert!(
+        (units["zones.budgets"].as_str()).is_some_and(|unit| unit.starts_with(opening)),
+        "the unit of zones.budgets opens with the three maxima and the cap on the generation"
+    );
+    let above = part::GENERATION_MAX.checked_next_power_of_two().unwrap();
+    let below = above.checked_sub(part::GENERATION_MAX).unwrap();
+    assert_eq!(
+        units["zones.budgets.generation"],
+        format!(
+            "the highest generation, capped at GENERATION_MAX = 2^{} - {below}, the last a replacement can \
+             activate: a record past that generation reads GENERATION_MAX",
+            above.trailing_zeros()
+        ),
+        "the unit of the generation budget states the cap and its value"
+    );
+    assert_eq!(
+        units["zones.budgets.generation.used"],
+        "the highest generation, capped at GENERATION_MAX"
+    );
     let next = "the highest next LSN, of LSN_LIMIT + 1 = 2^32 - 1: per shard record the end of its last suffix, or \
                 its cut where it holds none, ";
     assert!(

@@ -1329,9 +1329,19 @@ fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
-/// A receive that is offered more slots than the burst's batch takes one batch and no more. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order and leaves the third with the port; the next call leases the third; and once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array.
+/// A receive that is offered more slots than the burst's batch takes one batch and no more, and writes what it took into the leading slots. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order into slots 0 and 1, each with the metadata of a whole frame of the peer, and leaves the third with the port; the next call leases the third into slot 0. On both calls each slot past the returned count stands as the case set it ahead of the call: no lease, and metadata no receive writes. Once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array; a receive that wrote its frames into other slots than the leading ones would hand a caller that reads the leading slots nothing.
 #[test]
 fn a_receive_offered_more_slots_than_its_batch_takes_one_batch_and_leaves_the_rest() {
+    /// Metadata no receive of this scene writes: a peer it has none of, on a datagram cut short.
+    const UNWRITTEN: Received = Received {
+        peer: Some(PeerId(7)),
+        truncated: true,
+    };
+    /// The metadata of a whole frame of the scene's one peer.
+    const WHOLE: Received = Received {
+        peer: Some(PeerId(0)),
+        truncated: false,
+    };
     let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let (translate, recheck) = (Box::new(iova), Box::new(|| true));
     let watch = mock::watch();
@@ -1343,25 +1353,34 @@ fn a_receive_offered_more_slots_than_its_batch_takes_one_batch_and_leaves_the_re
     });
     f.burst.port_mut().arriving = arriving.to_vec();
     let mut leases: [Option<PacketLease<'_>>; 4] = std::array::from_fn(|_| None);
-    let mut meta = [Received::default(); 4];
+    let mut meta = [UNWRITTEN; 4];
     assert_eq!(
         f.burst.receive(f.receive, &mut leases, &mut meta),
         Ok(2),
         "four slots offered to a batch of two"
     );
-    let leased = |leases: &[Option<PacketLease<'_>>]| -> Vec<Vec<u8>> {
-        let leased = leases.iter().flatten();
-        leased.map(|lease| lease.bytes().to_vec()).collect()
+    // Each leading slot holds its frame's payload and metadata, and each slot behind them stands as the case set it.
+    let held = |leases: &[Option<PacketLease<'_>>; 4], meta: &[Received; 4], frames: &[&[u8]]| {
+        for (at, slot) in leases.iter().enumerate() {
+            let leased = slot.as_ref().map(PacketLease::bytes);
+            let (frame, written) = match frames.get(at) {
+                Some(frame) => (Some(*frame), WHOLE),
+                None => (None, UNWRITTEN),
+            };
+            assert_eq!(leased, frame, "the lease of slot {at}");
+            assert_eq!(meta[at], written, "the metadata of slot {at}");
+        }
     };
-    assert_eq!(leased(&leases), payloads[..2]);
+    held(&leases, &meta, &payloads[..2]);
     assert_eq!(
         f.burst.port_mut().arriving,
         arriving[2..],
         "the third frame stays with the port"
     );
     leases = std::array::from_fn(|_| None);
+    meta = [UNWRITTEN; 4];
     assert_eq!(f.burst.receive(f.receive, &mut leases, &mut meta), Ok(1));
-    assert_eq!(leased(&leases), payloads[2..]);
+    held(&leases, &meta, &payloads[2..]);
     drop(leases);
     assert_eq!(f.burst.report().received, 3);
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);

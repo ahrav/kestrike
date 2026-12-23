@@ -1,14 +1,13 @@
 //! The client port's six counts and their instant in the hosted client's counters.
 //!
-//! The cases over the mock port run the runtime's body on the case's own thread, over the native transport on a mock port, so each turn is the body's own and the case reads the handle between two turns: which turn took a note, and which turn's look wrote, is the case's to say. The cases over the two other transports start a polling thread.
+//! The cases over the mock port run the runtime's body on the case's own thread, over the native transport on a mock port, so each turn is the body's own and the case reads the handle between two turns: which turn took a note, and which turn's look wrote, is the case's to say. Those cases that tell times script the runtime's clock on their thread, through the lock's script of it: a caller's instant and the reading a turn takes with a note are then the case's numbers, and no case sleeps to a time. The cases over the two other transports start a polling thread.
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 
 use super::super::handle::{Counters, Handle, Shell};
-use super::super::runtime::{OnLoan, PORT_READ_INTERVAL_US, Parts, serve};
+use super::super::lock::SCRIPTED_US;
+use super::super::runtime::{OnLoan, Parts, serve};
 use super::{Custody, Gate, Scripted, dark_start, link_config, link_up};
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
@@ -23,6 +22,14 @@ const SIX: PortCounts = PortCounts {
     allowances: [Some(11), Some(22), Some(33), Some(44), Some(55)],
     rx_missed: Some(66),
 };
+
+/// The interval between two reads that the cases script: one second, the contract's working value, in microseconds.
+const INTERVAL_US: u64 = 1_000_000;
+
+/// Scripts the runtime's clock on this thread: a caller's `now_us` and the reading a turn takes with a note answer `now_us` from here on.
+fn clock(now_us: u64) {
+    SCRIPTED_US.set(Some(now_us));
+}
 
 /// The six counts of `counts`, in the contract's order.
 fn six(counts: PortCounts) -> [Option<u64>; 6] {
@@ -43,7 +50,7 @@ fn seven(counters: &Counters) -> [Option<u64>; 7] {
     ]
 }
 
-/// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false. The runtime never sleeps between two turns.
+/// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false. The runtime never sleeps between two turns. A script of the clock that `step` set ends with the body.
 fn over_mock_port(
     counts: PortCounts,
     port: impl FnOnce(&mut MockPort),
@@ -126,40 +133,44 @@ fn over_mock_port(
         between,
     );
     assert_eq!(served, Ok(()), "the body ran to the close of admission");
+    SCRIPTED_US.set(None);
     (burst.link(), burst.report().resets)
 }
 
-/// Each count is carried. Over the native transport on the mock port, through the loan's second word, the shell's one write and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next finished turn makes the one read. The instant is the clock's ahead of the read's device call: it stands at or past the caller's own instant ahead of that turn, and the whole time the port's read held the thread stands between it and the clock behind the turn. A report that wrote every count as zero, or every count absent, fails here, and so does an instant taken behind the read.
+/// Each count is carried. Over the native transport on the mock port, through the loan's second word, the shell's one write and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next turn makes the one read. The case scripts the clock: the turn takes the note with the clock at the caller's instant, and the mock port's read moves the clock on inside the read, as a device call takes time. The instant is the reading the turn took with the note, so it is the caller's instant and not the later reading behind the read. A report that wrote every count as zero, or every count absent, fails here, and so does an instant read behind the port's read.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_read_of_the_mock_port_gives_each_of_the_six_as_the_number_the_port_gave() {
-    const HELD: Duration = Duration::from_millis(2);
-    let mut bound_us = 0;
+    /// The caller's instant ahead of the turn that takes its note.
+    const CALLED_US: u64 = 7_000_000;
+    /// The microseconds the mock port's read moves the clock on.
+    const HELD_US: u64 = 2_000;
     let ended = over_mock_port(
         SIX,
         |_| {},
         |script, handle, turn| {
-            let counters = handle.counters();
             if turn == 1 {
+                clock(CALLED_US);
+                script.held.set(Some(|| clock(CALLED_US + HELD_US)));
+                let counters = handle.counters();
                 assert_eq!(seven(&counters), [None; 7], "no read was made yet");
                 assert_eq!(script.reads.get(), 0, "the first turn found no note");
-                script.pause.set(HELD);
-                bound_us = handle.now_us();
                 return true;
             }
-            let behind_us = handle.now_us();
+            let counters = handle.counters();
             assert_eq!(seven(&counters)[..6], six(SIX));
-            let read_us = counters.port_read_us.expect("the instant dates the read");
-            assert!(
-                bound_us <= read_us,
-                "a read at {read_us}, behind {bound_us}"
+            assert_eq!(
+                counters.port_read_us,
+                Some(CALLED_US),
+                "the instant is the reading taken with the note, ahead of the port's read"
             );
-            assert!(
-                read_us + HELD.as_micros() as u64 <= behind_us,
-                "an instant of {read_us} is the clock's ahead of a read that ended by {behind_us}"
+            assert_eq!(
+                handle.now_us(),
+                CALLED_US + HELD_US,
+                "the port's read moved the clock inside the read"
             );
             assert_eq!(script.reads.get(), 1, "the turn behind the note read once");
             false
@@ -209,18 +220,7 @@ fn each_of_the_six_reads_absent_by_itself_beside_the_other_five_numbers() {
     assert_eq!(seven(&read(zeros))[..6], [Some(0); 6]);
 }
 
-/// The clock of `handle` once it reads past `instant_us`.
-fn past(handle: &Handle, instant_us: u64) -> u64 {
-    loop {
-        let now_us = handle.now_us();
-        if now_us > instant_us {
-            return now_us;
-        }
-        std::hint::spin_loop();
-    }
-}
-
-/// The instant. With no call of the counters no read is made, over three turns. The first call's note has the next turn read, once: the turn behind that one, with no call between, reads nothing, so one note asks one read. That read's instant stands at or past the caller's instant ahead of the call. Looks inside one interval make no second read: the snapshot keeps the first read's six and its instant, and the note the last of them left is dropped, so the turn behind the interval's end, with no call between, reads nothing. A call behind the interval has the next turn read again: the six are the second read's alone, a count that read gave absent among them, and its instant stands an interval or more behind the first and at or past the caller's later instant.
+/// The instant. With no call of the counters no read is made, over three turns. The first call's note has the next turn read, once, and that read is dated at the caller's instant: the turn behind that one, with no call between, reads nothing, so one note asks one read. The case scripts the clock, so each time is the case's own number and no pause moves one. A note taken 999,999 microseconds behind the first read's instant is dropped: the snapshot keeps the first read's six and its instant, and the turn behind the interval's end, with no new note, reads nothing, so no timer kept the note. A fresh note taken at exactly 1,000,000 has its turn read once: the six are the second read's alone, a count that read gave absent among them, and its instant is that reading. A later caller, a quarter of a millisecond past the end of the interval behind the second read, takes its bound from the clock on the line ahead of its call, and the third read's instant stands at or past that bound: an instant written as the last read's plus the interval would meet the spacing and stand ahead of the caller.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -231,7 +231,10 @@ fn the_port_is_read_on_a_note_once_an_interval_and_the_instant_dates_each_read()
         allowances: [Some(111), Some(222), None, Some(444), Some(555)],
         rx_missed: Some(666),
     };
-    let (mut first_us, mut bound_us) = (0, 0);
+    /// The first caller's instant, and the second read's: the first one's plus the interval.
+    const FIRST_US: u64 = 3_000_000;
+    const SECOND_US: u64 = FIRST_US + INTERVAL_US;
+    let mut bound_us = 0;
     over_mock_port(
         SIX,
         |_| {},
@@ -241,42 +244,79 @@ fn the_port_is_read_on_a_note_once_an_interval_and_the_instant_dates_each_read()
                 1..=3 => {
                     assert_eq!(reads, 0, "turn {turn}: no call of the counters, no read");
                     if turn == 3 {
-                        bound_us = handle.now_us();
+                        clock(FIRST_US);
                         assert_eq!(seven(&handle.counters()), [None; 7]);
                     }
                 }
                 4 => assert_eq!(reads, 1, "the turn behind the first note read once"),
                 5 => {
-                    let counters = handle.counters();
                     assert_eq!(reads, 1, "one note asks one read");
-                    assert_eq!(seven(&counters)[..6], six(SIX));
-                    first_us = counters.port_read_us.expect("the instant dates the read");
-                    assert!(bound_us <= first_us, "{first_us} behind {bound_us}");
-                    bound_us = past(handle, first_us);
                     script.counts.set(LATER);
-                }
-                6 | 7 => {
+                    clock(FIRST_US + 999_999);
                     let counters = handle.counters();
-                    assert_eq!(reads, 1, "turn {turn}: a look inside the interval");
                     assert_eq!(seven(&counters)[..6], six(SIX));
-                    assert_eq!(counters.port_read_us, Some(first_us));
+                    assert_eq!(counters.port_read_us, Some(FIRST_US));
+                }
+                6 => {
+                    assert_eq!(reads, 1, "a note taken inside the interval is dropped");
+                    clock(SECOND_US);
+                }
+                7 => {
+                    assert_eq!(reads, 1, "no timer kept the note a turn dropped");
+                    let counters = handle.counters();
+                    assert_eq!(seven(&counters)[..6], six(SIX));
+                    assert_eq!(counters.port_read_us, Some(FIRST_US));
                 }
                 8 => {
-                    let ends_us = first_us + PORT_READ_INTERVAL_US;
-                    let left_us = ends_us.saturating_sub(handle.now_us());
-                    thread::sleep(Duration::from_micros(left_us));
+                    assert_eq!(reads, 2, "a note taken at the interval's end is read once");
+                    clock(SECOND_US + INTERVAL_US + 250);
+                    bound_us = handle.now_us();
+                    let counters = handle.counters();
+                    assert_eq!(seven(&counters)[..6], six(LATER));
+                    assert_eq!(counters.port_read_us, Some(SECOND_US));
                 }
-                9 => {
-                    assert_eq!(reads, 1, "no timer kept the note a turn dropped");
+                _ => {
+                    assert_eq!(reads, 3, "the later caller's note is read once");
+                    let counters = handle.counters();
+                    let third_us = counters.port_read_us.expect("the instant dates the read");
+                    assert!(third_us >= SECOND_US + INTERVAL_US);
+                    assert!(third_us >= bound_us, "{third_us} ahead of {bound_us}");
+                    return false;
+                }
+            }
+            true
+        },
+    );
+}
+
+/// A note is judged where it is taken. The first read is dated at the production clock's reading, which the case then holds as the script. A caller whose clock reads the interval's end leaves its note there. The turn behind that call drains inside the interval, on the production clock, which the script does not move, and takes the note with the clock at the interval's end: it reads the port, once, and dates the read at the caller's instant. A turn that judged the note by its drain's time would drop it, and the call at the interval's end would have asked no read. The case's one thread leaves the note ahead of the turn; the drain reads no note, so the turn cannot tell that note from one left between its drain and its pickup.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_note_posted_behind_a_turn_s_drain_is_judged_by_the_clock_at_its_pickup() {
+    let (mut first_us, mut bound_us) = (0, 0);
+    over_mock_port(
+        SIX,
+        |_| {},
+        |script, handle, turn| {
+            let reads = script.reads.get();
+            match turn {
+                1 => {
+                    first_us = handle.now_us();
+                    clock(first_us);
+                    assert_eq!(seven(&handle.counters()), [None; 7]);
+                }
+                2 => {
+                    assert_eq!(reads, 1, "the turn behind the first note read once");
+                    clock(first_us + INTERVAL_US);
+                    bound_us = handle.now_us();
                     assert_eq!(handle.counters().port_read_us, Some(first_us));
                 }
                 _ => {
-                    let counters = handle.counters();
-                    assert_eq!(reads, 2, "the turn behind the interval's end read once");
-                    assert_eq!(seven(&counters)[..6], six(LATER));
-                    let second_us = counters.port_read_us.expect("the instant dates the read");
-                    assert!(second_us >= first_us + PORT_READ_INTERVAL_US);
-                    assert!(second_us >= bound_us, "{second_us} behind {bound_us}");
+                    assert_eq!(reads, 2, "the note is judged by the clock at its pickup");
+                    assert_eq!(handle.counters().port_read_us, Some(bound_us));
                     return false;
                 }
             }
