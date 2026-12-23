@@ -1769,7 +1769,7 @@ impl Gate {
                 let retry = by_id.get(&retry_identity(admitted.action.id, 1).bytes());
                 let retried = retry.is_some_and(|row| replaces(&admitted.action, row));
                 let omitted = !supplied.contains(&admitted.action.id.bytes()) && !retried;
-                if admitted.progress == Progress::Unverified && omitted {
+                if omitted {
                     admitted.progress = Progress::Abandoned { past: false };
                 }
             }
