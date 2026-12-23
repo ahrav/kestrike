@@ -5563,9 +5563,50 @@ fn rebuilt(text: &str, path: &str, lines: &[String]) -> String {
     let mut diff = lines.join("\n");
     diff.push('\n');
     put(&made.0.join("entered.diff"), &diff);
+    let counted = scratch_git(&made.0, &["apply", "--numstat", "entered.diff"]);
+    let changed: Vec<&str> = counted
+        .lines()
+        .filter_map(|line| line.splitn(3, '\t').nth(2))
+        .collect();
+    assert!(
+        changed == [path],
+        "the difference changes {changed:?}, not {path} alone"
+    );
+    let summary = scratch_git(&made.0, &["apply", "--summary", "entered.diff"]);
+    assert_eq!(summary, "", "{path}");
     scratch_git(&made.0, &["apply", "--whitespace=nowarn", "entered.diff"]);
     let given = scratch_git(&made.0, &["hash-object", "--no-filters", path]);
     given.trim().to_owned()
+}
+
+#[test]
+fn an_entered_difference_that_changes_a_second_path_is_refused() {
+    let own = [
+        "--- a/held/file",
+        "+++ b/held/file",
+        "@@ -1 +1 @@",
+        "-a",
+        "+b",
+    ];
+    let other = [
+        "diff --git a/held/other b/held/other",
+        "new file mode 100644",
+        "--- /dev/null",
+        "+++ b/held/other",
+        "@@ -0,0 +1 @@",
+        "+c",
+    ];
+    let lines: Vec<String> = own
+        .iter()
+        .chain(&other)
+        .map(|&line| line.to_owned())
+        .collect();
+    let ended = std::panic::catch_unwind(|| rebuilt("a\n", "held/file", &lines));
+    let panicked = ended.expect_err("a difference of two paths is refused");
+    let said = panicked.downcast_ref::<String>();
+    let said = said.expect("the failure is a sentence");
+    let sentence = "the difference changes [\"held/file\", \"held/other\"], not held/file alone";
+    assert!(said.contains(sentence), "{said}");
 }
 
 #[test]

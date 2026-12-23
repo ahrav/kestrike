@@ -666,7 +666,8 @@ runner. The header's `entered` holds, for each of the three files entered by han
 the base's text, the blob entered and the lines of their difference. The case
 `each_entered_difference_applies_to_its_base_and_gives_the_blob_the_command_names` of
 `tests/judge_quint_replay.rs` applies each difference to its base's text with `git apply` and
-holds the result to the blob the command names. The case
+holds the result to the blob the command names. That one case reads each base from the
+checkout's history, so it needs a clone that holds the header's `commit`. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
 `tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
 path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK`, `LOSS_TRACES`, `WATCHDOG_MODEL`,
