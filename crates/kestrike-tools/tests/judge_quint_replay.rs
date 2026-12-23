@@ -35,9 +35,6 @@
 //! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
 //! intentionally changes its expected result, and document why.
 //!
-//! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses at a reach twin's four-state log,
-//! where the script credited that log.
-//!
 //! Where the checkout's registry declares a case that neither the recorded fixture nor a listed
 //! family holds, [`started`] makes each row's files from the enlarged fixture as [`completed`]: with
 //! a made result of that case,
@@ -86,7 +83,7 @@ const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
 const CLEAN: &str = r#"assert git("status", "--porcelain", "--untracked-files=all") == "", "the worktree holds a change""#;
 /// [`overlay`] requires `over.step` to be `STEP`.
 const STEP: &str = "step 5 of command";
-const PROGRAM: &str = "91fa760c57b4239f4db6ca75c2f0c9a229c08ca9991d24f240fb0b4bb06342ff";
+const PROGRAM: &str = "8716b177cb4cca25d6ba31270a1aac710f45657b6a426ea8ec9f8f68728702bb";
 
 /// `ROWS` pairs each word with the count of rows the document holds for it. The word `outcomes`
 /// held one row, which [`MOVED`] names.
@@ -180,7 +177,7 @@ const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb066517721846
 /// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
 const LOSS_CHECK: (&str, &str) = (
     "quint/loss_check.py",
-    "69c0178b990214c39a586671efd6795fcdeaef42",
+    "76a934693b1a5ae78efe630ce1db6a42faab1dd9",
 );
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
@@ -205,10 +202,12 @@ const SESSION_MODEL: (&str, &str) = (
     "1f9be188ed7f3906c001d8d31a7858a497e6644c",
 );
 /// `SESSION_RUNNER` pins the runner's path and its Git blob id in the tree that produced the
-/// recorded rows.
-const SESSION_RUNNER: (&str, &str) = ("quint/check.py", "230d4d0529bf55b8725792539aa968c8ade51fa6");
+/// recorded rows: the base's text with the mutation of `mutant-ready-skips-pending` and the least
+/// trace of each reach witness, as `crates/kestrike-tools/src/quint_check/session_cases.rs`
+/// declares them.
+const SESSION_RUNNER: (&str, &str) = ("quint/check.py", "6f1c51c4fe3720e2637ba48f1b791bc8d6d6df70");
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "e116a09b2ced4da80bc6938db473a3584ce8c384e21db81d986332c780c085e1";
+const RECORDED_SHA256: &str = "9c0eacef123605bd74d64c8b515a4762750e8a13701f535da5a84bcb28006b3f";
 
 const START: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_START_";
 
@@ -588,8 +587,11 @@ fn invocation(
          crates/kestrike-tools/src/quint_check/watchdog.rs entered by hand. Then the session \
          family's files, which the head's note states: {session} written as the commit that holds \
          these rows holds it, and at {runner} the base's text with the mutation of \
-         mutant-ready-skips-pending of crates/kestrike-tools/src/quint_check/session_cases.rs \
-         entered by hand. \
+         mutant-ready-skips-pending and the least trace of each reach witness of \
+         crates/kestrike-tools/src/quint_check/session_cases.rs entered by hand. The head's \
+         entered holds each of the three files entered by hand with the blob of the base's text, \
+         the blob entered and the lines of their difference: `git apply` of those lines, each \
+         with a line feed behind it, at the top of TREE writes the file. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
          {registry}, for each path of over.paths, for {model}, for {check}, for each of the \
@@ -606,7 +608,7 @@ fn invocation(
          of step 3 stands in its place. \
          5. The head the program prints holds no over, and its normalization ends ahead of the \
          two entries on incidental data: this step lays over behind commit, sets command to \
-         this text and appends those two entries to normalization.",
+         this text, lays entered behind it and appends those two entries to normalization.",
         paths = paths.join(" "),
         pinned = pinned.join(", "),
     )
@@ -3458,140 +3460,6 @@ fn differences(row: &Row, given: &Given) -> Vec<String> {
     found
 }
 
-const DEPARTED: [(&str, &str); 19] = [
-    ("judge", "complete_evidence_credits_every_case"),
-    ("judge", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
-    (
-        "judge",
-        "an_average_that_is_not_finite_is_malformed_evidence",
-    ),
-    ("judge", "a_join_under_a_github_run_credits_every_case"),
-    ("judge", "a_join_under_a_host_run_credits_every_case"),
-    (
-        "judge",
-        "a_refused_second_shard_leaves_the_first_in_the_manifest",
-    ),
-    ("pins", "complete_evidence_credits_every_case"),
-    (
-        "pins",
-        "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it",
-    ),
-    ("pins", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
-    (
-        "pins",
-        "an_average_that_is_not_finite_is_malformed_evidence",
-    ),
-    ("pins", "a_join_under_a_github_run_credits_every_case"),
-    ("pins", "a_join_under_a_host_run_credits_every_case"),
-    (
-        "pins",
-        "a_refused_second_shard_leaves_the_first_in_the_manifest",
-    ),
-    ("derive", "complete_evidence_credits_every_case"),
-    ("derive", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
-    (
-        "derive",
-        "an_average_that_is_not_finite_is_malformed_evidence",
-    ),
-    ("derive", "a_join_under_a_github_run_credits_every_case"),
-    ("derive", "a_join_under_a_host_run_credits_every_case"),
-    (
-        "derive",
-        "a_refused_second_shard_leaves_the_first_in_the_manifest",
-    ),
-];
-
-/// The refusals of the [`DEPARTED`] rows identify a four-state trace for the first reach twin the tool
-/// judges: the first by name of a single run's cases, then the first by name of a join's first shard.
-const SHORT_REACH: [&str; 2] = [
-    "allowance-run-mass-invalidation-reached: raw evidence refused: \
-     allowance-run-mass-invalidation-reached: the violation's trace holds 4 states, not states 1 to 11 \
-     in order",
-    "board-run-later-generation-reached: raw evidence refused: board-run-later-generation-reached: the \
-     violation's trace holds 4 states, not states 1 to 9 in order",
-];
-
-/// `MISMATCH` maps serialized tool-failure fields to their outcome-mismatch replacements.
-const MISMATCH: [(&str, &str); 3] = [
-    ("\"code\": 2", "\"code\": 1"),
-    (
-        "\"verdict\": \"tool failure\"",
-        "\"verdict\": \"outcome mismatch\"",
-    ),
-    (
-        "\"completion\": \"tool failure\"",
-        "\"completion\": \"completed\"",
-    ),
-];
-
-fn refusal(row: &Row, rows: &[Row]) -> Row {
-    let (refused, short_reach) = match row.name.as_str() {
-        "complete_evidence_credits_every_case"
-        | "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it" => {
-            ("a_log_the_runner_refuses_is_a_mismatch", SHORT_REACH[0])
-        }
-        own @ ("a_connect_replay_of_fewer_traces_is_a_mismatch"
-        | "an_average_that_is_not_finite_is_malformed_evidence") => (own, SHORT_REACH[0]),
-        "a_join_under_a_github_run_credits_every_case"
-        | "a_refused_second_shard_leaves_the_first_in_the_manifest" => {
-            ("a_link_in_a_shard_s_case_is_a_tool_failure", SHORT_REACH[1])
-        }
-        "a_join_under_a_host_run_credits_every_case" => (
-            "a_host_shard_started_outside_its_window_is_a_tool_failure",
-            SHORT_REACH[1],
-        ),
-        name => panic!("{name} is no departed row"),
-    };
-    let frozen = |word: &str| {
-        rows.iter()
-            .find(|held| held.word == word && held.name == refused)
-            .unwrap_or_else(|| panic!("the document holds no row {word} {refused}"))
-    };
-    let read = |held: &Held| match held {
-        Held::Text(text) => text.clone(),
-        Held::Digest { .. } => panic!("{refused} holds a digest in place of a text"),
-    };
-    let judged = frozen("judge");
-    let said = read(&judged.stderr);
-    let sentence = said
-        .strip_prefix("judge-quint: ")
-        .and_then(|said| said.strip_suffix('\n'))
-        .unwrap_or_else(|| panic!("{refused} names no refusal: {said:?}"));
-    let failure = judged.status == 2;
-    let job = row
-        .environment
-        .iter()
-        .find(|(name, _)| name == "GITHUB_JOB");
-    let end = |held: &Held| {
-        let mut text = read(held).replace(sentence, short_reach);
-        if failure {
-            for (failed, mismatched) in MISMATCH {
-                text = text.replace(failed, mismatched);
-            }
-        }
-        if let Some((_, job)) = job {
-            text = text.replace(
-                "\"GITHUB_JOB\": null",
-                &format!("\"GITHUB_JOB\": \"{job}\""),
-            );
-        }
-        Held::Text(text)
-    };
-    let held = frozen(&row.word);
-    Row {
-        derived: held.derived.clone(),
-        status: if held.status == 2 { 1 } else { held.status },
-        stdout: end(&held.stdout),
-        stderr: end(&held.stderr),
-        written: held
-            .written
-            .iter()
-            .map(|(path, held)| (path.clone(), end(held)))
-            .collect(),
-        ..row.clone()
-    }
-}
-
 /// What a replay of one word gave: the count of rows that ran and each difference found.
 #[derive(Debug)]
 struct Replayed {
@@ -3636,7 +3504,7 @@ fn chosen_rows<'a>(
     document: &'a Document,
     word: &str,
     chosen: &dyn Fn(&Row) -> bool,
-) -> Result<Vec<Cow<'a, Row>>, String> {
+) -> Result<Vec<&'a Row>, String> {
     held(&document.rows)?;
     rostered(&document.fixture)?;
     let mut rows = Vec::new();
@@ -3652,10 +3520,7 @@ fn chosen_rows<'a>(
                     row.name
                 );
             }
-            _ if DEPARTED.contains(&(row.word.as_str(), row.name.as_str())) => {
-                rows.push(Cow::Owned(refusal(row, &document.rows)));
-            }
-            _ => rows.push(Cow::Borrowed(row)),
+            _ => rows.push(row),
         }
     }
     if rows.is_empty() {
@@ -3664,7 +3529,7 @@ fn chosen_rows<'a>(
     Ok(rows)
 }
 
-fn started_rows(document: &Document, rows: &[Cow<'_, Row>], laid: &Laid) -> Replayed {
+fn started_rows(document: &Document, rows: &[&Row], laid: &Laid) -> Replayed {
     let shared = prepared(&document.fixture);
     let next = AtomicUsize::new(0);
     let work = || {
@@ -5346,120 +5211,101 @@ fn a_process_without_its_parent_s_token_takes_no_start() {
     assert!(!stdout.contains(&declared.digest), "{stdout}");
 }
 
-/// The control alters the frozen receipt that [`refusal`] copies into a departed row, so that the
-/// row expects `credited: true` for a refused log.
+/// `cut_to_four` assigns case `name` a copy of its log ending before `State 5: ` and a copy of its
+/// tail with each literal `"trace": <declared>` replaced by `"trace": 4`.
+///
+/// # Panics
+///
+/// `cut_to_four` panics if `fixture` holds no case `name`, if the case's log holds no `State 5: `,
+/// or if replacing `"trace": <declared>` with `"trace": 4` leaves the tail unchanged.
+fn cut_to_four(fixture: &mut Fixture, name: &str, declared: usize) {
+    let at = fixture.cases.iter().position(|made| made.name == name);
+    let at = at.unwrap_or_else(|| panic!("the fixture holds no case {name}"));
+    let (log, tail) = (fixture.cases[at].log, fixture.cases[at].tail);
+    let cut = fixture.logs[log].find("State 5: ");
+    let cut = cut.unwrap_or_else(|| panic!("the log of {name} holds no fifth state"));
+    let head = fixture.logs[log][..cut].to_owned();
+    let count = format!("\"trace\": {declared}");
+    let four = fixture.tails[tail].replace(&count, "\"trace\": 4");
+    assert_ne!(four, fixture.tails[tail], "{name}: {count}");
+    fixture.logs.push(head);
+    fixture.tails.push(four);
+    fixture.cases[at].log = fixture.logs.len() - 1;
+    fixture.cases[at].tail = fixture.tails.len() - 1;
+}
+
+/// A `judge` row over the whole fixture records its verdict in the exit status and in
+/// `evidence/receipt.json`; exit status `1` is an outcome mismatch. The replay reports a difference
+/// for a credit row recorded with status `1`, for that row's receipt digest with its first hex
+/// digit changed, and for a receipt recorded with `credited: true` on a row that credits nothing.
 #[test]
-fn a_departed_row_held_to_a_credited_receipt_fails_the_replay() {
+fn a_whole_fixture_row_with_an_altered_verdict_fails_the_replay() {
     apart(
-        stringify!(a_departed_row_held_to_a_credited_receipt_fails_the_replay),
+        stringify!(a_whole_fixture_row_with_an_altered_verdict_fails_the_replay),
         || {
             let mut document = recorded();
-            let only = |row: &Row| row.name == "complete_evidence_credits_every_case";
-            let unaltered = replayed(&document, "judge", &only).expect("the row runs");
-            assert_eq!((unaltered.executed, unaltered.differences), (1, Vec::new()));
-            let refused = "a_log_the_runner_refuses_is_a_mismatch";
-            let receipt = document
-                .rows
-                .iter_mut()
-                .find(|row| row.word == "judge" && row.name == refused)
-                .and_then(|row| row.written.get_mut("evidence/receipt.json"))
-                .expect("the document holds the refused row's receipt");
+            let credits = "complete_evidence_credits_every_case";
+            let counted = "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it";
+            let only = |row: &Row| row.name == credits || row.name == counted;
+            let unaltered = replayed(&document, "judge", &only).expect("the rows run");
+            assert_eq!((unaltered.executed, unaltered.differences), (2, Vec::new()));
+            fn judged<'d>(document: &'d mut Document, name: &str) -> &'d mut Row {
+                let named = |row: &&mut Row| row.word == "judge" && row.name == name;
+                document
+                    .rows
+                    .iter_mut()
+                    .find(named)
+                    .expect("the document holds the row")
+            }
+            let credit = judged(&mut document, credits);
+            assert_eq!(credit.status, 0);
+            credit.status = 1;
+            let Some(Held::Digest { sha256, bytes }) =
+                credit.written.get_mut("evidence/receipt.json")
+            else {
+                panic!("the document holds the credit's receipt as a text");
+            };
+            let digit = if sha256.starts_with('0') { "1" } else { "0" };
+            sha256.replace_range(..1, digit);
+            let length = *bytes;
+            let receipt = judged(&mut document, counted)
+                .written
+                .get_mut("evidence/receipt.json")
+                .expect("the document holds the row's receipt");
             let Held::Text(text) = receipt else {
                 panic!("the document holds the receipt as a digest");
             };
             let credited = text.replace("\"credited\": false", "\"credited\": true");
             assert_ne!(credited, *text);
             *text = credited;
-            let altered = replayed(&document, "judge", &only).expect("the row runs");
-            assert_eq!(altered.differences.len(), 1, "{:?}", altered.differences);
-            let found = &altered.differences[0];
-            let of = "judge complete_evidence_credits_every_case: evidence/receipt.json: ";
-            assert!(found.starts_with(of), "{found}");
-            assert!(found.contains("\\\"credited\\\": true"), "{found}");
-            assert!(found.contains("\\\"credited\\\": false"), "{found}");
+            let altered = replayed(&document, "judge", &only).expect("the rows run");
+            let found = &altered.differences;
+            assert_eq!(found.len(), 3, "{found:?}");
+            let status = format!("judge {credits}: status: the script exited 1, the tool Some(0)");
+            assert_eq!(found[0], status);
+            let held =
+                format!("judge {credits}: evidence/receipt.json: the script gave {length} bytes");
+            assert!(found[1].starts_with(&held), "{found:?}");
+            let of = format!("judge {counted}: evidence/receipt.json: ");
+            assert!(found[2].starts_with(&of), "{found:?}");
+            assert!(found[2].contains("\\\"credited\\\": true"), "{found:?}");
+            assert!(found[2].contains("\\\"credited\\\": false"), "{found:?}");
+            let mut short = recorded();
+            let twin = "allowance-run-mass-invalidation-reached";
+            cut_to_four(&mut short.fixture, twin, 11);
+            let alone = |row: &Row| row.name == credits;
+            let refused = replayed(&short, "judge", &alone).expect("the row runs");
+            let found = &refused.differences;
+            let status = format!("judge {credits}: status: the script exited 0, the tool Some(1)");
+            assert_eq!(found.first(), Some(&status), "{found:?}");
+            let sentence = format!(
+                "{twin}: the violation's trace holds 4 states, not states 1 to 11 in order"
+            );
+            let stderr = format!("judge {credits}: stderr: ");
+            let named = |line: &&String| line.starts_with(&stderr) && line.contains(&sentence);
+            assert!(found.iter().any(|line| named(&line)), "{found:?}");
         },
     );
-}
-
-fn at_declared_length(
-    document: &Document,
-    cases: &[Case],
-) -> (Document, Vec<(String, usize, usize)>) {
-    static HEADER: OnceLock<regex::Regex> = OnceLock::new();
-    let header = HEADER.get_or_init(|| regex::Regex::new(r"^State \d+: ").expect("a pattern"));
-    let mut document = document.clone();
-    let fixture = &mut document.fixture;
-    let mut moved = Vec::new();
-    let length = |declared: &Integer| -> usize {
-        let declared = declared.to_string().parse();
-        declared.expect("a trace length counts")
-    };
-    for case in cases {
-        let f = case.fields();
-        let (declared, floor) = match (&f.trace, &f.after) {
-            (Some(trace), _) => (length(trace), false),
-            (None, Some(after)) => (length(after) + 1, true),
-            (None, None) => continue,
-        };
-        let Some(at) = fixture.cases.iter().position(|made| made.name == f.name) else {
-            assert!(
-                floor || born().made(&f.name).is_some(),
-                "the fixture holds {}",
-                f.name
-            );
-            continue;
-        };
-        let log = fixture.logs[fixture.cases[at].log].clone();
-        let tail = fixture.tails[fixture.cases[at].tail].clone();
-        let held = log.lines().filter(|l| header.is_match(l)).count();
-        if held == declared || (floor && held > declared) {
-            continue;
-        }
-        let head = log.split_inclusive('\n').filter(|l| !header.is_match(l));
-        let states = (1..=declared).map(|at| format!("State {at}: fixture\n"));
-        let count = format!("\"trace\": {held}");
-        assert!(tail.contains(&count), "{}: {tail}", f.name);
-        fixture
-            .logs
-            .push(head.map(str::to_owned).chain(states).collect());
-        fixture
-            .tails
-            .push(tail.replace(&count, &format!("\"trace\": {declared}")));
-        fixture.cases[at].log = fixture.logs.len() - 1;
-        fixture.cases[at].tail = fixture.tails.len() - 1;
-        moved.push((f.name.clone(), held, declared));
-    }
-    (document, moved)
-}
-
-fn at_frozen_length(text: &str, moved: &[(String, usize, usize)]) -> String {
-    let mut text = text.to_owned();
-    for (name, held, declared) in moved {
-        let entry = format!("\"{name}\": {{");
-        let was = format!("\"trace\": {declared}");
-        let mut from = 0;
-        while let Some(at) = text[from..].find(&entry) {
-            from += at + entry.len();
-            let mut open = 1;
-            let close = text[from..].find(|c| {
-                open += usize::from(c == '{');
-                open -= usize::from(c == '}');
-                open == 0
-            });
-            let end = from + close.expect("a twin's entry closes");
-            let Some(count) = text[from..end].find("\"trace\": ") else {
-                continue;
-            };
-            let count = from + count;
-            let digit = |c: char| c.is_ascii_digit();
-            assert!(
-                text[count..end].starts_with(&was) && !text[count + was.len()..].starts_with(digit),
-                "{name}"
-            );
-            text.replace_range(count..count + was.len(), &format!("\"trace\": {held}"));
-        }
-    }
-    text
 }
 
 /// `shard_logs` computes `case_logs_sha256` by hashing the concatenated lowercase hexadecimal
@@ -5478,192 +5324,16 @@ fn shard_logs(fixture: &Fixture, shard: usize) -> String {
     hexdigest(digests.as_bytes())
 }
 
-fn at_frozen_evidence(
-    row: &Row,
-    frozen: &Fixture,
-    document: &Document,
-    prepared: &Prepared,
-    moved: &[(String, usize, usize)],
-    laid: &Laid,
-) -> Given {
-    let logs: Vec<(String, String)> = (0..2)
-        .map(|shard| {
-            (
-                shard_logs(frozen, shard),
-                shard_logs(&document.fixture, shard),
-            )
-        })
-        .collect();
-    let mut declared = row.clone();
-    for (_, text) in &mut declared.derived {
-        for (frozen, lengthened) in &logs {
-            *text = text.replace(frozen.as_str(), lengthened);
-        }
-    }
-    let mut given = started(&declared, document, prepared, laid);
-    let frozen_form = |text: &str| {
-        let mut text = at_frozen_length(text, moved);
-        for (frozen, lengthened) in &logs {
-            text = text.replace(lengthened.as_str(), frozen);
-        }
-        text
-    };
-    given.stdout = frozen_form(&given.stdout);
-    for text in given.written.values_mut() {
-        *text = frozen_form(text);
-    }
-    given
-}
-
-#[test]
-fn a_case_outside_the_admitted_cases_moves_no_log_to_its_declared_length() {
-    let frozen = recorded();
-    let admitted = &declared().admitted;
-    let (_, moved) = at_declared_length(&frozen, admitted);
-    let (name, _, _) = moved.first().expect("a twin's log moves");
-    let fewer: Vec<Case> = admitted
-        .iter()
-        .filter(|case| case.fields().name != *name)
-        .cloned()
-        .collect();
-    assert_eq!(fewer.len() + 1, admitted.len());
-    let (_, without) = at_declared_length(&frozen, &fewer);
-    assert_eq!(without.len() + 1, moved.len());
-    assert!(without.iter().all(|(held, _, _)| held != name));
-}
-
-#[test]
-#[should_panic(expected = "the fixture holds ")]
-fn an_admitted_case_with_a_trace_and_no_fixture_entry_is_refused() {
-    let mut frozen = recorded();
-    let admitted = &declared().admitted;
-    let (_, moved) = at_declared_length(&frozen, admitted);
-    let twin = |(name, ..): &&(String, usize, usize)| !name.starts_with("reach-");
-    let (name, _, _) = moved.iter().find(twin).expect("a twin's log moves");
-    frozen.fixture.cases.retain(|made| made.name != *name);
-    at_declared_length(&frozen, admitted);
-}
-
-#[test]
-fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length() {
-    apart(
-        stringify!(
-            the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length
-        ),
-        || {
-            let frozen = recorded();
-            let declaration = declaration();
-            let laid = Laid::new(&declaration.registry, &declaration.names);
-            let (document, moved) = at_declared_length(&frozen, &declared().admitted);
-            let floored = |(name, ..): &(String, usize, usize)| name.starts_with("reach-");
-            let (reaches, twins): (Vec<_>, Vec<_>) = moved.iter().cloned().partition(floored);
-            assert_eq!(twins.len(), 161, "{twins:?}");
-            for (name, held, declared) in &twins {
-                let twin = name.ends_with("-reached") && *held == 4;
-                assert!(twin, "{name}: {held} and {declared}");
-            }
-            // The fixture's log of a session reach case holds four states, so each such case whose
-            // recorded shortest trace holds more moves to that trace.
-            let longer: Vec<_> = crate::quint_family_cli::least_traces()
-                .into_iter()
-                .filter(|(_, least)| *least > 4)
-                .map(|(witness, least)| (format!("reach-{witness}"), 4, least))
-                .collect();
-            assert_eq!(longer.len(), 23);
-            assert_eq!(reaches, longer);
-            let mut shortened: Vec<_> = moved
-                .iter()
-                .filter(|(_, held, declared)| declared < held)
-                .map(|(name, _, declared)| (name.as_str(), *declared))
-                .collect();
-            shortened.sort_unstable();
-            assert_eq!(
-                shortened,
-                [
-                    ("settle-run-rowless-settle-reached", 3),
-                    ("window-run-startHoldingNothing-reached", 2),
-                ]
-            );
-            for (first, declared) in [
-                ("allowance-run-mass-invalidation-reached", 11),
-                ("board-run-later-generation-reached", 9),
-            ] {
-                assert!(
-                    moved.contains(&(first.to_owned(), 4, declared)),
-                    "{moved:?}"
-                );
-            }
-            let rows: Vec<&Row> = DEPARTED
-                .iter()
-                .map(|(word, name)| {
-                    let named = |row: &&Row| row.word == *word && row.name == *name;
-                    frozen
-                        .rows
-                        .iter()
-                        .find(named)
-                        .expect("the document holds the row")
-                })
-                .collect();
-            let shared = prepared(&document.fixture);
-            let next = AtomicUsize::new(0);
-            let work = || {
-                let mut found = Vec::new();
-                while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    found.extend(differences(
-                        row,
-                        &at_frozen_evidence(
-                            row,
-                            &frozen.fixture,
-                            &document,
-                            &shared,
-                            &moved,
-                            &laid,
-                        ),
-                    ));
-                }
-                found
-            };
-            let found: Vec<String> = std::thread::scope(|scope| {
-                let starts: Vec<_> = (0..most().min(rows.len()))
-                    .map(|_| scope.spawn(work))
-                    .collect();
-                starts
-                    .into_iter()
-                    .flat_map(|start| start.join().expect("a row's start ends"))
-                    .collect()
-            });
-            assert!(
-                found.is_empty(),
-                "{} differences:\n{}",
-                found.len(),
-                found.join("\n")
-            );
-        },
-    );
-}
-
-/// The control puts one session reach case back at the fixture's four-state log, below the floor its
-/// case declares, in evidence that otherwise stands at the declared lengths. The judge refuses that
-/// evidence at that case with the floor's sentence and credits nothing, where the same row on the
-/// lengthened evidence gives its recorded credit. Rejects a judge of retained evidence that applies no
-/// floor to a session reach case.
 #[test]
 fn a_session_reach_log_below_its_floor_is_refused_by_the_judge() {
     apart(
         stringify!(a_session_reach_log_below_its_floor_is_refused_by_the_judge),
         || {
-            let frozen = recorded();
-            let (mut document, _) = at_declared_length(&frozen, &declared().admitted);
-            let short = "reach-witnessRestart";
-            let cases = &frozen.fixture.cases;
-            let at = cases.iter().position(|made| made.name == short);
-            let at = at.expect("the fixture holds the case");
-            assert_eq!(document.fixture.cases[at].name, short);
-            document.fixture.cases[at].log = cases[at].log;
-            document.fixture.cases[at].tail = cases[at].tail;
+            let mut document = recorded();
+            cut_to_four(&mut document.fixture, "reach-witnessRestart", 12);
             let credited = "complete_evidence_credits_every_case";
             let named = |row: &&Row| row.word == "judge" && row.name == credited;
-            let row = frozen.rows.iter().find(named);
+            let row = document.rows.iter().find(named);
             let row = row.expect("the document holds the row");
             let shared = prepared(&document.fixture);
             let declaration = declaration();
@@ -5685,12 +5355,11 @@ fn the_take_out_and_then_the_mapping_give_the_recorded_manifest_of_a_join() {
     apart(
         stringify!(the_take_out_and_then_the_mapping_give_the_recorded_manifest_of_a_join),
         || {
-            let frozen = recorded();
-            let (document, moved) = at_declared_length(&frozen, &declared().admitted);
+            let document = recorded();
             let shared = prepared(&document.fixture);
             let join = "a_join_under_a_github_run_credits_every_case";
             let named = |row: &&Row| row.word == "judge" && row.name == join;
-            let row = frozen.rows.iter().find(named);
+            let row = document.rows.iter().find(named);
             let row = row.expect("the document holds the row");
             let path = "evidence/quint-shards.json";
             let Some(Held::Text(recorded)) = row.written.get(path) else {
@@ -5706,13 +5375,13 @@ fn the_take_out_and_then_the_mapping_give_the_recorded_manifest_of_a_join() {
             assert_eq!(digests.len(), 3, "{was:?}, {is:?}, {whole:?}");
             let entry = format!(
                 "\"case_logs_sha256\": \"{}\",\n    \"cases\": {},",
-                shard_logs(&frozen.fixture, 1),
+                shard_logs(&document.fixture, 1),
                 was.0
             );
             assert!(recorded.contains(&entry), "{entry}");
             let declaration = declaration();
             let laid = Laid::new(&declaration.registry, &declaration.names);
-            let given = at_frozen_evidence(row, &frozen.fixture, &document, &shared, &moved, &laid);
+            let given = started(row, &document, &shared, &laid);
             assert_eq!(
                 (given.other.as_slice(), given.written.get(path)),
                 (&[][..], Some(recorded))
