@@ -738,6 +738,48 @@ fn help_prints_the_help_text_and_exits_0() {
     }
 }
 
+/// The repository's README names the programs that answer `--help`. Each program of the crate's default build
+/// that the sentence names prints the file of its name under `help/` and exits 0; each of the others prints
+/// nothing on standard output and exits 2.
+#[test]
+fn readme_names_each_program_that_answers_help() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let readme = fs::read_to_string(manifest.join("../../README.md")).unwrap();
+    let mut sentences = readme.split("Of these programs, ");
+    let named = sentences.nth(1).unwrap().split("answer").next().unwrap();
+    assert!(sentences.next().is_none());
+    let programs = [
+        ("kestrike-bind", env!("CARGO_BIN_EXE_kestrike-bind")),
+        ("kestrike-client", env!("CARGO_BIN_EXE_kestrike-client")),
+        ("kestrike-inspect", env!("CARGO_BIN_EXE_kestrike-inspect")),
+        ("kestrike-record", env!("CARGO_BIN_EXE_kestrike-record")),
+        ("kestrike-soak", env!("CARGO_BIN_EXE_kestrike-soak")),
+    ];
+    let mut differing = Vec::new();
+    for (name, program) in programs {
+        let output = Command::new(program)
+            .env_clear()
+            .arg("--help")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stated = if named.contains(&format!("`{name}`")) {
+            let help = manifest.join("help").join(format!("{name}.txt"));
+            (Some(0), fs::read_to_string(help).unwrap())
+        } else {
+            (Some(2), String::new())
+        };
+        if (output.status.code(), text(&output.stdout)) != stated {
+            differing.push((name, output.status.code()));
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "(a program whose `--help` differs from README's sentence, its exit status)"
+    );
+}
+
 const HELP: &str = include_str!("../help/kestrike-record.txt");
 
 fn line_names(printed: &str) -> Vec<String> {

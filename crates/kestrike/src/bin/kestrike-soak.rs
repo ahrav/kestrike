@@ -1,6 +1,7 @@
 //! With no arguments, `kestrike-soak` runs the bound soak when `KESTRIKE_DEVICE_ACCEPTANCE` is unset. Device
 //! acceptance requires `KESTRIKE_DEVICE_ACCEPTANCE=1` and `KESTRIKE_MAPPINGS` naming the state directory's `mappings`
-//! file.
+//! file. `--help` or `-h` prints `crates/kestrike/help/kestrike-soak.txt`, which lists the variables each mode reads;
+//! a command line that holds any other word, or a second word, starts neither mode.
 
 use std::env::VarError;
 use std::path::Path;
