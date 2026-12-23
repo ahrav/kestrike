@@ -244,8 +244,8 @@ refused for its plan prints no line and creates no record. The flag is optional,
 hit gate's file, whose cell runs no plan, it is refused. What the command holds is that FILE is
 the plan the workload file yields for the header's run, and plan_sha256 names the file the
 command was given. No samples file states which plan file its driver read: a plan that differs
-from FILE in a value the rows do not show, a class the tape never names among them, gives the
-same samples file.
+from FILE in a value that neither the header nor the rows show, the body size of a class the
+tape never names among them, gives the same samples file.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, with the mode
@@ -263,8 +263,8 @@ the sustained rate as given, for each of the three phases the cap that applies t
 phase's figure ahead of the cap,
 the sentence that the owner's port is not read and, where the
 header states one, its caller as the header states it, so a record without that member states
-nothing of the caller's form; an entry at
-FILE is refused. The
+nothing of the caller's form; an entry that stands at FILE's last name in the directory the
+command opened is refused. The
 record names the SHA-256 of the samples file's bytes as
 samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
 header's run and members and, where --plan was given and the plan held, the SHA-256 of the plan
@@ -276,14 +276,16 @@ in the directory that was opened, also where its name is given to another direct
 Behind the link it syncs the record once more, under its name; where that sync fails the entry
 stands, and the command says that the record is linked and its sync behind the link failed: exit 1.
 Where the
-write or its sync fails no entry is made, and where an entry stands at FILE when the link is
+write or its sync fails no entry is made, and where an entry stands at that name in the held
+directory when the link is
 made, that entry stays as it is and the command exits 1: the command removes no entry by its
 path at any point. A link can make its entry and still return an error: where the link returns
 one, the command reads FILE's last name once in the held directory, with no link followed. The
 record's own file there is a record written; another file or no entry is a record not written;
 and where the name does not read, the command says that whether the record is written is
 unknown and exits 1; so it says where the name is not the record's own and the file it wrote
-holds a link all the same. A FILE that names a directory, by a slash, a . or a .. at its end, is
+holds a link all the same. A FILE that names a directory, one that ends in a slash or whose
+last name is . or .., is
 refused, and so is a FILE of 4,096 bytes or more, which with its ending NUL passes the system's
 bound for a path, with the system's words for a name too long, also where its directory and its
 last name each fit.
@@ -299,9 +301,12 @@ entry that the link makes, so a host crash behind the command's end can leave no
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, for a record not
 written and for one whose writing is unknown, with standard output empty. Exit 2 for a usage
 fault, a target other than 64-bit
-Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
+Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where the lines are not
+written whole: standard output's descriptor is not duplicated, so that no write of the lines is
+tried, a write of the lines
 returns an error, or, where standard output is a regular file, the sync of that file's data
-behind the write or the close behind that; standard output may then hold part or all of the
+behind the write or the close behind that fails; standard output may then hold none, part or
+all of the
 lines, and a record that --record created
 stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
@@ -326,7 +331,8 @@ struct Asked {
     members: Vec<(String, u64)>,
 }
 
-/// A run's exit status, the text for standard output and the lines for standard error.
+/// A run's ending: the exit status of the run where its text for standard output is written
+/// whole, that text, and the lines for standard error.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Ended {
     pub(super) code: u8,
@@ -698,8 +704,10 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// the held directory at the last name of `path` by a call that replaces nothing. The
 /// directory is so read from `path` once, and the
 /// record stands in the directory that was opened, also where its name was given to another
-/// directory meanwhile. The open asks for the mode 0644, less what the umask takes: no write
-/// bit of the group or of others. A record that is not written and synced whole so leaves no
+/// directory meanwhile. The open asks for the mode 0644, and the record's mode holds no bit
+/// outside it: the umask, or the default access list of the directory where it holds one,
+/// takes bits away and adds none, so the group and others hold no write
+/// bit. A record that is not written and synced whole so leaves no
 /// entry, no entry is ever removed by its path, and an entry that stands at `path` when the
 /// link is made stays as it is.
 /// Behind a link that is made `synced` runs once more, on the file under its name, since a file
@@ -719,7 +727,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// [`DESCRIPTORS`], the descriptors of the calling thread, and linked through its own
 /// name there with `AT_SYMLINK_FOLLOW`, which answers `EEXIST` where an entry stands. The
 /// standard library holds neither the open's flags nor the call: its `fs::hard_link` passes no
-/// flag, so it would link the link of `/proc` and not the open file, and a link by the
+/// flag, so its call names the link under `/proc` itself and not the open file, a link across
+/// two file systems, which the system refuses, and a link by the
 /// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels. So the
 /// directory of `path` stands on a file system that takes a file with no name, and the host
 /// mounts `/proc`, which nothing here holds to a process file system: a stand-in at that
@@ -746,7 +755,8 @@ fn created(
     let directory = path.parent().filter(|above| !above.as_os_str().is_empty());
     let directory = directory.unwrap_or(Path::new("."));
     // The record's name is the path's last name only where the path's bytes end with it: a
-    // path that ends in a slash, in `.` or in `..` names a directory and no file of one, and
+    // path that ends in a slash or whose last name is `.` or `..` names a directory and no
+    // file of one, and
     // an empty path names nothing, which the system's words for it say.
     let whole = path.as_os_str().as_bytes();
     let name = path.file_name().map(OsStrExt::as_bytes);
@@ -824,7 +834,8 @@ fn linked(file: &File, held: &File, name: &CStr) -> io::Result<()> {
     let from = CString::new(through(file))?;
     let (cwd, at, follow) = (libc::AT_FDCWD, held.as_raw_fd(), libc::AT_SYMLINK_FOLLOW);
     // SAFETY: `linkat` reads its two paths, each a NUL-terminated string that lives through
-    // the call, and no other memory of this process; `held` stays open through the call.
+    // the call, and no other memory of this process; `file`, whose descriptor `from` names,
+    // and `held` stay open through the call.
     let linked = unsafe { libc::linkat(cwd, from.as_ptr(), at, name.as_ptr(), follow) };
     match linked {
         0 => Ok(()),

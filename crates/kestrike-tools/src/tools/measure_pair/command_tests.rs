@@ -2225,9 +2225,11 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     drop(directory);
 }
 
-/// A record's path whose directory holds no entry is refused with the system's text of the
-/// directory's open, as an empty path is; a path that names a directory, by a slash, a `.`
-/// or a `..` at its end, is refused as one. None leaves an entry. A name that ends in a dot
+/// A record's path whose directory does not exist is refused with the system's text of the
+/// directory's open; an empty path is refused with the same words, which the publication
+/// gives it ahead of any open; a path that names a directory, one that ends in a slash or
+/// whose last name is `.` or `..`, is refused as one. None leaves an entry. A name that ends
+/// in a dot
 /// and a name that begins with one are names of files, and each is published.
 ///
 /// The case rejects a publication that takes the last name of a path behind a slash or a
