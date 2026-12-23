@@ -6,19 +6,20 @@
 //!
 //! NO-KEY-TEXT: a [`DirectoryError`] carries no text copied from the file. A parse error names its line and column
 //! and, for a missing or repeated field, the field's name from this module's schema; a value error names the field
-//! and the host or shard number.
+//! and the host or shard number; a listing refusal names its check, with the host or shard number where the check
+//! has one, and the condition the check refuses ([`condition`]).
 
 use std::fmt;
 use std::path::Path;
 
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::records::{Host, Layout};
-use kestrike::failover::report::ReportKey;
-use kestrike::failover::standbys::Zone;
+use kestrike::failover::records::{Host, Layout, MIN_SLOTS};
+use kestrike::failover::report::{MAX_ENTRIES, ReportKey};
+use kestrike::failover::standbys::{MAX_SLOTS, Zone};
 use kestrike::failover::zone_loop::directory::{
-    Color, DerivedKey, Directory, DirectoryRefusal, DirectoryState, HostEntry, Listing, Placement,
-    ReconcilerProjection, ShardEntry,
+    Color, DerivedKey, Directory, DirectoryRefusal, DirectoryState, HostEntry, Listing, MAX_HOSTS,
+    Placement, ReconcilerProjection, ShardEntry,
 };
 use kestrike::net::ownership::Shard;
 use serde::Deserialize;
@@ -36,8 +37,10 @@ pub enum DirectoryError {
     Syntax(String),
     Format(u32),
     /// A host or shard number of zero, a malformed instance ID or a key other than 64 lowercase hexadecimal
-    /// digits; the text names the field.
+    /// digits; the text names the field, and for a key the digits it must hold.
     Value(String),
+    /// `Directory::new` refused the listing. The text is `refused: `, the refusal's `Debug` form, then
+    /// [`condition`]'s words for it.
     Refused(DirectoryRefusal),
 }
 
@@ -48,8 +51,59 @@ impl fmt::Display for DirectoryError {
             Self::Syntax(error) => write!(f, "{error}"),
             Self::Format(format) => write!(f, "format {format}, expected {FORMAT}"),
             Self::Value(value) => f.write_str(value),
-            Self::Refused(refusal) => write!(f, "refused: {refusal:?}"),
+            Self::Refused(refusal) => write!(f, "refused: {refusal:?}: {}", condition(refusal)),
         }
+    }
+}
+
+/// The condition `Directory::new` refuses under `refusal`, in this module's words and in numbers: a host or shard
+/// number, and the bounds the check holds a listing to. The reconciler projection holds two kinds of key, so its
+/// key lists together hold at most twice [`MAX_HOSTS`] entries.
+fn condition(refusal: &DirectoryRefusal) -> String {
+    use DirectoryRefusal as Refusal;
+    match *refusal {
+        Refusal::TooMany => format!(
+            "the file lists more than {MAX_HOSTS} hosts, more than {} keys in `report_keys` and `request_keys` \
+             together, or more than {MAX_SLOTS} shards",
+            2 * MAX_HOSTS
+        ),
+        Refusal::RolesMax => format!("`host_roles_max` is 0 or above {MAX_ENTRIES}"),
+        Refusal::DuplicateHost(host) => format!("host {} is listed more than once", host.get()),
+        Refusal::DuplicateInstance(host) => format!(
+            "host {} names the instance of a lower-numbered host",
+            host.get()
+        ),
+        Refusal::DuplicateShard(shard) => {
+            format!("shard {} is listed more than once", shard.get())
+        }
+        Refusal::ForeignShard(shard) => format!(
+            "shard {} belongs to another zone than the directory's",
+            shard.get()
+        ),
+        Refusal::Layout(shard, _) => format!(
+            "the layout of shard {} has fewer than {MIN_SLOTS} slots, a `slot_units` other than its `entries` \
+             require, or `units` below the floor of its slots",
+            shard.get()
+        ),
+        Refusal::MissingKey(host) => {
+            format!("host {} lacks a report key or a request key", host.get())
+        }
+        Refusal::ForeignKey(host) => format!(
+            "a key of host {} is of a kind the reconciler's key lists do not hold",
+            host.get()
+        ),
+        Refusal::DuplicateKey(host) => format!(
+            "host {} has two report keys or two request keys",
+            host.get()
+        ),
+        Refusal::SharedKey(host) => format!(
+            "a key of host {} holds the value of an earlier entry of `report_keys` or `request_keys`",
+            host.get()
+        ),
+        Refusal::UnlistedKey(host) => format!(
+            "a key names host {}, which `hosts` does not list",
+            host.get()
+        ),
     }
 }
 
@@ -141,27 +195,48 @@ struct KeyFile {
     key: String,
 }
 
+/// serde's message prefix for each data error that quotes the file, with the words that stand for the error.
+const QUOTING: [(&str, &str); 3] = [
+    ("unknown field `", "an unknown field"),
+    ("unknown variant `", "an unknown variant"),
+    ("invalid type: ", "a value of the wrong type"),
+];
+
 /// The [`DirectoryError::Syntax`] of `error`. serde's text for a missing or repeated field names a field of the
-/// schema, and its text for a syntax error quotes nothing; any other data error, such as a value of the wrong type,
-/// an unknown variant or an unknown field, can quote the file, so it is reported by its line and column alone.
+/// schema, and its text for a syntax error quotes nothing. Every other data error can quote the file, so it is
+/// reported by its kind, its line and its column: the kind of [`QUOTING`] whose prefix opens serde's text, and
+/// for any other, such as a number outside its field's range, a value its field does not take.
 fn syntax(error: &serde_json::Error) -> DirectoryError {
     let text = error.to_string();
     let schema = ["missing field `", "duplicate field `"]
         .iter()
         .any(|prefix| text.starts_with(prefix));
-    DirectoryError::Syntax(if error.is_data() && !schema {
-        format!(
-            "a value of the wrong type, an unknown variant or an unknown field at line {} column {}",
-            error.line(),
-            error.column()
-        )
-    } else {
-        text
-    })
+    if !error.is_data() || schema {
+        return DirectoryError::Syntax(text);
+    }
+    let kind = QUOTING
+        .iter()
+        .find(|(prefix, _)| text.starts_with(prefix))
+        .map_or("a value its field does not take", |(_, kind)| kind);
+    DirectoryError::Syntax(format!(
+        "{kind} at line {} column {}",
+        error.line(),
+        error.column()
+    ))
 }
 
 fn host(value: u64) -> Result<Host, DirectoryError> {
     Host::new(value).ok_or_else(|| DirectoryError::Value("host 0".to_owned()))
+}
+
+/// The key `text` spells for `host`'s entry of the `kind` key list (`report` or `request`), or the
+/// [`DirectoryError::Value`] that names the entry and the digits a key holds.
+fn key(text: &str, kind: &str, host: u64) -> Result<[u8; 32], DirectoryError> {
+    file::key(text).ok_or_else(|| {
+        DirectoryError::Value(format!(
+            "the {kind} key of host {host}: expected 64 lowercase hexadecimal digits"
+        ))
+    })
 }
 
 /// The checked directory in the file at `path`.
@@ -213,15 +288,11 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
     }
     let mut keys = Vec::with_capacity(parsed.report_keys.len() + parsed.request_keys.len());
     for Object(entry) in parsed.report_keys {
-        let key = file::key(&entry.key).ok_or_else(|| {
-            DirectoryError::Value(format!("the report key of host {}", entry.host))
-        })?;
+        let key = key(&entry.key, "report", entry.host)?;
         keys.push((host(entry.host)?, DerivedKey::Report(ReportKey(key))));
     }
     for Object(entry) in parsed.request_keys {
-        let key = file::key(&entry.key).ok_or_else(|| {
-            DirectoryError::Value(format!("the request key of host {}", entry.host))
-        })?;
+        let key = key(&entry.key, "request", entry.host)?;
         keys.push((host(entry.host)?, DerivedKey::Request(key)));
     }
     let listing = Listing {
@@ -234,3 +305,7 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
     };
     Directory::new(listing, keys).map_err(DirectoryError::Refused)
 }
+
+#[cfg(test)]
+#[path = "directory_tests.rs"]
+mod tests;
