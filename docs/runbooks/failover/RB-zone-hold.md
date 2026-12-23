@@ -124,7 +124,8 @@ hold.
   which reads the hold under the lock by this Action.
   A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
   under it. A recorded stop that names no point of resumption is none of the three either: only the three
-  records end a claim. Where the runs' Evidence leaves the starting `version` unknown, that search in
+  records end a claim. Where the write records for the set or attempted set leave the starting `version`
+  unknown, that search in
   `{evidence_store}` cannot be
   completed, any Evidence for this zone from that `version` (inclusive) onward cannot be read, or a record
   leaves it unknown whether a run relies on the hold or has recorded one of the three, the hold stays set;
