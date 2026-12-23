@@ -375,3 +375,43 @@ fn a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_r
     }
     assert_eq!(cell.shard(1).standby, Some(silent));
 }
+
+#[test]
+fn the_operator_hold_withholds_a_silent_standby_s_successor_until_it_clears() {
+    use crate::failover::zone_loop::status::EnrollPhase;
+    let mut cell = designated(6);
+    let silent = cell.shard(1).standby.unwrap();
+    cell.fixture.stopped.insert((silent.get(), 1));
+    let hold = |cell: &mut Cell, held: bool| {
+        let mut listing = cell.fixture.listing.clone().unwrap();
+        listing.version += 1;
+        listing.zone_hold = held;
+        cell.fixture.listing = Some(listing);
+    };
+    hold(&mut cell, true);
+    for at in 0..20 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert!(survey.plan().holds.operator, "tick {at}");
+        let (state, blocker) = state_of(survey.plan(), 1);
+        match at < 10 {
+            true => assert_eq!((state, blocker), PROTECTED, "tick {at}"),
+            false => {
+                let phase = EnrollPhase::Unreserved;
+                let held = matches!(state, ShardState::Enrolling { phase: at, .. } if at == phase);
+                assert!(held && blocker == NAMES_SILENT, "tick {at}: {state:?}");
+            }
+        }
+        assert_eq!(
+            (kinds(&survey), named, slot),
+            (vec![], Some(silent), Some(silent)),
+            "tick {at}"
+        );
+    }
+    hold(&mut cell, false);
+    let (survey, named, slot) = tick(&mut cell);
+    let [("reserve", successor)] = kinds(&survey)[..] else {
+        panic!("{:?}", survey.plan().steps)
+    };
+    assert!(successor != silent);
+    assert_eq!((named, slot), (Some(silent), Some(successor)));
+}

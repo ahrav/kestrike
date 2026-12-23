@@ -19,13 +19,6 @@
 //!   takeover or a restart ages out before it counts.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
-//! - ENROLLING-PAST: a shard counts in [`ZonePart::enrolling_past`] while it reads `enrolling` with its exposure
-//!   clock open and the builder has read it so, on every tick that read the shard, for strictly longer than the zone
-//!   loop's `attach_stuck_us`, which the tick's [`Clock`] carries. The time counts from the first tick of that
-//!   unbroken run, so an enrollment that starts late in a long exposure counts from its own start. A tick that reads
-//!   the shard under another standby state, or enrolling beside a named standby whose pair is enrolled (a closed
-//!   exposure clock), ends the run. The count holds shards the tick read: a tick that could not read the shard
-//!   keeps its run for the next tick that reads it.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
 //!   served shard, served and past its target), per stale host and shard the loop time it was first observed
 //!   stale, and per shard of ENROLLING-PAST the loop time its run began, and drops every entry the tick left out but

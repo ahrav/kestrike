@@ -998,7 +998,7 @@
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/RB-route-telemetry.md",
    "region": [{"row": "Revision"}],
-   "equals": "6"},
+   "equals": "7"},
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/RB-route-telemetry.md",
    "region": [{"cells": "shard-silent", "cell": 3}],

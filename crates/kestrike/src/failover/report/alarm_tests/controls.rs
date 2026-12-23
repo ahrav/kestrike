@@ -1136,7 +1136,6 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("standby_silent", |row, f| {
             let silent = standby_silent().pick(f);
             let at = Blocker::StandbySilent.position();
-            // Both twins read every report and the instance listing, as the row's guards require of a tick.
             zones(span(row), |_, z| {
                 (z.flags.reports, z.flags.instances) = (true, true);
                 z.blockers[at] = silent

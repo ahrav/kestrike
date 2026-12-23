@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -569,8 +569,9 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
 
 When the shard record names a live, attached standby and the census entry names another host, the shard is
 displaced (SLOT-HOST in `failover/zone_loop/plan.rs`). Its exposure clock stays closed while the standby is live and
-attached with its pair enrolled, so its status reads `named` or `enrolling`, never `past`, and no row of its own
-fires. While the standby's live attach holds no enrolled pair the clock runs. The shard then reads `enrolling`
+attached with its pair enrolled and the loop does not read it silent, so its status reads `named` or `enrolling`,
+never `past`, and no row of its own fires. While the standby's live attach holds no enrolled pair, or the loop reads
+the standby silent (SILENT-STANDBY in `failover/zone_loop/plan.rs`), the clock runs. The shard then reads `enrolling`
 while the plan reads it `Enrolling` in phase `Reserved` or later, which the entry host's enrollment gives it, or in
 phase `Unreserved` with the reservation the tick's plan admitted, and `within`, then `past`, only otherwise, where
 `no-standby-past-target` counts it. A shard that reads `enrolling` this way for longer than `attach_stuck_us`
@@ -578,4 +579,6 @@ counts in `enrolling-past-stuck-bound`, a row of the standby-capacity guide
 ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A slot host whose
 live, unenrolled entry the loop never requested is stuck after `attach_stuck_us` (900 s) of surveys that read the
 shard displaced; the plan ends that entry and the named standby takes the census entry back. A displaced shard
-whose named standby's pair is enrolled and that stays displaced shows only as its blocker.
+whose named standby's pair is enrolled and does not read silent, and that stays displaced, shows only as its
+blocker. Behind a silent standby the entry host is the standby's successor: the row carries the blocker
+`StandbySilent`, and the row `standby-silent` of the standby-capacity guide reads it.
