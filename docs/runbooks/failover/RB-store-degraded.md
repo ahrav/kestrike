@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -154,7 +154,10 @@
   so it can rise while the backlog drains and then stops. It also counts each write that was not sent
   (`Refusal::Unsent`), so it rises on an owner whose credential refreshes or whose connects to the store fail.
   A new tenure starts each count from 0, and a same-host
-  restart inside one boot starts one, so the first reading under a new tenure is a baseline and enters no
+  restart inside one boot starts one. The first reading under a new tenure enters the comparison as a rise
+  from 0 where the report of the same writer boot one sequence below it held no entry of the tenure, and
+  `store-unknown-rate` counts it so; in every other case, the first report of a writer boot and a report one
+  sequence below that the monitor does not hold among them, it is a baseline and enters no
   comparison. Read `entries.recovery.outcome` of held restarts: a rerun reads `running`, then completes.
 - **Expected invariant:** no operator write was needed; before the timeout each of an owner's three counters,
   `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused`, stands still across
