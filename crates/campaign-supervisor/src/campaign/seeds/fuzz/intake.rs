@@ -6,7 +6,8 @@
 //! failure of the key whose SHA-256 is `ID`, `findings.jsonl` one line
 //! per key, and the root's `fuzz.json` each key's count.
 //!
-//! A key is known when its directory exists. A new key is written in the
+//! A key is known when the `record.json` in its directory is a whole
+//! record of the key. Intake writes a new key in the
 //! order directory, line, count, and only then are the failing input's
 //! corpus copies and the worker's files removed. A process kill at any
 //! point therefore leaves a failure that kept a claim, an input or a file
@@ -967,8 +968,10 @@ fn matched(dir: &HeldDir, name: &OsStr, bytes: Option<&[u8]>) -> Result<Option<I
 
 /// Publishes the failure staged by [`Session::staged`] and appends its
 /// record's line to `findings.jsonl`. The boolean is `true` once the
-/// rename of the key's directory is synced to `failures/`, even where a
-/// later step fails, and the `Result` holds the line on success.
+/// rename of the key's directory is synced to `failures/` and
+/// `failures/ID` under the base names the staged directory after the
+/// sync. A failed append leaves the boolean `true`. The `Result` holds
+/// the line on success.
 /// The sync precedes the append, so
 /// any line that survives a power loss names a durable directory entry.
 fn published(
@@ -1037,11 +1040,11 @@ struct Stage<'a> {
 }
 
 /// An intake's entry in [`super::Filing::storing`]. Its drop takes the
-/// record lock, removes the entry and wakes the waiting intakes, so an
-/// intake that returns an error or unwinds while it stages a key leaves
-/// the key free for the next intake. [`Reserved::release`] releases the
+/// record lock, removes the entry from `storing`, inserts the entry in
+/// [`super::Filing::refused`] and wakes the waiting intakes.
+/// [`Reserved::release`] releases the
 /// reservation under the record lock the intake already holds, and the
-/// drop then leaves `storing` as it is.
+/// drop then leaves `storing` and `refused` as they are.
 struct Reserved<'a> {
     session: &'a Session<'a>,
     entry: Option<(PathBuf, String)>,
@@ -1072,7 +1075,8 @@ impl Drop for Reserved<'_> {
 
 #[derive(Debug)]
 enum Admitted {
-    /// The key's directory exists under the base: the failure is a repeat.
+    /// The `record.json` in the key's directory under the base is a whole
+    /// record of the key: the failure is a repeat.
     Known(String),
     /// The key is new, and [`Filing::storing`] now holds it for this intake.
     Reserved(String),
