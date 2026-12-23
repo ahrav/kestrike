@@ -361,7 +361,7 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"row": "Outcome"}],
-   "in": ["A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further batch starts."]},
+   "in": ["A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further batch starts. On a completed return, every host of the zone runs again"]},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"row": "Verification"}],
