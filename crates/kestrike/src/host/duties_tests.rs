@@ -480,6 +480,7 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
+        assert!(served.teardown.is_ok(), "the stopped tenure tears down");
         assert!(
             matches!(hit, Some((since, Fetched::Complete)) if since < HELD),
             "the restored object is a hit while the open is held: {hit:?}"
