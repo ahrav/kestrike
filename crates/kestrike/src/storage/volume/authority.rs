@@ -1541,6 +1541,17 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         reads: &Reads<'_>,
         sent_at: u64,
     ) -> Verdict {
+        let window = self.authority.bounds.window();
+        let report = match report {
+            Err(refused)
+                if refused
+                    .submitted_at()
+                    .is_some_and(|at| sent_at.checked_sub(at).is_none_or(|age| age >= window)) =>
+            {
+                Err(PolledRefusal::UNREADABLE)
+            }
+            report => report,
+        };
         let report = self.since_fault(report);
         let a = &self.authority;
         let unverified = a.machine.state() == State::Withdrawn

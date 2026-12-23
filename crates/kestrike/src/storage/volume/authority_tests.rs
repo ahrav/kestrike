@@ -3883,7 +3883,7 @@ fn a_refusal_across_a_clock_fault(plant: Option<&'static std::thread::LocalKey<C
     use crate::failover::poll_tests::{owner, serving, volume as volume_record};
     use crate::failover::reconcile::StandbyGate;
     use crate::failover::records::VolumeState;
-    use crate::failover::retire::Target;
+    use crate::failover::retire::{Target, Trigger};
     use crate::failover::serving::{Deposing, Machine, ReportTrigger};
     use crate::storage::PolledRefusal;
     const WINDOW: u64 = 1_000;
@@ -3951,9 +3951,27 @@ fn a_refusal_across_a_clock_fault(plant: Option<&'static std::thread::LocalKey<C
         Verdict::Unobserved,
         "premise: a poll with no Report"
     );
+    let retires = |verdict: &Verdict| match verdict {
+        Verdict::Retire(retirement) => {
+            *retirement.trigger() == Trigger::Report(NotSole::DuplicateOwnRecord)
+        }
+        _ => false,
+    };
     assert!(
-        matches!(poll(&mut volume, copied), Verdict::Retire(_)),
+        retires(&poll(&mut volume, copied)),
         "control: with no fault the refusal is the poll's evidence"
+    );
+    let poll_at = |volume: &mut Reserved<'_, '_>, refused: PolledRefusal, sent_at: u64| {
+        volume.owner_poll(&holder, target, own(), Err(refused), &reads, sent_at)
+    };
+    assert!(
+        retires(&poll_at(&mut volume, copied, WINDOW - 1)),
+        "a copied refusal younger than one serving window at the reads' send sample is evidence"
+    );
+    assert_eq!(
+        poll_at(&mut volume, copied, WINDOW),
+        unread,
+        "a copied refusal one serving window old at the reads' send sample is no evidence"
     );
     time.set(None);
     ticks(&mut volume, &control, 1);
@@ -4011,8 +4029,13 @@ fn a_refusal_across_a_clock_fault(plant: Option<&'static std::thread::LocalKey<C
     let polled = volume.poll_report().expect_err("no Report parsed");
     assert_eq!(volume.polled_since_fault(Err(polled)), Err(polled));
     assert!(
-        matches!(poll(&mut volume, polled), Verdict::Retire(_)),
+        retires(&poll(&mut volume, polled)),
         "a refusal submitted above the fault's sample is the poll's evidence"
+    );
+    assert_eq!(
+        poll_at(&mut volume, polled, period - 1),
+        unread,
+        "a refusal submitted after the reads' send sample is no evidence"
     );
     registry.borrow_mut().budget = Some(0);
     time.set(Some(period + WINDOW - 1));
@@ -4036,7 +4059,19 @@ fn a_refusal_across_a_clock_fault(plant: Option<&'static std::thread::LocalKey<C
         (NotSole::DuplicateOwnRecord, Some(period + WINDOW - 1)),
         "the held Report's refusal is the poll's evidence"
     );
-    let trigger = ReportTrigger::new(NotSole::DuplicateOwnRecord).expect("an observed refusal");
+    let polled = volume.poll_report().expect_err("no Report parsed");
+    let Verdict::Retire(retirement) = poll(&mut volume, polled) else {
+        panic!("the held Report's refusal retires the volume");
+    };
+    let Trigger::Report(refusal) = *retirement.trigger() else {
+        panic!("the retirement names the Report: {retirement:?}");
+    };
+    assert_eq!(
+        (refusal, volume.authority_report().flip),
+        (NotSole::DuplicateOwnRecord, None),
+        "premise: the poll's verdict names the refusal and no flip is requested ahead of it"
+    );
+    let trigger = ReportTrigger::new(refusal).expect("an observed refusal");
     volume.authority_event(Event::Withdraw(Cause::Report(trigger)));
     assert!(
         volume.authority_report().flip.is_some(),
