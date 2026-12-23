@@ -3952,6 +3952,8 @@
             "net::takeover_history_tests::fleet::driven::a_restart_from_a_published_cut_that_leaves_out_a_live_group_fails_retention",
             "net::takeover_history_tests::fleet::driven::a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served",
             "net::takeover_history_tests::fleet::driven::a_store_request_a_tenure_that_stops_or_a_moved_route_on_an_untouched_shard_fails_the_run",
+            "net::takeover_history_tests::fleet::driven::a_sweep_that_meets_its_tenure_fenced_records_no_counts",
+            "net::takeover_history_tests::fleet::driven::a_sweep_the_fence_meets_at_a_get_leaves_no_counts_and_no_unserved_object",
             "net::takeover_history_tests::fleet::driven::a_swept_tenure_whose_account_holds_fewer_objects_than_its_sweep_fails_the_history_check",
             "net::takeover_history_tests::fleet::driven::a_takeover_from_a_checkpoint_published_after_the_fill_sweeps_the_filled_object",
             "net::takeover_history_tests::fleet::driven::a_takeover_from_a_published_checkpoint_of_no_entry_passes_retention",

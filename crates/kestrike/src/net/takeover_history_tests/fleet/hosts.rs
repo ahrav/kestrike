@@ -6493,6 +6493,11 @@ impl<'c> Fleet<'c> {
                     self.cells[at].unserved.push((tenure, n));
                 }
             }
+            let (short, cell) = (self.swept < eligible, &mut self.cells[at]);
+            cut |= short && cell.fenced_tenure(tenure, &cell.record_read());
+            if cut {
+                cell.unserved.retain(|(of, _)| *of != tenure);
+            }
             // The hosts started once the fleet holds them, in whatever round that was: a fleet started before its
             // first round counts its rounds from zero.
             if !self.hosts.is_empty() {

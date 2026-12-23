@@ -1590,6 +1590,7 @@ pub(crate) struct ShardReport {
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
     pub(crate) activated: Vec<(Tenure, Host)>,
+    pub(crate) fenced_rising: Vec<Tenure>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
     /// per tenure from its start: a fencer's or an overlapping tenure's Report on the same table in that interval
     /// counts too.
@@ -2364,6 +2365,7 @@ fn judge(
         let lined = (duties.lines.iter())
             .filter(|(of, _)| *of == row.shard.get())
             .all(|(_, tenure)| open.iter().any(|(logged, _)| logged == tenure));
+        open.retain(|(tenure, _)| !shard.fenced_rising.contains(tenure));
         let takes = |recovered: &Recovered| {
             let entry = (recovered.tenure, recovered.host);
             let at = open.iter().position(|logged| *logged == entry);
@@ -4123,6 +4125,9 @@ struct Fleet<'c> {
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
+    /// For this cell and object, the fleet ends the owner's entry ([`Fleet::end_owner_entry`]) and refuses the sweep
+    /// GET.
+    fence_sweep: Option<(usize, u8)>,
     /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
     clock_clear: Option<usize>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
@@ -4411,6 +4416,7 @@ impl<'c> Fleet<'c> {
             drops: Vec::new(),
             attempts: Vec::new(),
             refuse_sweep: None,
+            fence_sweep: None,
             clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
@@ -5285,6 +5291,10 @@ impl<'c> Fleet<'c> {
         if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
             return self.settle(at, (purpose, self.watching), (false, false));
         }
+        if self.fence_sweep == Some((at, n)) && matches!(purpose, Purpose::Sweep) {
+            self.end_owner_entry(at);
+            return self.settle(at, (purpose, self.watching), (false, false));
+        }
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
         let now = serving.turn * ROUND_US;
@@ -5309,6 +5319,23 @@ impl<'c> Fleet<'c> {
                 self.shard_of(at)
             ),
         }
+    }
+
+    fn end_owner_entry(&self, at: usize) {
+        let record = self.cells[at].record_read();
+        let key = Key::Volume(record.active);
+        let item = self.store.0.borrow().current(&key).cloned();
+        let item = item.expect("the shard's volume record");
+        let mut ended = VolumeRecord::decode(&item.value).expect("a volume record");
+        let mut events = ended.events.iter_mut();
+        let attach = events.rfind(|event| event.host == record.owner);
+        attach.expect("the owner's attach").kind = crate::failover::records::EventKind::Ended;
+        let write = Write::Exact {
+            expect: item.version,
+            value: ended.encode(),
+        };
+        let committed = Store::write(&mut self.store.clone(), &key, &write);
+        assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
     }
 
     fn stalled(&self, at: Option<usize>, waited: &'static str) -> Stopped {
@@ -6489,6 +6516,7 @@ impl<'c> Fleet<'c> {
                         .filter(|(of, ..)| *of == at)
                         .map(|&(_, tenure, host)| (tenure, host))
                         .collect(),
+                    fenced_rising: cell.fenced_rising.clone(),
                     reports: cell.reports,
                     waits: cell.waits.clone(),
                     wait_exits: cell.wait_exits.clone(),

@@ -772,21 +772,7 @@ fn a_sweep_that_meets_its_tenure_fenced_records_no_counts() {
             let whole = sweep(&mut fleet);
             let record = fleet.fleet.cells[0].record_read();
             assert!(!fleet.fleet.cells[0].fenced_tenure(tenure, &record));
-            let key = Key::Volume(record.active);
-            let item = fleet.fleet.store.0.borrow().current(&key).cloned();
-            let item = item.expect("the shard's volume record");
-            let mut ended = VolumeRecord::decode(&item.value).expect("a volume record");
-            let owner = ended
-                .events
-                .iter_mut()
-                .rfind(|event| event.host == record.owner);
-            owner.expect("the owner's attach").kind = crate::failover::records::EventKind::Ended;
-            let write = Write::Exact {
-                expect: item.version,
-                value: ended.encode(),
-            };
-            let committed = Store::write(&mut fleet.fleet.store.clone(), &key, &write);
-            assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
+            fleet.fleet.end_owner_entry(0);
             assert!(fleet.fleet.cells[0].fenced_tenure(tenure, &record));
             let fenced = sweep(&mut fleet);
             (whole, fenced, fleet.fleet.cells[0].judged())
@@ -796,6 +782,29 @@ fn a_sweep_that_meets_its_tenure_fenced_records_no_counts() {
     assert!(eligible > 0 && eligible == served, "{whole:?}");
     assert_eq!(fenced, None);
     assert_eq!(judged, Judged::Passed);
+}
+
+#[test]
+fn a_sweep_the_fence_meets_at_a_get_leaves_no_counts_and_no_unserved_object() {
+    let config = six();
+    for met in [2, config.shape.objects] {
+        let report = driven(
+            &config,
+            (&ALL, &[]),
+            |fleet| fleet.fence_sweep = Some((0, met)),
+            |fleet| fleet.judged(),
+        );
+        let shard = &report.shards[0];
+        let [boot] = shard.recoveries[..] else {
+            panic!("one recovery: {:?}", shard.recoveries);
+        };
+        let retained = report.verdicts.retained.clone();
+        assert_eq!(
+            (boot.sweep, &shard.unserved[..], retained),
+            (None, &[][..], Verdict::Unrun(oracles::UNSWEPT)),
+            "the fence at the GET of object {met}"
+        );
+    }
 }
 
 #[test]
