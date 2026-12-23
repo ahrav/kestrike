@@ -27,7 +27,8 @@ use super::rules::{Capture, Chain, Effect, MANIFEST, Rule, Selector};
 struct Setup {
     read_ahead: u8,
     window: u32,
-    /// The disk completes up to `tick` commands per turn.
+    /// The disk completes up to `tick` commands per turn; a value of 1,000 or more ticks the disk once in
+    /// `tick / 1_000` turns.
     tick: u32,
     strict: bool,
     every: u32,
@@ -143,7 +144,13 @@ impl Scene<'_, '_> {
             flight.client_idle += span;
         }
         flight.bytes += took;
-        self.control.tick(self.tick);
+        let (every, most) = match self.tick {
+            slow if slow >= 1_000 => (u64::from(slow / 1_000), 64),
+            most => (1, most),
+        };
+        if self.turn.is_multiple_of(every) {
+            self.control.tick(most);
+        }
         stamps::turn(Point::TurnBegins);
         self.owner.poll(now);
         stamps::turn(Point::TurnEnds);
@@ -694,4 +701,68 @@ fn a_wider_window_draws_no_ack_for_the_grant_alone() {
     assert!(bare.flight.turns >= plain.flight.turns + 19, "{said}");
     assert_eq!(covered.flight.turns, piped.flight.turns + 1, "{said}");
     assert_eq!(covered.frames.resent, 0, "{said}");
+}
+
+/// One GET of `class` whose disk stops for `turns` turns once the client took `after` bytes: its outcome and the
+/// turns from the stop to the outcome.
+fn stalled(
+    scene: &mut Scene<'_, '_>,
+    class: usize,
+    after: usize,
+    turns: u64,
+) -> (Option<Outcome>, u64) {
+    let now = scene.turn * 100;
+    let name = key(class as u8 + 1);
+    let id = scene
+        .client
+        .get(name, 64, 1 << 20, now, 30_000_000)
+        .unwrap();
+    let mut flight = Flight::default();
+    let tick = scene.tick;
+    let (mut stopped, mut decided) = (None, None);
+    for _ in 0..50_000 {
+        if stopped.is_none() && flight.bytes >= after {
+            scene.tick = u32::MAX;
+            stopped = Some(scene.turn);
+        }
+        let resumed = stopped.is_some_and(|at| scene.turn >= at + turns);
+        if resumed {
+            scene.tick = tick;
+        }
+        scene.turn(&[id], &mut flight);
+        if decided.is_none() && scene.client.outcome(id).is_some() {
+            decided = Some(scene.turn);
+        }
+        let census = scene.owner.census();
+        if decided.is_some() && resumed && census.active + census.draining == 0 {
+            break;
+        }
+    }
+    scene.tick = tick;
+    let outcome = scene.client.outcome(id);
+    assert!(scene.client.retire(id), "{outcome:?}");
+    (outcome, decided.unwrap_or(0) - stopped.unwrap_or(0))
+}
+
+/// The client's ladder of 3,000 µs and 30 resends lasts 693 ms, 6,930 turns of the scene. A GET whose read stays
+/// out for 600 ms completes. One whose first command stays out for 750 ms ends `Failed(OwnerUnavailable)` at the
+/// client, and one whose read stops that long behind its first fragments ends `Incomplete(OwnerUnavailable)`.
+#[test]
+fn a_read_slower_than_the_ladder_ends_its_get_at_the_client() {
+    let unavailable = super::frame::Status::OwnerUnavailable;
+    with_scene(MAIN, 1, |scene, objects| {
+        let _ = scene.gets(key(3), 1);
+        let (waited, _) = stalled(scene, 2, 0, 6_000);
+        assert_eq!(waited, Some(Outcome::Complete));
+        let (first, turns) = stalled(scene, 2, 0, 7_500);
+        println!("ladder first {first:?} after {turns} turns");
+        assert_eq!(first, Some(Outcome::Failed(unavailable)));
+        assert!((6_900..=7_000).contains(&turns), "{turns}");
+        let (later, turns) = stalled(scene, 2, 100_000, 7_500);
+        println!("ladder later {later:?} after {turns} turns");
+        assert_eq!(later, Some(Outcome::Incomplete(unavailable)));
+        assert!((6_900..=7_000).contains(&turns), "{turns}");
+        let flight = scene.gets(key(3), 1);
+        assert_eq!(flight.bytes, objects[2].len());
+    });
 }
