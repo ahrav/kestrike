@@ -1324,9 +1324,9 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     };
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
-        let quiet = super::binding::spawn_quiet();
+        let mut quiet = super::binding::spawn_quiet();
         let mut child = super::binding::spawned(
-            &quiet,
+            &mut quiet,
             std::process::Command::new("/bin/sh")
                 .args(exits)
                 .stderr(Stdio::null())
@@ -1517,10 +1517,10 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
     );
     let lent = concat!(
         "fn lent() {\n",
-        "    let set = super::binding::spawned(&quiet, command.stdout(Stdio::null()));\n",
-        "    let unset = super::binding::spawned(&quiet, &mut command);\n",
-        "    let other = spawned(&quiet, command.arg(\"x\").stderr(Stdio::null()));\n",
-        "    let wrapped = spawned(\n        &quiet,\n        command.stdout(out).stderr(err),\n    );\n",
+        "    let set = super::binding::spawned(&mut quiet, command.stdout(Stdio::null()));\n",
+        "    let unset = super::binding::spawned(&mut quiet, &mut command);\n",
+        "    let other = spawned(&mut quiet, command.arg(\"x\").stderr(Stdio::null()));\n",
+        "    let wrapped = spawned(\n        &mut quiet,\n        command.stdout(out).stderr(err),\n    );\n",
         "    let first = spawned(command.stdout(out), &mut second);\n",
         "    let named = spawned.map_err(drop);\n",
         "}\n",
@@ -2067,9 +2067,9 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let closed = heard(&results, bound).map_err(|error| error.kind());
     assert_eq!(closed, Err(io::ErrorKind::BrokenPipe));
 
-    let quiet = super::binding::spawn_quiet();
+    let mut quiet = super::binding::spawn_quiet();
     let spawned = super::binding::spawned(
-        &quiet,
+        &mut quiet,
         Command::new("/bin/sh")
             .args(["-c", ":"])
             .stdin(Stdio::null())
@@ -2153,8 +2153,8 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", &body]).stdin(Stdio::null());
         command.stderr(Stdio::null());
-        let quiet = super::binding::spawn_quiet();
-        let spawned = super::binding::spawned(&quiet, command.stdout(out));
+        let mut quiet = super::binding::spawn_quiet();
+        let spawned = super::binding::spawned(&mut quiet, command.stdout(out));
         drop(quiet);
         drop(command);
         spawned.map_err(|error| format!("{:?}", error.kind()))

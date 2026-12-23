@@ -706,7 +706,7 @@ pub(crate) fn ran(
     } else {
         Stdio::null()
     };
-    let quiet = super::binding::spawn_quiet();
+    let mut quiet = super::binding::spawn_quiet();
     #[cfg(test)]
     if let Some(guarded) = SPAWN_GUARDED.take() {
         guarded();
@@ -714,7 +714,7 @@ pub(crate) fn ran(
     if !inside(clock(), limit_us) {
         return Err(unstarted());
     }
-    let spawned = super::binding::spawned(&quiet, command.stdin(Stdio::null()).stdout(out));
+    let spawned = super::binding::spawned(&mut quiet, command.stdin(Stdio::null()).stdout(out));
     drop(quiet);
     let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;
     let mut listing = match child.stdout.take().map(Listing::over).transpose() {

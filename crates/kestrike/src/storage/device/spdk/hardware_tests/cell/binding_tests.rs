@@ -9860,7 +9860,7 @@ fn a_kind_this_form_does_not_attach_is_refused_by_name() {
 
 #[test]
 fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
-    let quiet = spawn_quiet();
+    let mut quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -9895,7 +9895,7 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
     let mut mkfifo = std::process::Command::new("mkfifo");
     let pipe = std::process::Stdio::piped;
     let made = super::binding::spawned(
-        &quiet,
+        &mut quiet,
         mkfifo
             .arg(&path)
             .stdin(pipe())

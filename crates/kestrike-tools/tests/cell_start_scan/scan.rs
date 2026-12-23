@@ -301,9 +301,6 @@ fn forwards(expr: &Expr) -> bool {
     wrapped || helper(expr, &fixture, true)
 }
 
-/// `lent` returns the parameter's name and the position of its type's name for a parameter
-/// written `NAME: &Quiet`: a plain identifier bound by value to a shared reference whose lifetime
-/// is elided.
 fn lent(input: &syn::FnArg) -> Option<(String, LineColumn)> {
     let syn::FnArg::Typed(input) = input else {
         return None;
@@ -313,12 +310,12 @@ fn lent(input: &syn::FnArg) -> Option<(String, LineColumn)> {
     };
     let plain = input.attrs.is_empty() && bound.attrs.is_empty() && bound.subpat.is_none();
     let unmarked = bound.by_ref.is_none() && bound.mutability.is_none();
-    let shared = lent.lifetime.is_none() && lent.mutability.is_none();
+    let exclusive = lent.lifetime.is_none() && lent.mutability.is_some();
     let syn::Type::Path(guard) = &*lent.elem else {
         return None;
     };
     let guard = guard.path.get_ident().filter(|_| guard.qself.is_none())?;
-    let named = plain && unmarked && shared && name(guard) == GUARD;
+    let named = plain && unmarked && exclusive && name(guard) == GUARD;
     named.then(|| (name(&bound.ident), at(guard)))
 }
 

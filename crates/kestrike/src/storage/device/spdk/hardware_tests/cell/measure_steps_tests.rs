@@ -54,7 +54,7 @@ pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
 
 #[test]
 fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
-    let quiet = super::binding::spawn_quiet();
+    let mut quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -166,7 +166,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     let mut mkfifo = std::process::Command::new("mkfifo");
     let pipe = std::process::Stdio::piped;
     let made = super::binding::spawned(
-        &quiet,
+        &mut quiet,
         mkfifo
             .arg(&path)
             .stdin(pipe())

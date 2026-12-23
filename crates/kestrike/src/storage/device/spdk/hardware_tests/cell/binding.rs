@@ -958,7 +958,7 @@ pub(crate) fn spawn_quiet() -> Quiet {
 
 /// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
 pub(crate) fn spawned(
-    _quiet: &Quiet,
+    _quiet: &mut Quiet,
     command: &mut std::process::Command,
 ) -> io::Result<std::process::Child> {
     command.spawn()
@@ -970,7 +970,7 @@ pub(crate) fn spawned(
 ///
 /// The caller meets the conditions of `libc::unshare` for `flags`.
 #[cfg(test)]
-pub(crate) unsafe fn unshared(_quiet: &Quiet, flags: libc::c_int) -> libc::c_int {
+pub(crate) unsafe fn unshared(_quiet: &mut Quiet, flags: libc::c_int) -> libc::c_int {
     // SAFETY: The caller meets the conditions of `libc::unshare` for `flags`.
     unsafe { libc::unshare(flags) }
 }

@@ -8487,8 +8487,8 @@ fn stalled_by<L>(
     command.env(name, root).stdin(marker).stderr(out);
     command.envs(extra_env);
     command.env_remove(super::extend::NOTIFY_SOCKET);
-    let quiet = super::binding::spawn_quiet();
-    let spawned = super::binding::spawned(&quiet, command.stdout(printed));
+    let mut quiet = super::binding::spawn_quiet();
+    let spawned = super::binding::spawned(&mut quiet, command.stdout(printed));
     drop(quiet);
     drop(command);
     let mut child = Ended(spawned.unwrap(), case);
@@ -11856,9 +11856,9 @@ pub(crate) fn with_private_descriptor_table<T: Send + 'static>(
     let witness = std::fs::File::open(other).unwrap();
     let number = witness.as_raw_fd();
     let unshared = move || {
-        let quiet = super::binding::spawn_quiet();
+        let mut quiet = super::binding::spawn_quiet();
         // SAFETY: A successful `unshare(CLONE_FILES)` gives the calling thread a private file descriptor table.
-        if unsafe { super::binding::unshared(&quiet, libc::CLONE_FILES) } != 0 {
+        if unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } != 0 {
             eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
             return None;
         }
