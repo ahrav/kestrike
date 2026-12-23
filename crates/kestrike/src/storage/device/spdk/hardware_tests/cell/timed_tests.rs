@@ -67,7 +67,7 @@ impl Ops for Scripted {
             let outcome = match request.op {
                 Op::Get if self.filled.contains(&request.key) => Outcome::Hit,
                 Op::Get => Outcome::Miss,
-                Op::Fill => {
+                Op::Fill | Op::Replace => {
                     self.filled.push(request.key);
                     Outcome::Acked
                 }
@@ -465,7 +465,7 @@ impl<F: FnMut(u64, Request) -> Option<Outcome>> Ops for Replying<'_, F> {
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         ended.extend(self.pending.drain(..).map(|(id, op)| match op {
             Op::Get => (id, Outcome::Hit),
-            Op::Fill | Op::Invalidate => (id, Outcome::Acked),
+            Op::Fill | Op::Invalidate | Op::Replace => (id, Outcome::Acked),
         }));
     }
 }
@@ -563,7 +563,7 @@ fn a_cycle_whose_gets_miss_at_once_and_whose_fills_are_refused_at_once_is_cut() 
     for slots in [1, 2] {
         let (ended, samples) = replied(slots, 5_000_000, |_, request| match request.op {
             Op::Get => Some(Outcome::Miss),
-            Op::Fill | Op::Invalidate => Some(Outcome::Refused),
+            Op::Fill | Op::Invalidate | Op::Replace => Some(Outcome::Refused),
         });
         assert_eq!(ended, Err("starts-refused".to_owned()), "{slots} slots");
         let last = samples.last().unwrap();
@@ -574,7 +574,7 @@ fn a_cycle_whose_gets_miss_at_once_and_whose_fills_are_refused_at_once_is_cut() 
 
         let (ended, samples) = replied(slots, 5_000_000, |_, request| match request.op {
             Op::Get => Some(Outcome::Miss),
-            Op::Fill | Op::Invalidate => None,
+            Op::Fill | Op::Invalidate | Op::Replace => None,
         });
         assert!(ended.is_ok(), "{slots} slots: {ended:?}");
         let last = samples.last().unwrap();

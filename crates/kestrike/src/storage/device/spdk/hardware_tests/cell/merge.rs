@@ -357,7 +357,7 @@ fn row(line: &str) -> Option<(&str, &str, u64)> {
     let (op, outcome, bytes) = (quoted(op)?, quoted(outcome)?, number(bytes)?);
     let known = match op {
         "get" => matches!(outcome, "hit" | "miss" | "refused" | "error" | "mismatched"),
-        "fill" => matches!(outcome, "acked" | "refused" | "error"),
+        "fill" | "invalidate" | "replace" => matches!(outcome, "acked" | "refused" | "error"),
         _ => false,
     };
     (known && bytes > 0).then_some((op, outcome, bytes))

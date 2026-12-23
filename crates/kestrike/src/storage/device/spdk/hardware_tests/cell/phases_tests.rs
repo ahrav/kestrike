@@ -2012,11 +2012,18 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
         ("fill", "acked"),
         ("fill", "refused"),
         ("fill", "error"),
+        ("invalidate", "acked"),
+        ("invalidate", "refused"),
+        ("invalidate", "error"),
+        ("replace", "acked"),
+        ("replace", "refused"),
+        ("replace", "error"),
     ];
     let ops = [
         (Op::Get, "get"),
         (Op::Fill, "fill"),
         (Op::Invalidate, "invalidate"),
+        (Op::Replace, "replace"),
     ];
     let outcomes = [
         (Outcome::Hit, "hit"),
@@ -2040,7 +2047,10 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
                 samples.rows().unwrap();
                 let written = &samples.text()[before..];
                 let filling = matches!(phase, Some("load" | "refill"));
-                let placed = phase.is_some() && !(filling && op == Op::Get);
+                let mutation = matches!(op, Op::Invalidate | Op::Replace);
+                let replayed = matches!(phase, Some("steady" | "restart"));
+                let placed =
+                    phase.is_some() && !(filling && op == Op::Get) && (!mutation || replayed);
                 if placed && listed.contains(&(op_word, word)) {
                     assert!(taken.is_ok(), "{phase:?} {op_word} {word}");
                     let row = format!("[7,7,7,\"{op_word}\",7,7,\"{word}\"]\n");
@@ -2056,7 +2066,10 @@ fn the_samples_writer_counts_each_row_as_written_and_holds_a_line_to_its_bound()
             }
         }
     }
-    assert_eq!((rows, cuts), (3 * 8 + 2 * 3, 3 * 10 + 2 * 15 + 18));
+    assert_eq!(
+        (rows, cuts),
+        (2 * 14 + 8 + 2 * 3, 2 * 10 + 16 + 2 * 21 + 24)
+    );
 }
 
 fn reading_of(watch: &Watch, at_us: u64) -> u64 {

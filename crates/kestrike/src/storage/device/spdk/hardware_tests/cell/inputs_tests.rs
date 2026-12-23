@@ -1767,6 +1767,49 @@ fn mutated(load: &[usize], open: &[(&str, u64, usize, u64)]) -> Tape {
 }
 
 #[test]
+fn a_tape_s_invalidate_and_replace_rows_read_loaded_keys_under_a_composition_and_are_refused_under_none()
+ {
+    let mixed = |text: String| text.replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1);
+    let plain = Workload::parse(mixed(WORKLOAD.to_owned()).as_bytes()).unwrap();
+    let composed = Workload::parse(mixed(composed(COMPOSITION)).as_bytes()).unwrap();
+    let plans = [&plain, &composed].map(|workload| workload.plan("made-run-1", 1 << 30, u64::MAX));
+    let load = [1, 0, 1, 1, 1, 1, 1, 1];
+    let gets = |at: u64| ("get", at % 8, load[(at % 8) as usize], 1);
+    let mut open: Vec<(&str, u64, usize, u64)> = (0..9).map(gets).collect();
+    let tape = mutated(&load, &open);
+    assert_eq!(plain.sized(&plans[0], &tape), Ok(plans[0].clone()));
+    assert_eq!(composed.sized(&plans[1], &tape), Ok(plans[1].clone()));
+    (open[2], open[5], open[7]) = (
+        ("invalidate", 1, 0, 1),
+        ("replace", 2, 1, 7),
+        ("get", 8, 1, 1),
+    );
+    let tape = mutated(&load, &open);
+    let sized = composed.sized(&plans[1], &tape).unwrap();
+    assert_eq!(sized.shape.keys, 9);
+    assert_eq!(sized.shape.composition, plans[1].shape.composition);
+    let refused = "the tape: open row 2 is no get, and the workload holds no composition";
+    assert_eq!(plain.sized(&plans[0], &tape), Err(refused.to_owned()));
+    for (row, wrong) in [
+        (2, ("invalidate", 1, 1, 1)),
+        (5, ("replace", 9, 1, 7)),
+        (2, ("invalidate", 8, 1, 1)),
+        (5, ("replace", 8, 1, 7)),
+    ] {
+        let mut other = open.clone();
+        other[row] = wrong;
+        let refused = composed
+            .sized(&plans[1], &mutated(&load, &other))
+            .unwrap_err();
+        let named = format!(
+            "the tape: open row {row} reads key {} in class {}, which is neither",
+            wrong.1, wrong.2
+        );
+        assert!(refused.starts_with(&named), "{refused}");
+    }
+}
+
+#[test]
 fn a_composition_holds_the_population_by_its_mean_charge_and_admits_a_tape_that_charges_more_than_the_payload()
  {
     let full = |population: u64, composition: Option<(u64, u64)>| {

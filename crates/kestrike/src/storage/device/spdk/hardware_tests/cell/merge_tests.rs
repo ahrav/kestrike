@@ -1476,6 +1476,34 @@ fn a_get_that_ended_mismatched_is_a_row_of_a_unit_s_samples_and_a_fill_that_did_
 }
 
 #[test]
+fn an_invalidate_and_a_replace_are_rows_of_a_unit_s_samples_with_a_fill_s_three_outcomes() {
+    let golden = parts(SAMPLES, &header()).unwrap();
+    let hit = "[7000000,7000004,7000284,\"get\",0,1048576,\"hit\"]\n";
+    assert_eq!(SAMPLES.matches(hit).count(), 1);
+    let written = |op: &str, outcome: &str| {
+        let row = hit.replace("\"get\"", op).replace("\"hit\"", outcome);
+        SAMPLES.replacen(hit, &row, 1)
+    };
+    let rows = |parts: &[Part]| -> Vec<u64> { parts.iter().map(|part| part.rows).collect() };
+    let hit_bytes = |parts: &[Part]| -> u64 { parts.iter().map(|part| part.hit_bytes).sum() };
+    for op in ["\"invalidate\"", "\"replace\""] {
+        for outcome in ["\"acked\"", "\"refused\"", "\"error\""] {
+            let read = parts(&written(op, outcome), &header()).unwrap();
+            assert_eq!(rows(&read), rows(&golden), "{op} {outcome}");
+            assert_eq!(
+                hit_bytes(&read),
+                hit_bytes(&golden) - 1_048_576,
+                "{op} {outcome}"
+            );
+        }
+        let unread = "the samples file holds no whole steady in its place".to_owned();
+        for outcome in ["\"hit\"", "\"miss\"", "\"mismatched\""] {
+            let read = parts(&written(op, outcome), &header()).map(drop);
+            assert_eq!(read, Err(unread.clone()), "{op} {outcome}");
+        }
+    }
+}
+#[test]
 fn a_samples_line_of_4096_bytes_is_read_and_one_of_4097_bytes_is_refused() {
     let rest = &SAMPLES[SAMPLES.find('\n').unwrap()..];
     let at_limit = "h".repeat(super::samples::LINE_LIMIT);

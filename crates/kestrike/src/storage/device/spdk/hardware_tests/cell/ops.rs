@@ -20,6 +20,8 @@ pub(crate) enum Op {
     Get,
     Fill,
     Invalidate,
+    /// `Replace` runs as a fill at the request's version.
+    Replace,
 }
 
 /// `Mismatched` ends a get whose read handed off a chunk that differs from the pattern or more bytes than its class holds, or completed with another key, version, split or length. `Error` ends any other operation that did not complete.
@@ -39,6 +41,7 @@ impl Op {
             Self::Get => "get",
             Self::Fill => "fill",
             Self::Invalidate => "invalidate",
+            Self::Replace => "replace",
         }
     }
 }
@@ -724,8 +727,8 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         }
         match (request.op, body) {
             (Op::Get, _) => self.get(id, request.key, class),
-            (Op::Fill, None) => Some(Outcome::Refused),
-            (Op::Fill, Some(bytes)) => self.fill(id, request, (class, bytes)),
+            (Op::Fill | Op::Replace, None) => Some(Outcome::Refused),
+            (Op::Fill | Op::Replace, Some(bytes)) => self.fill(id, request, (class, bytes)),
             (Op::Invalidate, _) => self.invalidate(id, request.key),
         }
     }

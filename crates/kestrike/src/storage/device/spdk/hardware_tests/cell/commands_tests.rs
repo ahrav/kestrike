@@ -9224,7 +9224,7 @@ impl Call for &mut Mem {
         let (key, version) = (request.key, request.version);
         let replied = match request.op {
             _ if self.asked > self.granted => Replied::Refused,
-            Op::Fill => {
+            Op::Fill | Op::Replace => {
                 self.held.insert(key, version);
                 Replied::Acked
             }

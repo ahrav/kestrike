@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
-use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
+use super::ops::{Class, Op, Request, STAGED_LIMIT, overstaged};
 use super::owner::{Composition, Overlap, Shape};
 use super::phases::Plan;
 use super::tape::Tape;
@@ -1099,7 +1099,13 @@ impl Workload {
         let mut keys = population;
         let mut fresh = vec![0u64; classes];
         for (at, row) in tape.open().iter().enumerate() {
-            let new = row.request.key == keys;
+            let get = row.request.op == Op::Get;
+            if !get && self.composition.is_none() {
+                return Err(format!(
+                    "the tape: open row {at} is no get, and the workload holds no composition"
+                ));
+            }
+            let new = get && row.request.key == keys;
             if new && self.misses && weighted(row.request.class) {
                 keys = keys.saturating_add(1);
                 fresh[row.request.class] += 1;
