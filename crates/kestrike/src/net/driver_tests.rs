@@ -3800,11 +3800,11 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             "the transport took the first INVALIDATE in the turn of its submit"
         );
         let answers = (seen.iter())
-            .filter(|frame| frame.kind == Kind::Invalidated)
+            .filter(|frame| matches!(frame.kind, Kind::Invalidated | Kind::Error))
             .count();
         assert_eq!(
             answers, 0,
-            "the owner answered no INVALIDATE up to that turn"
+            "the owner answered no INVALIDATE up to that turn, with an INVALIDATED or with an ERROR"
         );
         let later = scene.end(behind, 300);
         assert_eq!(
