@@ -16,7 +16,9 @@
 //! expanded. Its words are started by `execve` alone, with no shell, in the checkout's top, with
 //! the tool's own environment and standard input. A command's output is its standard output with
 //! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
-//! sequence and cut to its first 4,000 code points.
+//! sequence and cut to its first 4,000 code points. A command that the tool does not see end
+//! within 120 seconds of its start ends the tool, which stops the command it started and no
+//! process below it.
 //!
 //! The tool writes a receipt only for a refused probe, one that exited with another status than 0
 //! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
@@ -36,8 +38,8 @@
 //! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
 //! probe that was not refused, and 2 for words it cannot read, an id of another form than the
 //! ledger's ids, a ledger or a row it cannot read, a receipts' directory out of its place, a
-//! receipt it cannot remove or write, a command
-//! that does not start or runs past 120 seconds, and an identity command that fails or prints
+//! receipt it cannot remove or write, a command that does not start or
+//! that it does not see end within 120 seconds, and an identity command that fails or prints
 //! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
 //! standard error. A write that fails can leave its new file, `.<fence-id>.json.new`, in the
 //! receipts' directory; where it fails behind the rename, at the directory's sync, the receipt
@@ -56,7 +58,7 @@ mod recorder {
     use std::io::ErrorKind;
     use std::path::Path;
     use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::NAME;
     use crate::chaos_contract::ledger::ID;
@@ -110,11 +112,20 @@ mod recorder {
         // executable is an error of the start under every C library, and no shell runs it.
         exec_last(&mut command, Environment::Inherited)
             .map_err(|error| cannot(error.to_string()))?;
+        let begun = Instant::now();
         let child = command.spawn().map_err(|error| cannot(error.to_string()))?;
         let output = captured_within(child, LIMIT, &Interrupt::new())
             .map_err(|stop| cannot(format!("signal {} ended its run", stop.0)))?
             .map_err(|error| cannot(error.to_string()))?
             .ok_or_else(|| cannot(format!("it ran past {} seconds", LIMIT.as_secs())))?;
+        // The capture gives the output of a command that closed both streams within the limit
+        // and whose end it first saw behind it. The tool takes no end it saw that late.
+        if begun.elapsed() > LIMIT {
+            let seconds = LIMIT.as_secs();
+            return Err(cannot(format!(
+                "it was not seen to end within {seconds} seconds"
+            )));
+        }
         let mut bytes = output.stdout;
         bytes.extend(output.stderr);
         let kept: String = String::from_utf8_lossy(&bytes).chars().take(KEPT).collect();
