@@ -5914,15 +5914,19 @@ fn a_repeat_admitted_behind_a_wait_checks_its_captures_again() {
 #[test]
 fn a_repeat_admitted_with_no_wait_checks_its_captures_and_its_directory_again() {
     session!(case, plan, worker, session);
-    let files = [
-        ("first-failure.claim", "a claim\n"),
-        ("first-failure.input", "i"),
-    ];
     recorded_at(&plan.root, "a claim");
-    for (name, displaced, reason) in [
-        ("w0", false, "first-failure.claim"),
-        ("w1", true, "left its name"),
+    for (name, claim, key, displaced, reason) in [
+        ("w0", "a claim\n", "a claim", false, "first-failure.claim"),
+        ("w1", "a claim\n", "a claim", true, "left its name"),
+        ("w2", "b claim\n", OTHER, false, "first-failure.claim"),
+        ("w3", "b claim\n", OTHER, true, "left its name"),
     ] {
+        if name == "w2" {
+            recorded_at(&plan.root, OTHER);
+            let full = (0..KEYS).map(|key| (format!("key {key}"), 1));
+            session.filing.lock().unwrap().record.keys.extend(full);
+        }
+        let files = [("first-failure.claim", claim), ("first-failure.input", "i")];
         let artifacts = left(&session, name, &files);
         let aside = artifacts.with_extension("aside");
         let (step, steps) = std::sync::mpsc::channel();
@@ -5946,7 +5950,7 @@ fn a_repeat_admitted_with_no_wait_checks_its_captures_and_its_directory_again() 
                         std::fs::rename(artifacts, aside).unwrap();
                         std::fs::create_dir(artifacts).unwrap();
                     } else {
-                        replaced(artifacts, &[("first-failure.claim", "a claim\n")]);
+                        replaced(artifacts, &[("first-failure.claim", claim)]);
                     }
                     ack.send(false).unwrap();
                     break;
@@ -5958,17 +5962,14 @@ fn a_repeat_admitted_with_no_wait_checks_its_captures_and_its_directory_again() 
             matches!(&held, Err(Error::Held(text)) if text.contains(reason)),
             "{name}: {held:?}"
         );
-        assert_eq!(count(&plan.root, "a claim"), None, "{name}");
+        assert_eq!(count(&plan.root, key), None, "{name}");
         let kept = if displaced { &aside } else { &artifacts };
         assert_eq!(names(kept), files.map(|(file, _)| file), "{name}");
-        assert!(
-            !session
-                .filing
-                .lock()
-                .unwrap()
-                .storing
-                .contains(&(plan.root.clone(), "a claim".to_owned()))
-        );
+        let filing = session.filing.lock().unwrap();
+        for staged in [claim.trim_end(), key] {
+            let staged = (plan.root.clone(), staged.to_owned());
+            assert!(!filing.storing.contains(&staged), "{name}: {staged:?}");
+        }
     }
 }
 
