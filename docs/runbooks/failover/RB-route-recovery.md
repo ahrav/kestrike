@@ -311,7 +311,10 @@ and a load whose slot decode withheld an entry reads `unrestorable` with the cau
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
 without it, so on AArch64 every warm load that no earlier refusal ends reads `unrestorable` with the cause
-`clock`, at each start.
+`clock`, at each start. While an owner's reader reads the clock untrusted, the owner acknowledges and serves each
+FILL, the publication holds no portable expiry pair (`Absent::Untrusted` of `portable` in
+`storage/portable/expiry.rs`), no object written in that span is installed at the next load, and no report row shows
+it: read a load behind an untrusted span as a cold start for the objects written in it.
 
 A held entry, where one can be obtained, names the deciding cause and, beside the cause `clock`, the class of the
 clock's reason at `entries.clock_class`, and no sub-reason. The warm stage, or the warm install at the pair it
