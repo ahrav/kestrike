@@ -321,6 +321,38 @@ fn a_frontier_keeps_every_admissible_state_across_a_cut() {
     }
 }
 
+/// Sixteen lookups open at once miss at one second, and one lookup more
+/// misses behind them. Behind the first, each of the sixteen leaves the
+/// key's state as it is, so a collapse takes them one after another inside
+/// the search bound of 4,096 and carries one state across a cut; a collapse
+/// that tried every order of the sixteen would expand each of their 65,536
+/// subsets and stop at the bound.
+#[test]
+fn a_collapse_of_lookups_open_at_once_stays_within_the_search_bound() {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    let lookups: Vec<_> = (0..16)
+        .map(|_| s.begin_lookup(K, ClockSample::Seconds(1)))
+        .collect();
+    for lookup in lookups {
+        s.end_lookup(lookup, MISSING, None);
+    }
+    s.lookup(K, MISSING, None);
+    let history = s.finish();
+    let whole = agrees_at_every_cut(&history);
+    assert!(matches!(whole, Verdict::Pass(_)), "{whole:?}");
+    let rows = streamed(&history);
+    let last = rows.iter().map(start).max().unwrap();
+    let mut carried = Continuation::new(LIMITS, Geometry::GOLDEN);
+    let before = rows.iter().filter(|row| end(row) < last);
+    carried.segment(
+        before.map(|row| entry(row, 0)).collect(),
+        Ordinal(last),
+        &[],
+    );
+    assert_eq!(carried.collapsed().1, 1, "the sixteen leave one state");
+}
+
 /// The recovered lookup treats a write completion as durable payload
 /// evidence, and a released checkpoint after the recovered lookup retains a
 /// leaked buffer.

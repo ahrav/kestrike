@@ -317,7 +317,50 @@ pub(super) fn legal() -> Vec<(&'static str, History)> {
             "a later tenure evicts while an earlier tenure's fill is open",
             eviction_after_fill_tenure(),
         ),
+        (
+            "a miss behind an invalidation's ended landing window",
+            miss_behind_an_ended_landing_window(),
+        ),
     ]
+}
+
+/// T1 acknowledges client one's publication of A, which raises the client's
+/// high-water to T1, and misses at second one; the client's invalidation
+/// with an unrecorded target times out and its custody ends; T1 then misses
+/// at second one again. The invalidation's floor is T1, so it takes effect
+/// in T1 alone and only ahead of the later miss, landed or refused, though
+/// that miss changes no state of the key.
+pub(super) fn miss_behind_an_ended_landing_window() -> History {
+    let mut s = activated(&[T1]);
+    as_of(&mut s, Some(T1), Some(C1));
+    s.publish(K, A, BODY);
+    as_of(&mut s, Some(T1), None);
+    let miss = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.end_lookup(miss, MISSING, None);
+    as_of(&mut s, Some(T1), Some(C1));
+    let invalidate = s.begin_invalidate(K);
+    s.close_custody(invalidate, TIMED_OUT);
+    as_of(&mut s, Some(T1), None);
+    let miss = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.end_lookup(miss, MISSING, None);
+    s.finish()
+}
+
+/// T1 publishes A and misses at second one; T2 acknowledges client one's
+/// invalidation, and client two then hits the covered A from T2 at second
+/// one. In T1's segment the hit would find A uncovered at T1's own second
+/// and change no state; it is T2's, behind the invalidation.
+pub(super) fn covered_hit_behind_an_earlier_tenures_sample() -> History {
+    let mut s = activated(&[T1, T2]);
+    as_of(&mut s, Some(T1), None);
+    s.publish(K, A, BODY);
+    let miss = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.end_lookup(miss, MISSING, None);
+    as_of(&mut s, Some(T2), Some(C1));
+    s.invalidate(K, ACK);
+    as_of(&mut s, Some(T2), Some(C2));
+    s.lookup(K, HIT, Some(A));
+    s.finish()
 }
 
 /// Client one's acknowledged invalidation, then client two's hit on the
@@ -1583,6 +1626,7 @@ pub(super) fn tenure_goldens() -> Vec<History> {
         outage_covered_twin(),
         covered_hit_by_another_client(),
         covered_hit_from_later_tenure(),
+        covered_hit_behind_an_earlier_tenures_sample(),
         covered_hit_after_restart(),
         accepted_below_high_water(None),
         accepted_below_high_water(Some(T1)),

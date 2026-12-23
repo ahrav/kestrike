@@ -8,6 +8,18 @@
 //! landing window ended, another such effect included; in a segment
 //! activated after that window ended it takes effect only as refused. Visited (linearized set, state) pairs
 //! are memoized.
+//! COMMUTING-LOOKUP: a state with a remaining lookup that [`commuting`] names is expanded by that lookup alone.
+//! Such a lookup is bound to the state's segment, may take effect next, leaves the state as it is and overtakes
+//! no remaining effect with an unrecorded target. Every legal order from the state has a twin that takes the
+//! lookup first and passes through the same states behind it. In a legal order the lookup takes effect in its
+//! own segment, and one segment's clock never falls, so a sample that leaves the first state's clock as it is
+//! leaves each later state's, and the lookup's step changes no state of the order. Taken first, it leaves each
+//! operation that stood ahead of it the state it had and one remaining operation fewer, which sets no bar of
+//! [`Segments::admits`] but the overtaking the lookup is chosen without, and adds no ceiling to
+//! [`regression`]. So the search reaches a completed state exactly when the search over every order reaches
+//! it. The lookup is a persistent set of one transition (Godefroid, *Partial-Order Methods for the
+//! Verification of Concurrent Systems*, 1996, chapter 4). The failure a search without a legal order reports
+//! is the deepest among the orders it explored.
 //! One tenure's owner samples one monotonic timeline, so an operation that
 //! takes effect before another of its tenure responds took its clock sample
 //! before every sample an operation of that tenure invoked after that
@@ -17,6 +29,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
+use super::action::ActionKind;
 use super::bounds::SearchBudget;
 use super::ids::{ClientId, OpId, Ordinal, Tenure};
 use super::key_model::{KeyState, Transition};
@@ -164,7 +177,8 @@ pub(crate) fn ordered(
 
 /// The states one key's search can leave after linearizing every one of
 /// `ops`, starting from each of `starts` in order: the frontier a
-/// continuation carries past a cut. Every legal order is explored, so the
+/// continuation carries past a cut. Every legal order is explored but
+/// those COMMUTING-LOOKUP gives a twin through the same states, so the
 /// result holds each admissible state once, in the order the search reaches
 /// them; when no legal order exists it is the failure [`linearize`] would
 /// report, `first` naming the key's first operation for a failure no step
@@ -273,6 +287,20 @@ fn explore(
         budget.expand()?;
         let current = states.by_index[state].tenure();
         let segments = Segments::of(done, constraints, &intervals);
+        if let Some(i) = commuting(
+            done,
+            &states.by_index[state],
+            &segments,
+            ops,
+            constraints,
+            &intervals,
+        ) {
+            let linearized = done | (1 << i);
+            if visited.insert((linearized, state)) {
+                stack.push((linearized, state));
+            }
+            continue;
+        }
         let pending = (0..ops.len()).filter(|&i| done & (1 << i) == 0);
         for i in pending.clone() {
             for at in placements(&constraints[i], current) {
@@ -336,6 +364,41 @@ fn explore(
         }
     }
     Ok(Explored::Exhausted(best))
+}
+
+/// The first remaining lookup that COMMUTING-LOOKUP lets `state` take alone. The lookup is bound to `state`'s
+/// segment, [`Segments::admits`] it next, no remaining ceiling lies below its sample, and its step leaves
+/// `state` as it is. No remaining effect with an unrecorded target on the lookup's timeline ended its landing
+/// window before the lookup's invocation: the lookup, once taken, would overtake that effect in the segment.
+fn commuting(
+    done: u128,
+    state: &KeyState,
+    segments: &Segments,
+    ops: &[&Row],
+    constraints: &[Constraint],
+    intervals: &[(u32, u32)],
+) -> Option<usize> {
+    let current = state.tenure();
+    let pending = || (0..ops.len()).filter(|&i| done & (1 << i) == 0);
+    pending().find(|&i| {
+        let constraint = &constraints[i];
+        let overtakes = |j: usize| {
+            matches!(constraints[j].place, Place::AtLeast(_))
+                && constraints[j].timeline == constraint.timeline
+                && intervals[j].1 < intervals[i].0
+        };
+        ops[i].kind == ActionKind::Lookup
+            && constraint.place == Place::In(current)
+            && segments.admits(i, current, current, constraints, intervals)
+            && !pending().any(overtakes)
+            && ops[i].sample().is_none_or(|sample| {
+                regression(i, current, sample, pending(), ops, constraints).is_none()
+            })
+            && matches!(
+                state.step(ops[i], current, constraint.published_later),
+                Ok(Transition::Unchanged)
+            )
+    })
 }
 
 /// What one search state's linearized set imposes on the next step: the

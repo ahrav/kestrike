@@ -24,7 +24,7 @@
 //! before any key search, so the verdict is the whole check's.
 //!
 //! The agreement holds within the search bound: each collapse explores
-//! every order, and each collapse and judgment spends its own budget, so
+//! every order the search's COMMUTING-LOOKUP rule keeps, and each collapse and judgment spends its own budget, so
 //! either may reach `SearchBound` where the whole search does not. A malformed row or declaration stops the
 //! continuation where it is found, so it may name another operation than the
 //! whole check names.

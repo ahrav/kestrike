@@ -118,24 +118,40 @@ fn golden_10_a_pending_operation_explains_only_what_its_overlap_permits() {
     );
 }
 
+/// Thirteen contended lookups open at once beside a lookup that hits a
+/// version nothing published. While each samples a second of its own, a
+/// lookup changes the segment's clock or regresses behind it, the search
+/// orders the thirteen by trial and its bound ends it with no verdict.
+/// At one second each of the thirteen leaves the key's state as it is,
+/// COMMUTING-LOOKUP takes them one after another, and the search ends at
+/// the hit's violation inside its bound; a search that tried every order
+/// of the thirteen would expand each of their 8,192 subsets, past the
+/// bound of 4,096.
 #[test]
 fn a_search_past_its_bound_is_inconclusive_and_never_passes() {
-    let mut s = Script::new();
-    s.publish(K, A, BODY);
-    let missing = s.begin_lookup(K, ClockSample::Seconds(1));
-    let lookups: Vec<_> = (0..13)
-        .map(|_| s.begin_lookup(K, ClockSample::Seconds(1)))
-        .collect();
-    for lookup in lookups {
-        s.end_lookup(lookup, CONTENDED, None);
-    }
-    s.end_lookup(missing, HIT, Some(B));
-    let history = s.finish();
+    let beside_an_unpublished_hit = |second: fn(u64) -> u64| {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        let missing = s.begin_lookup(K, ClockSample::Seconds(1));
+        let lookups: Vec<_> = (0..13)
+            .map(|at| s.begin_lookup(K, ClockSample::Seconds(second(at))))
+            .collect();
+        for lookup in lookups {
+            s.end_lookup(lookup, CONTENDED, None);
+        }
+        s.end_lookup(missing, HIT, Some(B));
+        s.finish()
+    };
     assert_eq!(
-        check(&history),
+        check(&beside_an_unpublished_hit(|at| at + 1)),
         Verdict::Inconclusive(Inconclusive::SearchBound {
             limit: SEARCH_BOUND
         })
+    );
+    names(
+        &beside_an_unpublished_hit(|_| 1),
+        Obligation::History,
+        UNPUBLISHED,
     );
     let small = held_read_across_invalidation(MISSING, None);
     let mut zero = SearchBudget::new(0);
@@ -502,7 +518,7 @@ fn a_second_key_that_exhausts_search_names_the_declared_bound() {
     s.publish(J, C, BODY);
     let missing = s.begin_lookup(J, ClockSample::Seconds(1));
     let lookups: Vec<_> = (0..13)
-        .map(|_| s.begin_lookup(J, ClockSample::Seconds(1)))
+        .map(|at| s.begin_lookup(J, ClockSample::Seconds(at + 1)))
         .collect();
     for lookup in lookups {
         s.end_lookup(lookup, CONTENDED, None);
@@ -2377,6 +2393,11 @@ fn tenure_order_violations() {
     );
     names(
         &covered_hit_from_later_tenure(),
+        Obligation::History,
+        COVERED,
+    );
+    names(
+        &covered_hit_behind_an_earlier_tenures_sample(),
         Obligation::History,
         COVERED,
     );
