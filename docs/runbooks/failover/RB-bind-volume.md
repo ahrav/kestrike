@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. |
@@ -183,13 +183,43 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   fails leaves the file empty or cut short: give each run a receipt path of its own where an earlier receipt
   is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The emptying, the
   `inputs` line and the first record share one such bound, which does not cover the open. A line that fails or
-  outlasts its bound is a failed receipt write, exit 1, and the run's second line names the receipt: it lacks
+  outlasts its bound is a failed receipt write, exit 1, and the run's last line names the receipt: it lacks
   lines of the run, and where the run could not empty the file it still holds an earlier run's. The soak polls
   the volume while a cut's line is being
   written, so a slow receipt takes no time from a read's or a fill's patience. A write that outlasts its bound
   keeps the state directory's owner lock until the write ends, and a next run is refused until then.
   A receipt that is a regular file is locked for its run, so a run on another state directory that names the
   same file exits 2 with `another run holds this receipt`.
+- The receipt's lines, in their order: the `inputs` line; the run line, the first line of section `soak`,
+  written behind the volume's attach, which names the seed, the seconds, the workload's six constants, the
+  device's kind, volume, serial, PCI address and reach, the mappings record's instance and boot and the
+  session the run took from the soak store, and holds no time of day; one cut line for each window; the
+  lifecycle line; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
+  failure, or `error` with the error. A run refused ahead of its run line writes nothing to its receipt, and a
+  parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: a run
+  line with no `concluded` line is a park, a kill or a power cut, which concluded nothing; `passed` goes with
+  exit 0, `failed` with exit 1 and `error` with exit 2. A receipt that refuses the `concluded` line turns a
+  run with no failure into exit 1. At its open the run writes one block of 4,096 bytes behind a regular
+  receipt's end and takes it back: where the file system has no room for it, the run exits 2 with
+  `has no room for a first line`, ahead of the soak store's attempt, and an earlier receipt keeps its bytes.
+  The receipt grows by one cut line a window with no cap and no rotation: a test build over the simulated
+  device wrote about 22 kB a second (79 MB an hour), and no run on a device has measured the rate there.
+- A failed run prints three lines on standard error: the failure, `kestrike-soak: cause:` with the sentence
+  that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
+  is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`). A
+  named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
+  act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
+  replacement, and a failed receipt line, whose act is to give the receipt's file system room or make it
+  writable. For every other failure the receipt and the volume stay as they stand until someone has read them:
+  start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
+  lines and the receipt. A failure raised behind a withdrawal on a volume that served reads `Withdrawn` with
+  the withdrawal's cause.
+- What a pass covers: ahead of its last cut the close reads back, once, each record the soak holds, and
+  judges each read as every read of the run. Exit 0 with `concluded: passed` therefore states that the run
+  recorded no failure, that every record the soak held at its close read back whole, and that the teardown
+  ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
+  an earlier run on the volume. A run whose authority withdrew, or whose record window closed, ahead of the
+  read-back's end fails `Withdrawn` or `Unrenewed`.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
@@ -251,8 +281,11 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
   line, and it takes the rule of an abrupt end. Where the soak writes its `concluded` line behind the teardown,
   the receipt's last line reads `concluded: failed`; a build that writes none ends its receipt at the lifecycle
-  line. SIGINT and SIGHUP end a run where it stands. A parked soak, whose stop the device did not prove, holds
-  its mappings and commands and ignores SIGTERM; a kill, a closed session or a unit's stop timeout ends its
+  line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
+  `owner serving until` have one second each on standard error; a notice that the bound ends is dropped, and
+  the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
+  its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded,
+  with its cause and its act, or that it recorded none. A kill, a closed session or a unit's stop timeout ends its
   custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
