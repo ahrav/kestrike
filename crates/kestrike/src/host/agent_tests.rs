@@ -5580,3 +5580,71 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
     assert!(agent.healthy(now + grace), "stopped, at the grace");
     assert!(!agent.healthy(now + grace + 1), "stopped, past the grace");
 }
+
+#[test]
+fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_standby_s() {
+    use crate::failover::report::{Recovery, RecoveryKind, RecoveryOutcome, held_tenure};
+    let records = [
+        record(1, OWN, Some(11)),
+        record(2, OWN, Some(11)),
+        record(3, 11, Some(OWN)),
+    ];
+    let parked = unheld_parked(1);
+    let (second, third) = (Shard::new(2).unwrap(), Shard::new(3).unwrap());
+    let early = Status {
+        ended: Some(Ended::Rerun),
+        entry: Some(VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            ..VolumeEntry::unobserved(volume(2), second)
+        }),
+        ..Status::idle(second, volume(2), run(2), Phase::Starting)
+    };
+    let target = Target::of(&records[2]);
+    let waiting = Status {
+        target: Some(target),
+        entry: Some(VolumeEntry {
+            shard: third,
+            tenure: held_tenure(target),
+            recovery: Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                outcome: Some(RecoveryOutcome::Refused),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..bare(volume(3).as_str(), RecordedRole::Standby)
+        }),
+        ..Status::idle(third, volume(3), run(3), Phase::Standby)
+    };
+    assert!(waiting.entry.unwrap().waiting_takeover());
+    let mut agent = synced(&records, &[parked, early, waiting]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let sealed: Vec<_> = (report.entries.iter())
+        .map(|entry| {
+            let tenured = entry.tenure.is_some();
+            (entry.shard.get(), entry.phase, entry.role, tenured)
+        })
+        .collect();
+    let owner = Some(RecordedRole::Owner);
+    assert_eq!(
+        sealed,
+        [
+            (1, Some(Phase::Parked), owner, false),
+            (2, Some(Phase::Starting), owner, false),
+            (3, Some(Phase::Standby), Some(RecordedRole::Standby), true),
+        ]
+    );
+    assert_eq!(
+        report.host.producer_missing,
+        Members::Known { used: 1, limit: 2 },
+        "the park's entry credits its owned role and the early end's leaves its role missing"
+    );
+    let (header, entries) = beat_to(&out, 11);
+    assert!(entries.is_empty(), "{entries:?}");
+    assert_eq!((header.io, header.completions, header.pending), (0, 0, 0));
+    assert!(header.healthy);
+    assert!(nominations(&out).is_empty());
+}

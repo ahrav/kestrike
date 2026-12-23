@@ -2534,6 +2534,44 @@ fn a_fresh_refusal_on_an_entry_at_the_record_s_tenure_is_a_refused_restart_and_k
     assert!(gate.unreleased().any(|held| held.id == restart.id));
 }
 
+#[test]
+fn a_restart_parked_for_want_of_a_holder_grades_a_refused_restart_and_halts_the_gate() {
+    use crate::failover::report::{Ended, Phase, RecoveryCheck, RecoveryKind, RecoveryNext};
+    let mut world = solo();
+    let mut gate = super::gate();
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    assert_eq!((restart.host, restart.shard.0), (host(1), shard(1)));
+    world.later(1);
+    let record = world.records[&shard(1)];
+    let parked = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        phase: Some(Phase::Parked),
+        ended: Some(Ended::Refused),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Restart),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Unheld),
+            next: Some(RecoveryNext::Hold),
+            attempts: Some(1),
+            age_us: Some(0),
+            ..Recovery::UNAVAILABLE
+        },
+        ..VolumeEntry::unobserved(record.active, shard(1))
+    };
+    world.entries.insert(shard(1), parked);
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        Grade::Unhealthy(Reason::RestartRefused)
+    );
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::RestartRefused))
+    );
+    assert!(gate.unreleased().any(|held| held.id == restart.id));
+    assert_eq!(world.records[&shard(1)], record, "the gate wrote nothing");
+}
+
 /// The target took the shard over at the tenure the transfer would have written, on a tick the gate did not read,
 /// and then ran the lineage restart of its own bump: the one history whose record and target's entry read as a
 /// completed transfer's. The owner never reported the action's exit, and that alone keeps the slot.
