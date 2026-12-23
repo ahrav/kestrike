@@ -1695,7 +1695,7 @@ where
                     held,
                     store: Kept::Client(client),
                     parks_on: (retiring || foreign).then_some(starting),
-                    parks_named: Some(starting),
+                    parks_named: (!retiring).then_some(starting),
                     parking,
                 };
             }
@@ -2030,7 +2030,8 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The status a park behind this end that began with none takes as its parked status at the one role read
     /// it judges, its first, where that read returns another shard's name on the
     /// volume this host still owns as active ([`parked`]).
-    /// `parks_named` holds `Some(starting)` in the [`Begun::Ended`] arm and `None` for every other end.
+    /// `parks_named` holds `Some(starting)` in the [`Begun::Ended`] arm unless `retiring`, and `None` for every other end.
+    /// When both `parks_on` and `parks_named` hold `Some(starting)`, the park began with `starting` for another shard's name.
     parks_named: Option<Status>,
     /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
     /// that carries none ([`Unbegun::parking`]), whose exits do not park.
@@ -2127,11 +2128,10 @@ fn parked<S: Store, L: WatermarkLog>(
     // that read returns one. The period publishes it ahead of the next call of `park`, which follows the read
     // at once: a read of such a pair returns the retired role, which keeps the park. The first read spends
     // `named` whatever it holds, a failure on a usable client included, so no later read takes a status.
-    let mut took = false;
+    let mut took = status.get().is_some() && named.take().is_some();
     let seen = |read: &Surveyed| {
         if let Some(named) = named.take() {
             if let Ok((_, volume, record)) = read
-                && status.get().is_none()
                 && named_elsewhere(holder, record, volume)
             {
                 status.set(Some(named));
