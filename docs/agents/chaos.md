@@ -123,7 +123,10 @@ A new or changed probe string, and a new or changed file among those paths, wait
 for review of that exact revision before the tool runs; the reviewed commit
 then serves as `<base>`. This rule binds an operator, and a deliberate edit by the
 same identity stays the reach that `trusted_base` lists. The command runs from the
-repository root:
+repository root and names that checkout's own ledger, since the tool runs the strings of
+the ledger it is given and writes under the checkout it is started from. One run of the
+tool at a time records a fence, since the function that puts a receipt in place takes one
+caller at a time for a path.
 
 ```sh
 bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>

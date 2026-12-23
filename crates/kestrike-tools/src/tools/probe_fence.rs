@@ -37,6 +37,11 @@
 //! with sorted keys, two spaces a level and one line feed at its end. The text goes whole into a
 //! new file beside the receipt's path, which takes that path once the file is synced.
 //!
+//! The tool runs the strings of the ledger it is given and writes under the checkout it is
+//! started from; the chaos guide's step names that checkout's own ledger. One run of the tool at
+//! a time records a fence: `replace_file`, which puts the receipt in place, takes one caller at a
+//! time for a path.
+//!
 //! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
 //! probe that was not refused, and 2 for words it cannot read, an id of another form than the
 //! ledger's ids, a ledger or a row it cannot read, a receipts' directory out of its place, a
