@@ -658,10 +658,11 @@ impl From<NamedCheckpoint> for Checkpoint {
 }
 
 /// The record `cell-loaded.<ordinal>` that a gated start writes ahead of its open record: the checkpoint that the
-/// shard record named at the role read of the start's incarnation, for an open that ended warm, and null for an
-/// open that ended cold or fresh. It is what the recovery's warm source names while no other writer changes the
-/// shard record between that read and the start's own sequence. A warm open whose role read the gated owner holds
-/// no checkpoint of, a standby's takeover among them, writes no record.
+/// role read of the start's vetting step named, for an open that ended warm, and null for an open that ended
+/// cold or fresh. It is not the checkpoint that the restart's own read loaded: the two are one only while no
+/// other writer changes the shard record between the vetting step's read and the start's own sequence. A warm
+/// open whose role read named no checkpoint, or whose vetting step was not called, a standby's takeover among
+/// them, writes no record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Loaded {
