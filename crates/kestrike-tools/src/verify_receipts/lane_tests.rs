@@ -1154,15 +1154,40 @@ fn unread_packages(lock: &str, manifests: &[(String, String)]) -> Vec<String> {
     else {
         panic!("the lock file holds no package")
     };
-    let mut unread: Vec<String> = packages
+    let mut local: Vec<String> = packages
         .iter()
         .filter_map(|package| match package.get_ref() {
             toml::de::DeValue::Table(package) if package.get("source").is_none() => name(package),
             _ => None,
         })
-        .filter(|name| !read.contains(name))
         .collect();
-    unread.sort();
+    local.sort();
+    let mut unread: Vec<String> = local
+        .iter()
+        .filter(|name| !read.contains(*name))
+        .cloned()
+        .collect();
+    unread.dedup();
+    let mut twice: Vec<&String> = local
+        .windows(2)
+        .filter(|pair| pair[0] == pair[1])
+        .map(|pair| &pair[0])
+        .collect();
+    twice.dedup();
+    unread.extend(
+        twice.into_iter().map(|name| {
+            format!("{name}: two packages of the lock file with no source hold the name")
+        }),
+    );
+    for (path, text) in manifests.iter().filter(|(path, _)| path == "Cargo.toml") {
+        let document = toml::de::DeTable::parse(text).expect(path).into_inner();
+        let workspace = table(Some(&document), "workspace");
+        if workspace.is_some_and(|workspace| workspace.get("exclude").is_some()) {
+            unread.push(format!(
+                "{path}: workspace.exclude leaves a manifest out of the workspace"
+            ));
+        }
+    }
     unread
 }
 
@@ -1186,6 +1211,33 @@ fn a_path_package_of_the_lock_file_with_no_manifest_among_those_read_is_named() 
     assert_eq!(unread_packages(lock, &read), ["helper"]);
     let whole = [root, manifest("kestrike"), manifest("helper")];
     assert_eq!(unread_packages(lock, &whole), Vec::<String>::new());
+}
+
+#[test]
+fn a_name_that_two_path_packages_hold_and_a_root_exclude_are_named() {
+    let manifest = |name: &str| {
+        let text = format!("[package]\nname = \"{name}\"\n");
+        (format!("crates/{name}/Cargo.toml"), text)
+    };
+    let root = |workspace: &str| ("Cargo.toml".to_owned(), workspace.to_owned());
+    let members = "[workspace]\nmembers = [\"crates/*\"]\n";
+    let package = |name: &str, version: &str| {
+        format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\n")
+    };
+    let once = [package("helper", "0.1.0"), package("kestrike", "0.1.0")].concat();
+    let twice = [package("helper", "0.2.0"), once.clone()].concat();
+    let read = [root(members), manifest("kestrike"), manifest("helper")];
+    assert_eq!(unread_packages(&once, &read), Vec::<String>::new());
+    assert_eq!(
+        unread_packages(&twice, &read),
+        ["helper: two packages of the lock file with no source hold the name"]
+    );
+    let excluding = format!("{members}exclude = [\"crates/helper\"]\n");
+    let read = [root(&excluding), manifest("kestrike"), manifest("helper")];
+    assert_eq!(
+        unread_packages(&once, &read),
+        ["Cargo.toml: workspace.exclude leaves a manifest out of the workspace"]
+    );
 }
 
 const OWN: &str = "crates/kestrike/Cargo.toml";
