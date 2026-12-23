@@ -776,6 +776,37 @@ fn an_inline_module_on_the_way_is_counted_by_the_build_that_compiles_it_alone() 
 }
 
 #[test]
+fn an_inner_cfg_on_the_way_outside_the_tables_is_an_unweighed_fault_with_its_file() {
+    let scratch = Scratch::new("lane-way-unweighed");
+    std::fs::create_dir(scratch.0.join("outer")).unwrap();
+    std::fs::create_dir(scratch.0.join("filed")).unwrap();
+    let returned: &[u8] = b"// note\r#[test]\nfn held() {}\n";
+    written(
+        &scratch,
+        &[
+            ("filed.rs", b"#![cfg(feature = \"wide\")]\nmod below;\n"),
+            ("outer/below.rs", returned),
+            ("filed/below.rs", returned),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let text = "mod outer {\n    #![cfg(feature = \"wide\")]\n    mod below;\n}\nmod filed;\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    let named = "cfg(feature = \"wide\") names feature, which the workspace lane's build declares no value for";
+    for arch in Arch::LANE {
+        for (way, file) in [("outer", "lib.rs"), ("filed", "filed.rs")] {
+            let fault = root.scope_views(&[way, "below"], arch).map(|_| ());
+            let fault = fault.unwrap_err();
+            assert!(unweighed(&fault) && !no_scope(&fault), "{way}: {fault}");
+            let reason = fault.reason().to_str().unwrap();
+            assert!(reason.ends_with(&format!("/{file}: {named}")), "{reason}");
+            let below = format!("{way}::below");
+            assert_eq!(root.lane_witness(&below, arch), Ok(None), "{way}");
+        }
+    }
+}
+
+#[test]
 fn a_module_tree_that_includes_itself_ends_at_a_bound() {
     let scratch = Scratch::new("lane-bounds");
     written(

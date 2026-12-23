@@ -984,15 +984,13 @@ fn soft_descriptor_limit(soft: libc::rlim_t) -> libc::rlim_t {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
+    use crate::restart::{case_id, rerun, started_alone};
+
+    const NAME: &str = "a_sibling_include_is_read_where_four_descriptor_slots_are_free";
     const ROLE: &str = "KESTRIKE_SIBLING_FOUR_SLOTS";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            std::process::Command::new(std::env::current_exe().unwrap()),
-            module_path!(),
-            "a_sibling_include_is_read_where_four_descriptor_slots_are_free",
-            ROLE,
-        );
-        return;
+    if started_alone(ROLE, &case_id(module_path!(), NAME)).is_none() {
+        let command = std::process::Command::new(std::env::current_exe().unwrap());
+        return rerun(command, module_path!(), NAME, ROLE);
     }
     let scratch = Scratch::new("sibling-slots");
     let package = scratch.0.join("package");
@@ -1002,7 +1000,7 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
     fs::write(&inside, "body").unwrap();
     // SAFETY: `fcntl` with `F_GETFD` takes a descriptor's number and touches no memory of the
     // caller.
-    let free = |slot: &libc::c_int| unsafe { libc::fcntl(*slot, libc::F_GETFD) } < 0;
+    let free = |slot: &libc::c_int| unsafe { libc::fcntl(*slot, libc::F_GETFD, 0) } < 0;
     let fourth = (0..libc::c_int::MAX).filter(free).nth(3).unwrap();
     let replaced = soft_descriptor_limit(libc::rlim_t::try_from(fourth + 1).unwrap());
     let opened: Vec<_> = (0..5).map(|_| File::open(&inside)).collect();
