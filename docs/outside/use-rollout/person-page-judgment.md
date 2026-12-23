@@ -73,12 +73,14 @@ alternative of its sentence and one warning that stands in a sentence classed `G
 
 ## The second form: RB-wave's own words between quotes
 
-6,345 words. 258 spans between double quotes, 4,350 words, are cut word for word from the sentence whose id
+6,387 words. 259 spans between double quotes, 4,360 words, are cut word for word from the sentence whose id
 stands on the same line, and the words outside the quotes join them. It cites 283 sentences: the 274 and nine
 that the first classing left out (step 6's roll-forward, four sentences of step 6 that say when its checks and
 its stop apply, one of step 6's Deviation, step 4's warning on a repeated `Start`, and the two sentences of steps 1
 and 2 that send a stop of step 1 under an installed wave to step 2's end). The index sends a due
-`Start` to the section that holds step 1's invariant from any state.
+`Start` to the section that holds step 1's invariant from any state. Where the text has no act, the page says so:
+at the four halts that step 5 only names, and at `progress-unverified` for an action that neither reads verified
+nor fits a proof, as a copy that its owner refused.
 
 Judged by the same rule, by the same judge, behind the first form's faults:
 
@@ -102,18 +104,18 @@ against the same two counts of the walk over the runbooks:
 | `Halted/StoreRegression` | 685 / 301 | 988 / 490 |
 | `Halted/Digest`, `Halted/Incompatible`, to "no act" | 702 / 318, 729 / 345 | 989 / 491, 990 / 492 |
 | `Halted/ProgressUnverified` | 774 / 390 | 1,053 / 555 |
-| `Halted/ResumedTwice` | 870 / 486 | 2,356 / 1,858 |
-| the four halts with no act, to step 6's roll-forward | 1,043 / 659 | 2,212 to step 6's `Resume` |
-| `Held/Resumed` and eight more holds that clear by themselves | 1,601 / 96 | 27,164 / 211 |
-| `Held/Store` beside a standing move | 1,760 / 255 | 27,259 / 306 |
-| `Held/Rebuilding` for a gate with no rebuild | 1,839 / 334 | 29,949 / 2,996 |
-| `Held/Authorization` | 1,881 / 376 | 30,117 / 3,164 |
-| `Held/Moved` for a resumed action | 2,062 / 557 | 30,165 / 3,212 |
-| `Held/Busy` with two resumed restarts | 2,156 / 651 | 30,376 / 3,423 |
-| `Held/Inventory` | 2,252 / 747 | 28,348 / 1,395 |
-| `Verifying/Canary` and the `Verifying` waits | 2,849 / 34 | 17,162 / 93 |
-| `Verifying` with a `Start` due, to "do not start" | 2,984 | 12,387 / 1,925 |
-| `Idle/NoWave`, `Done/null` | 3,064 / 152 | 10,607 / 145 and 12,891 / 52 |
+| `Halted/ResumedTwice` | 912 / 528 | 2,356 / 1,858 |
+| the four halts with no act, to step 6's roll-forward | 1,085 / 701 | 2,212 to step 6's `Resume` |
+| `Held/Resumed` and eight more holds that clear by themselves | 1,643 / 96 | 27,164 / 211 |
+| `Held/Store` beside a standing move | 1,802 / 255 | 27,259 / 306 |
+| `Held/Rebuilding` for a gate with no rebuild | 1,881 / 334 | 29,949 / 2,996 |
+| `Held/Authorization` | 1,923 / 376 | 30,117 / 3,164 |
+| `Held/Moved` for a resumed action | 2,104 / 557 | 30,165 / 3,212 |
+| `Held/Busy` with two resumed restarts | 2,198 / 651 | 30,376 / 3,423 |
+| `Held/Inventory` | 2,294 / 747 | 28,348 / 1,395 |
+| `Verifying/Canary` and the `Verifying` waits | 2,891 / 34 | 17,162 / 93 |
+| `Verifying` with a `Start` due, to "do not start" | 3,026 | 12,387 / 1,925 |
+| `Idle/NoWave`, `Done/null` | 3,106 / 152 | 10,607 / 145 and 12,891 / 52 |
 
 The words fall on every risk pair in both counts. They rise on the jump of the two pairs ahead of a `Start`:
 152 against 145 for `Idle/NoWave`, and against 52 for `Done/null`, where the walk counted to step 2's
