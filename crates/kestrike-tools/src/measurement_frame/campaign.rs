@@ -86,21 +86,22 @@ const SHAPES: [(&str, ValueTest); 16] = [
 /// # Errors
 ///
 /// `check_shape` returns a [`Kind::Refused`] refusal if `campaign` is no object or holds a key outside
-/// [`CAMPAIGN_KEYS`]. Otherwise the refusal lists the keys whose values fail their tests, in ascending
-/// order.
+/// [`CAMPAIGN_KEYS`]; for an object the refusal goes on with the keys [`beside`] gives. Otherwise
+/// the refusal lists the keys whose values fail their tests, in ascending order.
 pub fn check_shape(campaign: &Value) -> Result<(), Refusal> {
-    let unkeyed = || {
+    let unkeyed = |held: &str| {
         Refusal::refused(text!(
             "the campaign is not an object of the keys ",
-            listed(&CAMPAIGN_KEYS)
+            listed(&CAMPAIGN_KEYS),
+            held
         ))
     };
     let Value::Object(members) = campaign else {
-        return Err(unkeyed());
+        return Err(unkeyed(""));
     };
     let known = |key: &Text| CAMPAIGN_KEYS.iter().any(|name| *key == *name);
-    if !members.iter().all(|(key, _)| known(key)) {
-        return Err(unkeyed());
+    if let Some(held) = beside(members, known) {
+        return Err(unkeyed(&format!(": it holds {held} beside them")));
     }
     let mut bad: Vec<&str> = SHAPES
         .iter()
@@ -128,6 +129,25 @@ fn listed(keys: &[&str]) -> String {
             .map(|&key| Value::String(Text::from(key)))
             .collect(),
     ))
+}
+
+/// `beside` is the list, written as [`repr`] writes it, of the keys of `members` that `known`
+/// rejects, in ascending order, or `None` where `known` takes every key. A refusal that names the
+/// keys an object may hold names with it the keys the object holds beside them, so its reader
+/// compares no two lists.
+pub(super) fn beside(members: &Object, known: impl Fn(&Text) -> bool) -> Option<String> {
+    let mut held: Vec<&Text> = members
+        .iter()
+        .map(|(key, _)| key)
+        .filter(|&key| !known(key))
+        .collect();
+    if held.is_empty() {
+        return None;
+    }
+    held.sort();
+    Some(repr(&Value::Array(
+        held.into_iter().cloned().map(Value::String).collect(),
+    )))
 }
 
 /// `exact` reads `object`'s keys as a set, since an [`Object`] holds each key once.

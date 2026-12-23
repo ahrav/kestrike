@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::binding::{demote, hit_gate};
 use super::bound::{index, object, texts};
-use super::campaign::{admit_hosts, campaign_id, check_shape, registration};
+use super::campaign::{admit_hosts, beside, campaign_id, check_shape, registration};
 use super::cell::{Summarized, judge_cell};
 use super::check::check;
 use super::columns::{columns, frame_gaps, hardware_gaps, identity_values};
@@ -192,6 +192,27 @@ fn ended(mut receipt: Object, verdict: &str, reasons: &[Text]) -> Value {
     Value::Object(receipt)
 }
 
+/// `misplaced` is the end of the refusal of a header object `members` whose keys are not `keys`,
+/// the header's keys in ascending order: the keys of `keys` it lacks, then the keys [`beside`]
+/// gives, each list where it holds a key.
+fn misplaced(members: &Object, keys: &[&Text]) -> String {
+    let lacked: Vec<Value> = keys
+        .iter()
+        .filter(|key| members.get_text(key).is_none())
+        .map(|&key| Value::String(key.clone()))
+        .collect();
+    let held = beside(members, |key| keys.contains(&key));
+    match (lacked.is_empty(), held) {
+        (true, None) => String::new(),
+        (true, Some(held)) => format!(": it holds {held} beside them"),
+        (false, None) => format!(": it lacks {}", repr(&Value::Array(lacked))),
+        (false, Some(held)) => format!(
+            ": it lacks {} and holds {held} beside them",
+            repr(&Value::Array(lacked))
+        ),
+    }
+}
+
 /// `header_faults` returns the faults of the campaign's `header` and the qualification's offered
 /// rate. The faults stand in three groups: each non-null value off its type, in the header's
 /// order; each non-null value that differs from a non-null value of the frame's envelope, in the
@@ -199,7 +220,9 @@ fn ended(mut receipt: Object, verdict: &str, reasons: &[Text]) -> Value {
 ///
 /// # Errors
 ///
-/// A refusal with the sorted keys of [`HEADER`] where `header` is no object of exactly those keys.
+/// A refusal with the sorted keys of [`HEADER`] where `header` is no object of exactly those keys;
+/// for an object the refusal goes on with [`misplaced`], the keys it lacks and the keys it holds
+/// beside them.
 /// A fault where the frame holds no envelope object, where the envelope names a key the header
 /// lacks, or where the qualification holds no `offered_rate`.
 fn header_faults<'q>(
@@ -221,10 +244,15 @@ fn header_faults<'q>(
         _ => {
             let mut sorted: Vec<&Text> = keys.iter().map(|(key, _)| key).collect();
             sorted.sort();
+            let at_fault = match header {
+                Value::Object(members) => misplaced(members, &sorted),
+                _ => String::new(),
+            };
             let sorted = sorted.into_iter().cloned().map(Value::String).collect();
             return Err(refused(text!(
                 "the campaign header keys are not ",
-                repr(&Value::Array(sorted))
+                repr(&Value::Array(sorted)),
+                at_fault
             )));
         }
     };
@@ -388,11 +416,20 @@ fn report_with(
             Text::from("the campaign names no policy version, so it counts for nothing");
         return Ok(ended(receipt, "exploratory", &[unpolicied]));
     }
-    if KINDS.iter().any(|kind| matches!(get(kind), Value::Null)) || fields.get("revision").is_none()
-    {
-        return Err(refused(
-            "a campaign naming a policy names no frame, statistics or revision",
-        ));
+    let missing: Vec<&str> = ["frame", "statistics"]
+        .into_iter()
+        .filter(|kind| matches!(get(kind), Value::Null))
+        .chain(fields.get("revision").is_none().then_some("revision"))
+        .collect();
+    if let Some((last, first)) = missing.split_last() {
+        let named = match first {
+            [] => (*last).to_owned(),
+            first => format!("{} or {last}", first.join(", ")),
+        };
+        return Err(refused(text!(
+            "a campaign naming a policy names no ",
+            named
+        )));
     }
     let contrast = get("contrast");
     let revision_contrast = matches!(contrast, Value::String(kind) if *kind == "revision");

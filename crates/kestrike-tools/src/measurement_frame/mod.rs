@@ -181,7 +181,10 @@
 //! writes nothing for a refused input: malformed records, manifest or campaign, or a campaign
 //! naming a frame, statistics or policy version the log does not hold. `report` checks the shape of
 //! every supplied campaign field, with at most 4,096 hosts and 4,096 cells, before it reads the
-//! policy pin.
+//! policy pin. A refusal of a campaign's keys or of a header's keys names, behind the keys the
+//! object may hold, the keys it holds beside them and, for a header, the keys it lacks; a campaign
+//! that names a policy and lacks its frame, its statistics or its revision is refused with the
+//! ones it lacks.
 //!
 //! - `policy`, `frame`, `statistics`: `{version, sha256}` of each record the runs were registered
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an

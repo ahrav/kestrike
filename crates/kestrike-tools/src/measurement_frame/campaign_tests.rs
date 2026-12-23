@@ -220,7 +220,8 @@ fn drops_a_key(edits: &Value) -> bool {
 }
 
 /// `shaped` runs each recorded edit that `select` takes against the library, asserts the recorded
-/// result, and counts the taken and the refused rows.
+/// result, and counts the taken and the refused rows. The one difference from a recorded sentence
+/// is [`held_beside`]'s.
 fn shaped(select: impl Fn(&Value) -> bool) -> (usize, usize) {
     let base = recorded("campaign");
     let (mut taken, mut refused) = (0, 0);
@@ -240,13 +241,36 @@ fn shaped(select: impl Fn(&Value) -> bool) -> (usize, usize) {
             Value::String(sentence) => {
                 let refusal = found.expect_err("the edit is refused");
                 assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
-                assert_eq!(refusal.sentence(), sentence, "{edits:?}");
+                assert_eq!(
+                    refusal.sentence().to_string(),
+                    held_beside(sentence, edits),
+                    "{edits:?}"
+                );
                 refused += 1;
             }
             other => panic!("a sentence or null, not {other:?}"),
         }
     }
     (taken, refused)
+}
+
+/// The sentence `check_shape` gives where the recorded one is `sentence`: for edits that set keys
+/// outside [`CAMPAIGN_KEYS`] on the campaign object, the recorded sentence and then those keys in
+/// ascending order, which the recorded sentence leaves unnamed; for any other edits the recorded
+/// sentence.
+fn held_beside(sentence: &Text, edits: &Value) -> String {
+    let mut outside: Vec<String> = first_keys(edits)
+        .into_iter()
+        .flatten()
+        .filter(|key| !CAMPAIGN_KEYS.contains(key))
+        .map(|key| format!("'{key}'"))
+        .collect();
+    outside.sort_unstable();
+    outside.dedup();
+    if outside.is_empty() {
+        return sentence.to_string();
+    }
+    format!("{sentence}: it holds [{}] beside them", outside.join(", "))
 }
 
 /// Each recorded edit of `key` alone that is refused names `key` alone, beside at least one taken
@@ -375,6 +399,21 @@ fn a_value_that_is_no_object_or_holds_an_unknown_key_is_refused_first() {
         if outside(&row[0]) && row[1] != Value::Null {
             assert_eq!(word(&row[1]), unkeyed, "{row:?}");
         }
+    }
+    let mut strays = members(recorded("campaign")).clone();
+    strays.insert("revison", Value::Null);
+    strays.insert("hosts", Value::Null);
+    strays.insert("Campaign", Value::Null);
+    let refusal = check_shape(&Value::Object(strays)).expect_err("two keys stand outside");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!("{unkeyed}: it holds ['Campaign', 'revison'] beside them"),
+        "the keys outside are named alone, in ascending order, ahead of a known key's type"
+    );
+    for whole in ["5", "[]", r#"[{"revison": 1}]"#] {
+        let refusal = check_shape(&json::parse(whole).expect("the value is JSON"))
+            .expect_err("the value is no object");
+        assert_eq!(refusal.sentence().to_string(), unkeyed, "{whole}");
     }
 }
 

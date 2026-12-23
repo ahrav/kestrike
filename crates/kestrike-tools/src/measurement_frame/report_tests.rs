@@ -601,16 +601,16 @@ fn the_current_policy_path_refuses_a_campaign_missing_its_structure() {
         (
             "no frame pin",
             Box::new(|v| v.insert("frame", Value::Null)),
-            "a campaign naming a policy names no frame, statistics or revision",
-            "",
+            "a campaign naming a policy names no frame",
+            "no frame",
         ),
         (
             "no revision",
             Box::new(|v| {
                 v.remove("revision");
             }),
-            "a campaign naming a policy names no frame, statistics or revision",
-            "",
+            "a campaign naming a policy names no revision",
+            "no revision",
         ),
         (
             "a header key missing",
@@ -618,7 +618,7 @@ fn the_current_policy_path_refuses_a_campaign_missing_its_structure() {
                 object(v.get_mut("header").expect("a header")).remove("rate");
             }),
             "the campaign header keys are not ",
-            "",
+            ": it lacks ['rate']",
         ),
         (
             "a cell without a host",
@@ -1989,15 +1989,35 @@ fn a_campaign_naming_a_policy_without_each_other_part_is_refused() {
             v.remove(part);
         }));
         assert_eq!(
-            found, "a campaign naming a policy names no frame, statistics or revision",
+            found,
+            format!("a campaign naming a policy names no {part}"),
             "{part}"
         );
     }
     for part in ["frame", "statistics"] {
         let found = refused(reported_with(&mut c, |v| v.insert(part, Value::Null)));
         assert_eq!(
-            found, "a campaign naming a policy names no frame, statistics or revision",
+            found,
+            format!("a campaign naming a policy names no {part}"),
             "{part}"
+        );
+    }
+    for (parts, named) in [
+        (&["revision", "frame"][..], "frame or revision"),
+        (
+            &["revision", "statistics", "frame"],
+            "frame, statistics or revision",
+        ),
+    ] {
+        let found = refused(reported_with(&mut c, |v| {
+            for part in parts {
+                v.remove(part);
+            }
+        }));
+        assert_eq!(
+            found,
+            format!("a campaign naming a policy names no {named}"),
+            "{parts:?}"
         );
     }
     taken(reported_with(&mut c, |_| {}));
@@ -2201,7 +2221,10 @@ fn an_earlier_way_out_holds_where_a_later_one_applies_too() {
         .map(|(key, _)| format!("'{key}'"))
         .collect();
     sorted.sort();
-    let header_keys = format!("the campaign header keys are not [{}]", sorted.join(", "));
+    let header_keys = format!(
+        "the campaign header keys are not [{}]: it holds ['extra'] beside them",
+        sorted.join(", ")
+    );
     let extra_key = |v: &mut Object| {
         object(v.get_mut("header").expect("a header")).insert("extra", integer(1));
     };
@@ -2224,7 +2247,7 @@ fn an_earlier_way_out_holds_where_a_later_one_applies_too() {
                 v.remove("revision");
                 v.insert("baseline", baseline());
             }),
-            "a campaign naming a policy names no frame, statistics or revision",
+            "a campaign naming a policy names no revision",
         ),
         (
             "a baseline alone",
@@ -2468,25 +2491,22 @@ fn header_keys_other_than_the_headers_are_refused_with_the_sorted_keys() {
         .map(|(key, _)| format!("'{key}'"))
         .collect();
     keys.sort();
-    assert_eq!(
-        found,
-        format!("the campaign header keys are not [{}]", keys.join(", "))
-    );
+    let keys = format!("the campaign header keys are not [{}]", keys.join(", "));
+    assert_eq!(found, format!("{keys}: it holds ['extra'] beside them"));
     let found = refused(reported_with(&mut c, |v| {
         v.remove("header");
     }));
-    assert_eq!(
-        found,
-        format!("the campaign header keys are not [{}]", keys.join(", "))
-    );
+    assert_eq!(found, keys);
     let found = refused(reported_with(&mut c, |v| {
         let header = object(v.get_mut("header").expect("a header"));
+        header.remove("rate");
         header.remove("iops");
+        header.insert("zeta", integer(1));
         header.insert("extra", integer(1));
     }));
     assert_eq!(
         found,
-        format!("the campaign header keys are not [{}]", keys.join(", "))
+        format!("{keys}: it lacks ['iops', 'rate'] and holds ['extra', 'zeta'] beside them")
     );
     taken(reported_with(&mut c, |_| {}));
 }
