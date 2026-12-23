@@ -989,6 +989,14 @@ fn shown(text: &str) -> String {
     format!("{head:?}{rest}")
 }
 
+const LINE: usize = 1024;
+
+fn cut(text: &str, bound: usize) -> String {
+    let head: String = text.chars().take(bound).collect();
+    let rest = if head.len() < text.len() { "..." } else { "" };
+    format!("{}{rest}", head.escape_debug())
+}
+
 /// The run `state`'s ready record names, where the record is one a `serve`
 /// published: it holds the word `serve`, a run, the first and second
 /// counts and `start_us`, each as the writer spells it, and its last pair
@@ -2213,7 +2221,7 @@ pub(crate) fn check(
                 )),
                 Some(_) if end.held != "none" => Some((
                     "check:release",
-                    format!("the release held at {}", end.held.escape_debug()),
+                    format!("the release held at {}", cut(&end.held, SHOWN)),
                 )),
                 Some(_) => {
                     let third = Some(host.clone());
@@ -2242,6 +2250,10 @@ pub(crate) fn check(
         (Some((code, cause)), ..) => cause.as_ref().map(|cause| format!("{code}: {cause}")),
         (None, ..) => None,
     };
+    let said = said.map(|said| match said.char_indices().nth(LINE) {
+        Some((end, _)) => format!("{}...", &said[..end]),
+        None => said,
+    });
     let ok = reason.is_none();
     let reason = reason.map_or("null".to_owned(), |(code, _)| format!("\"{code}\""));
     let line = format!(
@@ -2251,7 +2263,7 @@ pub(crate) fn check(
 }
 
 fn judged(end: &End) -> String {
-    let (run, word) = (end.run.escape_debug(), end.kind.word());
+    let (run, word) = (cut(&end.run, SHOWN), end.kind.word());
     match end.unmet() {
         None => format!("the end record names run={run} word={word} ok=true"),
         Some(unmet) => format!("the end record names run={run} word={word} ok=false ({unmet})"),
@@ -2267,7 +2279,7 @@ fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
         Ok((pairs, last)) => match served(&pairs, &last) {
             Some(run) => format!(
                 "no end record stands, and the ready record names run={}: that start came up, and its process ended with no end record written",
-                run.escape_debug()
+                cut(&run, SHOWN)
             ),
             None => "no end record stands, and the ready record is none a `serve` published whole"
                 .to_owned(),

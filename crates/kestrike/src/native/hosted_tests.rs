@@ -1852,6 +1852,24 @@ fn check_states_the_cause_of_each_reason_code_it_decides() {
     let foreign = "check:record: no end record stands, and the ready record is of the format \"2\", where this program reads 1";
     stated(&served, free(10), foreign);
 
+    let long = other(&format!("run={RUN}"), &format!("run={}", "r".repeat(60)));
+    std::fs::write(&end, long).unwrap();
+    let cut = format!(
+        "check: ok: the end record names run={}... word=serve ok=true: {equal}",
+        "r".repeat(48)
+    );
+    stated(&served, free(10), &cut);
+    let sizes: String = (3..153).map(|size| format!("{size}kB:0,")).collect();
+    let many = whole.replace("=2048kB:", &format!("={sizes}2048kB:"));
+    std::fs::write(&end, many).unwrap();
+    let whole_line = format!(
+        "check:unequal: {judged}: the host's count reads {nine}, and the record holds first={sizes}{ten}"
+    );
+    assert!(
+        whole_line.len() > 1024,
+        "the premise: a line above the bound"
+    );
+    stated(&served, free(9), &format!("{}...", &whole_line[..1024]));
     let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
     std::fs::write(&end, refused).unwrap();
     let unmet = format!(
