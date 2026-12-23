@@ -59,6 +59,13 @@ fn seeded_cycles_over_four_maintenance_buffers_pass_their_verdicts_with_several_
         let report = run(&Config::discovery(seed, 6));
         (report, WARM_READS_PEAK.get())
     };
+    let unwound = std::panic::catch_unwind(|| {
+        MAINTENANCE.set(4);
+        let _restored = Buffers;
+        panic!("a run over four buffers that unwinds");
+    });
+    assert!(unwound.is_err());
+    assert_eq!(MAINTENANCE.get(), 1, "the count behind an unwound run");
     for seed in [1, 5] {
         let (one, alone) = run_over(1, seed);
         assert!(one.passed(), "seed {seed}: {}", one.lines().join("\n"));
@@ -67,6 +74,11 @@ fn seeded_cycles_over_four_maintenance_buffers_pass_their_verdicts_with_several_
             "seed {seed}: over one buffer each warm read lands before the next is submitted"
         );
         let (four, together) = run_over(4, seed);
+        assert_eq!(
+            MAINTENANCE.get(),
+            1,
+            "seed {seed}: the count behind the run"
+        );
         assert_eq!(four.oracle, [None, None], "seed {seed}");
         admitted(&four).unwrap_or_else(|report| panic!("seed {seed}: {report}"));
         assert!(

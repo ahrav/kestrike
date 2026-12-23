@@ -1606,6 +1606,11 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                     let copies = COPIES.get();
                     if late && staged > 0 {
                         let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                        assert_eq!(
+                            volume.table.report().admission,
+                            crate::storage::Admission::Lost,
+                            "the command table records the refused submit as its loss"
+                        );
                         assert_eq!((control.outstanding(), volume.is_lost()), (flight, true));
                         assert!(volume.metadata.commands.iter().all(Option::is_none));
                     }
