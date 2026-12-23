@@ -885,6 +885,9 @@ fn taken(
         return Ok(());
     }
     if hold.discards.aside.len() >= COPIES {
+        if !same(corpus, name, Some(bytes))? {
+            return Ok(());
+        }
         return Err(Error::Held(format!(
             "{ASIDE} holds {COPIES} corpus copies, the most a run holds at once; the next \
              start files what this intake left"

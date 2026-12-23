@@ -5384,6 +5384,28 @@ fn a_discard_holds_at_the_bound_of_held_copies_with_the_next_copy_in_the_corpus(
 }
 
 #[test]
+fn a_full_hold_passes_over_a_file_of_the_input_s_length_with_other_bytes() {
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+    for copy in 0..COPIES {
+        std::fs::write(corpus.join(format!("copy-{copy:03}")), "the input").unwrap();
+    }
+    std::fs::write(corpus.join("other"), "THE INPUT").unwrap();
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let filed = filed(&session, &artifacts).map(|filed| filed.key);
+    assert!(matches!(filed.as_deref(), Ok("a claim")), "{filed:?}");
+    assert_eq!(names(&corpus), ["other"]);
+    assert_eq!(std::fs::read(corpus.join("other")).unwrap(), b"THE INPUT");
+    assert_eq!(names(&held).len(), COPIES);
+    assert!(names(&artifacts).is_empty());
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+}
+
+#[test]
 fn a_drain_settles_each_held_copy_behind_its_filing() {
     session!(case, plan, worker, session);
     let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
