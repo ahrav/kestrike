@@ -2830,7 +2830,7 @@ fn the_run_s_limit_cuts_the_capture_tenure_and_a_plan_with_no_slot_starts_none()
     assert!(ran.open.is_none() && ran.samples.text().is_empty());
 }
 
-/// `form_functions` returns top-level functions in source order, pairing each name with its signature text normalized to single spaces between whitespace-separated tokens.
+/// `form_functions` preserves source order and duplicates when pairing each top-level function name with the signature text from [`signature_tokens`].
 ///
 /// # Errors
 ///
@@ -2903,9 +2903,32 @@ pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, Stri
         }
         let text = (source.get(function.sig.span().byte_range()))
             .ok_or_else(|| format!("{name}: the signature's span lies outside the form"))?;
-        found.push((name, text.split_whitespace().collect::<Vec<_>>().join(" ")));
+        found.push((name, signature_tokens(text)?));
     }
     Ok(found)
+}
+
+/// `signature_tokens` returns text with proc-macro2's token spacing. Tokenization discards ordinary comments and converts doc comments to `doc` attributes. The output preserves all comma tokens except the parameter list's trailing comma.
+///
+/// # Errors
+///
+/// `signature_tokens` returns `Err` if `syn` rejects the signature or proc-macro2 rejects the text after trailing-comma removal.
+pub(in super::super) fn signature_tokens(text: &str) -> Result<String, String> {
+    let signature: syn::Signature =
+        syn::parse_str(text).map_err(|error| format!("the signature does not parse: {error}"))?;
+    let last = match &signature.variadic {
+        Some(variadic) => variadic.comma,
+        None => (signature.inputs.pairs().next_back())
+            .and_then(|pair| pair.punct().map(|comma| **comma)),
+    };
+    let mut text = text.to_owned();
+    if let Some(comma) = last {
+        text.replace_range(comma.spans[0].byte_range(), "");
+    }
+    let tokens: proc_macro2::TokenStream = text
+        .parse()
+        .map_err(|error| format!("the signature does not tokenize: {error}"))?;
+    Ok(tokens.to_string())
 }
 
 /// The extracted text includes the outer attributes of the top-level function named `name`.
@@ -2917,11 +2940,13 @@ fn function_text<'s>(source: &'s str, name: &str) -> &'s str {
     &source[item.expect("the function").span().byte_range()]
 }
 
+/// `block_commented` preserves the text of the top-level function `name` in `source` as a block comment.
 pub(in super::super) fn block_commented(source: &str, name: &str) -> String {
     let text = function_text(source, name);
     source.replacen(text, &format!("/*\n{text}\n*/"), 1)
 }
 
+/// `doubled` appends a second copy of the top-level function `name` to `source`.
 pub(in super::super) fn doubled(source: &str, name: &str) -> String {
     format!("{source}\n{}\n", function_text(source, name))
 }

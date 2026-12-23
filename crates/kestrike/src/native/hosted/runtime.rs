@@ -4,6 +4,7 @@
 //!
 //! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, and nothing else.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
+//! - A TURN VISITS THE REQUESTS IT DRIVES: beside its record for each entry of the table, by which a cancel finds its start, the polling side lists the entries whose requests it drives, each once, in entry order. A start the driver took joins the list at its entry's place, and one the driver refused never does. The starts of one turn move fewer places of the list than the table has entries: a turn whose starts would move as many or more lists what it drives anew in one read of its records, so a burst of starts costs a turn's list no more than that read beside those moves and one search of the list for each start it lists. A turn's pass reads the records of the listed entries and of no other entry, so its work follows the requests outstanding and not the table's entries. The pass takes an entry off the list in place where it reports the entry's retirement, and the rest keep their order. So a turn's reports stand as a pass over every entry leaves them: across entries in entry order, whatever the order of the starts, and one entry's in the order admitted, ended, retired. The table takes a turn's reports in that order, so the entries those retirements free go free in entry order: the ones whose terminal was taken and returned, or discarded by a cancel. An entry whose completion is unread or held goes free when its caller returns it.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
@@ -18,7 +19,7 @@
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
-//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
+//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, its list of the entries that hold them and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
@@ -43,7 +44,7 @@ use super::super::burst::{Burst, Port};
 use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
-use super::config::{Charged, Config, ConfigError};
+use super::config::{Charged, Config, ConfigError, Valid};
 #[cfg(test)]
 use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
@@ -190,6 +191,12 @@ impl Runtime {
     #[cfg(test)]
     pub(crate) fn returned_starts(&self) -> u64 {
         self.shell.returned_starts()
+    }
+
+    /// The records the polling thread's passes read over its turns, as the shell counts them: the listed records each pass read and every record where a turn listed its requests anew. A start's or a cancel's lookup of its own entry is outside the count.
+    #[cfg(test)]
+    pub(crate) fn visited_records(&self) -> u64 {
+        self.shell.visited_records()
     }
 
     /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
@@ -457,12 +464,20 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
 pub fn start(config: Config) -> Result<Runtime, StartError> {
-    start_over(config, Environment::reserve, native)
+    start_launched(start_reserved(config)?)
 }
 
-/// [`start`] over the rig `rig` builds on the polling thread, under the reservation of the process's one environment that `reserve` gives.
-///
-/// ONE START IN A PROCESS: `reserve` is called once, on the calling thread, behind the configuration's checks and ahead of the table's allocation and the thread's spawn, so a second start reads `Started` with nothing built. The reservation goes to the polling thread and on to the bring-up, which takes none of its own; it is given back where the thread is refused or `rig` refuses, since nothing is mapped by then.
+/// The first half of [`start`]: [`reserved`] under the reservation of the process's one environment.
+pub(super) fn start_reserved(config: Config) -> Result<HeldStart, StartError> {
+    reserved(config, Environment::reserve)
+}
+
+/// The second half of [`start`]: [`launched`] over the process's native rig, [`native`].
+pub(super) fn start_launched(held: HeldStart) -> Result<Runtime, StartError> {
+    launched(held, native)
+}
+
+/// [`start`] over the rig `rig` builds on the polling thread, under the reservation of the process's one environment that `reserve` gives: the start's two halves, [`reserved`] and then [`launched`] over what it holds.
 pub(crate) fn start_over<S, P>(
     config: Config,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
@@ -472,9 +487,46 @@ where
     S: Stages<P>,
     P: Platform,
 {
+    launched(reserved(config, reserve)?, rig)
+}
+
+/// A start between its two halves: the configuration that passed its checks, with the one debit of its table's entries, and the reservation of the process's one environment. No table, no shell and no polling thread stands yet, and no native step was taken. Between [`reserved`] and [`launched`] a caller may only prepare storage of its own. The value is made by [`reserved`] alone, is not `Clone` and has no default, so one validation and one reservation stand behind the one start [`launched`] builds from it. Dropped, it gives the reservation back by the reservation's own drop, and the process's start is unspent.
+pub(super) struct HeldStart {
+    valid: Valid,
+    reservation: Reservation<'static>,
+}
+
+/// The first half of a start: the configuration's checks, then the reservation of the process's one environment that `reserve` gives.
+///
+/// ONE START IN A PROCESS: `reserve` is called once, on the calling thread, behind the configuration's checks and ahead of the table's allocation and the thread's spawn, so a second start reads `Started` with nothing built.
+///
+/// # Errors
+///
+/// `Config` for a configuration its checks refuse, with `reserve` not called; `Started` where `reserve` gives no reservation.
+pub(super) fn reserved(
+    config: Config,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
+) -> Result<HeldStart, StartError> {
     // THE TABLE'S ENTRIES ARE CHARGED FIRST: the checks debited them to the budget the validated value carries, and its one consuming call builds the table from the same entries and caps and hands on what was charged.
     let valid = config.validate().map_err(StartError::Config)?;
     let reservation = reserve().ok_or(StartError::Started)?;
+    Ok(HeldStart { valid, reservation })
+}
+
+/// The second half of a start: the table, the shell and the polling thread, over the rig `rig` builds on that thread, from what `held` holds. The reservation goes to the polling thread and on to the bring-up, which takes none of its own; it is given back where the thread is refused or `rig` refuses, since nothing is mapped by then.
+///
+/// # Errors
+///
+/// `Stage` for a stage that refused, the polling thread's own among them, and whatever `rig` refuses with.
+pub(super) fn launched<S, P>(
+    held: HeldStart,
+    rig: impl FnOnce(&Config) -> Result<Rig<S, P>, StartError> + Send + 'static,
+) -> Result<Runtime, StartError>
+where
+    S: Stages<P>,
+    P: Platform,
+{
+    let HeldStart { valid, reservation } = held;
     let (table, charged) = valid.table();
     let shell = Shell::new(table);
     spawn(shell, move |shell, tell| {
@@ -917,7 +969,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
 ) -> Result<(), (Stage, Failure)> {
     let config = &charged.config;
     let memory = |cause| (Stage::Memory, cause);
-    // THE POLLING SIDE'S STORAGE IS CHARGED: its records and its two vectors are debited ahead of their allocation, first of what this body charges.
+    // THE POLLING SIDE'S STORAGE IS CHARGED: its records, its list and its two vectors are debited ahead of their allocation, first of what this body charges.
     let mut polling = Polling::new(config.entries, config.idle_sleep_us, budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
     let slots = source_slots(parts.arena);
@@ -1102,23 +1154,29 @@ struct Driven {
 
 /// The polling side of one runtime: the operations the driver holds for the table's entries, and the turn that moves requests in and terminals out.
 pub(crate) struct Polling {
+    /// The driven request of each entry, by the entry's number, which a cancel names.
     driven: Box<[Option<Driven>]>,
+    /// The entries whose record in `driven` holds a request, each once, in entry order: what a turn's pass reads.
+    outstanding: Vec<u32>,
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
 }
 
 impl Polling {
-    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
+    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, one place for each entry in the list of the driven ones, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
     pub(crate) fn bytes(entries: u32) -> Option<usize> {
         let entries = entries as usize;
         let driven = entries.checked_mul(size_of::<Option<Driven>>())?;
+        let outstanding = entries.checked_mul(size_of::<u32>())?;
         let work = (entries.checked_mul(2))?.checked_mul(size_of::<Work>())?;
         let reports = (entries.checked_mul(3))?.checked_mul(size_of::<Report>())?;
-        driven.checked_add(work)?.checked_add(reports)
+        (driven.checked_add(outstanding)?)
+            .checked_add(work)?
+            .checked_add(reports)
     }
 
-    /// A polling side for a table of `entries`, with room for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the three allocations, which ask the allocator for exactly those bytes.
+    /// A polling side for a table of `entries`, with room for every entry in its list and for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the four allocations, which ask the allocator for exactly those bytes.
     ///
     /// # Errors
     ///
@@ -1139,16 +1197,18 @@ impl Polling {
         let entries = entries as usize;
         Ok(Self {
             driven: (0..entries).map(|_| None).collect(),
+            outstanding: Vec::with_capacity(entries),
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
         })
     }
 
-    /// The bytes this side's three allocations hold, by their own lengths and capacities.
+    /// The bytes this side's four allocations hold, by their own lengths and capacities.
     #[cfg(test)]
     pub(crate) fn allocated(&self) -> usize {
         self.driven.len() * size_of::<Option<Driven>>()
+            + self.outstanding.capacity() * size_of::<u32>()
             + self.work.capacity() * size_of::<Work>()
             + self.reports.capacity() * size_of::<Report>()
     }
@@ -1170,6 +1230,8 @@ impl Polling {
             return None;
         }
         let mut unreturned = 0;
+        // The places of the list this turn's starts have moved.
+        let mut moved = 0;
         for work in self.work.drain(..) {
             match work {
                 Work::Start { started, submit } => {
@@ -1205,7 +1267,7 @@ impl Polling {
                             continue;
                         }
                     };
-                    self.driven[started.entry as usize] = Some(Driven {
+                    let driven = Driven {
                         started,
                         id,
                         admitted: false,
@@ -1214,7 +1276,17 @@ impl Polling {
                         asked,
                         #[cfg(test)]
                         kept,
-                    });
+                    };
+                    // A TURN VISITS THE REQUESTS IT DRIVES: an entry joins the list where its record stood empty, at its place in entry order, so the list holds each driven entry once and never more entries than the table has. The entries above it move up one place. A turn's starts move fewer places than the table has entries: a start whose move would reach that count, and each start behind it, writes its record alone, and the turn lists them below.
+                    let empty = (self.driven[started.entry as usize].replace(driven)).is_none();
+                    if empty && moved < self.driven.len() {
+                        let below = |entry: &u32| *entry < started.entry;
+                        let at = self.outstanding.partition_point(below);
+                        moved += self.outstanding.len() - at;
+                        if moved < self.driven.len() {
+                            self.outstanding.insert(at, started.entry);
+                        }
+                    }
                 }
                 Work::Cancel { started } => {
                     // ONE ANSWER A START, UNDER THE START'S KEY: a cancel names the start whose key it carries, and no later request of its entry.
@@ -1228,9 +1300,31 @@ impl Polling {
                 Work::Expired { .. } => {}
             }
         }
+        #[cfg(test)]
+        let mut visited = 0;
+        // A turn whose starts would have moved as many places as the table has entries lists what it drives anew, in one read of the records in entry order, so a burst of starts costs a turn's list no more than that read beside its moves and one search for each start it listed.
+        if moved >= self.driven.len() {
+            #[cfg(test)]
+            {
+                visited += self.driven.len() as u64;
+            }
+            self.outstanding.clear();
+            let records = self.driven.iter().zip(0..);
+            let driven = records.filter_map(|(record, entry)| record.is_some().then_some(entry));
+            self.outstanding.extend(driven);
+        }
         let due_us = driver.turn(now_us);
-        let mut outstanding = false;
-        for slot in &mut self.driven {
+        // A TURN VISITS THE REQUESTS IT DRIVES: the pass reads the record of each listed entry, in entry order, and moves down the list, in that order, each entry whose retirement it does not report. It reads the list and the records through slices of its own, whose places and lengths stand across the driver's calls, where a field's are read again at each.
+        let (listed, records) = (&mut self.outstanding[..], &mut self.driven[..]);
+        let mut kept = 0;
+        for at in 0..listed.len() {
+            #[cfg(test)]
+            {
+                visited += 1;
+            }
+            let entry = listed[at];
+            let slot = &mut records[entry as usize];
+            // An entry is listed while its record stands; one with no record has nothing to report and leaves the list.
             let Some(driven) = slot else { continue };
             let started = driven.started;
             #[cfg(test)]
@@ -1256,9 +1350,13 @@ impl Polling {
                 self.reports.push(Report::Retired { started });
                 *slot = None;
             } else {
-                outstanding = true;
+                listed[kept] = entry;
+                kept += 1;
             }
         }
+        self.outstanding.truncate(kept);
+        #[cfg(test)]
+        shell.visited(visited);
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
         shell.report(driver.counters(), unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
@@ -1268,10 +1366,10 @@ impl Polling {
         if refused > 0 {
             shell.refused(refused);
         }
-        let period = if outstanding {
-            OUTSTANDING_PERIOD_US.min(self.idle_sleep_us)
-        } else {
+        let period = if self.outstanding.is_empty() {
             self.idle_sleep_us
+        } else {
+            OUTSTANDING_PERIOD_US.min(self.idle_sleep_us)
         };
         let within = now_us.saturating_add(period);
         Some(due_us.map_or(within, |due_us| due_us.min(within)))

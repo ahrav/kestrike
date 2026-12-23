@@ -3,5 +3,9 @@
   "private": true,
   "dependencies": {
     "@informalsystems/quint": "file:quint.tgz"
+  },
+  "overrides": {
+    "adm-zip": "^0.6.1",
+    "tar": "^8.0.2"
   }
 }

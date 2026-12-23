@@ -920,6 +920,124 @@ fn a_forged_fingerprint_hit_ends_in_a_key_mismatch_and_exposes_no_byte() {
     settle(&mut dev.volume, &dev.control);
 }
 
+/// Another key's whole record at a resident's first extent, as a write the device acknowledged and did not keep
+/// leaves it: two objects of one length are published and the second's record is written over the first's
+/// extent. A lookup of the first key still names the first object, and its read ends `HeaderMismatch(Key)` with
+/// no byte exposed. The read counts once as a header mismatch and once among the first extents' key
+/// mismatches, with no chunk mismatch, and the count of read defects reads 1. A count that leaves the first
+/// extents' key mismatches out reads 0 here, for a read that no other member of the report's entry tells from
+/// a miss.
+#[test]
+fn another_key_s_whole_record_at_a_resident_s_first_extent_counts_one_read_defect() {
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (resident, other) = (key(0x11), key(0x12));
+    let lease = published(&storage, &mut dev, &resident, 0, &bytes(3000, 4));
+    let foreign = published(&storage, &mut dev, &other, 0, &bytes(3000, 5));
+    let records = storage.live_pool().unwrap().records();
+    let locator = |id: AllocationId| records[id.slot_index()].locator();
+    let record = extent(&storage, &dev.control, locator(foreign.id()));
+    place(&storage, &dev.control, locator(lease.id()), &record);
+    let mut reader = storage.register().unwrap();
+    let hit = lookup(&mut reader, &resident, RETRIES).unwrap();
+    assert_eq!(hit.id(), lease.id(), "the index still names the resident");
+    let before = dev.volume.report();
+    let op = dev.volume.read(hit, u64::MAX).unwrap();
+    let delivered = drive(&mut dev.volume, &dev.control, op);
+    assert_eq!(
+        delivered.status,
+        ReadStatus::HeaderMismatch(HeaderMismatch::Key)
+    );
+    assert!(delivered.bytes.is_empty() && delivered.ranges.is_empty());
+    let after = dev.volume.report();
+    assert_eq!(
+        (
+            after.header_mismatch - before.header_mismatch,
+            after.lookup_false_positives - before.lookup_false_positives,
+            after.chunk_mismatch - before.chunk_mismatch,
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(crate::failover::report::read_defects(&after), 1);
+    settle(&mut dev.volume, &dev.control);
+}
+
+/// The header, first-extent key and chunk mismatches of the volume's report, and its read defects.
+pub(super) fn counted(dev: &Device<'_, '_>) -> ((u64, u64, u64), u64) {
+    let report = dev.volume.report();
+    let mismatches = (
+        report.header_mismatch,
+        report.lookup_false_positives,
+        report.chunk_mismatch,
+    );
+    (mismatches, crate::failover::report::read_defects(&report))
+}
+
+/// Counted once or never, on one volume. A key read of a key nothing was published under, by each of the
+/// volume's two entries, is refused at its lookup and starts no read, and a read of the record as written
+/// completes: neither moves a mismatch count or the count of read defects. The record with one payload byte
+/// flipped ends `ChunkMismatch`, and a record of the object's own key and allocation word under another session
+/// ends `HeaderMismatch(Session)`: each failed read moves one mismatch count by one and the read defects by
+/// one, so the two failed reads count 2 and no read counts in two places.
+#[test]
+fn each_failed_read_counts_one_read_defect_and_a_miss_and_a_complete_read_count_none() {
+    fn read<'s>(dev: &mut Device<'s, '_>, lease: &ExtentLease<'s, TestPlatform>) -> ReadStatus {
+        let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        drive(&mut dev.volume, &dev.control, op).status
+    }
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let payload = bytes(3000, 4);
+    let k = key(1);
+    let lease = published(&storage, &mut dev, &k, 0, &payload);
+    let locator = storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
+    let written = extent(&storage, &dev.control, locator);
+
+    let mut reader = storage.register().unwrap();
+    for entry in ENTRIES {
+        assert_eq!(
+            key_read(entry, &mut dev, &mut reader, &key(2)),
+            Some(KeyReadError::Lookup(LookupError::Missing)),
+            "{entry:?}"
+        );
+        assert_eq!(
+            counted(&dev),
+            ((0, 0, 0), 0),
+            "{entry:?}: a plain index miss"
+        );
+    }
+    assert_eq!(read(&mut dev, &lease), ReadStatus::Complete);
+    assert_eq!(counted(&dev), ((0, 0, 0), 0), "a complete read");
+
+    let mut flipped = written.clone();
+    let header = storage
+        .record
+        .layout(0, payload.len() as u32)
+        .header_bytes();
+    flipped[header + 5] ^= 0x10;
+    place(&storage, &dev.control, locator, &flipped);
+    assert_eq!(
+        read(&mut dev, &lease),
+        ReadStatus::ChunkMismatch { index: 0 }
+    );
+    assert_eq!(counted(&dev), ((0, 0, 1), 1), "a bad chunk");
+
+    let (session, other) = (dev.volume.session(), dev.volume.session() + 1);
+    let resealed = record_bytes(&storage, k, lease.id(), other, &[], &payload);
+    place(&storage, &dev.control, locator, &resealed);
+    assert_eq!(
+        read(&mut dev, &lease),
+        ReadStatus::HeaderMismatch(HeaderMismatch::Session {
+            expected: session,
+            found: other,
+        })
+    );
+    assert_eq!(counted(&dev), ((1, 0, 1), 2), "a same-key session failure");
+    settle(&mut dev.volume, &dev.control);
+}
+
 /// `s4n-collision-displaces`: two keys with one whole fingerprint displace
 /// each other. The second publication takes the first object's pair, `V`
 /// stays one, and the incumbent is retired while its lease still reads its
