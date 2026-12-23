@@ -3162,7 +3162,15 @@ and four time bounds. Before the stop request the controller refuses a run
 while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
 run that lacks the approval, a declared target, the caller, a fresh snapshot
 cut at or after the start of the package's baseline window, a run inside the
-package's run window or every declared instance running. It
+package's run window or every declared instance running. Ahead of any call
+it refuses an operator file, a snapshot or a `--package` path that lies
+inside `DIR`, a snapshot
+that is `DIR` itself included, in either of two forms: as its path is written
+and made absolute by its text, which a link inside `DIR` that leads out of it
+has, or once the path is resolved with its links. Of these a `--package`
+path passes where it is written as `DIR/package.json`, or is written outside
+`DIR` and leads to that file. The judge admits no file
+outside its layout there. It
 aborts on the judge's pre-stop reach conditions (`roles_reach`) and on an
 alarm that is not
 `OK`, changed state since the read before the stop, or is configured so that
@@ -3173,7 +3181,16 @@ qualifies each alarm to signal the loss of its source within
 `describe-instances` record apart from the request's reply, and its one abort
 path attempts `abort.json` and sends no call that changes an instance; a write
 of `abort.json` that fails is named on standard error, and the run still
-exits 1. The abort
+exits 1. The abort path's last line is on the `restore` that follows GD-2's
+restoration steps. Where the run counts no `stop.json` as written, it says
+that `restore` refuses evidence without one, so none follows unless
+`stop.json` stands. Where it counts `stop.json` and `abort.json` as written,
+it names `restore --reviewed` with the operator's record of the steps and
+says that `restore` without `--reviewed` prints that record's form or the
+reason it admits no record. Where `abort.json` is unwritten or may stand, it
+names plain `restore`, which asks for `--reviewed` where the abort mark
+stands and records nothing where neither that mark nor the stopped mark
+stands. The abort
 path starts once `roles.json` counts as written, which is once its write
 returns with the mark standing; a mark that may stand behind a link of unknown
 outcome counts as unwritten. A failure of a run that has made
@@ -3199,11 +3216,32 @@ the end of `detail` because the layout fixes the mark's four keys. After an
 abort, `restore` needs the operator's reviewed record of those steps, the text
 with that digest whatever the catalog holds when `restore` runs,
 kept outside `DIR` since the judge admits no file outside its layout,
-and keeps its digest in `restoration.json`. `restore` serves runs of this
+in both of the forms the run's inputs are compared in,
+and keeps its digest in `restoration.json`. A `restore` of an abort with no
+`--reviewed` ends its refusal with the form of that record,
+`{"abort_sha256": ..., "steps": ..., "reviewer": "<the reviewer's name>", "time": <the POSIX second the steps were done, from the abort's time T to the start of the restore that reads this record>}`,
+with the digest of the `abort.json` it read, the catalog's steps as a JSON
+string and T written out, and the reviewer and the time left for the
+operator to fill in; the form is no JSON until its time is a number. Where
+the catalog's steps are no longer those whose digest ends the mark's
+`detail`, the form leaves `steps` open as well and says to copy them whole,
+line breaks included, from the text the aborted run printed behind
+`GD-2's restoration steps: `. Where
+`abort.json` cannot be read, or is a mark `restore` refuses whatever record
+is given, the refusal ends with that reason and no form. A `restore` of a
+run that left neither `stopped.json` nor `abort.json`, as a killed run does,
+refuses and ends its line with GD-2's restoration steps as the catalog holds
+them at that restore. `restore` serves runs of this
 controller: it refuses an abort mark whose `detail` ends otherwise, which
 includes one another writer made, such as the simulation export's.
 `restore` writes the mark once a status read shows the target running with
-both checks `ok`, and dates it from the target's `describe-instances` record:
+both checks `ok`, and its exit-0 line ends with
+`; a new run takes a new export of the snapshot, cut after this start`: the
+target's roles may have changed since the export a run read, and none of
+`run`'s reads
+ahead of its stop yields the target's launch time, so the line names the slip
+of a second run over the earlier export and `run` leaves it unrefused.
+`restore` dates the mark from the target's `describe-instances` record:
 the record's `LaunchTime` less the clock difference the controller admits
 (`SKEW_SECONDS`), and at least the latest time among the stop request, the
 stopped report and the abort mark. That is the earliest time at which the
@@ -3211,11 +3249,37 @@ target may have run again, so a target started inside the run window ends the
 judge's observation there, and a start less than
 `2 * SKEW_SECONDS + 1` seconds plus `clock_error_seconds` after the run
 window's end may still end it before the run window's end; `run` prints that
-bound. A record that dates no return (unread, of another state, without a
-`LaunchTime` in UTC, or one that shows no start after the stopped report)
+bound, a POSIX second on its wall clock, and, while that clock reads before
+the bound, the whole seconds left to it, rounded up and counted from that
+line, as a wait ahead of the start
+(`wait N s, then start the instance and run restore`). A record that dates no return (unread, of another state, without a
+`LaunchTime` in UTC, or one that shows no start after the stopped report or,
+where a stop request is open, after that request)
 ends `restore` with exit 1 and no mark; the judge reads the whole run window
 where no restoration stands, so that evidence is not to be judged as it
-stands. That a start from `stopped` sets `LaunchTime` is read from the AWS
+stands. A stop request is open after an abort that left no `stopped.json`,
+unless the abort mark's `detail` opens with `no stop request was sent` and
+`; `. The abort path opens the `detail` with one of three texts, and
+`restore` reads a request that was sent and answered, one that may have left
+and a `detail` that opens with none of the three alike: as a request that can
+still take effect. Within the clock error a launch dated up to
+`SKEW_SECONDS` after the time `stop.json` holds can lie before the request,
+so there only a launch dated more than `SKEW_SECONDS` after that time dates
+a return, and at its bound `restore` ends the line
+of exit 1, behind what its last read showed, by saying that the stop's
+outcome is open until a read shows a launch more than `SKEW_SECONDS` after
+the request, and what
+the operator does: where the instance was started that long after the
+request, run `restore` again; otherwise see the instance stop and start it,
+or stop and start it
+by hand, then run `restore` again. A read that shows the instance running,
+and a wait, show nothing about a request that left, so `restore` records a
+restoration only where the record shows a start behind the last stop request
+that left, or where none left. A start behind the request shows that the
+instance started again. It does not show that a request whose reply was lost
+can no longer act, and no read shows that. Where the `detail` opens with no request sent,
+a launch from before the request is admitted and the mark is dated at the
+abort. That a start from `stopped` sets `LaunchTime` is read from the AWS
 CLI reference ("the time that the instance was last launched"); the cases'
 stand-in pins the field, and no test reads a real control plane.
 `restore` reads and writes the marks by the pathname
@@ -3246,7 +3310,17 @@ directory on a disk file system whose `O_DIRECT` read reaches storage: `seal`
 refuses a DIR whose file system refuses such a read. tmpfs from Linux 6.6 on
 and ext4 mounted `data=journal` take the flag and answer the read from their
 cache, so a seal there passes with its read-back showing no more than the
-first read, and tmpfs holds no file across a restart of the host. The seal
+first read, and tmpfs holds no file across a restart of the host. `run`
+refuses a `DIR` on tmpfs or ramfs, and one whose file system's type it cannot
+read, ahead of any call, naming the loss of the marks at a restart of the
+host, and reads the type again from the descriptor that locks `injection/`,
+ahead of `roles.json`, where the same refusal removes `injection/` again. The
+type is the one `fstatfs` reports at each of those two reads: an overlay
+whose upper layer is on tmpfs and a disk file system on a device kept in
+memory pass, and so does a mount placed over `DIR` behind the second read, so
+a pass does not show that the marks hold across a restart. `restore` and
+`seal` read no such type, and `seal` keeps its own requirement of a read past
+the page cache. The seal
 names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
@@ -3288,7 +3362,11 @@ The controller's Rust cases, under `crates/kestrike-tools/tests/host_stop/`,
 judge what it wrote on a copy of the held fixture through the tools library's
 game-day loader, the loader the tool `gameday-judge` runs; the started cases
 run the built binary against a stand-in `aws` that the test executable plays,
-and no test calls a real control plane. The
+and no test calls a real control plane. Three cases read a tmpfs mount
+at `/dev/shm`: the system's read of that mount's type, the scratch chooser's
+skip of a file on it, and a child whose temporary directory it is. Where the
+mount table names no tmpfs there, each prints that and leaves that part
+unrun, or fails where `KESTRIKE_REQUIRE_BODY` is set. The
 `workspace` job runs the cases with every case of the crate, and the pre-push
 hook runs them for a push that changes the controller's Rust modules, its
 cases, its fixtures, the held fixture or a file they read, as
