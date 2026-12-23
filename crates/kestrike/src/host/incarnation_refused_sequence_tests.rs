@@ -233,7 +233,7 @@ fn a_restart_refused_run_after_run_seals_what_its_page_reads_only_behind_an_unkn
     let mut summaries = Vec::new();
     for (name, code, check, arm, refused) in sequences {
         for standby in [true, false] {
-            for sequence_us in [0, 2_000_000, 5_000_000] {
+            for sequence_us in [0, 1_000_000, 2_000_000, 5_000_000] {
                 for period_us in [1_000_000, 5_000_000, 10_000_000] {
                     let sequence = Sequence {
                         name,
@@ -306,6 +306,8 @@ fn a_restart_refused_run_after_run_seals_what_its_page_reads_only_behind_an_unkn
         }
         let fires = match seconds {
             (0, _) | (2, 10) => 1,
+            (1, 1) => 8,
+            (1, _) => 2,
             (5, 10) => 2,
             (_, 5) => 6,
             _ => 8,

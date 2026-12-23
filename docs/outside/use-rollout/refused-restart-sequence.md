@@ -16,14 +16,20 @@ status to its take of that run's final status.
 
 | Refusal, reached by a run | Sequence time | Report period | Reports | With an entry of the shard | Rows that fire |
 | --- | --- | --- | --- | --- | --- |
-| `Check::FirstReport`, `Check::Ready` behind a connect that refuses, `Check::Driver` behind a kernel binding, each held | 0 s, 2 s, 5 s | 1 s, 5 s, 10 s | 5 to 88 | 0 in each of 27 | `producer-missing` 1; `hold-device` 0 |
+| `Check::FirstReport`, `Check::Ready` behind a connect that refuses, `Check::Driver` behind a kernel binding, each held | 0 s, 1 s, 2 s, 5 s | 1 s, 5 s, 10 s | 5 to 88 | 0 in each of 36 | `producer-missing` 1; `hold-device` 0 |
 | `Check::Bump`, reply lost, held | 0 s | 1 s, 5 s, 10 s | 48, 10, 5 | 47, 9, 4 | `unknown-recovery-write` 1, 1, 1 |
+| the same | 1 s | 1 s, 5 s, 10 s | 56, 12, 6 | 47, 10, 4 | `unknown-recovery-write` 8, 2, 2 |
 | the same | 2 s | 1 s, 5 s, 10 s | 64, 13, 7 | 47, 6, 6 | `unknown-recovery-write` 8, 6, 1 |
 | the same | 5 s | 1 s, 5 s, 10 s | 88, 18, 9 | 47, 9, 5 | `unknown-recovery-write` 8, 6, 2 |
 | `Check::NotHolding`, a flip request, parks | one run, 80 s | 1 s | 80 | 0 | `producer-missing` 1 |
 
 `producer-missing` fires once in every sequence. Each row ran with a standby named on another host and with
 none, with the same counts.
+
+The store client gives a DynamoDB call one attempt under a deadline of 1 second (`DYNAMODB` in
+`crates/kestrike-aws/src/config.rs`; the module text of `storage/store/dynamo.rs`). So a run whose bump loses
+its reply to that deadline spends at least 1 second behind its `Starting` status, and the row of 1 s is the
+shortest such run.
 
 The host's health bit:
 
