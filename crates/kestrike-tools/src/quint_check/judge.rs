@@ -136,10 +136,11 @@ patterns! {
     CALL = r"\([^()]*\)";
     NAME = r"\w+";
     HEADER = r"\AState (\d+): ";
-    LAST = r"(?ms)^(?:/\\ )?\w*session_last = (.*?)(?:\n/\\ |\n\n|\z)";
+    LAST = r"(?ms)^(?:/\\ )?(?:q1case_)?session_last = (.*?)(?:\n/\\ |\n\n|\z)";
     BACK = r"\ABack to state (\d+)(?:\.|: <.+>)?\z";
     EDGE = &format!(r"\A\s*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
+    FRAME = r"frame\s*\|->\s*\[\s*Some\s*\|->\s*";
     ERROR = "(?i)error";
     CORE = r"\Acore replay: traces=(\d+) actions=(\d+) agreement=all\z";
     CONNECT = r"\Aq1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all\z";
@@ -543,25 +544,38 @@ fn split_string(log: &str) -> Option<&str> {
     })
 }
 
+/// `ends` recognizes a field-value boundary when `,` or `]` follows `at` after optional whitespace.
+fn ends(event: &str, at: usize) -> bool {
+    event[at..].trim_start().starts_with([',', ']'])
+}
+
+/// `frame` returns the `Some` record of the top-level `frame` field of `event`, or an empty string when `event` has no such field.
+fn frame(event: &str) -> &str {
+    let mut strings = Strings::new(event);
+    let mut members = FRAME.find_iter(event);
+    let member = members.find(|found| strings.field(found.start()) == Some(1));
+    member.map_or("", |found| record(&event[found.end()..]))
+}
+
 fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e str> {
-    let stands = |event: &str, mark: &str, nested: bool| {
+    let stands = |event: &str, mark: &str| {
         let mut strings = Strings::new(event);
-        event.match_indices(mark).any(|(at, found)| {
-            let behind = event[at + found.len()..].chars().next();
-            let depth = strings
-                .field(at)
-                .filter(|_| !behind.is_some_and(python::is_word));
-            depth.is_some_and(|depth| depth == 1 || (nested && depth > 1))
-        })
+        event
+            .match_indices(mark)
+            .any(|(at, found)| strings.field(at) == Some(1) && ends(event, at + found.len()))
     };
     let marked = |event: &&&str| {
-        let own = own.iter().all(|mark| stands(event, mark, false));
-        own && framed.iter().all(|mark| stands(event, mark, true))
+        let own = own.iter().all(|mark| stands(event, mark));
+        let stood = |mark: &&str| stands(event, mark) || stands(frame(event), mark);
+        own && framed.iter().all(stood)
     };
     let peer = |event: &&'e str| {
         let mut strings = Strings::new(event);
         let mut named = PEER.captures_iter(event);
-        named.find(|peer| strings.field(peer.get_match().start()) == Some(1))
+        named.find(|peer| {
+            let found = peer.get_match();
+            strings.field(found.start()) == Some(1) && ends(event, found.end())
+        })
     };
     let events = events.iter().filter(marked);
     events.filter_map(peer).map(first).collect()

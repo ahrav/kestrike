@@ -3380,3 +3380,77 @@ fn a_witness_line_with_more_hits_than_traces_explored_is_refused_ahead_of_a_late
     let last = log.replace(witness, &format!("{witness}\n{fewer}"));
     assert_eq!(hits(&last), count(399));
 }
+
+#[test]
+fn a_lasso_s_event_is_the_session_s_own_variable_and_each_mark_is_a_whole_field() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let lasso = |log: &str| rejudged(row, log).map(|facts| facts.get("lasso").cloned());
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let looped = Ok(Some(Value::Array(looped.into())));
+    let unshown = Err(Refused::Mismatch(
+        "no peer's lasso shows the displaced pending handshake (['c1']), a repeated CONFIRM \
+         (['c1']) and its mismatch under the foreign pending handshake ([])"
+            .into(),
+    ));
+    let mismatched = "State 3: <deliverToOwner>\n/\\ q1case_session_last = [";
+    assert_eq!(log.matches(mismatched).count(), 1);
+    for name in [
+        "q1case_xsession_last",
+        "xq1case_session_last",
+        "other_session_last",
+        "q1case_q1case_session_last",
+        "xsession_last",
+    ] {
+        let renamed = mismatched.replace("q1case_session_last", name);
+        assert_eq!(lasso(&log.replace(mismatched, &renamed)), unshown, "{name}");
+    }
+    assert_eq!(
+        lasso(&log.replace("q1case_session_last", "session_last")),
+        looped
+    );
+    let foreign = "pendingForeign |-> TRUE ]\n";
+    let previous = mismatched.replace("q1case_session_last", "q1case_previous_session_last");
+    let own = format!("{foreign}/\\ q1case_session_last = [ pendingForeign |-> FALSE ]\n");
+    assert_eq!(
+        lasso(&log.replace(mismatched, &previous).replace(foreign, &own)),
+        unshown
+    );
+    let frame = "frame |-> [ Some |-> [ kind |-> \"confirm\" ] ], verdict";
+    assert_eq!(log.matches(frame).count(), 1);
+    for other in [
+        "frame |-> [ Some |-> [ kind |-> \"data\" ] ], note |-> [ kind |-> \"confirm\" ], verdict",
+        "frame |-> [ Some |-> [ kind |-> \"data\", seen |-> [ kind |-> \"confirm\" ] ] ], verdict",
+        "note |-> [ frame |-> [ Some |-> [ kind |-> \"confirm\" ] ] ], verdict",
+        "frame |-> [ Some |-> [ kind |-> \"confirm\" \\o \"ed\" ] ], verdict",
+    ] {
+        assert_eq!(lasso(&log.replace(frame, other)), unshown, "{other}");
+    }
+    for own in [
+        "kind |-> \"confirm\", verdict",
+        "frame |->\n      [ Some |->\n            [ epoch |-> 1,\n              client |-> [boot |-> 1, \
+         key |-> 0],\n              kind |-> \"confirm\",\n              seq |-> 1 ] ], verdict",
+    ] {
+        assert_eq!(lasso(&log.replace(frame, own)), looped, "{own}");
+    }
+    let verdict = "verdict |-> \"mismatch\",";
+    let peer = "act |-> \"deliverToOwner\", peer |-> \"c1\",\n  frame";
+    for (held, longer) in [
+        (foreign, "pendingForeign |-> TRUE = FALSE ]\n"),
+        (foreign, "pendingForeign |-> TRUE \\/ FALSE ]\n"),
+        (verdict, "verdict |-> \"mismatch\" \\o \"ed\","),
+        (
+            peer,
+            "act |-> \"deliverToOwner\", peer |-> \"c1\" \\o \"9\",\n  frame",
+        ),
+        (
+            peer,
+            "act |-> \"deliverToOwner\", peer |-> \"c1\"wrong,\n  frame",
+        ),
+    ] {
+        assert_eq!(log.matches(held).count(), 1, "{held}");
+        assert_eq!(lasso(&log.replace(held, longer)), unshown, "{longer}");
+    }
+    let wrapped = "pendingForeign |-> TRUE\n  ]\n";
+    assert_eq!(lasso(&log.replace(foreign, wrapped)), looped);
+}
