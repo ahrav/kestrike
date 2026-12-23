@@ -751,7 +751,6 @@ mod verification {
             metadata: None,
             load_refusal: None,
             load_cause: None,
-            clock_class: None,
             recovery: Recovery::UNAVAILABLE,
             phase: None,
             ended: None,

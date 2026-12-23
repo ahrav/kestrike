@@ -15,10 +15,10 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    ClockClass, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge,
-    HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
-    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
-    Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
+    Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, HostState,
+    LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart, Retention,
+    StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -197,19 +197,12 @@ pub(crate) fn load_refused() -> Twin<Option<LoadRefusal>> {
     }
 }
 
-/// A warm load's refusal, its cause and the clock's class, as an entry reads them.
-pub(crate) type LoadLabels = (Option<LoadRefusal>, Option<LoadCause>, Option<ClockClass>);
-
-/// The `load-refused-clock` alarm matches `LoadCause::Clock`, here with the class `missing-input`; the clean case
-/// exercises a refusal with `LoadCause::Saved`, which names no class.
-pub(crate) fn load_refused_clock() -> Twin<LoadLabels> {
+/// The `load-refused-clock` alarm matches `LoadCause::Clock`; the clean case exercises a refusal with
+/// `LoadCause::Saved`.
+pub(crate) fn load_refused_clock() -> Twin<(Option<LoadRefusal>, Option<LoadCause>)> {
     Twin {
-        fault: (
-            Some(LoadRefusal::Unrestorable),
-            Some(LoadCause::Clock),
-            Some(ClockClass::MissingInput),
-        ),
-        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved), None),
+        fault: (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock)),
+        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved)),
     }
 }
 
@@ -804,7 +797,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("load_refused_clock", |row, f| {
             entries(span(row), |_, e| {
-                (e.load_refusal, e.load_cause, e.clock_class) = load_refused_clock().pick(f)
+                (e.load_refusal, e.load_cause) = load_refused_clock().pick(f)
             })
         }),
         ("enumeration_foreign", |row, f| {

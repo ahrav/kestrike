@@ -126,11 +126,7 @@ fn two_rows_that_fire_on_one_record_name_two_fields_and_one_reference() {
     bystander.shard = Shard::new(2).unwrap();
     bystander.volume = VolumeId::new("vol-0b").unwrap();
     let mut refused = controls::owner();
-    (
-        refused.load_refusal,
-        refused.load_cause,
-        refused.clock_class,
-    ) = controls::load_refused_clock().fault;
+    (refused.load_refusal, refused.load_cause) = controls::load_refused_clock().fault;
     let both = controls::Step::Report {
         host: 1,
         state: Box::new(controls::host_state()),
@@ -165,59 +161,6 @@ fn two_rows_that_fire_on_one_record_name_two_fields_and_one_reference() {
     assert_eq!(on_refusal, on_cause, "one entry");
 }
 
-/// `load-refused-clock` over an entry of each class. One report carries one entry that reads the refusal
-/// `unrestorable` with the cause `clock` and one of the four classes. The row fires once on that entry's series
-/// whatever the class, its firing names the field `entries.load_cause`, the value `clock` and the one record, and
-/// the record's entry reads the class's label at `entries.clock_class`. The row stays quiet over the same entry
-/// with the cause `saved`, which names no class. A view that folds the class into the cause's label, or a codec
-/// that loses the cause beside a class, silences the row for that class.
-#[test]
-fn the_clock_row_fires_once_over_an_entry_of_each_class_and_the_record_reads_the_class() {
-    use crate::failover::report::ClockClass;
-    let row = row(&catalog(), "load-refused-clock");
-    let (refusal, cause, _) = controls::load_refused_clock().fault;
-    let classes = [
-        (ClockClass::MissingInput, "missing-input"),
-        (ClockClass::WriterOrder, "writer-order"),
-        (ClockClass::Contract, "contract"),
-        (ClockClass::Other, "other"),
-    ];
-    for (class, label) in classes {
-        let mut refused = controls::owner();
-        (
-            refused.load_refusal,
-            refused.load_cause,
-            refused.clock_class,
-        ) = (refusal, cause, Some(class));
-        let (inputs, unaccepted) = controls::sealed(&[report(refused)]);
-        assert_eq!(unaccepted, [], "{label}: the report is accepted");
-        let firings = evaluate(&row, &inputs, Deltas::ResetAware);
-        let [firing] = &firings[..] else {
-            panic!("{label}: one firing, {firings:?}");
-        };
-        let matched = names_its_record(&row, &inputs, firing);
-        assert_eq!(
-            (matched.field.as_str(), &matched.value),
-            ("entries.load_cause", &json!("clock")),
-            "{label}"
-        );
-        let Input::Record { view, .. } = &inputs[0] else {
-            panic!("{label}: a report")
-        };
-        assert_eq!(view["entries"][0]["clock_class"], json!(label));
-    }
-    let mut saved = controls::owner();
-    (saved.load_refusal, saved.load_cause, saved.clock_class) =
-        controls::load_refused_clock().clean;
-    let (inputs, unaccepted) = controls::sealed(&[report(saved)]);
-    assert_eq!(unaccepted, [], "the report is accepted");
-    assert_eq!(evaluate(&row, &inputs, Deltas::ResetAware), []);
-    let Input::Record { view, .. } = &inputs[0] else {
-        panic!("a report")
-    };
-    assert_eq!(view["entries"][0]["clock_class"], Value::Null);
-}
-
 /// One report of two entries that read two labels of `load-refused`: `limits` on one shard and volume, and
 /// `unrestorable` on another. The row fires once on each entry's series. Each firing names the label its own entry
 /// reads, so the two firings name the two labels between them, and both name one record.
@@ -229,11 +172,7 @@ fn two_entries_of_one_record_each_name_the_label_their_own_series_reads() {
     let mut unrestorable = controls::owner();
     unrestorable.shard = Shard::new(2).unwrap();
     unrestorable.volume = VolumeId::new("vol-0b").unwrap();
-    (
-        unrestorable.load_refusal,
-        unrestorable.load_cause,
-        unrestorable.clock_class,
-    ) = controls::load_refused_clock().fault;
+    (unrestorable.load_refusal, unrestorable.load_cause) = controls::load_refused_clock().fault;
     let both = controls::Step::Report {
         host: 1,
         state: Box::new(controls::host_state()),
@@ -273,7 +212,7 @@ fn two_boots_that_count_from_one_give_two_references_that_differ_in_the_boot() {
         entry.load_refusal = refusal;
         report(entry)
     };
-    let (unrestorable, ..) = controls::load_refused_clock().fault;
+    let (unrestorable, _) = controls::load_refused_clock().fault;
     let steps = [
         boot(1),
         reads(controls::load_refused().fault),
@@ -323,7 +262,7 @@ fn two_hosts_under_one_boot_nonce_give_two_references_that_differ_in_the_host() 
             entries: vec![refused],
         }
     };
-    let (unrestorable, ..) = controls::load_refused_clock().fault;
+    let (unrestorable, _) = controls::load_refused_clock().fault;
     let steps = [
         controls::Step::Boot { host: 2, boot: 1 },
         sealed_by(1, controls::load_refused().fault),
