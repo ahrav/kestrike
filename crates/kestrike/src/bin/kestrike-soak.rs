@@ -8,6 +8,12 @@
 //!     kestrike-soak
 //! ```
 //!
+//! The program takes no argument: each run reads every input from the
+//! environment. A command line that holds a word is refused with one line
+//! that names its first word and exit 2, ahead of every variable's read, so
+//! no word starts a run: `--help` beside the variables of a run leaves the
+//! receipt, the state directory and the device as they stood.
+//!
 //! The soak run exits 0 when the soak drained with no failure, 1 when it
 //! recorded a failure, a failed receipt write included, or ended
 //! inconclusive, and 2 for a usage error, a receipt it cannot create, a
@@ -54,7 +60,7 @@ use std::time::Duration;
 
 use kestrike::soak::{
     BoundConfig, Locked, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain,
-    device_acceptance, exit_status, names_mappings, selected, soak_bound,
+    device_acceptance, exit_status, limits_as_errors, names_mappings, selected, soak_bound,
 };
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
@@ -86,8 +92,21 @@ fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
-    match selected(selector.as_deref(), soak, acceptance) {
+    // A word names nothing either run reads, so it is refused here, ahead of the selector's read and of each run's
+    // first effect, with SIGXFSZ ignored as ahead of each run's own lines.
+    let status = match std::env::args_os().nth(1) {
+        Some(word) => limits_as_errors().map(|()| {
+            complain(format_args!(
+                "kestrike-soak: {word:?} is refused: the program takes no argument and reads its inputs from the environment"
+            ));
+            ExitCode::from(2)
+        }),
+        None => {
+            let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
+            selected(selector.as_deref(), soak, acceptance)
+        }
+    };
+    match status {
         Ok(status) => status,
         Err(error) => {
             complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));

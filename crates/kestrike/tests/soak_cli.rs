@@ -888,6 +888,53 @@ fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     assert!(entries(&dir).is_empty(), "a refused run created a file");
 }
 
+/// A command line that holds a word ends at 2 with the line that names its first word, in both runs, ahead of
+/// every effect: beside the variables of a whole soak run it leaves an earlier run's receipt its bytes and the
+/// state directory no lock file. The control, the same variables with no word, is a run: it takes the
+/// directory's owner lock. A program that reads no argument fails each word at its line, and one that refuses
+/// a word behind the lock or the receipt's open fails at the directory's entries or the receipt's bytes.
+#[test]
+fn a_word_on_the_command_line_is_refused_ahead_of_every_effect_in_both_runs() {
+    const EARLIER: &[u8] = b"the receipt of an earlier run";
+    let dir = scratch("word");
+    let mappings = dir.join("mappings");
+    let receipt = dir.join("receipt");
+    fs::write(&receipt, EARLIER).unwrap();
+    for words in [&["--help"][..], &["-h"], &["--version"], &["run", "--help"]] {
+        for mut command in [
+            soak_command(&mappings, &receipt, "1"),
+            acceptance_command("1", Some(&mappings)),
+        ] {
+            let output = command.args(words).output().unwrap();
+            let line = format!(
+                "kestrike-soak: {:?} is refused: the program takes no argument and reads its inputs from the environment\n",
+                words[0]
+            );
+            assert_eq!(
+                (
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                (Some(2), line.into()),
+                "{words:?}"
+            );
+            assert!(output.stdout.is_empty(), "{words:?}");
+            assert_eq!(entries(&dir), ["receipt"], "{words:?}: no lock file");
+            assert_eq!(fs::read(&receipt).unwrap(), EARLIER, "{words:?}");
+        }
+    }
+    let output = soak(&mappings, &receipt, "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("kestrike-soak: mappings: "),
+        "the control: the run took the lock and went on to the record: {stderr}"
+    );
+    assert!(
+        entries(&dir).contains(&"bind.lock".into()),
+        "the control: the lock file stands in the state directory"
+    );
+}
+
 /// The crate's non-test binaries against the chaos catalog.
 mod chaos {
     use std::fs;
