@@ -6572,6 +6572,88 @@ fn a_bootstrap_read_outstanding_at_a_close_no_reading_can_pass_is_applied_ahead_
 }
 
 #[test]
+fn a_probe_outstanding_at_a_close_no_reading_can_pass_keeps_its_foreign_format_verdict() {
+    use super::super::device::sim::media;
+    use super::super::recovery::{MetadataOutcome, Slot};
+    use super::super::volume_fixture::{DEPTH, MEDIA, TICK};
+    use super::bootstrap_tests::{over, submitted};
+    use super::gate_fixture::{arena, medium, reserving, ticks};
+    use crate::storage::device::Operation;
+    let previous = include_bytes!("../../sim/fixtures/root-empty-range.block");
+    let foreign = MetadataOutcome::ForeignFormat {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    for held_across in [false, true] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let store = media(MEDIA);
+        store.borrow_mut()[..previous.len()].copy_from_slice(previous);
+        let (disk, control) = over(&store);
+        let (disk, registry) = reserving(disk);
+        let mut volume = super::Volume::attach(
+            &storage,
+            &arena,
+            disk,
+            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            super::ServingAuthority::fixture(),
+            DEPTH,
+            TICK,
+            &mut super::super::ledger::EngineBudget::new(1 << 25),
+        )
+        .map_err(|(error, _)| error)
+        .expect("attach");
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        hold_the_bootstrap_read(&mut volume, &control);
+        control.set_halted(false);
+        control.tick(64);
+        control.set_halted(true);
+        let mut out = Vec::with_capacity(16);
+        let mut rounds = 0;
+        while submitted(&control, Operation::Read).len() < 2 {
+            volume.poll_storage(0, &mut out);
+            out.clear();
+            rounds += 1;
+            assert!(
+                rounds < 16,
+                "held across the close {held_across}: premise: the second probe is submitted"
+            );
+        }
+        let (stale, reports) = (volume.report.stale, registry.borrow().reports());
+        if !held_across {
+            control.set_halted(false);
+            ticks(&mut volume, &control, 4);
+        }
+        volume.authority_event(Event::Expire { now: u64::MAX });
+        time.set(volume.authority.bounds.report_period());
+        for _ in 0..4 {
+            volume.poll_storage(0, &mut out);
+            out.clear();
+        }
+        assert_eq!(
+            registry.borrow().reports(),
+            reports + 1,
+            "held across the close {held_across}: premise: a due Report went out, so a turn took its metadata \
+             step behind the close"
+        );
+        control.set_halted(false);
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            (
+                volume.metadata_outcome(),
+                volume.metadata.running(),
+                volume.report.stale - stale,
+                medium(&control)
+            ),
+            (foreign, false, 0, 2),
+            "held across the close {held_across}: the second probe's verdict stands, with no stale terminal and \
+             no further medium command"
+        );
+    }
+}
+
+#[test]
 fn an_idle_unformatted_bootstrap_behind_a_close_no_reading_can_pass_is_stepped_and_ends_held() {
     use super::super::readiness::State as Readiness;
     use super::super::recovery::MetadataOutcome;
