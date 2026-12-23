@@ -2745,7 +2745,7 @@ fn an_unrecorded_registrant_withdraws_after_one_window_or_without_the_own_holdin
                         &owner(),
                         Target::of(&shard),
                         own(),
-                        Err(NotSole::Unreadable),
+                        Err(crate::storage::PolledRefusal::UNREADABLE),
                         &reads,
                         dev.serving_sample(),
                     );
@@ -3505,7 +3505,10 @@ fn poll_report_copies_the_last_parsed_report_or_its_refusal() {
         let storage = super::gate_fixture::storage();
         let authority = super::ServingAuthority::fixture();
         let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
-        assert_eq!(volume.poll_report(), Err(NotSole::Unreadable));
+        assert_eq!(
+            volume.poll_report(),
+            Err(crate::storage::PolledRefusal::UNREADABLE)
+        );
         let time = Rc::new(Cell::new(0));
         volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
         super::gate_fixture::ticks(&mut volume, &control, 64);
@@ -3531,9 +3534,14 @@ fn poll_report_copies_the_last_parsed_report_or_its_refusal() {
                 assert_eq!(polled.report().entries, &changed[..]);
             }
             Some(ReportError::DuplicateKey) => {
-                assert_eq!(polled, Err(NotSole::ForeignRegistrant));
+                let refused = polled.expect_err("the parse refused the Report");
+                assert_eq!(
+                    (refused.refusal(), refused.submitted_at()),
+                    (NotSole::ForeignRegistrant, Some(1_000)),
+                    "the refusal carries its Report's submission time"
+                );
             }
-            Some(_) => assert_eq!(polled, Err(NotSole::Unreadable)),
+            Some(_) => assert_eq!(polled, Err(crate::storage::PolledRefusal::UNREADABLE)),
         }
         assert_eq!(gate.report().entries, &entries[..], "the copy is owned");
         assert_ne!(gate.report().submitted_at, 1_000);
@@ -3552,7 +3560,7 @@ fn poll_report_copies_the_last_parsed_report_or_its_refusal() {
         super::gate_fixture::ticks(&mut volume, &control, 1);
         assert_eq!(
             volume.poll_report(),
-            Err(NotSole::Unreadable),
+            Err(crate::storage::PolledRefusal::UNREADABLE),
             "an uncollected Report past its deadline leaves no Report to judge"
         );
     }
@@ -3609,7 +3617,10 @@ fn poll_report_returns_no_report_a_serving_window_old() {
         reports,
         "the withdrawn tenure submitted no Report"
     );
-    assert_eq!(volume.poll_report(), Err(NotSole::Unreadable));
+    assert_eq!(
+        volume.poll_report(),
+        Err(crate::storage::PolledRefusal::UNREADABLE)
+    );
 }
 
 /// A serving clock the test sets, which reads `None` while the cell holds `None`.
@@ -3680,7 +3691,7 @@ fn a_clock_fault_retires_the_parsed_and_the_outstanding_report_from_the_poll() {
                 let polled = volume
                     .poll_report()
                     .map(|polled| polled.report().submitted_at);
-                if polled != Err(NotSole::Unreadable) {
+                if polled != Err(crate::storage::PolledRefusal::UNREADABLE) {
                     stale.push((case.clone(), polled));
                 }
                 let due = 1_000 + volume.authority.bounds.report_period();
@@ -3747,7 +3758,7 @@ fn a_status_rejudge_across_a_clock_fault_takes_the_first_report_after_it() {
     super::gate_fixture::ticks(&mut volume, &control, 8);
     assert_eq!(
         (registry.borrow().log.len(), volume.poll_report().err()),
-        (reports, Some(NotSole::Unreadable)),
+        (reports, Some(crate::storage::PolledRefusal::UNREADABLE)),
         "a failed clock submits no Report and the Report before the fault is no evidence"
     );
     time.set(Some(due));
@@ -3845,6 +3856,203 @@ fn a_withdrawn_tenure_submits_its_report_only_past_the_fault_sample() {
         Ok(due + 1),
         "and is the poll's evidence"
     );
+}
+
+/// A clock fault invalidates a parse refusal from a Report submitted before the fault. `poll_report` filters the stored refusal; `polled_since_fault`, `owner_poll`, and `owner_reclaim` filter even a copy taken before the fault.
+#[test]
+fn a_clock_fault_retires_a_refused_report_from_the_poll_and_the_rejudge_stays_owed() {
+    a_refusal_across_a_clock_fault(None);
+}
+
+#[test]
+#[should_panic(expected = "a refusal submitted before the fault is no evidence after it")]
+fn negative_control_a_refused_report_before_a_clock_fault_stays_evidence() {
+    a_refusal_across_a_clock_fault(Some(&super::authority::fault_plant::KEEP_EARLIER));
+}
+
+#[test]
+#[should_panic(expected = "the view's copy of the refusal is filtered at the fault")]
+fn negative_control_a_copied_refusal_before_a_clock_fault_stays_evidence() {
+    a_refusal_across_a_clock_fault(Some(&super::authority::fault_plant::KEEP_COPY));
+}
+
+fn a_refusal_across_a_clock_fault(plant: Option<&'static std::thread::LocalKey<Cell<bool>>>) {
+    use super::gate_fixture::{arena, attach_reserving, bounds_with, foreign, limits, own, ticks};
+    use crate::failover::evidence::{NotSole, Pair, Registrant};
+    use crate::failover::poll::{Reads, Verdict};
+    use crate::failover::poll_tests::{owner, serving, volume as volume_record};
+    use crate::failover::reconcile::StandbyGate;
+    use crate::failover::records::VolumeState;
+    use crate::failover::retire::Target;
+    use crate::failover::serving::{Deposing, Machine, ReportTrigger};
+    use crate::storage::PolledRefusal;
+    const WINDOW: u64 = 1_000;
+    if let Some(plant) = plant {
+        plant.set(true);
+    }
+    let bounds = bounds_with(limits(), WINDOW, 0);
+    let period = bounds.report_period();
+    let session = crate::storage::next_session();
+    let time = Rc::new(Cell::new(Some(0)));
+    let authority = super::ServingAuthority::new(
+        bounds,
+        Machine::issued(bounds, &session, own()),
+        Box::new(Faulty(Rc::clone(&time))),
+        session,
+    );
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    registry.borrow_mut().entries.push(Registrant {
+        cntlid: 10,
+        holder: false,
+        pair: Pair {
+            key: foreign().key,
+            ..own()
+        },
+    });
+    ticks(&mut volume, &control, 32);
+    let report = volume.authority_report();
+    assert_eq!(
+        (
+            report.state,
+            report.withdrawal,
+            report.flip,
+            registry.borrow().reports()
+        ),
+        (
+            State::Withdrawn,
+            Some(Cause::Status(Deposing::Conflict)),
+            None,
+            1
+        ),
+        "premise: the Register's status withdrew the tenure and one rejudge Report followed"
+    );
+    let holder = owner();
+    let target = Target::of(&serving());
+    let reads = Reads::default();
+    let poll = |volume: &mut Reserved<'_, '_>, refused: PolledRefusal| {
+        let sample = volume.serving_sample();
+        volume.owner_poll(&holder, target, own(), Err(refused), &reads, sample)
+    };
+    let refused = |volume: &Reserved<'_, '_>| {
+        let refused = volume.poll_report().expect_err("no Report parsed");
+        (refused.refusal(), refused.submitted_at())
+    };
+    let copied = volume.poll_report().expect_err("no Report parsed");
+    assert_eq!(
+        (copied.refusal(), copied.submitted_at()),
+        (NotSole::DuplicateOwnRecord, Some(0)),
+        "premise: the refusal carries its Report's submission time"
+    );
+    let unread = poll(&mut volume, PolledRefusal::UNREADABLE);
+    assert_eq!(
+        unread,
+        Verdict::Unobserved,
+        "premise: a poll with no Report"
+    );
+    assert!(
+        matches!(poll(&mut volume, copied), Verdict::Retire(_)),
+        "control: with no fault the refusal is the poll's evidence"
+    );
+    time.set(None);
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        (
+            volume.authority_report().refusal,
+            volume.authority.faulted_at
+        ),
+        (Some(AuthorityRefusal::Clock), Some(0)),
+        "premise: a clock fault at the refused Report's submission reading"
+    );
+    for after in [None, Some(period - 1)] {
+        time.set(after);
+        ticks(&mut volume, &control, 4);
+        let polled = volume.poll_report().expect_err("no Report parsed");
+        assert_eq!(
+            (
+                polled,
+                poll(&mut volume, polled),
+                registry.borrow().reports()
+            ),
+            (PolledRefusal::UNREADABLE, unread.clone(), 1),
+            "a refusal submitted before the fault is no evidence after it, at the reading {after:?}"
+        );
+        assert_eq!(
+            volume.polled_since_fault(Err(copied)),
+            Err(PolledRefusal::UNREADABLE),
+            "the view's copy of the refusal is filtered at the fault, at the reading {after:?}"
+        );
+        let logged = registry.borrow().log.len();
+        let record = volume_record(VolumeState::Active, holder.host);
+        assert_eq!(
+            (
+                poll(&mut volume, copied),
+                volume.owner_reclaim(
+                    &StandbyGate::qualified(),
+                    &holder,
+                    &Verdict::Continue,
+                    Err(copied),
+                    &record
+                ),
+                registry.borrow().log.len()
+            ),
+            (unread.clone(), Vec::new(), logged),
+            "the poll and the reclaim step judge the unfiltered copy as no Report, at the reading {after:?}"
+        );
+    }
+    time.set(Some(period));
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        (registry.borrow().reports(), refused(&volume)),
+        (2, (NotSole::DuplicateOwnRecord, Some(period))),
+        "the rejudge stays owed, and the Report submitted past the fault's sample is refused again"
+    );
+    let polled = volume.poll_report().expect_err("no Report parsed");
+    assert_eq!(volume.polled_since_fault(Err(polled)), Err(polled));
+    assert!(
+        matches!(poll(&mut volume, polled), Verdict::Retire(_)),
+        "a refusal submitted above the fault's sample is the poll's evidence"
+    );
+    registry.borrow_mut().budget = Some(0);
+    time.set(Some(period + WINDOW - 1));
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        (registry.borrow().reports(), refused(&volume)),
+        (3, (NotSole::DuplicateOwnRecord, Some(period))),
+        "the refusal is evidence while it is younger than one window, with the next Report held in the device"
+    );
+    time.set(Some(period + WINDOW));
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        volume.poll_report(),
+        Err(PolledRefusal::UNREADABLE),
+        "a refusal one serving window old is no evidence"
+    );
+    registry.borrow_mut().budget = None;
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        refused(&volume),
+        (NotSole::DuplicateOwnRecord, Some(period + WINDOW - 1)),
+        "the held Report's refusal is the poll's evidence"
+    );
+    let trigger = ReportTrigger::new(NotSole::DuplicateOwnRecord).expect("an observed refusal");
+    volume.authority_event(Event::Withdraw(Cause::Report(trigger)));
+    assert!(
+        volume.authority_report().flip.is_some(),
+        "premise: the trigger the poll's verdict carries requests the flip"
+    );
+    let reports = registry.borrow().reports();
+    time.set(Some(period + WINDOW + 2 * period));
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        registry.borrow().reports(),
+        reports,
+        "the flip request the poll's verdict leads to ends the rejudge"
+    );
+    if let Some(plant) = plant {
+        plant.set(false);
+    }
 }
 
 /// STATUS-IS-DEPOSITION over the reused-key schedule: a recorded attachment's stale preempt aborts the owner's
@@ -4687,7 +4895,7 @@ type ClosedSnapshot = (
     Option<u32>,
     bool,
     Option<AuthorityRefusal>,
-    Result<u64, crate::failover::evidence::NotSole>,
+    Result<u64, crate::storage::PolledRefusal>,
 );
 
 fn closed_snapshot(
@@ -5064,7 +5272,7 @@ fn a_report_that_times_out_after_the_close_leaves_the_closed_snapshot() {
             (
                 (false, false),
                 Some(AuthorityRefusal::ReportTimeout),
-                Err(NotSole::Unreadable)
+                Err(crate::storage::PolledRefusal::UNREADABLE)
             ),
             (
                 (true, false),
@@ -6122,7 +6330,7 @@ fn a_clock_fault_after_the_close_leaves_the_closed_refusal() {
                 let after = closed_snapshot(&volume);
                 assert_eq!(
                     after.5,
-                    Err(NotSole::Unreadable),
+                    Err(crate::storage::PolledRefusal::UNREADABLE),
                     "{row:?}: the fault retires every earlier Report from the poll"
                 );
                 if (after.0, after.1, after.2, after.3, after.4)
@@ -6308,7 +6516,7 @@ fn a_registrant_under_an_ended_key_is_deferred_then_admitted_by_the_owner_poll()
                     &holder,
                     target,
                     own(),
-                    Err(crate::failover::evidence::NotSole::Unreadable),
+                    Err(crate::storage::PolledRefusal::UNREADABLE),
                     &reads,
                     dev.serving_sample()
                 ),
@@ -6407,7 +6615,7 @@ fn a_registrant_under_an_ended_key_is_deferred_then_admitted_by_the_owner_poll()
         }
         if arm == Arm::Polled {
             use crate::failover::records::{Record, Registration, SuccessorRule};
-            let unreadable = Err(crate::failover::evidence::NotSole::Unreadable);
+            let unreadable = Err(crate::storage::PolledRefusal::UNREADABLE);
             let host = Host::new(holder.host.get() + 100).unwrap();
             // A successor of `record`: entry 2 goes, and its host attaches again as entry 3 under entry 3's key with
             // a recorded pair of its own. Entry 2's key stays spent, so the record still classes the late pair ended.

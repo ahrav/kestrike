@@ -1672,7 +1672,11 @@ fn a_recorded_holder_reruns_on_a_naming_view_whose_snapshot_holds_no_report() {
                         phase = 2;
                     }
                     2 if duties.viewing.is_some() => {
-                        duties.viewing = Some((Err(NotSole::Unreadable), None, duties.stamp));
+                        duties.viewing = Some((
+                            Err(crate::storage::PolledRefusal::UNREADABLE),
+                            None,
+                            duties.stamp,
+                        ));
                         replaced_at = reads.borrow().len();
                         phase = 3;
                     }

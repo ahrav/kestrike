@@ -178,10 +178,9 @@ pub struct ServingAuthority {
     /// that Report shows the own host ID under another key, no retirement evidence before the boundary, and the
     /// withdrawal keeps `Cause::Status`.
     pub(super) rejudge: Option<Option<CommandToken>>,
-    /// The header of the last Report `authority_terminal` parsed, whose entries stay in `entries[..count]` until
-    /// the next parse, or that parse's refusal. Until the machine closes, an uncollected Report past its deadline
-    /// sets `NotSole::Unreadable`; a closed machine keeps the value it closed with.
-    pub(super) polled: Result<(u64, ReservationType, u32, usize), NotSole>,
+    /// `polled` pairs the submission-clock reading for the last Report `authority_terminal` evaluated with its parsed header or refusal.
+    /// It is `None` before the first Report and after an uncollected Report passes its deadline on an open machine; a closed machine keeps its value.
+    pub(super) polled: Option<(u64, Result<(ReservationType, u32, usize), NotSole>)>,
     /// The outstanding ended-attach preempt that [`Volume::owner_reclaim`] submitted, at most one. Its terminal
     /// makes the next Report due. A poll that judges a Report submitted before that terminal can submit the preempt
     /// again. While `authority.preempt` holds a token, `owner_reclaim` skips ended-key preemption.
@@ -207,6 +206,35 @@ pub struct PolledReport {
     rtype: ReservationType,
     regctl: u32,
     entries: Vec<Registrant>,
+}
+
+/// The owner's poll receives the Report refusal and, for an observed refusal, the Report's submission-clock reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolledRefusal {
+    refusal: NotSole,
+    submitted_at: Option<u64>,
+}
+
+impl PolledRefusal {
+    pub const UNREADABLE: Self = Self {
+        refusal: NotSole::Unreadable,
+        submitted_at: None,
+    };
+
+    fn of(refusal: NotSole, submitted_at: u64) -> Self {
+        Self {
+            refusal,
+            submitted_at: refusal.observed().then_some(submitted_at),
+        }
+    }
+
+    pub fn refusal(self) -> NotSole {
+        self.refusal
+    }
+
+    pub fn submitted_at(self) -> Option<u64> {
+        self.submitted_at
+    }
 }
 
 impl PolledReport {
@@ -374,6 +402,10 @@ impl ServingAuthority {
         self.faulted_at.is_some_and(|at| submitted_at <= at)
     }
 
+    fn retired(&self, submitted_at: Option<u64>) -> bool {
+        submitted_at.is_some_and(|at| self.faulted(at))
+    }
+
     /// [`Self::admit`] on `reading`, a value [`Self::reading`] returned, for a caller that judges several operations
     /// at one instant: a `None` reading refuses `WindowExpired`.
     fn admit_on(
@@ -431,7 +463,7 @@ impl ServingAuthority {
             attach: None,
             pending: Vec::new(),
             rejudge: None,
-            polled: Err(NotSole::Unreadable),
+            polled: None,
             preempt: None,
             ended: Vec::new(),
             verified: false,
@@ -801,7 +833,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             let a = &mut self.authority;
             let open = a.machine.state() != State::Closed;
             if !collected && open {
-                a.polled = Err(NotSole::Unreadable);
+                a.polled = None;
             }
             a.expired = a
                 .report
@@ -1032,15 +1064,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .map_err(Some),
             _ => Err(refused),
         };
-        self.authority.polled = match &parsed {
-            Ok(report) => Ok((
-                report.submitted_at,
-                report.rtype,
-                report.regctl,
-                report.entries.len(),
-            )),
-            Err(error) => Err(error.map_or(NotSole::Unreadable, |error| error.refusal())),
-        };
+        self.authority.polled = Some((
+            submitted_at,
+            match &parsed {
+                Ok(report) => Ok((report.rtype, report.regctl, report.entries.len())),
+                Err(error) => Err(error.map_or(NotSole::Unreadable, |error| error.refusal())),
+            },
+        ));
         let own = token.map(|token| crate::failover::evidence::Pair {
             exhid: token.exhid,
             key: token.key,
@@ -1231,11 +1261,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.authority.registrants = Some(judgment);
             self.authority.held = matches!(hold, Some(Cause::RecordedHolder | Cause::Unheld));
         }
-        let observed = judged || refusal.is_some_and(NotSole::observed);
+        let trigger = refusal.and_then(|refusal| retirement(refusal, pre_boundary));
+        // When `NotSole::observed` returns true and `trigger` is `None`, a pending rejudge stays owed for the owner's poll.
+        let observed = match refusal.is_some_and(NotSole::observed) {
+            true => trigger.is_some(),
+            false => judged,
+        };
         let rejudge = &mut self.authority.rejudge;
         *rejudge =
             rejudge.and_then(|before| (before == Some(command) || !observed).then_some(None));
-        let trigger = refusal.and_then(|refusal| retirement(refusal, pre_boundary));
         if current && gate && !authority_lost {
             let succeeded = limits
                 .zip(status(terminal))
@@ -1393,12 +1427,14 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// A stored Report expires one serving window after submission, or at the first clock fault after it.
     /// `poll_report` returns `NotSole::Unreadable` when the latest deadline sample reaches or passes that boundary,
     /// or when the Report was submitted at or before the latest deadline sample of the last clock fault.
-    pub fn poll_report(&self) -> Result<PolledReport, NotSole> {
+    pub fn poll_report(&self) -> Result<PolledReport, PolledRefusal> {
         let a = &self.authority;
-        let (submitted_at, rtype, regctl, len) = a.polled?;
+        let (submitted_at, parsed) = a.polled.ok_or(PolledRefusal::UNREADABLE)?;
         if a.now.saturating_sub(submitted_at) >= a.bounds.window() || a.faulted(submitted_at) {
-            return Err(NotSole::Unreadable);
+            return Err(PolledRefusal::UNREADABLE);
         }
+        let (rtype, regctl, len) =
+            parsed.map_err(|refusal| PolledRefusal::of(refusal, submitted_at))?;
         Ok(PolledReport {
             submitted_at,
             rtype,
@@ -1411,28 +1447,36 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// before the last clock fault's deadline sample, so a copy taken before a fault is no evidence after it.
     pub fn polled_since_fault(
         &self,
-        polled: Result<PolledReport, NotSole>,
-    ) -> Result<PolledReport, NotSole> {
+        polled: Result<PolledReport, PolledRefusal>,
+    ) -> Result<PolledReport, PolledRefusal> {
         #[cfg(test)]
         if fault_plant::KEEP_COPY.get() {
             return polled;
         }
-        polled.and_then(|polled| match self.authority.faulted(polled.submitted_at) {
-            true => Err(NotSole::Unreadable),
-            false => Ok(polled),
-        })
+        let submitted_at = match &polled {
+            Ok(polled) => Some(polled.submitted_at),
+            Err(refused) => refused.submitted_at,
+        };
+        match self.authority.retired(submitted_at) {
+            true => Err(PolledRefusal::UNREADABLE),
+            false => polled,
+        }
     }
 
     /// `report`, or `NotSole::Unreadable` for a Report submitted at or before the last clock fault's sample, which
     /// a copy of [`Self::poll_report`] taken before the fault can hold.
     fn since_fault<'r, 'e>(
         &self,
-        report: Result<&'r Report<'e>, NotSole>,
+        report: Result<&'r Report<'e>, PolledRefusal>,
     ) -> Result<&'r Report<'e>, NotSole> {
-        report.and_then(|report| match self.authority.faulted(report.submitted_at) {
+        let submitted_at = match report {
+            Ok(report) => Some(report.submitted_at),
+            Err(refused) => refused.submitted_at,
+        };
+        match self.authority.retired(submitted_at) {
             true => Err(NotSole::Unreadable),
-            false => Ok(report),
-        })
+            false => report.map_err(PolledRefusal::refusal),
+        }
     }
 
     /// The serving clock's reading at the latest deadline sample.
@@ -1472,7 +1516,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         holder: &Holder,
         target: Target,
         own: Pair,
-        report: Result<&Report<'_>, NotSole>,
+        report: Result<&Report<'_>, PolledRefusal>,
         reads: &Reads<'_>,
         sent_at: u64,
     ) -> Verdict {
@@ -1602,7 +1646,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         _gate: &StandbyGate,
         holder: &Holder,
         verdict: &Verdict,
-        report: Result<&Report<'_>, NotSole>,
+        report: Result<&Report<'_>, PolledRefusal>,
         volume: &VolumeRecord,
     ) -> Vec<Pair> {
         let report = self.since_fault(report);

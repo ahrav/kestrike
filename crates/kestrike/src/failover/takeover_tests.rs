@@ -2108,7 +2108,7 @@ fn a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record()
             &holder_of(c_host()),
             target,
             c_pair(),
-            Err(NotSole::Unreadable),
+            Err(crate::storage::PolledRefusal::UNREADABLE),
             &reads,
             sent_at
         ),

@@ -2228,7 +2228,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub fn poll_report(
         &self,
-    ) -> Result<crate::storage::PolledReport, crate::failover::evidence::NotSole> {
+    ) -> Result<crate::storage::PolledReport, crate::storage::PolledRefusal> {
         self.volume.poll_report()
     }
 
@@ -2237,8 +2237,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// ([`Volume::polled_since_fault`](crate::storage::Volume::polled_since_fault)).
     pub fn polled_since_fault(
         &self,
-        polled: Result<crate::storage::PolledReport, crate::failover::evidence::NotSole>,
-    ) -> Result<crate::storage::PolledReport, crate::failover::evidence::NotSole> {
+        polled: Result<crate::storage::PolledReport, crate::storage::PolledRefusal>,
+    ) -> Result<crate::storage::PolledReport, crate::storage::PolledRefusal> {
         self.volume.polled_since_fault(polled)
     }
 
@@ -2254,7 +2254,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub fn owner_poll(
         &mut self,
         holder: &crate::failover::poll::Holder,
-        report: Result<&crate::failover::evidence::Report<'_>, crate::failover::evidence::NotSole>,
+        report: Result<&crate::failover::evidence::Report<'_>, crate::storage::PolledRefusal>,
         reads: &crate::failover::poll::Reads<'_>,
         sent_at: u64,
         now_us: u64,
@@ -2284,7 +2284,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         standby: &crate::failover::reconcile::StandbyGate,
         holder: &crate::failover::poll::Holder,
         verdict: &crate::failover::poll::Verdict,
-        report: Result<&crate::failover::evidence::Report<'_>, crate::failover::evidence::NotSole>,
+        report: Result<&crate::failover::evidence::Report<'_>, crate::storage::PolledRefusal>,
         volume: &crate::failover::records::VolumeRecord,
     ) -> Vec<crate::failover::evidence::Pair> {
         self.observe_unwind();
