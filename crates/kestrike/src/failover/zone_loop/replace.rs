@@ -781,8 +781,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Verdict::Wait(reason) = verdict else {
             return verdict;
         };
-        let past = records(tick.view, shard).filter(|held| self.stage_past(tick, shard, held));
-        match (past, reason) {
+        let due = records(tick.view, shard).filter(|held| {
+            let abandoned = pending(held).is_some_and(|held| self.detach_abandoned(held.request));
+            let unfenced = self.fence_witness(shard, Some(held)).is_none();
+            self.stage_past(tick, shard, held) || (abandoned && unfenced)
+        });
+        match (due, reason) {
             (None, _) | (_, Reason::Held) => verdict,
             (_, Reason::Settling) if tick.settling.contains(&shard) => verdict,
             (Some(held), Reason::Moved) if self.stage_ended(shard, held) => verdict,
@@ -791,7 +795,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     fn stage_ended(&mut self, shard: Shard, held: &ShardRecords) -> bool {
-        let Some((request, attempt)) = staged(held) else {
+        let Some((request, attempt)) = pending(held).map(|held| (held.request, held.attempt))
+        else {
             return true;
         };
         let receipt = self.reconciler.read::<Receipt>(Key::Replacement(shard));
@@ -828,7 +833,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         verdict: Verdict,
     ) -> Verdict {
         let verdict = self.barred(gate, tick, (shard, records), verdict);
-        let detached = self.fence_detached(shard, records);
+        let detached = self.fence_detached(shard, records) || self.abandoned.contains_key(&shard);
         match verdict {
             Verdict::Wait(_) if detached || self.fence_lingers(tick, shard, records) => {
                 Verdict::Alarm(Reason::Fence)
@@ -848,7 +853,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         records: &ShardRecords,
     ) -> Verdict {
         self.fence_restaged(gate, tick, (shard, target), records);
-        let detached = self.fence_detached(shard, records);
+        let detached = self.fence_detached(shard, records) || self.abandoned.contains_key(&shard);
         let verdict = match detached || self.fence_overdue(tick, shard, records) {
             true => Verdict::Alarm(Reason::Fence),
             false => Verdict::Wait(Reason::Unconfirmed),
@@ -974,7 +979,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let held = read.value();
                 self.hold_barred
                     .insert(request.shard, (request, held.attempt));
-                let detached = held.fence.is_some() || self.fence_own(request, held.attempt);
+                let detached = held.fence.is_some()
+                    || self.fence_own(request, held.attempt)
+                    || self.detach_abandoned(request);
                 let verdict = match detached {
                     true => Verdict::Alarm(Reason::Fence),
                     false => Verdict::Wait(Reason::Held),

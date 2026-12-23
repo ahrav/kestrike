@@ -243,6 +243,7 @@ use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
     listed_layout, next_generation, pending, unissuable,
 };
+use crate::failover::zone_loop::reclaim::serves;
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
@@ -1726,7 +1727,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }),
                 None => listed.contains(shard),
             });
-        let displaced = &mut self.displaced;
+        let (displaced, abandoned) = (&mut self.displaced, &mut self.abandoned);
+        abandoned.retain(|shard, &mut entry| match records(view, *shard) {
+            Some(held) => serves(entry, held),
+            None => listed.contains(shard),
+        });
         (self.fences).retain(|shard, fencing| match records(view, *shard) {
             Some(held) => {
                 // A survey that reads another active volume in the fence's place owes the displaced volume's
@@ -1734,7 +1739,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if let Some(volume) = fencing.superseded(held) {
                     displaced.entry((*shard, volume)).or_insert(None);
                 }
-                fencing.stands(held)
+                let stands = fencing.stands(held);
+                if let Some(entry) = fencing.abandoned(held).filter(|_| !stands) {
+                    abandoned.insert(*shard, entry);
+                }
+                stands
             }
             None => listed.contains(shard),
         });

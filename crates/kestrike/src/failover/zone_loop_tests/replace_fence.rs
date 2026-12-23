@@ -3582,6 +3582,44 @@ fn kept_loss_evidence_beside_an_impaired_volume_latches_under_an_operator_hold_a
 }
 
 #[test]
+fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_version_alone() {
+    use super::super::observe::error;
+    use crate::failover::records::ShardRecord;
+    for changed in [false, true] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let first = turn(&mut cell);
+        assert!(!first.detaches.is_empty(), "{changed}");
+        cell.fixture.world.volume(lost.active, in_use());
+        let mut other = super::super::actuate::owner(cell.store());
+        let read = other.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+        match changed {
+            true => {
+                let successor = read.value().standby.expect("a named standby");
+                let target = Target::of(read.value());
+                other.take_over(&read, target, successor).unwrap();
+            }
+            false => drop(other.replace(&read, *read.value()).unwrap()),
+        }
+        if !changed {
+            turns_to_flip(&mut cell, &lost);
+            generation_once(&cell, &lost);
+            continue;
+        }
+        let through = cell.now_us + 3 * SETTLE_US;
+        while cell.now_us < through {
+            let waited = turn(&mut cell);
+            let fence = Some(Verdict::Alarm(Reason::Fence));
+            assert_eq!(verdict(&waited), fence, "{}", waited.at);
+            assert_eq!(waited.detaches, [], "{}", waited.at);
+            assert!(!flipped(&cell, &lost), "{}", waited.at);
+        }
+        cell.fixture.world.volume(lost.active, error());
+        turns_to_flip(&mut cell, &lost);
+        generation_once(&cell, &lost);
+    }
+}
+
+#[test]
 fn a_survey_listing_that_omits_the_fenced_volume_drops_the_fence_s_first_listing() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
     kept(&mut cell);

@@ -372,3 +372,65 @@ fn a_read_that_shows_a_hold_a_flip_or_a_later_attempt_keeps_its_own_verdict_past
         assert_eq!(step, Some(expected), "{case}");
     }
 }
+
+#[test]
+fn an_abandon_behind_the_loop_s_own_detach_alarms_fence_on_each_wait_of_the_next_attempt() {
+    for (requests, made) in [(true, false), (true, true), (false, false)] {
+        let case = (requests, made);
+        let (mut cell, lost) = lost_zone();
+        let spare = named(&mut cell);
+        if !requests {
+            clean(&mut cell, lost.active);
+        }
+        let first = turn(&mut cell);
+        assert_eq!(first.detached.is_empty(), !requests, "{case:?}");
+        clean(&mut cell, lost.active);
+        cell.fixture.world.volume(spare, error());
+        for _ in 0..FLIP_TICKS {
+            if receipt(&cell, 1).is_some_and(|held| held.attempt == 2) {
+                break;
+            }
+            turn(&mut cell);
+        }
+        let next = receipt(&cell, 1).unwrap();
+        assert_eq!((next.attempt, next.phase), (2, Phase::Open), "{case:?}");
+        let waits = match made {
+            true => {
+                let (next, _) = created(&mut cell, 2);
+                cell.fixture.world.volume(next, warning());
+                Verdict::Wait(Reason::Unhealthy)
+            }
+            false => {
+                cell.fixture.world.volume(lost.active, in_use());
+                Verdict::Wait(Reason::Unconfirmed)
+            }
+        };
+        let expected = match requests {
+            true => Verdict::Alarm(Reason::Fence),
+            false => waits,
+        };
+        for _ in 0..4 {
+            let waited = turn(&mut cell);
+            assert_eq!(waited.verdict, Some(expected), "{case:?} {}", waited.at);
+            assert!(waited.detached.is_empty(), "{case:?} {}", waited.at);
+        }
+        assert_eq!(receipt(&cell, 1).unwrap().attempt, 2, "{case:?}");
+        cell.fixture.world.volume(lost.active, error());
+        if let Some(made) = receipt(&cell, 1).unwrap().phase.volume() {
+            cell.fixture.world.volume(made, in_use());
+        }
+        let mut settled = 0;
+        for _ in 0..FLIP_TICKS {
+            if flipped(&cell, &lost) {
+                break;
+            }
+            let quiet = turn(&mut cell).verdict == Some(Verdict::Wait(Reason::Settling));
+            settled += usize::from(quiet && cell.zone.fence_attempt(shard(1)) == Some(2));
+        }
+        assert!(flipped(&cell, &lost), "{case:?}");
+        assert!(
+            settled > 50,
+            "{case:?}: the next attempt's fence settles in quiet: {settled}"
+        );
+    }
+}
