@@ -189,6 +189,21 @@ pub enum CaptureRefusal {
     Budget,
 }
 
+impl CaptureRefusal {
+    pub(in crate::host) fn of(policy: &CapturePolicy, mut budget: EngineBudget) -> Option<Self> {
+        #[cfg(test)]
+        let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let admit_side_list = false;
+        let snapshot = policy.n_max().min(policy.slot_bound());
+        if policy.side_cap().entries < snapshot && !admit_side_list {
+            return Some(Self::SideList);
+        }
+        let reserve = Cut::new().turn_reserve();
+        budget.charge(reserve).is_err().then_some(Self::Budget)
+    }
+}
+
 /// Duties whose capture policy [`Duties::capturing`] refused, returned with no policy, and the cause.
 pub struct Uncaptured<'l, S, L, P: Platform> {
     pub duties: Duties<'l, S, L, P>,
@@ -259,24 +274,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let admit_arena = false;
-        #[cfg(test)]
-        let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let admit_side_list = false;
-        let snapshot = policy.n_max().min(policy.slot_bound());
-        let mut scratch = budget;
         let refusal = match self.capture {
             Some(_) => None,
             None if self.lane.storage().has_sequence_arena() && !admit_arena => {
                 Some(CaptureRefusal::SequenceArena)
             }
-            None if policy.side_cap().entries < snapshot && !admit_side_list => {
-                Some(CaptureRefusal::SideList)
-            }
-            None if scratch.charge(Cut::new().turn_reserve()).is_err() => {
-                Some(CaptureRefusal::Budget)
-            }
-            None => None,
+            None => CaptureRefusal::of(&policy, budget),
         };
         if let Some(cause) = refusal {
             return Err(cause);
