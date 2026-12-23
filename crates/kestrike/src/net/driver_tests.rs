@@ -3707,7 +3707,7 @@ fn one_client_holds_thirty_two_puts_in_flight_while_a_get_completes_and_each_put
     });
 }
 
-/// Adds to `seen` the header of each frame the owner sent toward the driver in the round before, read while the frames stand on the link: what the owner sends in a round is in flight toward the driver until the next round's turn.
+/// Adds to `seen` the header of each frame that stands on the link toward the driver. What the owner sends in a round is in flight toward the driver until the next round's turn, so a call behind each round notes every frame the owner sent, and a frame that stands on the link for several rounds is noted once a round.
 fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<super::frame::Header>) {
     scene.net.borrow_mut().retain(0, |bytes| {
         seen.extend(Message::decode(0, 0, 0, bytes).header);
@@ -3715,7 +3715,7 @@ fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<super::frame::Header>
     });
 }
 
-/// [`Scene::end`], with every frame the owner sent on the way added to `seen`.
+/// [`Scene::end`], with the frames that stand toward the driver behind each round on the way added to `seen`.
 fn end_noting(
     scene: &mut Scene<'_, '_>,
     id: OperationId,
