@@ -11856,9 +11856,9 @@ pub(crate) fn with_private_descriptor_table<T: Send + 'static>(
     let witness = std::fs::File::open(other).unwrap();
     let number = witness.as_raw_fd();
     let unshared = move || {
-        let _quiet = super::binding::spawn_quiet();
+        let quiet = super::binding::spawn_quiet();
         // SAFETY: A successful `unshare(CLONE_FILES)` gives the calling thread a private file descriptor table.
-        if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
+        if unsafe { super::binding::unshared(&quiet, libc::CLONE_FILES) } != 0 {
             eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
             return None;
         }

@@ -6600,11 +6600,11 @@ fn removed_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     put(&store.join("watermark"), b"kept").unwrap();
     let forced = std::env::var_os(TABLE_REFUSED).is_some_and(|mode| mode == "1");
     let unshared = move || {
-        let _quiet = super::binding::spawn_quiet();
+        let quiet = super::binding::spawn_quiet();
         let status = match forced {
             true => -1,
             // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
-            false => unsafe { libc::unshare(libc::CLONE_FILES) },
+            false => unsafe { super::binding::unshared(&quiet, libc::CLONE_FILES) },
         };
         (status == 0).then(|| owner::remove_store(&dir))
     };

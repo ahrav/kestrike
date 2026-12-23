@@ -964,6 +964,17 @@ pub(crate) fn spawned(
     command.spawn()
 }
 
+/// The `Quiet` borrow keeps the spawn guard live throughout `libc::unshare(flags)`.
+///
+/// # Safety
+///
+/// The caller meets the conditions of `libc::unshare` for `flags`.
+#[cfg(test)]
+pub(crate) unsafe fn unshared(_quiet: &Quiet, flags: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller meets the conditions of `libc::unshare` for `flags`.
+    unsafe { libc::unshare(flags) }
+}
+
 /// The measure command's kinds accept a stated serial or a volume ID as a device serial.
 pub(crate) fn serial_admitted(serial: &str) -> bool {
     bind::is_serial(serial) || bind::is_volume_id(serial)

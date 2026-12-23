@@ -894,6 +894,17 @@ pub(crate) fn spawned(
     command.spawn()
 }
 
+/// The `Quiet` borrow keeps the spawn guard live throughout `libc::unshare(flags)`.
+///
+/// # Safety
+///
+/// The caller meets the conditions of `libc::unshare` for `flags`.
+#[cfg(test)]
+pub(crate) unsafe fn unshared(_quiet: &Quiet, flags: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller meets the conditions of `libc::unshare` for `flags`.
+    unsafe { libc::unshare(flags) }
+}
+
 /// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
 pub(crate) fn serial_admitted(serial: &str) -> bool {
     bind::is_volume_id(serial)

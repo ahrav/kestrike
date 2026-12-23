@@ -919,7 +919,7 @@ pub const START_FORM: &str = concat!(
     "pub(crate) struct Quiet {\n    _guard: MutexGuard<'static, u32>,\n}\n",
     "pub(crate) fn spawn_quiet() -> Quiet {\n    Quiet {\n        _guard: bind::fixture::spawn_quiet(),\n    }\n}\n",
     "pub(crate) fn spawned(quiet: &Quiet, command: &mut Command) -> io::Result<Child> {\n    command.spawn()\n}\n",
-    "#[cfg(test)]\npub(crate) fn unshared(quiet: &Quiet, flags: libc::c_int) -> libc::c_int {\n    unsafe { libc::unshare(flags) }\n}\n",
+    "#[cfg(test)]\npub(crate) unsafe fn unshared(quiet: &Quiet, flags: libc::c_int) -> libc::c_int {\n    unsafe { libc::unshare(flags) }\n}\n",
 );
 
 /// `START_READS` holds the starts of [`START_FORM`] in [`KINDS`] row format: first as the scan
