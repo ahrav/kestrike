@@ -223,7 +223,18 @@ The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
 pinned Rust toolchain. `quint-check cases` lists the 2,758 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
-alone. A run records each completed case in
+alone. The `--fields` form alone adds the member `stepped` to each case: for
+a case that the loss family's generator writes under its `rooted` wrapper, a
+case of the tenure family's reclaim wrapper, a search for which the command
+the detect and route families share passes a step and whose case brings no
+definition of its own and no recipe, or a case of a join projection it states
+the step the runner passes to the checker (`step`), the turns that step
+scripts (`turns`, `count`), the action behind them (`action`), whether the
+search starts at the model's own `init` (`model_init`), whether the runner
+rewrites a definition of a source that the case's mutations do not name, as a
+join row's reduction does (`reduced`), and whether the case declares its
+depth as its own bound plus one (`pinned`); for every other case it is
+`null`. A run records each completed case in
 `results.json` and retains the inputs and log under that case's directory.
 `bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
 runner through the same command. See [the tools guide](../docs/agents/tools.md)
@@ -7112,7 +7123,7 @@ outcome by construction.
 [The Rust trace declaration](../crates/kestrike-tools/src/quint_check/loss.rs) declares the 118 traces committed under
 `crates/kestrike/src/failover/loss_replay_fixtures`: the recipe of each of
 the nine directed runs of [the loss family](../crates/kestrike-tools/src/quint_check/loss.rs), 49 recipes of its
-own (`REPLAY_RECIPES`), and 60 seeded traces, four for each of the fifteen
+own (`recipes` of [`loss_replay_recipes.rs`](../crates/kestrike-tools/src/quint_check/loss_replay_recipes.rs)), and 60 seeded traces, four for each of the fifteen
 roots of the loss model, each the root's prefix followed by 20 free steps of
 the model's `step` under its seed. From the `issued`, `released` and `failed`
 roots the seed 0x7903 draws the trace of the seed 0x7901, state for state,
@@ -8955,7 +8966,7 @@ It declares 97 traces, committed under
 `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [the standbys family](../crates/kestrike-tools/src/quint_check/standbys/family.rs)
 in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
-recipes of its own (`REPLAY_RECIPES`) that reach the designation's `stale`,
+recipes of its own (the static `REPLAY` of that declaration) that reach the designation's `stale`,
 `asis` and `unenrolled` results, a designation stale by the attempt alone
 and one stale by the generation alone, the candidate filter's exclusion by a
 process that holds a slot, unknown outcomes of the attach record's, the

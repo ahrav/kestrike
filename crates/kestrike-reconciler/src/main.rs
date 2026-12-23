@@ -54,6 +54,10 @@ fn main() -> ExitCode {
 }
 
 fn init(service: &Service) -> u8 {
+    if let Err(error) = kestrike::soak::limits_as_errors() {
+        cli::report(format_args!("signal handlers: {error}"));
+        return cli::EXIT_OPEN;
+    }
     match State::create(service.state()).and_then(|state| state.init()) {
         Ok(()) => {
             let _ = writeln!(

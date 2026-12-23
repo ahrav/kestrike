@@ -42,7 +42,7 @@ const LANDED: &[Row] = &[
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[];
+const ENTERED: &[Row] = &[("CheckpointUnit", (0, 1), (0, 0))];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Migration {
@@ -88,7 +88,7 @@ keeps the earlier reader until no reconciler executable that a zone's deployment
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 3] = [
+const BREAKS: [Break; 5] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -112,6 +112,24 @@ const BREAKS: [Break; 3] = [
         migration: Migration::Telemetry {
             step: (2, 3),
             reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Link",
+        change: "spent-sequence-stop",
+        migration: Migration::Owed {
+            before: Versions::one(2),
+            after: Versions::one(3),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "spent-sequence-stop",
+        migration: Migration::Owed {
+            before: Versions::one(3),
+            after: Versions::one(4),
+            work: "format-step-migrations",
         },
     },
 ];
@@ -249,23 +267,24 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
         .filter(|row| row.0 != "Probe")
         .collect();
     let missing = ["Probe holds no landed row and enters with no row equal to the table's"];
+    let entered = |rows: &[Row]| -> Vec<Row> { ENTERED.iter().chain(rows).copied().collect() };
     assert_eq!(unrecorded(&without, &BREAKS), missing);
-    assert_eq!(roster(&without, &[]), missing);
+    assert_eq!(roster(&without, ENTERED), missing);
     assert_eq!(roster(&[], &[]).len(), Family::COUNT);
     let probe = FormatSet::current().versions(Family::Probe);
     let enters = ("Probe", probe.reads, probe.writes);
-    assert_eq!(roster(&without, &[enters]), [""; 0]);
+    assert_eq!(roster(&without, &entered(&[enters])), [""; 0]);
     let later = probe.writes.1 + 1;
     let moved = ("Probe", (later, later), (later, later));
-    assert_eq!(roster(&without, &[moved]), missing);
-    assert_eq!(roster(&without, &[enters, enters]), missing);
+    assert_eq!(roster(&without, &entered(&[moved])), missing);
+    assert_eq!(roster(&without, &entered(&[enters, enters])), missing);
     assert_eq!(
-        roster(LANDED, &[enters]),
+        roster(LANDED, &entered(&[enters])),
         ["Probe holds a landed row and an entered row"]
     );
     let mut twice = LANDED.to_vec();
     twice.push(enters);
-    assert_eq!(roster(&twice, &[]), ["Probe holds 2 landed rows"]);
+    assert_eq!(roster(&twice, ENTERED), ["Probe holds 2 landed rows"]);
     assert_eq!(roster(LANDED, ENTERED), [""; 0]);
 }
 
