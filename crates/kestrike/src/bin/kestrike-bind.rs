@@ -987,11 +987,12 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              or unload a VFIO module the manifest approves on no line"
         ),
         None => format!(
-            "load the modules that manifest approves from the approving deployment's files, \
-             whose SHA-256 and srcversion match their lines, unload every other of vfio, \
-             vfio_pci_core and vfio_pci, and run the release again; where the modules cannot be \
-             returned to the ones that manifest approves, escalate with this output to the \
-             owner of the host's bindings, and leave the record {} in place",
+            "once every other binding of this host is released, load the modules that manifest \
+             approves from the approving deployment's files, whose SHA-256 and srcversion match \
+             their lines, unload every other of vfio, vfio_pci_core and vfio_pci, and run the \
+             release again; where another binding stands or the modules cannot be returned to \
+             the ones that manifest approves, escalate with this output to the owner of the \
+             host's bindings, and leave the record {} in place",
             arguments.record()
         ),
     };
@@ -2205,8 +2206,9 @@ mod tests {
                 "is not loaded",
             ],
             &[
-                "load the modules that manifest approves",
+                "once every other binding of this host is released, load the modules that manifest approves",
                 "run the release again",
+                "where another binding stands or the modules cannot be returned to the ones that manifest approves, escalate",
                 "leave the record /run/kb/mappings in place",
             ],
         );
