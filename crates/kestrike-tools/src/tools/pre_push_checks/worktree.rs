@@ -67,7 +67,7 @@
 //! `.git/worktrees` directory that holds only its `locked` file; Git lists no such worktree, the removal
 //! names a tree Git does not know, and the entry stays.
 
-use std::cell::LazyCell;
+use std::cell::{Cell, LazyCell};
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString};
@@ -85,6 +85,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
+use std::time::Instant;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
@@ -93,6 +94,7 @@ use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid}
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Lingering, Unwaited};
+use super::clock::{Monotonic, took};
 use super::lock::{self, Held, Unheld};
 use super::place::{self, Place};
 use super::{Exit, NAME, fail, failed, say, selected, shown};
@@ -239,10 +241,26 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
-    let cleanup = |tree: &Path, ran: Result<Vec<String>, Ended>, end: &dyn Fn()| {
-        let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
-        cleared(ran, tree, tip, say, remove, clear, end)
-    };
+    let cleanup =
+        |tree: &Path, ran: Result<(Vec<String>, Option<String>), Ended>, end: &dyn Fn()| {
+            let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
+            let (ran, last) = match ran {
+                Ok((failures, last)) => (Ok(failures), Cell::new(last)),
+                Err(ended) => (Err(ended), Cell::new(None)),
+            };
+            let written = Cell::new(Ok(()));
+            let ended = || {
+                end();
+                if let Some(line) = last.take().filter(|_| cancel::check().is_ok()) {
+                    written.set(say(&line));
+                }
+            };
+            let failures = cleared(ran, tree, tip, say, remove, clear, ended)?;
+            match written.get() {
+                Ok(()) => Ok(failures),
+                Err(code) => Err(failed(Err(code), code)),
+            }
+        };
     if !checks.iter().any(|check| placed(*check, linux)) {
         let parent = checks
             .contains(&Check::Contract)
@@ -555,13 +573,17 @@ fn checks_in(
     tip: &Text,
     checks: &[Check],
     mut unit: Option<&mut Unit<'_>>,
-) -> Result<Vec<String>, Ended> {
+) -> Result<(Vec<String>, Option<String>), Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
     let environ = plan.environ();
     add(environ, tree, tip)?;
     let mut failures = Vec::new();
+    let mut pending: Option<String> = None;
     for check in checks {
         cancel::check().map_err(Ended::Cancelled)?;
+        if let Some(line) = pending.take() {
+            say(&line).map_err(Ended::Stream)?;
+        }
         let row = check.row();
         let argv = row.argv;
         let based: Vec<OsString> = match plan.admission_base(tip) {
@@ -575,6 +597,7 @@ fn checks_in(
         let said = say(&format!("pre-push: {}: {command}", short(tip)));
         cancel::check().map_err(Ended::Cancelled)?;
         said.map_err(Ended::Stream)?;
+        let clock = Monotonic(Instant::now());
         let (program, args) = if row.image {
             let tool = argv
                 .strip_prefix(&LAUNCHER[..])
@@ -688,6 +711,12 @@ fn checks_in(
                 return Err(ended(program, unwaited));
             }
         };
+        let line = format!("pre-push: {}: {}", short(tip), took(&command, &clock));
+        if paired {
+            say(&line).map_err(Ended::Stream)?;
+        } else {
+            pending = Some(line);
+        }
         let read = output.map(comparison::text);
         if let Some(read) = read.as_ref().filter(|_| paired) {
             let held = failures.len();
@@ -764,7 +793,7 @@ fn checks_in(
             });
         }
     }
-    Ok(failures)
+    Ok((failures, pending))
 }
 
 /// The launcher and the base Cargo run both build in a private worktree. Only a fresh target
@@ -943,6 +972,7 @@ fn base_results(
     label: &str,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
+    let clock = Monotonic(Instant::now());
     let Arms {
         tip_tree,
         tip: head,
@@ -1008,6 +1038,7 @@ fn base_results(
         });
         let mut child = started.map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
         let code = cancel::comparison(&mut child).map_err(|why| ended(label, why))?;
+        say(&format!("pre-push: {}", took(label, &clock))).map_err(Ended::Stream)?;
         let read =
             comparison::text(file).and_then(|text| comparison::report(check, &text, Some(code)));
         let failures = match read {

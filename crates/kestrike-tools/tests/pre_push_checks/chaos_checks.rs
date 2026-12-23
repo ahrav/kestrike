@@ -5,9 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "linux")]
-use super::push::directory;
 use super::push::{ADMIT, Fixture, ZERO};
+#[cfg(target_os = "linux")]
+use super::push::{directory, masked};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
@@ -22,7 +22,7 @@ pub fn paired_lines(head: &str, base: &str, argv: &[&str]) -> String {
     let base = &base[..12];
     let pair = format!("{command}: refs/heads/x: remote base {base}");
     format!(
-        "pre-push: {head}: {command}\npre-push: {head}: {pair}\npre-push: {pair}: findings: tip 0, base 0\n"
+        "pre-push: {head}: {command}\npre-push: {head}: {command}: N s\npre-push: {head}: {pair}\npre-push: {pair}: N s\npre-push: {pair}: findings: tip 0, base 0\n"
     )
 }
 
@@ -408,6 +408,12 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::";
 
 #[cfg(target_os = "linux")]
+fn ended(stderr: &str, tip: &str) -> usize {
+    let line = format!("pre-push: {}: {TLA_CHECK_RUN}: N s\n", &tip[..12]);
+    masked(stderr).matches(&line).count()
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
     let fx = Fixture::new();
@@ -453,6 +459,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
             "pre-push: failed: {TLA_CHECK_RUN}: {selected}; its output holds no test summary: {advice}"
         );
         assert_eq!(last, failed, "{}", run.stderr);
+        assert_eq!(ended(&run.stderr, &tip), 1, "{}", run.stderr);
         assert_eq!(
             run.stderr.contains("no comparison base"),
             remote == ZERO,
@@ -465,6 +472,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    assert_eq!(ended(&run.stderr, &tip), 1, "{}", run.stderr);
     fx.git(&["checkout", "-q", "--detach", &tip]);
     let mut parent = tip;
     for input in [
@@ -550,6 +558,7 @@ fn a_cargo_row_replays_its_report_and_its_refusal_names_the_failed_cases() {
     let run = fx.push(&[(&tracked, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+    assert_eq!(ended(&run.stderr, &tracked), 0, "{}", run.stderr);
     let last = run.stderr.lines().last().unwrap_or_default();
     assert!(
         last.starts_with(&format!("pre-push-checks: {TLA_CHECK_RUN}: File exists")),

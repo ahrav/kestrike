@@ -139,6 +139,26 @@ pub const ABOVE: &str =
     "stands above the tip's worktree, where the row's Cargo and rustup look for configuration";
 pub const DIFFERS: &str = "differs from the tip's; the row's build reads the working copy's configuration beside the tip's";
 
+/// `masked` replaces the ASCII digits in any line-ending `: <digits> s` with `N`.
+pub fn masked(stderr: &str) -> String {
+    stderr
+        .split_inclusive('\n')
+        .map(|line| {
+            let body = line.strip_suffix('\n').unwrap_or(line);
+            let counted = body
+                .strip_suffix(" s")
+                .and_then(|rest| rest.rsplit_once(": "))
+                .filter(|(_, count)| {
+                    !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit())
+                });
+            match counted {
+                Some((head, _)) => format!("{head}: N s{}", &line[body.len()..]),
+                None => line.to_owned(),
+            }
+        })
+        .collect()
+}
+
 pub fn last_announced(stderr: &str, announced: &str) -> bool {
     let mut kept = stderr;
     while let Some(body) = kept.strip_suffix('\n') {
@@ -465,6 +485,7 @@ impl Run {
     pub fn admissions(&self) -> Vec<&str> {
         self.stderr
             .lines()
+            .filter(|line| masked(line) == **line)
             .filter_map(|line| {
                 let (tip, command) = line.strip_prefix("pre-push: ")?.split_once(": ")?;
                 let named = tip.len() == 12 && tip.bytes().all(|byte| byte.is_ascii_hexdigit());

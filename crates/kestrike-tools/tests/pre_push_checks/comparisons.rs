@@ -5,7 +5,7 @@
 #[cfg(target_os = "linux")]
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN};
 use super::chaos_checks::{CONTROLS, JUDGES, VALIDATOR_ROOT, contract, contract_command};
-use super::push::{Fixture, finished};
+use super::push::{Fixture, finished, masked};
 #[cfg(target_os = "linux")]
 use super::push::{ROW_LOCK, ZERO};
 
@@ -51,6 +51,21 @@ fn each_destination_compares_complete_findings_with_its_own_base() {
         );
         assert_eq!(run.stderr.matches(old).count(), 1, "{}", run.stderr);
         assert_eq!(run.stdout, "");
+        let shown = masked(&run.stderr);
+        let tip_end = format!("pre-push: {}: {}: N s\n", &head[..12], contract_command());
+        let base_end = format!("pre-push: {}: N s\n", label(base));
+        assert_eq!(
+            [&tip_end, &base_end].map(|line| shown.matches(line.as_str()).count()),
+            [1, 1],
+            "{}",
+            run.stderr
+        );
+        assert!(
+            shown.find(&tip_end) < shown.find(&format!("{}\n", label(base)))
+                && shown.find(&base_end) < shown.find("findings: tip 1"),
+            "{}",
+            run.stderr
+        );
     }
     let input = format!("HEAD {tip} refs/heads/one {one}\nHEAD {tip} refs/heads/two {empty}\n");
     let run = finished(fx.start(&input));
@@ -292,6 +307,14 @@ fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher()
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert!(run.stderr.contains(&skipped), "{}", run.stderr);
         assert_eq!(run.stdout, "");
+        let shown = masked(&run.stderr);
+        let ended = format!("pre-push: {}: {}: N s\n", &clean[..12], contract_command());
+        assert_eq!(shown.matches(&ended).count(), 1, "{}", run.stderr);
+        assert!(
+            !shown.contains(&format!("pre-push: {label}: N s\n")),
+            "{}",
+            run.stderr
+        );
         let run = fx.push(&[(&found, base)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert!(run.stderr.contains(&skipped), "{}", run.stderr);
