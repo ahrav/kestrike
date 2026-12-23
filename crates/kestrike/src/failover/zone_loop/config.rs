@@ -59,6 +59,11 @@ pub const DETACH_SETTLE_FLOOR_US: u64 = 120_000_000;
 /// debt fit inside the debt's bound.
 pub const DEBT_MAX_US: u64 = 3 * DETACH_SETTLE_US;
 
+/// The loss flip's fence alarms once `FENCE_PERIODS × detach_settle_us` has passed since its start (FLIP-FENCE in
+/// `zone_loop::replace`). [`ZoneConfig::validate`] refuses a `detach_settle_us` whose product with this count
+/// does not fit `u64` ([`ConfigRefusal::FenceBound`]), so the bound [`ZoneBounds::fence_us`] holds is that product.
+pub const FENCE_PERIODS: u64 = 3;
+
 pub fn debt_max_default(detach_settle_us: u64) -> u64 {
     DEBT_MAX_US.max(detach_settle_us.saturating_mul(3))
 }
@@ -276,6 +281,8 @@ pub enum ConfigRefusal {
     /// `detach_settle_us` is not above [`DETACH_SETTLE_FLOOR_US`], so an owner's poll could hold a listing longer
     /// than the settle time.
     DetachSettle,
+    /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
+    FenceBound,
     /// `debt_max_us <= detach_settle_us`.
     DebtMax,
     /// `create_backoff_max_us` is below `create_backoff_us`.
@@ -311,15 +318,14 @@ pub struct ZoneBounds {
     bounds: Bounds,
     fresh_us: u64,
     silent_us: u64,
+    fence_us: u64,
 }
 
 impl ZoneConfig {
     /// The configuration of `zone` named `name` serving `shards` shards, with the owners' bounds `owner`, the
     /// replacement layout `replacement`, the directory at `directory`, the host report period `report_period_us`
     /// and `controller`, which states whether a deploy controller serves the loop. The census cap defaults to
-    /// `shards`; timers and limits with fixed defaults use their matching constants. `controller` has no default: a
-    /// loop built [`Controller::Absent`] beside a deploy controller reads the known empty set of moves until that
-    /// controller's first call reaches it (SERVED in `zone_loop::deploy`).
+    /// `shards`.
     ///
     /// With the timer defaults, [`ZoneConfig::validate`] accepts only `shards` from 1 to [`MAX_SLOTS`] and a report
     /// period from [`TICK_US`] to below [`STANDBY_TARGET_US`] / [`SILENT_PERIODS`], 10 s to under 100 s. These are
@@ -460,7 +466,8 @@ impl ZoneConfig {
     /// [`ConfigRefusal::SilentPeriods`], [`ConfigRefusal::LossTicks`], [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
-    /// [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`], [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
+    /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`],
+    /// [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
     /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`] and
     /// [`ConfigRefusal::Silence`]. The relations with `standby_target_us` are necessary conditions on the timers at
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
@@ -537,6 +544,9 @@ impl ZoneConfig {
         if self.detach_settle_us <= floor_us {
             return Err(ConfigRefusal::DetachSettle);
         }
+        let fence_us = (self.detach_settle_us)
+            .checked_mul(FENCE_PERIODS)
+            .ok_or(ConfigRefusal::FenceBound)?;
         if self.debt_max_us <= self.detach_settle_us {
             return Err(ConfigRefusal::DebtMax);
         }
@@ -569,6 +579,7 @@ impl ZoneConfig {
             bounds,
             fresh_us,
             silent_us,
+            fence_us,
         })
     }
 }
@@ -594,6 +605,13 @@ impl ZoneBounds {
     }
 
     #[cfg(test)]
+    pub(crate) fn spent(mut self) -> Self {
+        self.config.writes_per_tick = 0;
+        self.config.calls_per_tick = 0;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn served(mut self) -> Self {
         self.config.controller = Controller::Serves;
         self
@@ -610,6 +628,12 @@ impl ZoneBounds {
 
     pub fn silent_us(&self) -> u64 {
         self.silent_us
+    }
+
+    /// The fence's working bound, `FENCE_PERIODS × detach_settle_us`, which fits `u64` by
+    /// [`ConfigRefusal::FenceBound`].
+    pub fn fence_us(&self) -> u64 {
+        self.fence_us
     }
 
     /// For a directory of the configuration's zone, `cap_below_shards` returns the census cap and the shard count

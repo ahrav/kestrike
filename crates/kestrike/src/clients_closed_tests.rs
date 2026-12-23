@@ -47,7 +47,12 @@
 //!   steps `release_hold` and `flip_for`. Their constructors
 //!   `StandbyGate::qualified` and `OperatorRelease::diagnosed` compile only
 //!   in this crate's test builds, and a `compile_fail` doctest on each type
-//!   shows that another crate cannot construct either.
+//!   shows that another crate cannot construct either in a default build.
+//!   `StandbyGate::lab`
+//!   compiles under the lab cfg alone, which no manifest, Cargo
+//!   configuration, workflow, unit file or build script sets; the
+//!   closed-gates rule (`gates_closed_tests`) holds both, and the service's
+//!   crate names that cfg nowhere.
 //! - Call path: the ungated steps `Reconciler::create_shard`, `provision`,
 //!   `record_attach`, `add_spare`, `retire` and `retire_spare`, and the
 //!   store client's writes `Client::create`, `create_shard`, `replace`,
@@ -102,6 +107,8 @@ const DEPENDENCIES: &[(&str, &[&str])] = &[
             "libc",
             "memchr",
             "polyval",
+            "serde",
+            "serde_json",
             "sha2",
             "spdk-sys",
             "subtle",
@@ -125,7 +132,7 @@ const GUARDED: &str = "kestrike";
 
 /// Workspace files keyed by their `/`-separated path relative to the
 /// workspace root.
-type Files = BTreeMap<String, String>;
+pub(crate) type Files = BTreeMap<String, String>;
 
 /// Reads the root `Cargo.toml`, each `crates/*/Cargo.toml`, and every `.rs`
 /// file under each of those crates' `src/` directories.
@@ -133,7 +140,7 @@ type Files = BTreeMap<String, String>;
 /// # Panics
 ///
 /// If a directory or file the guard reads cannot be read.
-fn workspace() -> Files {
+pub(crate) fn workspace() -> Files {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Files::new();
     files.insert(
@@ -207,7 +214,7 @@ fn workspace_members(manifest: &str) -> Vec<&str> {
 /// A finding when the root manifest's members differ from `crates/*`, when
 /// the root manifest holds a `[package]` table, or when a member's
 /// `[package]` table contains no `name = "..."` line.
-fn members(files: &Files) -> Result<BTreeMap<String, String>, String> {
+pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String> {
     let root = &files["Cargo.toml"];
     let listed = workspace_members(root);
     if listed != ["crates/*"] {
@@ -345,7 +352,7 @@ fn declared_modules(source: &str) -> Result<Vec<(Vec<&str>, &str)>, String> {
 /// directory `F`; in both cases below the enclosing inline modules, to
 /// `NAME.rs` or `NAME/mod.rs`. Every file under a member's `src/bin/` is a
 /// binary source, reached or not.
-fn binary_sources(
+pub(crate) fn binary_sources(
     files: &Files,
     members: &BTreeMap<String, String>,
 ) -> (BTreeSet<String>, Vec<String>) {
@@ -450,7 +457,7 @@ fn adapter_findings(files: &Files, adapters: &[&str]) -> Vec<String> {
 }
 
 /// `files` with `path`'s text replaced through `edit`, which must change it.
-fn edited(mut files: Files, path: &str, edit: impl FnOnce(&str) -> String) -> Files {
+pub(crate) fn edited(mut files: Files, path: &str, edit: impl FnOnce(&str) -> String) -> Files {
     let text = files.get_mut(path).expect("a workspace file");
     let changed = edit(text);
     assert_ne!(&changed, text, "the plant edits {path}");

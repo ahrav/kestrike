@@ -123,14 +123,17 @@ impl Reader<'_> {
     }
 }
 
-#[cfg(test)]
+/// The signer compiles for tests and under the lab cfg (`kestrike_lab`), where a lab host's provision signs the
+/// assignment its own `init` writes, and it is the crate's own: no other build holds it, and no other crate
+/// calls it.
+#[cfg(any(test, kestrike_lab))]
 impl Assignment {
     /// Signs the closed schema, validating fields through the receiving decoder.
     ///
     /// # Errors
     ///
     /// [`AssignmentError::Field`] covers malformed padding, identifiers, flags, counters and reserved identity fields.
-    pub fn sign(&self, key: &[u8; 32]) -> Result<Vec<u8>, AssignmentError> {
+    pub(crate) fn sign(&self, key: &[u8; 32]) -> Result<Vec<u8>, AssignmentError> {
         let mut out = Vec::with_capacity(ASSIGNMENT_BYTES);
         out.extend_from_slice(&VERSION.to_le_bytes());
         for value in [

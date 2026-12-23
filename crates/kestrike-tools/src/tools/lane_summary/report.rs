@@ -42,6 +42,19 @@ pub struct Host<'h> {
     pub run: &'h dyn Fn(&[&OsStr]) -> Result<Ran, Stop>,
 }
 
+/// `command` starts `words` in `top` with `environ` as its environment and the null device as its
+/// standard input, and returns what [`captured`] returns for the started child. On Linux a `PATH`
+/// search skips each entry of `libc::PATH_MAX` bytes or more and tries the remaining entries in
+/// order, so a program in another entry starts.
+///
+/// The caller of `command` upholds [`captured`]'s preconditions: `captured` is the sole waiter of
+/// the child from its spawn until `command` returns, and where SIGCHLD is ignored or has
+/// `SA_NOCLDWAIT` set, the process defers further child creation until `command` returns.
+///
+/// # Errors
+///
+/// `command` returns a refusal for `words` that name no program, for a program that cannot start,
+/// and where [`captured`] returns one.
 pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, Stop> {
     let Some((&program, arguments)) = words.split_first() else {
         return Err(Stop::refused("the command names no program"));
@@ -64,11 +77,24 @@ pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, S
         &mut set,
     );
     #[cfg(not(target_os = "linux"))]
-    let started = crate::git::spawned(environ, program, set);
+    let started = crate::git::spawned(environ, program, &mut set);
     let child = started.map_err(|error| Stop::refused(format!("{shown} cannot start: {error}")))?;
     captured(&shown, child)
 }
 
+/// `captured` waits for `child` through `git::communicated` and returns its return code, the exit
+/// code or minus the number of the signal that ended it, and both of its streams as text, with
+/// `\r\n` and `\r` read as `\n`. `communicated` sets `status` to `None` where the wait failed with
+/// `ECHILD`, as under an ignored SIGCHLD, and `captured` reports that child's code as 0.
+///
+/// From the spawn of `child` until `captured` returns, `captured` is the sole waiter of `child`, and
+/// where SIGCHLD is ignored or has `SA_NOCLDWAIT` set, the process defers further child creation
+/// until `captured` returns, as `communicated` requires of its caller.
+///
+/// # Errors
+///
+/// `captured` refuses each error of `communicated`, a failed poll, read or wait and a refused
+/// reservation, and a stream that holds no UTF-8 text.
 pub(super) fn captured(shown: &dyn Display, child: Child) -> Result<Ran, Stop> {
     let ended = crate::git::communicated(child).map_err(|fault| match fault {
         Uncommunicated::Io(error) => {

@@ -45,6 +45,8 @@
 //!   volume. A census slot at the record's target that names such a host keeps its in-flight unit, and
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
+//!   `Zone::crowded` defers the capacity end while the current entry host reports a device-failure hold on the
+//!   shard's active volume.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
 //!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
 //!   tick's unread shards count toward its `standbys_per_host_max` for a reservation that raises the sum of its
@@ -94,7 +96,7 @@
 //!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most `Shared` shards past
 //!   `E = 0` lacking a live named standby whose pair is enrolled (`Zone::protected`), then shard; then releases
 //!   by shard; then the `Replace` steps (REPLACE); and last the
-//!   release DIRECTORY-SCOPE gives an entry outside the directory, behind every step of a listed shard. An `End`
+//!   release DIRECTORY-SCOPE gives an entry outside the directory, behind every step of a listed shard. A line
 //!   the plan refuses (`Plan::refused`) is no step and has no place in this order.
 //! - FRESH-FIRST: `admit` counts a `Need::Fresh` start of a shard with no census entry as refused when the census
 //!   alone stops it: the active volume's health is known, so the start enters the queue; the tick has an in-flight
@@ -174,14 +176,29 @@
 //!   replacement's attach event owes one attachment slot (ATTACH-DEBT) and holds a role until the flip makes that
 //!   host the owner.
 //!   A created replacement whose surveyed record reads `Retired` or `Deleted` (`retired`) keeps its step and its
-//!   host, and the step raises `Foreign` (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The role count of
+//!   host, and the step attaches, names and flips nothing. It raises `Foreign` where it reaches its read of that
+//!   record (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Ahead of that read it goes to the abandon where the
+//!   volume reads lost on a complete loss run (ABANDON-ENTRY) and where the loop keeps the entry of its own
+//!   abandon of that receipt attempt, which goes on to the receipt's write (ABANDON-OWED). The role count of
 //!   `Zone::new`, the `picked` tally and the deploy phase's designations (DESIGNATING in `zone_loop::deploy`)
 //!   each count a replacement only while its record reads short of retired.
 //!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
 //!   `zone_loop::replace`) raises its alarm with no write and no call.
-//! - ATTACH-DEBT: a created replacement whose record holds its attach event owes that event's host one attachment
-//!   slot. The loop keeps each debt in memory under the replacement's volume (`Debts`), so a host is charged once
-//!   for a volume.
+//! - ATTACH-DEBT: a created replacement owes its attach host one attachment slot when its record holds the attach
+//!   event or when this loop's attach record write for that host may have committed. The loop keeps each debt in
+//!   memory under the replacement's volume (`Debts`), so the loop charges each host once per volume.
+//!   A debt starts on the write's host at the write's time when the attach record write of
+//!   `ZoneLoop::record_replacement` returns `Ok` or an error that `may_hold` in `zone_loop::replace` accepts
+//!   (`Debts::wrote`); `Debts::owe` keeps the later of two debt starts for the same volume and host.
+//!   If a write follows a debt that charged the same host for the same volume at survey time, the write marks its
+//!   own new debt (`Debt::retried`).
+//!   A survey starts a debt where it reads a pending receipt whose created volume's record
+//!   `reconcile::unused` admits under the host of its one attach event, while `Debts` holds no entry of that
+//!   volume for that host (`Debts::observe`). A survey reads a listed shard's receipt after reading its shard record,
+//!   active volume and named spare, and the restart read covers the shards the directory omits (Restart).
+//!   One attach record starts one debt:
+//!   `Debts` keeps an ended debt's entry while a survey still reads records that start that debt (`recorded`),
+//!   or leaves the shard's records unread.
 //!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
 //!   and the plan's own charges where they read the attachment gauge: `Zone::attachable` for every host, the
 //!   shard's owner included, and `Zone::headroom` for a candidate whose attach reads `Attach::Open`.
@@ -215,8 +232,25 @@
 //!   Restart: a new loop holds no debt until a survey reads the records that start one, and a survey reads the
 //!   records of the shards its directory lists. For the shards the directory omits, the loop makes the restart
 //!   read (`ZoneLoop::recall`): one pass on each survey of its first `debt_max_us` whose observation the store
-//!   answered (`Observation::answered`) and whose volume listing the survey read.
+//!   answered (`Observation::answered`) and whose volume listing the survey read. A pass reads the record of each
+//!   due volume. Among volumes missing from the surveyed shard records, `ZoneLoop::due` selects listed volumes
+//!   whose rows state a layout and volumes an earlier survey left unread. A volume record selects the shard it
+//!   names when `reconcile::unused` admits the record under the host of the volume's one attach event. The pass
+//!   reads an omitted shard's records once and uses that read for every volume in the pass that selects it.
+//!   The loop owes the read from its start until a survey reads a volume listing, then at each survey that
+//!   leaves a due volume unread without a loop debt entry for that volume, for at most `debt_max_us` after the
+//!   loop's first survey.
 //!   While the read is owed, every host owes every slot (`Debts::unread`, `Zone::owing`).
+//!   A due volume stays due until a survey reads it, whatever a later listing states for it (`Memory::unread`):
+//!   a volume whose record fails to read or decode, each due volume of a survey that makes no pass, each volume
+//!   due on the last listing if the survey reads no listing, and a volume whose attach record write by this loop
+//!   returns an error that `may_hold` or `changed` in `zone_loop::replace` accepts.
+//!   The survey reads a listed shard's records before the pass reads a volume that selects the shard, so the
+//!   pass rereads the shard's receipt (`ZoneLoop::surveyed`). A receipt that names the volume as created, or a
+//!   failed receipt read, counts the shard's records as unread for that volume, as do a failed survey read of a
+//!   listed shard's records and a failed pass read of an omitted shard's. While the selected shard's records are
+//!   unread, the pass starts the volume's debt from the volume's record alone, on the host of its one attach
+//!   event, and the survey retains the debt entry (`Debts::name`).
 //!   `Debts::recall` ends a debt of an omitted shard whose pending receipt names another volume, or none.
 //!   `ZoneLoop::recall` dates each debt it starts to the loop's first survey, so the debt bound counts from
 //!   restart.
@@ -255,7 +289,7 @@ use std::sync::Arc;
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
+use crate::failover::reconcile::{end_binds, end_ready, foreign, relist_ready, reservable};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
@@ -392,6 +426,13 @@ pub struct Plan {
     /// END-BINDS: an `End` of each stuck entry whose end has no instance to bind (`Zone::refused`). The plan holds no
     /// step for such an entry, and `ZoneLoop::actuate` reports each of these with `Alarm(Binding)`, the line that
     /// names the entry's host, and runs nothing for it.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): behind those, the step of each shard's enrollment that the plan
+    /// holds back because the survey shows the active volume's record naming another shard: the `Reserve` of its
+    /// start, or the `RecordAttach`, `Attach` or `Designate` of its slot. No reservation, attach or designation
+    /// passes over such a volume, so the plan gives the shard no census place, in-flight unit, headroom or write,
+    /// and `ZoneLoop::actuate` reports the line with the verdict of the conflict the step would meet and runs
+    /// nothing for it.
     pub refused: Vec<Step>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
@@ -860,7 +901,7 @@ impl<'a> Zone<'a> {
     }
 
     /// `owing_beside` counts the slots other volumes' debts charge `host`, or every slot while the restart read
-    /// is owed.
+    /// is owed. `placed`'s own debt already accounts for its attachment on the host `Debts::retry` names.
     fn owing_beside(&self, host: Host, placed: Option<VolumeId>) -> u64 {
         let max_us = self.bounds.config().debt_max_us;
         let retry = |volume| self.debts.retry(volume, self.now_us, max_us);
@@ -1032,6 +1073,16 @@ impl<'a> Zone<'a> {
     fn holds_slot(&self, records: &ShardRecords) -> Option<(standbys::Entry, Claim)> {
         let record = &records.record;
         let volume = &records.active;
+        // HOLD-UNDER-NAMED-SHARD: no step enrolls a standby on a volume whose record names another shard, so a
+        // slot written before the name landed claims no unit. The slot itself stays in the census, with its place
+        // under the population cap: `Census::released` keeps it while the shard record holds its `(g, owner, E)`
+        // or names a standby. Behind a move of that target, for a shard the directory lists, `Zone::releasing`
+        // plans its release only once its host is the record's owner, reads lost or holds a closed entry of the
+        // volume, which another live host that never attached does not; for a shard the directory omits,
+        // `Zone::release_outside` plans the release with no such test.
+        if foreign(volume, record.shard) {
+            return None;
+        }
         let waited = |host| {
             let entry = volume.live(host).map(|seq| (volume.volume, seq));
             entry.is_some_and(|entry| self.stuck.contains(&entry) || self.overdue.contains(&entry))
@@ -1549,7 +1600,14 @@ impl<'a> Zone<'a> {
     ///
     /// `plan` calls this once for each shard it read, ascending by shard, which is the order of
     /// `Plan::refused`.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): over an active volume whose record names another shard the plan
+    /// ends no attach, lost, retiring or stuck. An entry there may be the attach of a host that the other shard's
+    /// record names owner or standby, and `Reconciler::end_attach` refuses it `ForeignVolume`.
     fn ends(&mut self, records: &ShardRecords) -> Vec<Host> {
+        if foreign(&records.active, records.record.shard) {
+            return Vec::new();
+        }
         (records.active.live_attaches())
             .filter(|&(_, host)| reclaimable(&records.record, host))
             .filter(|&(_, host)| self.ended(records, host))
@@ -1616,14 +1674,18 @@ impl<'a> Zone<'a> {
     /// copy of the records with that attach ended and, for a standby need under a live owner, its pair dropped.
     ///
     /// The end serves a new attach alone: it is planned only when the current entry host, or with no current entry
-    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. A current entry host under a move
-    /// (MOVE-EXCLUDED) takes no step of its enrollment, so the plan ends no attach for it and picks no other host
-    /// in its place; the end follows on a tick that reads the host outside a move. A host whose live attach holds no
+    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. During a move (MOVE-EXCLUDED), the
+    /// current entry host retains its entry. The plan defers the host's enrollment and the capacity end that would
+    /// serve it. A host whose live attach holds no
     /// enrolled pair and reads `Closed::PairCap` never reads `Open` there, so it gets no end of another host's attach
     /// and its shard stays `Closed` with that bound: ending an enrolled attach frees no pair place until the owner
     /// drops that attach's pair. The exits are the owner's drop of an ended entry's pair and a higher pair cap, each
     /// of which lets that host enroll, and the loss or end of that host's attach, after which the entry goes to a
     /// host `choose` accepts with a live, enrolled attach.
+    ///
+    /// `crowded` defers the capacity end while the current entry host reports a device-failure hold on the shard's
+    /// active volume, and plans none over an active volume whose record names another shard, as `Zone::ends` plans
+    /// none.
     fn crowded(
         &self,
         records: &ShardRecords,
@@ -1640,7 +1702,9 @@ impl<'a> Zone<'a> {
         );
         let full = volume.live_hosts().count() >= MAX_ATTACHED;
         let known = records.judgement.health.is_some();
-        if !closed || !full || held || !known || !ends.is_empty() || !reservable(volume) {
+        let foreign = foreign(volume, record.shard);
+        if !closed || !full || held || !known || !ends.is_empty() || !reservable(volume) || foreign
+        {
             return None;
         }
         let (seq, host) = (volume.live_attaches())
@@ -1687,12 +1751,18 @@ impl<'a> Zone<'a> {
     }
 
     /// For each host outside the record's owner and standby roles whose latest entry has ended and whose pair is gone,
-    /// `unwinds` returns a `Detach` while the listing shows its instance and a `ReleaseAttach` once it omits it.
+    /// `unwinds` returns a `Detach` while the listing shows its instance and a `ReleaseAttach` once it omits it. Over
+    /// an active volume whose record names another shard it returns none: `Reconciler::detachable`,
+    /// `Reconciler::relisted` and `Reconciler::release_attach` refuse such a record `ForeignVolume`
+    /// (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
     fn unwinds(&self, records: &ShardRecords) -> Vec<Step> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
         let mut steps = Vec::new();
+        if foreign(volume, shard) {
+            return steps;
+        }
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
             if let Some((_, instance)) = relist_ready(volume, host) {
@@ -2595,6 +2665,9 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut shards = Vec::with_capacity(ordered.len());
     let mut works = Vec::new();
     let mut reclaims = Vec::new();
+    // HOLD-UNDER-NAMED-SHARD: the steps the plan holds back over a volume whose record names another shard, in
+    // shard order, for `Plan::refused`.
+    let mut conflicted = Vec::new();
     let mut exchanges = BTreeSet::new();
     // The places in `shards` of the asking slots whose host's attach the tick ends.
     let mut ending = Vec::new();
@@ -2626,6 +2699,27 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let ends = zone.ends(records);
                 let claim = zone.holds_slot(records);
                 let (mut plan, work) = zone.assess(records, &ends);
+                // HOLD-UNDER-NAMED-SHARD: `reserve`, the attach step and `designate` refuse a volume whose record
+                // names another shard. The shard keeps the state `assess` reads and takes no work, so `admit`
+                // gives it no census place, unit, headroom or write, and its step joins the refused lines.
+                let work = match work {
+                    Work::Idle => Work::Idle,
+                    work if !foreign(&records.active, records.record.shard) => work,
+                    Work::InFlight(_, step) => {
+                        conflicted.push(step);
+                        Work::Idle
+                    }
+                    Work::Start(_) => {
+                        if let ShardState::Enrolling { host, .. } = plan.state {
+                            conflicted.push(Step::Reserve {
+                                shard: records.record.shard,
+                                host,
+                                target: Target::of(&records.record),
+                            });
+                        }
+                        Work::Idle
+                    }
+                };
                 match claim {
                     Some((slot, Claim::Kept)) if inflight < budget => {
                         inflight += 1;
@@ -2791,7 +2885,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     steps.extend(zone.release_outside(context.tick));
     Plan {
         steps,
-        refused: std::mem::take(&mut zone.refused),
+        refused: {
+            let mut refused = std::mem::take(&mut zone.refused);
+            refused.extend(conflicted);
+            refused
+        },
         shards,
         holds,
         inflight,
@@ -3002,7 +3100,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let observation = self.observe(directory, sources, now_us);
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.recall(&observation, (started_us, now_us));
-        self.forget_sighted(&observation);
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);

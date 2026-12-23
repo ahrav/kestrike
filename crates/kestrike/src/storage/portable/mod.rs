@@ -23,7 +23,7 @@ mod reason_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod recovery_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) mod scripted;
 mod segment_v2;
 #[cfg(all(
@@ -49,4 +49,6 @@ pub use expiry::Absent;
 pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
 pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};
-pub use segment_v2::{DEFAULT_MARKER, DEFAULT_SEGMENT, SegmentV2, SegmentV2Error};
+pub use segment_v2::{
+    DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, SegmentV2, SegmentV2Error, SegmentV2Inputs,
+};

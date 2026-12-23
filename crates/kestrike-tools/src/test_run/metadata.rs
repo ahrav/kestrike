@@ -11,6 +11,9 @@ pub struct Package {
     pub version: Text,
     pub manifest_path: Text,
     pub source: Option<Value>,
+    /// Cargo's identifier of the package, where the output states one as a text: the text by which
+    /// the artifact messages of a build name the package.
+    pub id: Option<Text>,
 }
 
 /// `metadata` runs `<cargo> metadata --format-version 1` through [`supervise`](super::supervise) into
@@ -49,7 +52,8 @@ pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
 }
 
 /// `packages` checks each package's `name`, `version` and `manifest_path` in that order and stops at the
-/// first that is absent or no text. An empty object or text under `packages` holds no package, and any
+/// first that is absent or no text. An `id` that is absent or no text is no error: the package then
+/// holds none. An empty object or text under `packages` holds no package, and any
 /// other object or text yields the error `a package is no object`.
 fn packages(output: &Text) -> Result<Vec<Package>, Text> {
     let parsed = output
@@ -81,11 +85,16 @@ fn packages(output: &Text) -> Result<Vec<Package>, Text> {
         let name = member("name")?;
         let version = member("version")?;
         let manifest_path = member("manifest_path")?;
+        let id = match package.remove("id") {
+            Some(Value::String(id)) => Some(id),
+            _ => None,
+        };
         packages.push(Package {
             name,
             version,
             manifest_path,
             source: package.remove("source"),
+            id,
         });
     }
     Ok(packages)

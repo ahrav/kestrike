@@ -18,12 +18,14 @@ use super::{Changes, Pass};
 use crate::bind::fixture::inotify_premise;
 
 /// A scratch directory of this test, removed with its search permission restored when the test ends.
+/// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build code
+/// of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
         let root = crate::scratch::own_dir(
-            &std::env::temp_dir(),
+            &crate::bind::fixture::temp_base(),
             &format!("absent-lstat-{name}"),
             0o700,
         );

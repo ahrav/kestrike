@@ -108,7 +108,6 @@ fn text(value: &str) -> Value {
 fn idle(top: &Path) -> Sources {
     Sources::new(top.to_path_buf(), top.to_path_buf(), Vec::new())
         .with_cargo(top.join("absent-cargo").into_os_string())
-        .with_python(top.join("absent-python").into_os_string())
 }
 
 fn spaced(value: &Value) -> Vec<u8> {

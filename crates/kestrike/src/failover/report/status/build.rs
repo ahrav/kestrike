@@ -8,8 +8,11 @@
 //!   in progress, held or exhausted is `Cold`. Then a lost owner reads `Fresh`; then, while the owner's report is fresh,
 //!   a held restart's diagnostic entry in that report (`observe::held_entry`) is `Blocked`, whatever verdict short of
 //!   lost the owner has, and otherwise its entry decides: held or parked, a held tenure, or an unloadable metadata
-//!   outcome is `Blocked`; serving is `Served`; withdrawn, closed or closing is `Withdrawn`; every other state is
-//!   `Recovering`. Every other shard reads `Silent`.
+//!   outcome is `Blocked`; a serving entry with no `refusal` is `Served`; withdrawn, closed or closing is
+//!   `Withdrawn`; every other entry is `Recovering`. Every other shard reads `Silent`.
+//! - SERVED-ADMITS-READS: a shard counts as `Served` only where its owner's entry reads serving and its
+//!   [`VolumeEntry::refusal`] is `None`. A serving entry that carries a refusal reads `Blocked` under the held,
+//!   parked and unloadable rules and `Recovering` otherwise, so its shard takes an exception row.
 //! - STALE-SERVING: an entry of a fresh report, one whose last advance lies within the fresh window, that reads
 //!   serving for a shard at a tenure below the shard record's `(g, 2E)` is stale once per host and shard, and counts
 //!   once it has been observed stale for longer than the fresh window, so a predecessor's last report from before a
@@ -34,8 +37,9 @@ use std::collections::BTreeMap;
 use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
-    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, RECEIPTS, ReceiptCount,
-    STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at, verdict_at,
+    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, LSN_END_MAX, RECEIPTS,
+    ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at,
+    verdict_at,
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
@@ -52,6 +56,7 @@ use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
 use crate::failover::zone_loop::plan::need_of;
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::storage::checkpoint::suffix_start;
 use crate::storage::store::{Alarm, Tally};
 
 /// A tenure `(g, 2E)`.
@@ -152,11 +157,20 @@ pub struct Builder<'a> {
     /// shard, as [`Memory`] keeps it.
     enrolling: Vec<(Shard, u64)>,
     rows: Vec<ExceptionRow>,
-    attempts: Option<u64>,
-    generation: Option<u64>,
+    /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
+    highest: Option<Highest>,
     /// Recorded pairs and the pair caps summed over the active volumes.
     pairs_used: u64,
     pairs_limit: u64,
+}
+
+/// `Highest` tracks the maximum attempt counter, generation, and next LSN across the shard records a tick reads.
+/// Each field takes its maximum independently, so the three values can come from three records.
+#[derive(Debug, Clone, Copy)]
+struct Highest {
+    attempts: u64,
+    generation: u64,
+    lsn: u64,
 }
 
 /// The tenure `(g, 2E)` of `record`, `None` past the activated epochs.
@@ -165,7 +179,7 @@ fn tenure(record: &ShardRecord) -> Option<Tenure> {
     Some((record.generation, epoch))
 }
 
-/// The class the owner's accepted entry gives its shard.
+/// The class the owner's accepted entry gives its shard (SERVED-ADMITS-READS).
 fn entry_class(entry: &VolumeEntry) -> Class {
     if matches!(entry.phase, Some(Phase::Held | Phase::Parked))
         || entry.hold == Some(Hold::Held)
@@ -174,10 +188,11 @@ fn entry_class(entry: &VolumeEntry) -> Class {
         return Class::Blocked;
     }
     match (entry.serving, entry.phase) {
-        (Some(State::Serving), _) => Class::Served,
+        (Some(State::Serving), _) | (None, Some(Phase::Serving)) if entry.refusal.is_none() => {
+            Class::Served
+        }
         (Some(State::Withdrawn | State::Closed), _)
         | (None, Some(Phase::Withdrawn | Phase::Closing)) => Class::Withdrawn,
-        (None, Some(Phase::Serving)) => Class::Served,
         _ => Class::Recovering,
     }
 }
@@ -289,8 +304,7 @@ impl<'a> Builder<'a> {
             unread_stale: BTreeMap::new(),
             enrolling,
             rows: Vec::new(),
-            attempts: None,
-            generation: None,
+            highest: None,
             pairs_used: 0,
             pairs_limit: 0,
         };
@@ -356,8 +370,14 @@ impl<'a> Builder<'a> {
     }
 
     /// One shard: the survey's `status` row, for a shard the tick read its `records`, and whether the tick's plan
-    /// admitted a census reservation for it (`reserved`).
-    pub fn shard(&mut self, status: &ShardStatus, records: Option<&ShardRecords>, reserved: bool) {
+    /// admitted a census reservation for it (`reserved`). Returns the class it counted for the shard into the part's
+    /// `classes`: the class a caller names for the row.
+    pub fn shard(
+        &mut self,
+        status: &ShardStatus,
+        records: Option<&ShardRecords>,
+        reserved: bool,
+    ) -> Class {
         let class = self.class(status, records);
         count_one(&mut self.part.classes[at(CLASSES, class)]);
         let standby = standby(status, records, reserved, |host| self.verdict(host));
@@ -384,7 +404,7 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
-            return;
+            return class;
         };
         let record = &records.record;
         let lost = |host| self.verdict(host) == HostEvidence::Lost;
@@ -414,9 +434,18 @@ impl<'a> Builder<'a> {
         {
             count_one(&mut self.part.attaches.closed[closed_at(closed)]);
         }
-        self.attempts = self.attempts.max(Some(u64::from(record.attempts)));
-        self.generation = self.generation.max(Some(record.generation.get()));
+        let read = Highest {
+            attempts: u64::from(record.attempts),
+            generation: record.generation.get(),
+            lsn: suffix_start(record),
+        };
+        self.highest = Some(self.highest.map_or(read, |held| Highest {
+            attempts: held.attempts.max(read.attempts),
+            generation: held.generation.max(read.generation),
+            lsn: held.lsn.max(read.lsn),
+        }));
         self.stale(record);
+        class
     }
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the
@@ -579,7 +608,12 @@ impl<'a> Builder<'a> {
                 limit: self.pairs_limit,
             };
         }
-        if let (Some(attempts), Some(generation)) = (self.attempts, self.generation) {
+        if let Some(Highest {
+            attempts,
+            generation,
+            lsn,
+        }) = self.highest
+        {
             part.budgets = Budgets {
                 attempts: Members::Known {
                     used: attempts,
@@ -588,6 +622,10 @@ impl<'a> Builder<'a> {
                 generation: Members::Known {
                     used: generation.min(GENERATION_MAX),
                     limit: GENERATION_MAX,
+                },
+                lsn: Members::Known {
+                    used: lsn,
+                    limit: LSN_END_MAX,
                 },
             };
         }

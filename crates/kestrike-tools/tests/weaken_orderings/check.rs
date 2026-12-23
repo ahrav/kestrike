@@ -15,7 +15,7 @@ use kestrike_tools::python::hexdigest;
 
 use super::fixture::{Fixture, head_bytes, own_git, replace_entry};
 use super::standins::scoped_files;
-use super::{Scratch, tool, top};
+use super::{scratch, tool, top};
 
 /// The directories of the checkout that hold every file `check` reads: the crate's sources, and the
 /// catalog, the declarations and the kernel package.
@@ -124,7 +124,7 @@ fn started(top: &Path, start: &Path, value: Option<OsString>) -> (Output, Option
 #[test]
 fn an_empty_and_a_relative_value_of_the_record_s_variable_name_records_the_check_refuses() {
     let top = top();
-    let scratch = Scratch::new("check-values");
+    let scratch = scratch("check-values");
     let refused = [
         ("", "/ is no regular file"),
         (
@@ -209,7 +209,7 @@ fn agreed(run: &Output, root: &Path, record: Option<&Path>, label: &str) -> u8 {
 #[test]
 fn the_command_prints_the_report_and_writes_nothing() {
     let top = top();
-    let scratch = Scratch::new("check");
+    let scratch = scratch("check");
     let start = scratch.0.join("start");
     fs::create_dir(&start).expect("made");
     let empty = listing(&scratch.0);
@@ -251,7 +251,7 @@ fn the_command_prints_the_report_and_writes_nothing() {
 /// nothing on standard output; and `--help` prints the help, which lists the refusals, and exits 0.
 #[test]
 fn a_helper_that_cannot_load_or_a_usage_error_exits_2() {
-    let scratch = Scratch::new("unreadable");
+    let scratch = scratch("unreadable");
     let run = tool(&scratch.0, &["check"], &scratch.0);
     assert_eq!(
         run.status.code(),
@@ -332,7 +332,7 @@ fn copy_tracked(top: &Path, directory: &str, to: &Path) {
 #[test]
 fn the_command_exits_1_and_prints_the_refusing_report() {
     let top = top();
-    let scratch = Scratch::new("refusing");
+    let scratch = scratch("refusing");
     copy_tracked(&top, "verification", &scratch.0);
     let run = tool(&scratch.0, &["check"], &scratch.0);
     assert_eq!(
@@ -364,7 +364,7 @@ fn the_command_exits_1_and_prints_the_refusing_report() {
 fn a_report_past_the_file_size_limit_exits_120() {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let top = top();
-    let scratch = Scratch::new("check-fsize");
+    let scratch = scratch("check-fsize");
     let sink = fs::File::create(scratch.0.join("out")).expect("made");
     let mut command = Command::new(super::BINARY);
     command
@@ -412,7 +412,7 @@ fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
     use std::os::unix::process::CommandExt;
     let top = top();
     for depth in [100, 1] {
-        let scratch = Scratch::new("check-nofile");
+        let scratch = scratch("check-nofile");
         copy_tracked(&top, "verification", &scratch.0);
         let mut deep = scratch.0.join("crates/kestrike/src");
         let mut place = String::from("crates/kestrike/src");
@@ -470,7 +470,7 @@ fn the_check_walks_a_chain_of_directories_under_a_low_open_file_limit() {
 #[test]
 fn a_help_that_standard_output_refuses_exits_120() {
     let top = top();
-    let scratch = Scratch::new("help-full");
+    let scratch = scratch("help-full");
     let full = fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")

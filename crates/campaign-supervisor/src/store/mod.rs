@@ -10,6 +10,10 @@
 //! directory, probes no-replace rename, and writes the marker into a
 //! directory that holds nothing but the staging directory.
 //!
+//! [`Store::open`] runs its ancestor check and its filesystem-contract
+//! check before attempting the lock, so either check's error takes
+//! precedence over [`Error::Busy`].
+//!
 //! The first failed mutation, an `fsync` or `close` error included,
 //! poisons the store: every later one fails with [`Error::Poisoned`], and
 //! the controller exits 4. Only `EINTR` is retried.
@@ -127,17 +131,18 @@ pub(crate) use self::file::Pinned;
 pub use self::file::{Identity, Opened};
 pub use self::holders::Holder;
 pub(crate) use self::host::HardwareCustody;
-pub use self::host::{Found, HeldDir, NewDir, PrivateDir, SubDir, Vacant};
+pub use self::host::{
+    Found, HeldDir, LIST_WAIT, ListFile, NewDir, Output, PrivateDir, SubDir, Vacant,
+};
 pub(crate) use self::host::{
     absolute_host, cgroup_present, create_dir_beneath, hardware_markers, launch_paths,
-    open_evidence, vacant_evidence,
+    open_evidence, opened_host, vacant_evidence,
 };
 pub use self::host::{
-    append_host, canonical_host, create_dir, create_dirs, create_host, lexical, open_host,
-    present_host, private_dir, read_host, regular_files, remove_host, remove_tree, rename_host,
+    append_host, canonical_host, create_dir, create_dirs, create_host, lexical, list_host,
+    open_host, present_host, private_dir, read_host, regular_files, remove_host, remove_tree,
     replace_host, subdirectories, sync_parent, trim_host, vacant_entry,
 };
-pub use self::host::{names_host, typed_host};
 pub use self::name::Name;
 #[cfg(test)]
 pub(crate) use self::publish::COPY_CHUNK;

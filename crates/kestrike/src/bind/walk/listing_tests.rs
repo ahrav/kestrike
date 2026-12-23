@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::thread::{self, ThreadId};
 
-use super::{Listed, Node, Os, PER_READER, Queue, Status, started};
+use super::{Listed, Node, Os, PER_READER, Queue, Status, Unanswered, started};
 
 /// A process table that lists `pids` among the names procfs lists beside
 /// them, and records each thread that reads a start tick.
@@ -133,13 +133,13 @@ fn a_listing_queues_each_process_the_seen_set_lacks_once() {
     let mut table = Table::of((100..700).filter(|&pid| tick(pid).is_some()));
     let mut seen = BTreeSet::new();
     let queue = Queue::<()>::default();
-    assert!(queue.list(&table, &(), &mut seen));
+    assert_eq!(queue.list(&table, &(), &mut seen), Ok(()));
     assert_eq!(seen, table.listed());
     assert_eq!(queue.queued.load(Ordering::Acquire), 515);
     assert_eq!(queued(&queue), table.pids);
 
     let queue = Queue::<()>::default();
-    assert!(queue.list(&table, &(), &mut seen));
+    assert_eq!(queue.list(&table, &(), &mut seen), Ok(()));
     assert_eq!(
         queue.queued.load(Ordering::Acquire),
         0,
@@ -148,7 +148,7 @@ fn a_listing_queues_each_process_the_seen_set_lacks_once() {
 
     table.replaced = Some(345);
     let queue = Queue::<()>::default();
-    assert!(queue.list(&table, &(), &mut seen));
+    assert_eq!(queue.list(&table, &(), &mut seen), Ok(()));
     assert_eq!(queued(&queue), [345]);
     assert_eq!(
         seen.len(),
@@ -169,13 +169,14 @@ fn a_listing_fails_on_a_process_without_a_start_tick_under_an_id_listed_without_
     assert_eq!(unread.count(), 85, "premise: some ticks cannot be read");
     let mut seen = BTreeSet::new();
     let queue = Queue::<()>::default();
-    assert!(queue.list(&table, &(), &mut seen));
+    assert_eq!(queue.list(&table, &(), &mut seen), Ok(()));
     assert_eq!(seen, table.listed());
     assert_eq!(queued(&queue), table.pids);
 
     let queue = Queue::<()>::default();
-    assert!(
-        !queue.list(&table, &(), &mut seen),
+    assert_eq!(
+        queue.list(&table, &(), &mut seen),
+        Err(Unanswered::Unread),
         "a process without a tick under an ID listed without one is not identified"
     );
     assert_eq!(queue.queued.load(Ordering::Acquire), 0);
@@ -189,8 +190,9 @@ fn a_listing_fails_on_a_process_without_a_start_tick_under_an_id_listed_without_
             .filter(|&pid| tick(pid).is_some()),
     );
     let queue = Queue::<()>::default();
-    assert!(
+    assert_eq!(
         queue.list(&readable, &(), &mut seen),
+        Ok(()),
         "a listing that no longer finds the processes without a tick succeeds"
     );
     assert_eq!(queue.queued.load(Ordering::Acquire), 0);
@@ -208,12 +210,13 @@ fn a_listing_that_reads_no_start_tick_fails_under_the_ids_listed_before() {
     );
     let mut seen = BTreeSet::new();
     let queue = Queue::<()>::default();
-    assert!(queue.list(&table, &(), &mut seen));
+    assert_eq!(queue.list(&table, &(), &mut seen), Ok(()));
     assert_eq!(queued(&queue), table.pids);
 
     let queue = Queue::<()>::default();
-    assert!(
-        !queue.list(&table, &(), &mut seen),
+    assert_eq!(
+        queue.list(&table, &(), &mut seen),
+        Err(Unanswered::Unread),
         "a process without a tick under an ID listed without one is not identified"
     );
     assert_eq!(queue.queued.load(Ordering::Acquire), 0);

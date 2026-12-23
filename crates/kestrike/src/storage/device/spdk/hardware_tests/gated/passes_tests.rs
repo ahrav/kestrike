@@ -407,7 +407,7 @@ fn again(
 }
 
 #[test]
-fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_start_loads_the_checkpoint_it_names()
+fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_start_opens_warm_with_a_record_of_the_checkpoint_the_store_names()
  {
     let mut whole_stages = Vec::new();
     for instant in PASSES {
@@ -518,7 +518,7 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
         assert_eq!(
             loaded,
             Some(stands),
-            "{word}: the checkpoint the next start's warm source named"
+            "{word}: the checkpoint the next start's record names, the one its role read's shard record named"
         );
     }
     let units = whole_stages.last().map(|(_, units)| *units);

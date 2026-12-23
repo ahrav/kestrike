@@ -15,11 +15,26 @@
 # reads the install through SPDK_PKG_CONFIG_PATH (default
 # /usr/local/lib/pkgconfig). To check that the checked-in files are current:
 #   crates/spdk-sys/regenerate.sh && git diff --exit-code -- crates/spdk-sys
+# `regenerate.sh` requires `flock` from util-linux.
 # Each output's bindings record the generator digest of this script and of the
 # native files listed in native/generator-digest.sh. After a change to any of
 # them, run this script on a host of each install in src/generated/installs.
 set -euo pipefail
+# For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
+# checkout, and Bash prints the directory it takes there.
+unset CDPATH
+# A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the globs over the install
+# records and the outputs.
+unset GLOBIGNORE
+shopt -u nocasematch
+# A relative TMPDIR resolves against the caller's working directory.
+[[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
+# Inherited include paths can change which headers clang and bindgen read; CCC_OVERRIDE_OPTIONS and
+# BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments. bindgen reads BINDGEN_EXTRA_CLANG_ARGS_<target>
+# for the target that TARGET names, hyphens included, and Bash holds no variable of a hyphenated name to
+# unset, so the script unsets TARGET.
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH CCC_OVERRIDE_OPTIONS "${!BINDGEN_EXTRA_CLANG_ARGS@}" TARGET
 
 require() {
   [[ $2 == "$3"* ]] || { echo "regenerate.sh: needs $1 $3, found: $2" >&2; exit 1; }
@@ -43,8 +58,13 @@ sanitizer=
 [[ " $libs " != *" -lasan "* ]] || sanitizer=address
 install=src/generated/installs/$target-$core${sanitizer:+-asan}
 target_line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
+# The work directory holds the two programs the script compiles and runs. The tool's word `scratch` requires
+# that the real user or root owns the directory `mktemp -d` makes it in and each directory on its path, and
+# that none of them gives its group or others write access without the sticky bit.
+command env -u BASH_ENV bash ../../scripts/tool.sh native-install scratch
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+record=
+trap 'rm -rf "$work" ${record:+"$record"}' EXIT
 out=$work/out
 pp=$work/pp
 mkdir "$out" "$pp"
@@ -72,15 +92,21 @@ for flag in "${parse_flags[@]}"; do
 done
 source_args=(--target="$target" "${parse_flags[@]}" -Inative)
 reduced_args=(--target="$target" "${reduced_flags[@]}" -Inative)
-digest=$(native/header-digest.sh "$includedir" "${cflags[@]}")
-generator=$(native/generator-digest.sh)
+# Noninteractive Bash sources BASH_ENV before running a script, so stdout from BASH_ENV becomes part of the
+# captured digest.
+digest=$(command env -u BASH_ENV native/header-digest.sh "$includedir" "${cflags[@]}")
+generator=$(command env -u BASH_ENV native/generator-digest.sh)
+[[ $digest =~ ^[0123456789abcdef]{64}$ ]] \
+  || { echo "regenerate.sh: native/header-digest.sh answered \`$digest\`, which is no SHA-256 digest" >&2; exit 1; }
+[[ $generator =~ ^[0123456789abcdef]{64}$ ]] \
+  || { echo "regenerate.sh: native/generator-digest.sh answered \`$generator\`, which is no SHA-256 digest" >&2; exit 1; }
 
 functions='spdk_env_opts_init|spdk_env_init|spdk_env_fini|spdk_mem_register|spdk_mem_unregister|spdk_vtophys'
 functions+='|spdk_pci_addr_parse|spdk_pci_addr_fmt|spdk_pci_device_get_addr|spdk_pci_device_get_vendor_id|spdk_pci_device_get_device_id'
 functions+='|spdk_nvme_transport_id_parse|spdk_nvme_transport_available_by_name|spdk_nvme_connect|spdk_nvme_detach'
 functions+='|spdk_nvme_ctrlr_(get_default_ctrlr_opts|get_data|get_first_active_ns|get_next_active_ns|get_ns|get_num_ns'
 functions+='|get_max_xfer_size|get_default_io_qpair_opts|alloc_io_qpair|free_io_qpair|process_admin_completions'
-functions+='|register_timeout_callback|disconnect|get_regs_cc|get_regs_csts|is_failed|get_pci_device|get_transport_id|cmd_get_log_page|cmd_get_feature)'
+functions+='|register_timeout_callback|disconnect|get_regs_cc|get_regs_csts|is_failed|get_pci_device|get_transport_id|cmd_get_log_page|cmd_get_feature|cmd_set_feature)'
 functions+='|spdk_nvme_qpair_process_completions|spdk_nvme_ns_cmd_read|spdk_nvme_ns_cmd_write'
 functions+='|spdk_nvme_ns_cmd_reservation_(register|report|acquire)'
 functions+='|spdk_nvme_qpair_add_cmd_error_injection|spdk_nvme_qpair_remove_cmd_error_injection'
@@ -121,8 +147,9 @@ rustc --edition 2024 -o "$work/macro_closure" native/macro_closure.rs
   clang -E -P -w -x c "${reduced_args[@]}" -
 # The kept definitions are live while bindgen preprocesses declarations the first pass already
 # expanded, so both headers must preprocess to the same declarations.
-cmp -s <(clang -E -P -fminimize-whitespace -x c "${source_args[@]}" native/bindings.h) \
-       <(clang -E -P -fminimize-whitespace -w -x c "${reduced_args[@]}" "$pp/bindings.h") \
+clang -E -P -fminimize-whitespace -x c "${source_args[@]}" native/bindings.h -o "$work/source.i"
+clang -E -P -fminimize-whitespace -w -x c "${reduced_args[@]}" "$pp/bindings.h" -o "$work/reduced.i"
+cmp -s "$work/source.i" "$work/reduced.i" \
   || { echo "regenerate.sh: the reduced header preprocesses to other declarations than native/bindings.h" >&2; exit 1; }
 
 bindgen "$pp/bindings.h" \
@@ -153,16 +180,30 @@ rustc --edition 2024 -o "$work/layout_table" native/layout_table.rs
 "$work/layout_table" "$out/bindings.rs" "$out/layout.inc" "$out/layout_table.rs" "^($enums)$"
 rustfmt --edition 2024 "$out/layout_table.rs"
 
-output=$(native/output-digest.sh "$out")
+output=$(command env -u BASH_ENV native/output-digest.sh "$out")
+[[ $output =~ ^[0123456789abcdef]{16}$ ]] \
+  || { echo "regenerate.sh: native/output-digest.sh answered \`$output\`, which is no 16 hexadecimal digits" >&2; exit 1; }
 mkdir -p src/generated/outputs src/generated/installs
+# The sweep must preserve every output a record names. A reader needs its selected output from the record read
+# through the final output read.
+[[ ! -L src/generated/lock ]] && exec {lock}<>src/generated/lock && [[ -f /dev/fd/$lock ]] \
+  || { echo "regenerate.sh: src/generated/lock is no regular file of this checkout, so the run writes no output and no record" >&2; exit 1; }
+flock -w 600 -x "$lock" \
+  || { echo "regenerate.sh: flock gave no exclusive lock on src/generated/lock within 600 seconds (exit $?), so the run writes no output and no record" >&2; exit 1; }
 if [[ -d src/generated/outputs/$output ]]; then
   diff -r "$out" "src/generated/outputs/$output" >/dev/null \
     || { echo "regenerate.sh: src/generated/outputs/$output differs from the files it is named for" >&2; exit 1; }
 else
   cp -r "$out" "src/generated/outputs/$output"
 fi
-printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$install"
-for dir in src/generated/outputs/*/; do
-  dir=${dir%/}
-  grep -qxF "Output: ${dir##*/}" src/generated/installs/* || rm -r "$dir"
-done
+record=$(mktemp src/generated/record.XXXXXX)
+printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$record"
+chmod 0644 -- "$record"
+mv -fT -- "$record" "$install"
+unnamed=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install unnamed-outputs src/generated "$install" {lock}>&-) \
+  || { echo "regenerate.sh: reading the install records failed, so every output stays" >&2; exit 1; }
+[[ $unnamed =~ ^([0123456789abcdef]{16}($'\n'[0123456789abcdef]{16})*)?$ ]] \
+  || { echo "regenerate.sh: native-install unnamed-outputs answered \`$unnamed\`, which is no list of output names, so every output stays" >&2; exit 1; }
+while IFS= read -r name; do
+  [[ -z $name ]] || rm -rf -- "src/generated/outputs/$name"
+done <<<"$unnamed"

@@ -1,0 +1,484 @@
+//! The tests mount FUSE in private user and mount namespaces. The server
+//! reports mode `0o700` and namespace-root ownership for each directory.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::binder::STAND_IN_TYPE;
+use super::configfs_pin_tests::{in_a_copy, mount_code, own_user_namespace};
+use super::fixture::{euid, not_run, run_body, temp_base};
+use super::local_fs::{Magic, type_of};
+use crate::bind::{prepare_state_dir, private_state_dir};
+use crate::scratch::{HOME_BASE, checked, own_dir, select};
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+const REFUSED_AS_EXPECTED: i32 = 0;
+const ACCEPTED: i32 = 20;
+const REFUSED_ELSEWHERE: i32 = 21;
+const SERVER_CHANGED: i32 = 22;
+const LOCAL_TWIN_REFUSED: i32 = 23;
+const SERVED_AS_FOREIGN: i32 = 24;
+const ROOT_READ: i32 = 25;
+const SERVER_UNKEPT: i32 = 26;
+const NO_NAMESPACE: i32 = 30;
+const NO_FUSE: i32 = 31;
+const NO_TMPFS: i32 = 32;
+const NO_PROC: i32 = 33;
+const NO_CHROOT: i32 = 34;
+
+const LOOKUP: u32 = 1;
+const FORGET: u32 = 2;
+const GETATTR: u32 = 3;
+const STATFS: u32 = 17;
+const INTERRUPT: u32 = 36;
+const INIT: u32 = 26;
+const BATCH_FORGET: u32 = 42;
+const GETXATTR: u32 = 22;
+const LISTXATTR: u32 = 23;
+const ACCESS: u32 = 34;
+const STATX: u32 = 52;
+
+/// The opcodes that leave every served entry as it was.
+const READS: [u32; 11] = [
+    LOOKUP,
+    FORGET,
+    GETATTR,
+    STATFS,
+    INTERRUPT,
+    INIT,
+    BATCH_FORGET,
+    GETXATTR,
+    LISTXATTR,
+    ACCESS,
+    STATX,
+];
+
+/// `SERVED` names the FUSE root's child directories.
+const SERVED: [&[u8]; 3] = [b"base", b"home", b"state"];
+
+const IN_HEADER: usize = 40;
+
+/// The server threads' handles. The forked copy ends with `_exit` while its server may still wait in a device
+/// read, so each handle stays here unjoined and undropped.
+static SERVERS: kept_threads::Kept<()> = kept_threads::Kept::new();
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn long(bytes: &[u8], at: usize) -> u64 {
+    u64::from_ne_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+fn attr(node: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(88);
+    for value in [node, 0, 0, 0, 0, 0] {
+        out.extend_from_slice(&value.to_ne_bytes());
+    }
+    let mode = libc::S_IFDIR | 0o700;
+    for value in [0, 0, 0, mode, 2, 0, 0, 0, 4096, 0] {
+        out.extend_from_slice(&u32::to_ne_bytes(value));
+    }
+    out
+}
+
+fn entry_out(node: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(128);
+    for value in [node, 1, 0, 0] {
+        out.extend_from_slice(&value.to_ne_bytes());
+    }
+    out.extend_from_slice(&[0; 8]);
+    out.extend_from_slice(&attr(node));
+    out
+}
+
+fn attr_out(node: u64) -> Vec<u8> {
+    let mut out = vec![0; 16];
+    out.extend_from_slice(&attr(node));
+    out
+}
+
+fn init_out() -> Vec<u8> {
+    let mut out = Vec::with_capacity(64);
+    for value in [7_u32, 31, 0, 0, 0, 4096, 1, 0, 0, 0] {
+        out.extend_from_slice(&value.to_ne_bytes());
+    }
+    out.extend_from_slice(&[0; 24]);
+    out
+}
+
+fn statfs_out() -> Vec<u8> {
+    let mut out = vec![0; 40];
+    for value in [4096_u32, 255, 4096] {
+        out.extend_from_slice(&value.to_ne_bytes());
+    }
+    out.extend_from_slice(&[0; 28]);
+    out
+}
+
+fn answer(opcode: u32, node: u64, body: &[u8], unread_root: bool) -> Option<Result<Vec<u8>, i32>> {
+    match opcode {
+        INIT => Some(Ok(init_out())),
+        LOOKUP => {
+            let name = body.split(|byte| *byte == 0).next().unwrap_or_default();
+            let child = SERVED
+                .iter()
+                .position(|served| *served == name)
+                .filter(|_| node == 1);
+            Some(child.map(|at| entry_out(at as u64 + 2)).ok_or(libc::ENOENT))
+        }
+        GETATTR if unread_root && node == 1 => Some(Err(libc::EIO)),
+        GETATTR => Some(Ok(attr_out(node))),
+        STATFS => Some(Ok(statfs_out())),
+        FORGET | BATCH_FORGET | INTERRUPT => None,
+        GETXATTR | LISTXATTR | ACCESS | STATX => Some(Err(libc::ENOSYS)),
+        _ => Some(Err(libc::EROFS)),
+    }
+}
+
+fn serve(mut device: File, seen: &Mutex<Vec<u32>>, unread_root: bool) {
+    let mut buffer = vec![0; 1 << 17];
+    loop {
+        let read = match device.read(&mut buffer) {
+            Ok(read) if read >= IN_HEADER => read,
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EINTR | libc::ENOENT)) => {
+                continue;
+            }
+            _ => return,
+        };
+        let request = &buffer[..read];
+        let opcode = word(request, 4);
+        seen.lock().unwrap().push(opcode);
+        let Some(answer) = answer(
+            opcode,
+            long(request, 16),
+            &request[IN_HEADER..],
+            unread_root,
+        ) else {
+            continue;
+        };
+        let (error, payload) = match answer {
+            Ok(payload) => (0, payload),
+            Err(errno) => (-errno, Vec::new()),
+        };
+        let mut reply = Vec::with_capacity(16 + payload.len());
+        reply.extend_from_slice(&u32::try_from(16 + payload.len()).unwrap().to_ne_bytes());
+        reply.extend_from_slice(&error.to_ne_bytes());
+        reply.extend_from_slice(&long(request, 8).to_ne_bytes());
+        reply.extend_from_slice(&payload);
+        let _answered = device.write(&reply);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Case {
+    Base,
+    Fallback,
+    UnreadMount,
+    StateDir,
+}
+
+fn mount_fuse(over: &Path, device: &File) -> bool {
+    let data = format!(
+        "fd={},rootmode=40000,user_id=0,group_id=0\0",
+        device.as_raw_fd()
+    );
+    let mut over = over.as_os_str().as_bytes().to_vec();
+    over.push(0);
+    // SAFETY: the source, target and type strings are NUL-terminated and
+    // outlive the call, and `data` is a NUL-terminated option string.
+    let result = unsafe {
+        libc::mount(
+            c"kestrike-served".as_ptr(),
+            over.as_ptr().cast(),
+            c"fuse".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV,
+            data.as_ptr().cast(),
+        )
+    };
+    result == 0
+}
+
+fn under_fuse(root: &Path, case: Case) -> i32 {
+    if own_user_namespace(libc::CLONE_NEWNS).is_err() {
+        return NO_NAMESPACE;
+    }
+    if mount_code(Path::new("none"), root, c"tmpfs", 0).is_err() {
+        return NO_TMPFS;
+    }
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, mode) in [
+        ("fuse", 0o700),
+        ("local", 0o700),
+        ("open", 0o777),
+        ("proc", 0o700),
+    ] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let flags = libc::MS_BIND | libc::MS_REC;
+    if mount_code(Path::new("/proc"), &root.join("proc"), c"", flags).is_err() {
+        return NO_PROC;
+    }
+    let Ok(device) = OpenOptions::new().read(true).write(true).open("/dev/fuse") else {
+        return NO_FUSE;
+    };
+    if !mount_fuse(&root.join("fuse"), &device) {
+        return NO_FUSE;
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let served = Arc::clone(&seen);
+    let unread_root = matches!(case, Case::UnreadMount);
+    SERVERS.keep([std::thread::spawn(move || {
+        serve(device, &served, unread_root)
+    })]);
+    let mut path = root.as_os_str().as_bytes().to_vec();
+    path.push(0);
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    if unsafe { libc::chroot(path.as_ptr().cast()) } != 0 || std::env::set_current_dir("/").is_err()
+    {
+        return NO_CHROOT;
+    }
+    let outcome = judged_in_root(case);
+    if seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|opcode| !READS.contains(opcode))
+    {
+        eprintln!("the server received opcodes {:?}", seen.lock().unwrap());
+        return SERVER_CHANGED;
+    }
+    outcome
+}
+
+fn judged_in_root(case: Case) -> i32 {
+    let served_private = fs::symlink_metadata("/fuse/base")
+        .is_ok_and(|meta| meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o7777 == 0o700);
+    if !served_private {
+        return SERVED_AS_FOREIGN;
+    }
+    let local = Path::new("/local");
+    if checked(local, 0).as_deref() != Ok(local) || private_state_dir(local, 0).is_err() {
+        return LOCAL_TWIN_REFUSED;
+    }
+    let fuse = Path::new("/fuse");
+    match case {
+        Case::Base => match checked(Path::new("/fuse/base"), 0) {
+            Ok(_) => ACCEPTED,
+            Err(at) if at == fuse => REFUSED_AS_EXPECTED,
+            Err(_) => REFUSED_ELSEWHERE,
+        },
+        Case::Fallback => match select(Path::new("/open"), Some(Path::new("/fuse/home")), 0) {
+            Ok(_) => ACCEPTED,
+            Err(refusal) if refusal.ends_with(" refused at /fuse") => REFUSED_AS_EXPECTED,
+            Err(_) => REFUSED_ELSEWHERE,
+        },
+        Case::UnreadMount => {
+            if fs::symlink_metadata(fuse).is_ok() {
+                return ROOT_READ;
+            }
+            match select(Path::new("/open"), Some(fuse), 0) {
+                Ok(_) => ACCEPTED,
+                Err(refusal) if refusal.ends_with(" refused at /fuse") => REFUSED_AS_EXPECTED,
+                Err(_) => REFUSED_ELSEWHERE,
+            }
+        }
+        Case::StateDir => {
+            let state = Path::new("/fuse/state");
+            let checked = private_state_dir(state, 0);
+            let prepared = prepare_state_dir(&state.join("kestrike"), 0);
+            match (checked, prepared) {
+                (Ok(()), _) | (_, Ok(())) => ACCEPTED,
+                (Err(at), Err(error))
+                    if at == state && error.kind() == io::ErrorKind::PermissionDenied =>
+                {
+                    REFUSED_AS_EXPECTED
+                }
+                _ => REFUSED_ELSEWHERE,
+            }
+        }
+    }
+}
+
+/// [`under_fuse`] returns these outcomes before it spawns its server.
+const UNSERVED: [i32; 4] = [NO_NAMESPACE, NO_TMPFS, NO_PROC, NO_FUSE];
+
+/// `kept` checks the copy after [`under_fuse`] has dropped its locals. After the server spawns,
+/// `SERVERS.keep([])` must report exactly one retained handle.
+fn kept(outcome: i32) -> i32 {
+    if !UNSERVED.contains(&outcome) && SERVERS.keep([]) != 1 {
+        return SERVER_UNKEPT;
+    }
+    outcome
+}
+
+fn outcome_of(case: Case) -> i32 {
+    let dir = own_dir(&temp_base(), "bind-fuse", 0o700);
+    let root = dir.join("root");
+    fs::create_dir(&root).unwrap();
+    let outcome = in_a_copy(|| kept(under_fuse(&root, case)));
+    fs::remove_dir_all(&dir).unwrap();
+    outcome
+}
+
+fn expect_refused(case: Case) {
+    match outcome_of(case) {
+        REFUSED_AS_EXPECTED => {}
+        NO_NAMESPACE => not_run("this host refuses a user and mount namespace"),
+        NO_TMPFS => not_run("this host refuses a tmpfs mount in a user namespace"),
+        NO_PROC => not_run("this host refuses a bind of /proc in a user namespace"),
+        NO_FUSE => not_run("this host mounts no FUSE file system in a user namespace"),
+        NO_CHROOT => not_run("this host refuses chroot in a user namespace"),
+        SERVED_AS_FOREIGN => panic!("premise: the served directory reads as root's, mode 0o700"),
+        ROOT_READ => panic!("premise: the server answers its root's read with an error"),
+        LOCAL_TWIN_REFUSED => panic!("premise: a private directory on the tmpfs root passes"),
+        ACCEPTED => panic!("a directory under the FUSE mount was accepted"),
+        REFUSED_ELSEWHERE => panic!("the refusal names another level than the FUSE mount's"),
+        SERVER_CHANGED => panic!("the FUSE server received a request that changes an entry"),
+        SERVER_UNKEPT => panic!("the kept list holds no handle of the FUSE server's thread"),
+        code => panic!("the copy exited {code}"),
+    }
+}
+
+#[test]
+fn a_scratch_base_under_a_fuse_mount_is_refused_at_the_mount() {
+    run_body(
+        "bind::fuse_base_tests::a_scratch_base_under_a_fuse_mount_is_refused_at_the_mount",
+        CHILD_DEADLINE,
+        || expect_refused(Case::Base),
+    );
+}
+
+#[test]
+fn a_home_fallback_under_a_fuse_mount_is_refused_before_anything_is_made_in_it() {
+    run_body(
+        "bind::fuse_base_tests::a_home_fallback_under_a_fuse_mount_is_refused_before_anything_is_made_in_it",
+        CHILD_DEADLINE,
+        || expect_refused(Case::Fallback),
+    );
+}
+
+#[test]
+fn a_home_fallback_at_a_fuse_mount_whose_root_read_fails_is_refused_at_the_mount() {
+    run_body(
+        "bind::fuse_base_tests::a_home_fallback_at_a_fuse_mount_whose_root_read_fails_is_refused_at_the_mount",
+        CHILD_DEADLINE,
+        || expect_refused(Case::UnreadMount),
+    );
+}
+
+#[test]
+fn a_state_directory_under_a_fuse_mount_is_refused_before_anything_is_made_in_it() {
+    run_body(
+        "bind::fuse_base_tests::a_state_directory_under_a_fuse_mount_is_refused_before_anything_is_made_in_it",
+        CHILD_DEADLINE,
+        || expect_refused(Case::StateDir),
+    );
+}
+
+thread_local! {
+    static SERVED_AT: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+    static UNREAD_AT: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+fn identity(held: BorrowedFd<'_>) -> (u64, u64) {
+    let meta = File::from(held.try_clone_to_owned().unwrap())
+        .metadata()
+        .unwrap();
+    (meta.dev(), meta.ino())
+}
+
+fn link_identity(path: &Path) -> (u64, u64) {
+    let meta = fs::symlink_metadata(path).unwrap();
+    (meta.dev(), meta.ino())
+}
+
+fn stand_in_type(held: BorrowedFd<'_>) -> io::Result<Magic> {
+    let seen = Some(identity(held));
+    if seen == SERVED_AT.get() {
+        Ok(libc::FUSE_SUPER_MAGIC)
+    } else if seen == UNREAD_AT.get() {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    } else {
+        type_of(held)
+    }
+}
+
+fn held_link(path: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let base = home.join(HOME_BASE);
+    prepare_state_dir(&base, euid()).expect("premise: the home fallback is private");
+    let dir = own_dir(&base, "bind-served-state", 0o700);
+    let state = dir.join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&state, &link).unwrap();
+    assert_eq!(
+        type_of(held_link(&link).as_fd()).unwrap(),
+        type_of(held_link(&dir).as_fd()).unwrap(),
+        "premise: fstatfs on a link's descriptor reports the file system that holds the link"
+    );
+    STAND_IN_TYPE.set(Some(stand_in_type));
+    let premise = private_state_dir(&link, euid());
+    let mut outcomes = Vec::new();
+    for (served, unread, path, refused) in [
+        (Some(&state), None, &state, &state),
+        (Some(&dir), None, &state, &dir),
+        (None, Some(&state), &state, &state),
+        (Some(&link), None, &link, &link),
+    ] {
+        SERVED_AT.set(served.map(|at| link_identity(at)));
+        UNREAD_AT.set(unread.map(|at| link_identity(at)));
+        outcomes.push((private_state_dir(path, euid()), refused.clone()));
+    }
+    SERVED_AT.set(Some(link_identity(&state)));
+    UNREAD_AT.set(None);
+    let made = state.join("made");
+    let prepared = prepare_state_dir(&made, euid());
+    STAND_IN_TYPE.set(None);
+    let made_exists = made.exists();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        premise,
+        Ok(()),
+        "premise: the private directory and its link pass"
+    );
+    for (outcome, refused) in outcomes {
+        assert_eq!(
+            outcome,
+            Err(refused.clone()),
+            "refused at {}",
+            refused.display()
+        );
+    }
+    assert_eq!(
+        prepared.map_err(|error| (error.kind(), error.to_string())),
+        Err((
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                state.display()
+            )
+        )),
+        "preparation under a served type is refused, and its message names the file system type"
+    );
+    assert!(!made_exists, "the refused preparation made nothing");
+}

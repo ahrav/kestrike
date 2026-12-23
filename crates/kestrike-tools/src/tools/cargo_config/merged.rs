@@ -35,7 +35,7 @@ pub(crate) const CEILING: u64 = 1 << 20;
 /// `merged` returns a sentence for an ignored SIGCHLD, a Cargo that fails to start and each error
 /// of [`printed`], a recorded signal included. Each error names `directory` and reports the
 /// failure reason.
-pub(super) fn merged(
+pub(crate) fn merged(
     environ: &Environ,
     directory: &OsStr,
     toolchain: Option<&OsStr>,

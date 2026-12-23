@@ -1420,3 +1420,85 @@ fn a_path_below_the_top_holds_names_alone() {
         Some(Value::Object(Object::new()))
     );
 }
+
+#[test]
+fn the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone() {
+    const GATE: &str = "#[cfg(target_os = \"linux\")]";
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = fs::read_to_string(package.join("src/tla_check/mod.rs")).expect("the root reads");
+    let code = |line: &str| {
+        let line = line.trim();
+        line.split_once("//")
+            .map_or(line, |(code, _)| code)
+            .trim_end()
+            .to_owned()
+    };
+    let mut lines = root.lines().map(code).filter(|line| !line.is_empty());
+    let mut gated = BTreeSet::new();
+    while let Some(line) = lines.next() {
+        assert!(
+            !line.contains("#[path") && !line.contains("cfg_attr"),
+            "a module form the case does not resolve: {line}"
+        );
+        if line != GATE {
+            assert!(
+                !(line.contains("#[cfg") && line.contains("target_os")),
+                "a platform gate the case does not resolve: {line}"
+            );
+            continue;
+        }
+        let item = loop {
+            let next = lines.next().expect("an item follows the attribute");
+            assert!(
+                !next.contains("#[path") && !next.contains("cfg_attr") && !next.contains("#[cfg"),
+                "a module form the case does not resolve: {next}"
+            );
+            if !next.starts_with("#[") {
+                break next;
+            }
+        };
+        let item = match item.strip_prefix("pub") {
+            Some(rest) if rest.starts_with('(') => rest
+                .split_once(") ")
+                .map_or(rest.to_owned(), |(_, item)| item.to_owned()),
+            Some(rest) => rest.trim_start().to_owned(),
+            None => item,
+        };
+        if let Some(module) = item
+            .strip_prefix("mod ")
+            .and_then(|name| name.strip_suffix(';'))
+        {
+            let files = [
+                format!("src/tla_check/{module}.rs"),
+                format!("src/tla_check/{module}/mod.rs"),
+            ];
+            let found: Vec<_> = files
+                .into_iter()
+                .filter(|file| package.join(file).is_file())
+                .collect();
+            let [file] = <[String; 1]>::try_from(found)
+                .unwrap_or_else(|found| panic!("the module {module} has one file: {found:?}"));
+            assert!(gated.insert(file), "{module} is declared once");
+        } else {
+            assert!(
+                item.starts_with("use "),
+                "a gated item of another kind: {item}"
+            );
+        }
+    }
+    assert_eq!(
+        gated,
+        BTreeSet::from([
+            "src/tla_check/command.rs".to_owned(),
+            "src/tla_check/run.rs".to_owned()
+        ])
+    );
+    let hashed = crate::judges::files("tla_check").expect("the build enrolls the runner");
+    let top = Path::new("/made-top");
+    let bound = model_files(top).expect("the listing of an absent top is the runner sources");
+    for module in &gated {
+        assert!(hashed.contains(&module.as_str()), "{module} is hashed");
+        let path = top.join("crates/kestrike-tools").join(module);
+        assert!(bound.contains(&path), "the receipt binds {module}");
+    }
+}

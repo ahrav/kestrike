@@ -1,0 +1,37 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-ordering-validity",
+      "ks-ordering-figure"
+    ],
+    "defect": "",
+    "detail": "valid: cluster-order-1 598113 runs of 1 required, 166 replays, 13656416 link faults; cluster-order-2 596089 runs of 1 required, 166 replays, 13614023 link faults; cluster-order-3 597175 runs of 1 required, 167 replays, 13631236 link faults",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "919d3dd9c32cdbcf6b43737de1c1a7c668541921d4bc188a5e80d0a03099b35a",
+      "run.json": "2d04800d81f0369f8d8258a3e8aa691f59f34a38e23d09448643e98275b913c5",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "b28eaaa426b51cdb358702a8bf91ba662a92382464af995b468dd30e317adb6b"
+    },
+    "harness": {
+      "chaos-run-scenario": "91803d2351d9ff620c8eff6474d70e7746549555bf54760d8e22e19af4e01177"
+    },
+    "judge": {
+      "chaos-judge-ordering-validity": "91803d2351d9ff620c8eff6474d70e7746549555bf54760d8e22e19af4e01177"
+    },
+    "mode": "live",
+    "outcome": "held",
+    "row": "ks-ordering-figure",
+    "rows": {
+      "ks-ordering-figure": "e9d2419c7522c4113a19a809f37b867aa0fd03641452c80541b74badd3d2145f"
+    },
+    "scenario": "ks-ordering-figure",
+    "system_build": "223b1d4cc92c6e866ef38ef529b2cbc2de3b56ffa2be8cef436c54367abc2853"
+  },
+  "run": {
+    "interpreter": "chaos-judge-ordering-validity 0.1.0",
+    "judged": "2026-12-17T21:43:28Z",
+    "run_id": "ordering-live-1217b",
+    "started": "2026-12-17T21:33:23Z"
+  }
+}

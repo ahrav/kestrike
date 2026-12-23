@@ -8,6 +8,9 @@
 //!
 //! The model's `lent` and `raw` counts are the replay's own holds and outstanding raw references, and its `issued` history stays inside the model, where `safety` checks it as each trace is generated.
 //!
+//! `plain` takes each number of a trace as an `i64`, from a single-member `#bigint` object whose text parses as an `i64` or from a JSON integer an `i64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
+//! If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
+//!
 //! `bash scripts/tool.sh pool_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: six directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
 //! The replay is evidence for exactly the schedules these traces record.
 
@@ -120,6 +123,15 @@ struct Kept<'a> {
 /// A trace that fails to parse or whose model digest or length is wrong; a step that names a handle, record, posting or hold the replay does not keep; otherwise the first step whose action name, outcome, named buffer and incarnation, buffer classes and incarnations, reference counts, free stack or counters differ from the model's state, named with its index.
 ///
 /// A `ret` whose buffer number does not fit a `u32` pool index fails before its call.
+///
+/// A trace number that `plain` cannot take as an `i64` fails the trace as `fixture number` before any state replays.
+/// If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
+///
+/// `replay` requires state 0 to record `init`, and the sum of the base and each incarnation that a state's event or buffer records to fit a `u64`; on failure the error names the state.
+///
+/// # Panics
+///
+/// `replay` panics if a field read by `n` is missing or has a non-integer value, or if `as_i64` returns `None` for a model `stack` entry. A `drop`, `lend`, `give`, `unlend`, `handoff`, `view`, `store`, `restore`, `detach`, `discard`, `complete` or `unpost` panics for a buffer number outside `0..=1`. `view` catches panics from `bytes_mut`; `replay` propagates other production-call panics.
 fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -410,18 +422,29 @@ fn fixture(name: &str) -> &'static str {
         .1
 }
 
-/// Whether a trace retires a buffer, which only planted incarnations reach.
+/// Whether a state of the trace holds a buffer in the model's class `Retired`, which only planted incarnations reach.
+///
+/// # Panics
+///
+/// If the text is no JSON or holds no `states` array, or if a state it reads, each one up to the first that holds such a buffer, holds no array of buffer rows.
 fn retires(json: &str) -> bool {
-    json.contains("Retired")
+    let trace: Value = serde_json::from_str(json).unwrap();
+    trace["states"].as_array().unwrap().iter().any(|state| {
+        let rows = state[STATE]["bufs"]["#map"].as_array().unwrap();
+        rows.iter().any(|row| row[1]["set"] == "Retired")
+    })
 }
 
 #[test]
 fn committed_pool_traces_replay_and_reach_every_step_choice() {
     let mut reached = BTreeSet::new();
+    let mut retiring = Vec::new();
     for (name, json) in FIXTURES {
         let planted = replay(json, PLANTED, Driver::Faithful)
             .unwrap_or_else(|error| panic!("{name}, planted: {error}"));
-        if !retires(json) {
+        if retires(json) {
+            retiring.push(name);
+        } else {
             assert_eq!(
                 replay(json, 0, Driver::Faithful),
                 Ok(planted.clone()),
@@ -430,7 +453,11 @@ fn committed_pool_traces_replay_and_reach_every_step_choice() {
         }
         reached.extend(planted);
     }
-    assert!(retires(fixture("retire")), "no trace retires a buffer");
+    assert_eq!(
+        retiring,
+        ["retire"],
+        "the traces that retire a buffer and so replay from the planted incarnation alone"
+    );
     // `init` and every choice of the model's `step`: `acquire`, `post`, each action `some` chooses among and the raw return `someRet` draws.
     let model = std::str::from_utf8(MODEL).unwrap();
     assert!(
@@ -640,6 +667,42 @@ fn edited(
     let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
     edit(&mut trace);
     replay(&trace.to_string(), base, Driver::Faithful)
+}
+
+/// Whether a trace retires a buffer is read from its buffers' classes. A trace that retires none and holds the word `Retired` in its metadata alone, the trace's own and its last state's, reads as not retiring, the reading on which `committed_pool_traces_replay_and_reach_every_step_choice` replays a trace from incarnation 0 as well. The state's note puts the word into the text of the states, behind `init` and in the last of them, where a search of that text would find it.
+#[test]
+fn a_trace_that_names_retired_in_its_metadata_alone_reads_as_not_retiring() {
+    let mut trace: Value = serde_json::from_str(fixture("heldThroughDrop")).unwrap();
+    trace["#meta"]["pool"]["note"] = "Retired".into();
+    assert!(
+        trace["#meta"].to_string().contains("Retired"),
+        "premise: the trace's own metadata holds the word"
+    );
+    let last = trace["states"].as_array().unwrap().len() - 1;
+    assert_ne!(last, 0, "premise: the last state is not `init`");
+    trace["states"][last]["#meta"]["note"] = "Retired".into();
+    assert!(
+        trace["states"][last].to_string().contains("Retired"),
+        "premise: the last state's text holds the word"
+    );
+    assert!(!retires(&trace.to_string()));
+    assert!(retires(fixture("retire")));
+}
+
+/// A trace that retires no buffer and holds the word `Retired` in a further member of one buffer's record, beside that buffer's class, reads as not retiring: the class alone is read, where a search of a state's record, down to the buffer's own, would find the word. The record is one of the trace's last state, behind `init`.
+#[test]
+fn a_trace_that_names_retired_beside_a_buffers_class_reads_as_not_retiring() {
+    let mut trace: Value = serde_json::from_str(fixture("heldThroughDrop")).unwrap();
+    let last = trace["states"].as_array().unwrap().len() - 1;
+    assert_ne!(last, 0, "premise: the last state is not `init`");
+    let buffer = &mut trace["states"][last][STATE]["bufs"]["#map"][0][1];
+    assert_eq!(buffer["set"], "App", "premise: the buffer's class");
+    buffer["note"] = "Retired".into();
+    assert!(
+        buffer.to_string().contains("Retired"),
+        "premise: the buffer's record holds the word"
+    );
+    assert!(!retires(&trace.to_string()));
 }
 
 #[test]

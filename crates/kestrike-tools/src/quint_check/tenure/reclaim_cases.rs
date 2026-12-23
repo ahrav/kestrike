@@ -3,7 +3,11 @@
 
 use crate::fixtures::case::turned;
 use crate::json::Integer;
+#[cfg(target_os = "linux")]
+use crate::quint_check::stepped::Stepped;
 use crate::quint_check::{Case, CaseFields, Depth, Expected, Refusal};
+#[cfg(target_os = "linux")]
+use std::sync::LazyLock;
 
 use super::*;
 
@@ -12,10 +16,13 @@ pub type ReclaimRoot = (&'static str, Vec<String>, usize);
 /// An arm root mutant: its name, the property its check must violate, and its model edit.
 pub type ArmRootMutant = (&'static str, &'static str, Replacement);
 
+/// The action a reclaim search runs behind its prefix where its case names no other.
+const RECLAIM_STEP: &str = "reclaimStep";
+
 /// The generated `prefixed` action admits only `prefix[n]` at each zero-based prefix turn `n`, then admits `step`
-/// (default: `reclaimStep`).
+/// (default: [`RECLAIM_STEP`]).
 pub fn prefixed(prefix: &[String], step: Option<&str>) -> String {
-    let step = step.unwrap_or("reclaimStep");
+    let step = step.unwrap_or(RECLAIM_STEP);
     if prefix.is_empty() {
         return format!("  action prefixed = {step}\n");
     }
@@ -29,6 +36,44 @@ pub fn prefixed(prefix: &[String], step: Option<&str>) -> String {
     format!(
         "{prefix_action}  action prefixed = any {{ prefix, all {{ turn >= {after}, {step} }} }}\n"
     )
+}
+
+/// The cases [`reclaim_cases`] gives over the family's tables, generated once a process, and
+/// none where the builder refuses them, so that [`stepped`] then states nothing.
+#[cfg(target_os = "linux")]
+static RECLAIM_CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
+    reclaim_cases(&*RECLAIM_ROOTS, &*RECLAIM_RUNS, &*RECLAIM_MUTANTS).unwrap_or_default()
+});
+
+/// `stepped` states what the reclaim wrapper of the search `case` scripts: the prefix of the
+/// reclaim root whose wrapper the case's `extra` opens with behind [`RECLAIM_INIT`], as
+/// [`prefixed`] writes it. Behind those turns runs [`RECLAIM_STEP`], an action narrower than the
+/// model's `step`, from the start that [`RECLAIM_INIT`] defines for the case in the place of the
+/// model's own `init`. The family writes its model pruned to the definitions the case reaches
+/// and rewrites none of them, so the inputs are not reduced. A case the command runs under
+/// another step or under none states nothing, and neither does a case that carries no reclaim
+/// root's wrapper: a root of an arm, a takeover or a handoff. Nor does a case that is none of
+/// [`RECLAIM_CASES`], whatever its text opens with.
+#[cfg(target_os = "linux")]
+pub(in crate::quint_check) fn stepped(case: &Case) -> Option<Stepped> {
+    let f = case.fields();
+    if f.step.as_deref() != Some("prefixed") || !RECLAIM_CASES.contains(case) {
+        return None;
+    }
+    let carried = |prefix: &Vec<String>| {
+        let wrapper = format!("{RECLAIM_INIT}{}", prefixed(prefix, None));
+        f.extra.starts_with(&wrapper)
+    };
+    let (_, prefix, _) = RECLAIM_ROOTS
+        .iter()
+        .find(|(_, prefix, _)| carried(prefix))?;
+    Some(Stepped {
+        step: "prefixed".into(),
+        turns: prefix.clone(),
+        action: RECLAIM_STEP.into(),
+        model_init: false,
+        reduced: false,
+    })
 }
 
 fn declared(

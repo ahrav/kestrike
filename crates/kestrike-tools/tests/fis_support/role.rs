@@ -162,7 +162,7 @@ fn the_role_variables_start_a_role_only_with_the_token_of_its_start() {
 
 #[test]
 fn a_wrapper_in_a_directory_with_an_apostrophe_starts_its_role() {
-    let scratch = super::Scratch::new("role-wrapper");
+    let scratch = super::Folder::new("role-wrapper");
     let starts = scratch.path().join("it's a \\ \"dir");
     fs::create_dir(&starts).expect("the directory is made");
     let started = |role: &str| {

@@ -21,7 +21,9 @@ use crate::{json, python};
 
 #[path = "../../tests/verify_receipts_replay/runner.rs"]
 mod runner;
-use runner::{Seam, control, document, escaping, planting, refusing, replayed};
+use runner::{
+    Seam, control, document, escaping, manifesting, planting, refusing, replayed, scanning,
+};
 
 /// The library's seam: [`serve`] in this process, on a scratch directory of the temporary
 /// directory.
@@ -92,6 +94,16 @@ fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_runs_a_row() {
 #[test]
 fn the_runner_plants_no_member_through_a_symbolic_link() {
     planting(&Library, "gate", GATE);
+}
+
+#[test]
+fn the_runner_writes_no_manifest_through_a_symbolic_link() {
+    manifesting(&Library);
+}
+
+#[test]
+fn the_runner_fails_where_it_cannot_list_the_crates_and_passes_a_checkout_without_them() {
+    scanning(&Library);
 }
 
 #[test]

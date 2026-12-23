@@ -1,0 +1,135 @@
+{
+  "archive": "/data/tsw/campaigns/remake-1217b/archive",
+  "archive_build_after": "223b1d4cc92c6e866ef38ef529b2cbc2de3b56ffa2be8cef436c54367abc2853",
+  "batch_s": 30,
+  "campaign": "upload-live-1217b",
+  "campaign_binary": {
+    "path": "/data/tsw/campaigns/remake-1217b/campaign",
+    "sha256": "f95880c2cda1f3158e7f1aacefb80ae929c090de72abbe00c9d02f73fe6b7bd7",
+    "sha256_after": "f95880c2cda1f3158e7f1aacefb80ae929c090de72abbe00c9d02f73fe6b7bd7",
+    "source_sha256_after": "f95880c2cda1f3158e7f1aacefb80ae929c090de72abbe00c9d02f73fe6b7bd7",
+    "staged": "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b.harness/campaign"
+  },
+  "cgroup_root": "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/chaos-upload-live-1217b.scope/campaign",
+  "commands": {
+    "confirm": [
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b.harness/campaign",
+      "confirm",
+      "--root",
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b",
+      "--archive",
+      "/data/tsw/campaigns/remake-1217b/archive"
+    ],
+    "findings": [
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b.harness/campaign",
+      "findings",
+      "--state",
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b/confirm/state"
+    ],
+    "listing": [
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b.harness/campaign",
+      "sim",
+      "capabilities",
+      "--archive",
+      "/data/tsw/campaigns/remake-1217b/archive",
+      "--artifacts",
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b.harness/listing"
+    ],
+    "sweep": [
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b.harness/campaign",
+      "sweep",
+      "--root",
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b",
+      "--archive",
+      "/data/tsw/campaigns/remake-1217b/archive",
+      "--campaign",
+      "upload-live-1217b",
+      "--profiles",
+      "upload",
+      "--workers",
+      "28",
+      "--batch",
+      "30",
+      "--for",
+      "120"
+    ],
+    "sweep-status": [
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b.harness/campaign",
+      "sweep-status",
+      "--root",
+      "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b"
+    ]
+  },
+  "complete": true,
+  "confirm_dispatch": "queue_empty",
+  "confirm_exit": 0,
+  "constants": {
+    "checkpoint_bytes": 16777216,
+    "judge_wait_s": 600,
+    "ledger_bytes": 16777216,
+    "line_bytes": 16777216,
+    "output_bytes": 268435456,
+    "poll_s": 0.5,
+    "receipt_bytes": 16777216,
+    "stop_wait_s": 120
+  },
+  "counts": {},
+  "deadline_fired": false,
+  "deadline_s": 3600,
+  "defect": "",
+  "environment": [
+    "CAMPAIGN_CGROUP_ROOT",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "USER",
+    "XDG_RUNTIME_DIR"
+  ],
+  "error": null,
+  "findings_exit": 0,
+  "for_s": 120,
+  "harness": {
+    "chaos-run-scenario": "91803d2351d9ff620c8eff6474d70e7746549555bf54760d8e22e19af4e01177"
+  },
+  "interpreter": "chaos-run-scenario 0.1.0",
+  "listing": {
+    "upload": {
+      "class": "live",
+      "cluster": false,
+      "fails": null
+    }
+  },
+  "listing_exit": 0,
+  "mode": "live",
+  "profiles": [
+    "upload"
+  ],
+  "restored": {
+    "archive_verified": true,
+    "cause": null,
+    "left_a_process": 0
+  },
+  "root": "/data/tsw/campaigns/remake-1217b/roots/upload-live-1217b",
+  "root_build": "223b1d4cc92c6e866ef38ef529b2cbc2de3b56ffa2be8cef436c54367abc2853",
+  "run_id": "upload-live-1217b",
+  "runs": {
+    "upload": {
+      "first": 0,
+      "next": 1944382
+    }
+  },
+  "scenario": "ks-upload-no-fault",
+  "scenario_row": "eade41669d955c72d5fa1446311fe93d0a56e0ce07af267ca8cd06a033581d90",
+  "schema": 1,
+  "seconds": 124.389,
+  "signal": null,
+  "started": "2026-12-17T21:11:53Z",
+  "status_exit": 0,
+  "status_refusal": null,
+  "sweep_elapsed_s": 120.77,
+  "sweep_exit": 0,
+  "system_build": "223b1d4cc92c6e866ef38ef529b2cbc2de3b56ffa2be8cef436c54367abc2853",
+  "workers": 28
+}

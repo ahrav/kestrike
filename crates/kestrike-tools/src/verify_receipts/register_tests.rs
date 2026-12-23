@@ -4,7 +4,11 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use super::register::{Files, REGISTER_BYTES, register_rows, strict_json};
+use super::register::{
+    Files, REGISTER_BYTES, open_at, open_followed, register_rows, try_strict_json,
+};
+use super::test_support::{BUFFER_NO_ROOM, ROOM, no_room, padded, wide};
+use crate::heap::{limited, refusals};
 use crate::json::Text;
 use crate::paths::tests::Scratch;
 
@@ -18,9 +22,10 @@ fn register(scratch: &Scratch) -> std::path::PathBuf {
 
 fn read(directory: &Path) -> (Files, Files, Vec<(String, String)>) {
     let mut refused = Vec::new();
-    let (rows, exclusions) = register_rows(directory, &mut |record, reason| {
+    let read = register_rows(directory, &mut |record, reason| {
         refused.push((record.to_string(), reason.to_string()));
     });
+    let (rows, exclusions) = read.expect("each read finds room");
     (rows, exclusions, refused)
 }
 
@@ -192,7 +197,10 @@ fn a_file_that_is_no_strict_json_object_is_refused() {
 
 #[test]
 fn the_strict_read_refuses_the_first_fault_in_the_text_s_order() {
-    let refusal = |text: &str| strict_json(text).expect_err(text);
+    let refusal = |text: &str| {
+        let read = try_strict_json(text).expect("the read finds room");
+        read.expect_err(text)
+    };
     assert_eq!(
         refusal(r#"[{"k": 1, "k": 2}, NaN]"#),
         "repeats the member 'k'"
@@ -213,7 +221,92 @@ fn the_strict_read_refuses_the_first_fault_in_the_text_s_order() {
         refusal(r#"{"it's": 1, "it's": 2}"#),
         r#"repeats the member "it's""#
     );
-    assert!(strict_json("[1e-999, -0.0, 1E2]").is_ok());
+    assert!(matches!(try_strict_json("[1e-999, -0.0, 1E2]"), Ok(Ok(_))));
+}
+
+/// A valid row whose parse finds no room is a fault of the scan and no refused entry: under
+/// the thread's limit the reader is refused the one reservation of the row's wide array, the
+/// scan ends with the crash that names the entry and that reservation, and the sink receives
+/// nothing for it, in the register and in its exclusions alike. With the limit lifted the same
+/// file is a row. The control is a file that is no JSON ahead of its wide array: it is refused
+/// as no JSON object under the limit, on no refused request, and without it.
+#[test]
+fn an_entry_whose_parse_finds_no_room_is_a_fault_of_the_scan_and_no_refused_entry() {
+    let row = |first: &str| format!(r#"{{"id": "wide", "samples": {}}}"#, wide(first, "0"));
+    let scan = |directory: &Path| {
+        let mut refused = Vec::new();
+        let read = register_rows(directory, &mut |record, reason| {
+            refused.push((record.to_string(), reason.to_string()));
+        });
+        let stems = read.map(|(rows, exclusions)| (stems(&rows), stems(&exclusions)));
+        (stems.map_err(|fault| fault.to_string()), refused)
+    };
+    let fault = |entry: &str| {
+        let room = no_room(&row("0"));
+        Err(format!("Crash: unreadable register entry {entry}: {room}"))
+    };
+    let wide_stem = || vec!["wide".to_owned()];
+
+    let scratch = Scratch::new("register-no-room");
+    let directory = register(&scratch);
+    fs::write(directory.join("wide.json"), row("0")).unwrap();
+    let under = refusals(|| limited(ROOM, || scan(&directory)));
+    assert_eq!(under, ((fault("wide.json"), Vec::new()), 1));
+    assert_eq!(
+        scan(&directory),
+        (Ok((wide_stem(), Vec::new())), Vec::new())
+    );
+
+    fs::write(directory.join("wide.json"), row("NaN")).unwrap();
+    let no_json = pairs(&[(
+        "wide",
+        "wide.json is no JSON object: holds NaN, which is no JSON value",
+    )]);
+    let refused = (Ok((Vec::new(), Vec::new())), no_json);
+    assert_eq!(
+        refusals(|| limited(ROOM, || scan(&directory))),
+        (refused.clone(), 0)
+    );
+    assert_eq!(scan(&directory), refused);
+
+    let scratch = Scratch::new("register-no-room-exclusion");
+    let directory = register(&scratch);
+    fs::create_dir(directory.join("exclusions")).unwrap();
+    fs::write(directory.join("exclusions/wide.json"), row("0")).unwrap();
+    let under = refusals(|| limited(ROOM, || scan(&directory)));
+    assert_eq!(under, ((fault("exclusions/wide.json"), Vec::new()), 1));
+    assert_eq!(
+        scan(&directory),
+        (Ok((Vec::new(), wide_stem())), Vec::new())
+    );
+}
+
+/// A valid row that the read buffer finds no room for is a fault of the scan and no refused
+/// entry: the row stands under the register's byte bound with spaces behind it up to twice
+/// the thread's limit, so the buffer is refused the one reservation that would take it past
+/// the limit, ahead of any parse. The scan ends with the crash that names the entry and that
+/// reservation, and the sink receives nothing; with the limit lifted the same file is a row.
+/// A reader that words the refused reservation as the entry's own fault refuses the row as no
+/// JSON object and ends the scan well.
+#[test]
+fn an_entry_whose_read_buffer_finds_no_room_is_a_fault_of_the_scan_and_no_refused_entry() {
+    let scratch = Scratch::new("register-buffer-no-room");
+    let directory = register(&scratch);
+    let row = padded(r#"{"id": "wide"}"#);
+    assert!(u64::try_from(row.len()).is_ok_and(|bytes| bytes < REGISTER_BYTES));
+    fs::write(directory.join("wide.json"), row).unwrap();
+    let scan = || {
+        let mut refused = Vec::new();
+        let read = register_rows(&directory, &mut |record, reason| {
+            refused.push((record.to_string(), reason.to_string()));
+        });
+        let rows = read.map(|(rows, _)| stems(&rows));
+        (rows.map_err(|fault| fault.to_string()), refused)
+    };
+    let fault = format!("Crash: unreadable register entry wide.json: {BUFFER_NO_ROOM}");
+    let under = refusals(|| limited(ROOM, scan));
+    assert_eq!(under, ((Err(fault), Vec::new()), 1));
+    assert_eq!(scan(), (Ok(vec!["wide".to_owned()]), Vec::new()));
 }
 
 #[test]
@@ -266,7 +359,7 @@ fn each_entry_is_read_through_the_descriptor_of_the_directory_that_listed_it() {
     fs::write(directory.join("exclusions/kept.json"), ROW).unwrap();
     let moved = scratch.0.join("moved");
     let mut refused = Vec::new();
-    let (rows, exclusions) = register_rows(&directory, &mut |record: Text, _| {
+    let read = register_rows(&directory, &mut |record: Text, _| {
         if refused.is_empty() {
             fs::rename(&directory, &moved).unwrap();
             fs::create_dir(&directory).unwrap();
@@ -275,6 +368,7 @@ fn each_entry_is_read_through_the_descriptor_of_the_directory_that_listed_it() {
         }
         refused.push(record.to_string());
     });
+    let (rows, exclusions) = read.expect("each read finds room");
     assert_eq!(refused, ["0.txt"]);
     assert_eq!(stems(&rows), ["row"]);
     let (_, row) = rows.iter().next().unwrap();
@@ -298,4 +392,154 @@ fn a_read_leaves_no_descriptor_open() {
     let (rows, exclusions, refused) = read(&directory);
     assert_eq!((rows.len(), exclusions.len(), refused.len()), (1, 1, 3));
     assert_eq!(crate::paths::tests::held_beneath(&scratch.0), 0);
+}
+
+#[test]
+fn an_open_with_a_flag_outside_the_admitted_set_is_refused_ahead_of_the_call() {
+    let scratch = Scratch::new("register-flags");
+    let directory = fs::File::open(&scratch.0).unwrap();
+    let refused = [
+        libc::O_CREAT,
+        libc::O_CREAT | libc::O_DIRECTORY,
+        libc::O_WRONLY,
+        libc::O_TRUNC,
+    ];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let temporary = [libc::O_TMPFILE, libc::O_TMPFILE | libc::O_WRONLY];
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let temporary: [libc::c_int; 0] = [];
+    for flags in refused.into_iter().chain(temporary) {
+        let refused = open_at(Some(&directory), c"made", flags).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{flags:#o}"
+        );
+        // An error of the system call carries the call's `errno`, and `EINVAL` has the kind
+        // `InvalidInput` too.
+        assert_eq!(refused.raw_os_error(), None, "{flags:#o}");
+    }
+    assert!(fs::symlink_metadata(scratch.0.join("made")).is_err());
+
+    fs::write(scratch.0.join("made"), ROW).unwrap();
+    fs::create_dir(scratch.0.join("held")).unwrap();
+    assert!(open_at(Some(&directory), c"made", libc::O_NONBLOCK | libc::O_NOCTTY).is_ok());
+    assert!(open_at(Some(&directory), c"held", libc::O_DIRECTORY).is_ok());
+}
+
+#[test]
+fn a_followed_open_refuses_a_flag_outside_the_admitted_set_and_follows_a_link() {
+    use std::ffi::CString;
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+
+    let scratch = Scratch::new("register-followed");
+    fs::write(scratch.0.join("made"), ROW).unwrap();
+    symlink("made", scratch.0.join("alias")).unwrap();
+    let directory = fs::File::open(&scratch.0).unwrap();
+    for flags in [
+        libc::O_CREAT,
+        libc::O_WRONLY,
+        libc::O_TRUNC,
+        libc::O_NOFOLLOW,
+    ] {
+        let refused = open_followed(Some(&directory), c"alias", flags).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{flags:#o}"
+        );
+        assert_eq!(refused.raw_os_error(), None, "{flags:#o}");
+    }
+    let unfollowed = open_at(Some(&directory), c"alias", libc::O_NONBLOCK).unwrap_err();
+    assert_eq!(unfollowed.raw_os_error(), Some(libc::ELOOP));
+    let whole = CString::new(scratch.0.join("alias").as_os_str().as_bytes()).unwrap();
+    for parent in [Some(&directory), None] {
+        let name = if parent.is_some() {
+            c"alias"
+        } else {
+            whole.as_c_str()
+        };
+        let mut followed = open_followed(parent, name, libc::O_NONBLOCK).unwrap();
+        let mut text = String::new();
+        followed.read_to_string(&mut text).unwrap();
+        assert_eq!(text, ROW);
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+
+        let held = open_followed(None, &whole, libc::O_PATH).unwrap();
+        // SAFETY: `held` keeps the descriptor open, and `fcntl` requires only the descriptor and
+        // command for `F_GETFL`.
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+        assert_ne!(flags & libc::O_PATH, 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reopen_requires_a_procfs_directory_and_the_held_entry_s_numbers_at_its_entry() {
+    use std::ffi::CString;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    use super::register::{Unreopened, on_procfs, reopened, reopened_within};
+
+    let scratch = Scratch::new("register-reopen");
+    let path = scratch.0.join("made");
+    fs::write(&path, ROW).unwrap();
+    let whole = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let held = open_followed(None, &whole, libc::O_PATH).unwrap();
+    let entry = held.metadata().unwrap();
+    let words = |reopened: Result<fs::File, Unreopened>| match reopened {
+        Err(Unreopened::Refused(words)) => words,
+        other => panic!("{other:?} is no refusal"),
+    };
+
+    let absent = scratch.0.join("absent");
+    assert_eq!(
+        words(reopened_within(&absent, on_procfs, &held, &entry)),
+        format!(
+            "{} does not resolve, which the read needs",
+            absent.display()
+        )
+    );
+    let planted = scratch.0.join("planted");
+    fs::create_dir(&planted).unwrap();
+    assert_eq!(
+        words(reopened_within(&planted, on_procfs, &held, &entry)),
+        format!(
+            "{} is no directory of a procfs, which the read needs",
+            planted.display()
+        )
+    );
+    match reopened_within(&planted, |_| Ok(true), &held, &entry) {
+        Err(Unreopened::System(error)) => assert_eq!(error.raw_os_error(), Some(libc::ENOENT)),
+        other => panic!("{other:?} is no system error"),
+    }
+    fs::write(planted.join(held.as_raw_fd().to_string()), ROW).unwrap();
+    assert_eq!(
+        words(reopened_within(&planted, |_| Ok(true), &held, &entry)),
+        format!(
+            "the entry of its descriptor in {} names another file",
+            planted.display()
+        )
+    );
+
+    let mut file = reopened(&held, &entry).unwrap();
+    let found = file.metadata().unwrap();
+    assert_eq!((found.dev(), found.ino()), (entry.dev(), entry.ino()));
+    // SAFETY: `file` keeps the descriptor open, and `fcntl` requires only the descriptor and
+    // command for `F_GETFL`.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+    assert_ne!(flags & libc::O_NONBLOCK, 0);
+    assert_eq!(flags & libc::O_PATH, 0);
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!(text, ROW);
 }

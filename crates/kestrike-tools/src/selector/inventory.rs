@@ -16,17 +16,26 @@
 //! member: [`declare`] appends a missing `ignored` member and replaces an existing one in place. In
 //! the copy each required target that names a catalog job lists, behind its own tests, the tests that
 //! job's records cite, each once in the order the records cite them, without those another required
-//! target of its scope lists and those the registry ignores for it. A document of another shape is a
+//! target of its scope lists and those the registry ignores for it. For the required target of an
+//! ordinary crate that names the `workspace` job, a cited test that a required target of another
+//! ordinary crate lists belongs to that crate and target and stays out as well; [`declare`] refuses
+//! one that a second required target lists too, and refuses a test that two required targets of
+//! the other crates both list, cited or not. A target that names another job, and a target of the
+//! `asan` entry, take no part in that rule: a cited test that an ordinary crate lists stays in
+//! their lists. A document of another shape is a
 //! fault that names the member and the value's type. [`declare`] reads the catalog when a required
 //! target names a job. In that case, [`declare`] reports a fault if the catalog is not a map or its
-//! `records` value is a number, a boolean or null.
+//! `records` value is a number, a boolean or null, and refuses the catalog at its first record that
+//! [`check_shape`] fails, before it reads a member of a record: a job's tests are the tests of
+//! records the receipt verifier's admission also takes. A `records` map with a key and a `records`
+//! string with a character are refused at record 0, the first key or character.
 //!
 //! [`load_inventory`] holds the inventory's and the catalog's texts to [`MAX_REGISTRY_DEPTH`] levels of
 //! nesting, the bound of the registry's load, and returns a fault past it. A text that is no JSON is an
 //! unreadable document whose reason ends in the words of [`json::Error`]. [`python::repr`] formats the
 //! lists of names in a reason and preserves a code point that Unicode 13.0 leaves unassigned.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use super::input::read;
@@ -39,6 +48,7 @@ use super::summaries::{Error, INVENTORY_MISMATCH, Refusal, TOOL_FAILURE};
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
 use crate::text::{Piece, Text, text};
+use crate::verify_receipts::{check_shape, unlisted};
 
 /// The kinds a test row of a qualified lane can take.
 pub const TEST_KINDS: [&str; 4] = ["campaign", "search", "cohort", "isa"];
@@ -64,6 +74,12 @@ const FLEET_SCENARIOS: &str = "fleet-scenarios";
 
 /// The sanitized lane's entry.
 const ASAN: &str = "asan";
+
+/// The catalog job whose records may cite a test that a required target of another crate lists:
+/// its holder leaves such a test to that target. A holder of every other job takes each test its
+/// records cite, less the ones another target of its own crate lists and the ones its target
+/// ignores.
+pub(crate) const WORKSPACE: &str = "workspace";
 
 /// Each cfg that selects exact ignored tests of one target of one crate, with the entry it judges.
 const SCOPED: [(&str, &str); 1] = [("qemu", "qemu")];
@@ -721,8 +737,87 @@ fn cited(record: &Object) -> Vec<&Text> {
     cited
 }
 
+/// `Catalog` holds the obligation catalog a declaration reads and the fuzz lanes
+/// [`qualified_lanes`] reads from the inventory, the lanes whose records [`check_shape`] admits
+/// with an empty `tests` list and an empty `controls` list.
+#[derive(Clone, Copy)]
+struct Catalog<'a> {
+    document: &'a Value,
+    fuzz: &'a [Text],
+}
+
+/// `Lanes` names the qualified lanes of an inventory, each list in the inventory's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lanes {
+    /// The names of the lane maps that omit `target`.
+    pub fuzz: Vec<Text>,
+    /// The names of the lane maps that hold a `target`.
+    pub tests: Vec<Text>,
+}
+
+/// Only map-valued entries of the `qualified` map of `inventory` declare lanes.
+pub fn qualified_lanes(inventory: &Value) -> Lanes {
+    let mut lanes = Lanes::default();
+    let Value::Object(inventory) = inventory else {
+        return lanes;
+    };
+    let Some(Value::Object(qualified)) = inventory.get("qualified") else {
+        return lanes;
+    };
+    for (lane, declared) in qualified.iter() {
+        if let Value::Object(declared) = declared {
+            let list = match declared.get("target") {
+                None => &mut lanes.fuzz,
+                Some(_) => &mut lanes.tests,
+            };
+            list.push(lane.clone());
+        }
+    }
+    lanes
+}
+
+/// `shaped` returns the records of `catalog`, each of which [`check_shape`] admits. [`unlisted`]
+/// counts the keys of a `records` map or the code points of a `records` text; a positive count
+/// makes `shaped` check one text as record 0.
+///
+/// # Errors
+///
+/// `shaped` returns [`Error::Fault`] when [`records_of`] rejects the catalog. For the first record
+/// that [`check_shape`] fails it returns [`Error::Refused`] with [`TOOL_FAILURE`] and the reason
+/// `malformed catalog record <index>`, then ` with id <id>` for a map that holds an `id`, as
+/// [`python::repr`] writes it, then `: ` and the sentence of the failed rule. `<index>` counts the
+/// records from 0.
+fn shaped<'a>(catalog: Catalog<'a>) -> Result<&'a [Value], Error> {
+    let records = records_of(catalog.document)?;
+    let key = Value::String(Text::default());
+    let keys = (unlisted(catalog.document) > 0).then_some(&key);
+    for (index, record) in keys.into_iter().chain(records).enumerate() {
+        let Some(problem) = check_shape(record, catalog.fuzz) else {
+            continue;
+        };
+        let mut words = text!("malformed catalog record ", index);
+        if let Value::Object(record) = record
+            && let Some(id) = record.get("id")
+        {
+            words = text!(words, " with id ", python::repr(id));
+        }
+        return Err(refused(TOOL_FAILURE, text!(words, ": ", problem)));
+    }
+    Ok(records)
+}
+
+pub(super) fn check_catalog(inventory: &Value, catalog: &Value) -> Result<(), Error> {
+    let fuzz = qualified_lanes(inventory).fuzz;
+    let catalog = Catalog {
+        document: catalog,
+        fuzz: &fuzz,
+    };
+    shaped(catalog).map(|_| ())
+}
+
 /// Iterating a map yields its keys; iterating a string yields its characters. Both iterations yield
-/// strings. Because records are maps, `records_of` returns an empty slice for either kind.
+/// strings. Because records are maps, `records_of` returns an empty slice for either kind, and
+/// [`shaped`] refuses the first key or character.
 fn records_of(catalog: &Value) -> Result<&[Value], Error> {
     let Value::Object(catalog) = catalog else {
         return Err(unread("the catalog", "a map", Some(catalog)));
@@ -735,33 +830,183 @@ fn records_of(catalog: &Value) -> Result<&[Value], Error> {
 }
 
 /// `Witnessed` tracks one `required` target's witnesses and tests, including tests added from the
-/// catalog.
+/// catalog. The first `committed` of `tests` are the ones the committed inventory lists, and the
+/// catalog added the rest.
 struct Witnessed<'a> {
     target: &'a Text,
     witnesses: &'a Value,
     object: &'a Object,
     tests: Vec<Text>,
+    committed: usize,
     derived: bool,
 }
 
+/// `Lister` is one `required` target of a crate with the tests the committed inventory lists for
+/// it. To the derivation of the `workspace` holder of another crate, a test such a target lists
+/// is that target's test; the derivation of a holder of another job reads no `Lister`.
+struct Lister<'a> {
+    krate: &'a Text,
+    target: &'a Text,
+    witnesses: &'a Value,
+    tests: HashSet<&'a Text>,
+}
+
+impl<'a> Lister<'a> {
+    /// The architectures this target declares modules unbuilt for, and none for an `unbuilt`
+    /// member that is no map.
+    fn arches(&self) -> impl Iterator<Item = &'a Text> {
+        let unbuilt = match self.witnesses {
+            Value::Object(witnesses) => witnesses.get("unbuilt"),
+            _ => None,
+        };
+        let arches = match unbuilt {
+            Some(Value::Object(unbuilt)) => Some(unbuilt.iter().map(|(arch, _)| arch)),
+            _ => None,
+        };
+        arches.into_iter().flatten()
+    }
+
+    /// Whether a build for `arch` compiles `test`, by this target's own `unbuilt` list. The
+    /// target's ignores take no part: the derivation of its own crate refuses a test that the
+    /// target requires and ignores. An ignore of the test by a target of another crate leaves
+    /// the declaration standing, and the admission refuses a citation of a test any crate
+    /// ignores.
+    fn builds(&self, test: &Text, arch: &str) -> Result<bool, Error> {
+        let prefixes = unbuilt(self.witnesses, Some(arch))?;
+        Ok(!prefixes.iter().any(|prefix| test.starts_with(prefix)))
+    }
+}
+
+/// `listers` returns each `required` target of `crates` whose witnesses hold `tests` as a list,
+/// with the strings of that list. A crate's own derivation reports a target of another shape.
+fn listers<'a>(crates: &[Crate<'a>]) -> Vec<Lister<'a>> {
+    let mut listers = Vec::new();
+    for held in crates {
+        let Some(Value::Object(required)) = held.object.get("required") else {
+            continue;
+        };
+        for (target, witnesses) in required.iter() {
+            let Value::Object(object) = witnesses else {
+                continue;
+            };
+            let Some(Value::Array(tests)) = object.get("tests") else {
+                continue;
+            };
+            let tests = tests.iter().filter_map(|test| match test {
+                Value::String(test) => Some(test),
+                _ => None,
+            });
+            listers.push(Lister {
+                krate: held.name,
+                target,
+                witnesses,
+                tests: tests.collect(),
+            });
+        }
+    }
+    listers
+}
+
+/// `abroad` returns each test of `named`, the tests a job's records cite, that one target of
+/// `outside` and no second required target lists, with that target. `local` names the target of the
+/// job's own crate whose committed list holds a test.
+///
+/// # Errors
+///
+/// `abroad` returns [`Error::Refused`] with [`INVENTORY_MISMATCH`] for the first test of `named` that
+/// a target of `outside` lists beside a second target of `outside` or a target `local` names: such a
+/// test belongs to no one target.
+fn abroad<'t, 'l>(
+    job: &Text,
+    named: &[&'t Text],
+    outside: &[&'l Lister<'l>],
+    local: impl Fn(&Text) -> Option<Text>,
+) -> Result<HashMap<&'t Text, &'l Lister<'l>>, Error> {
+    let shown = |lister: &Lister| text!(lister.target, " of crate ", lister.krate);
+    let mut abroad = HashMap::new();
+    for &test in named {
+        let mut by = outside.iter().filter(|lister| lister.tests.contains(test));
+        let Some(&first) = by.next() else {
+            continue;
+        };
+        let second = by.next().map(|second| shown(second));
+        let Some(second) = second.or_else(|| local(test)) else {
+            abroad.insert(test, first);
+            continue;
+        };
+        let targets = text!(shown(first), " and ", second);
+        let words = text!("the required targets ", targets, " both list ", test);
+        let cited = text!(", which a catalog ", job, " record cites");
+        return Err(refused(INVENTORY_MISMATCH, text!(words, cited)));
+    }
+    Ok(abroad)
+}
+
+/// `twice` refuses an inventory in which two targets of `outside`, the required targets of the
+/// crates other than the holder's, both list one test, whether or not a record cites it: such a
+/// test could be placed in neither.
+///
+/// # Errors
+///
+/// `twice` returns [`Error::Refused`] with [`INVENTORY_MISMATCH`] for the least such test by the
+/// order of its text, with the two targets that list it in the order of `outside`.
+fn twice(outside: &[&Lister]) -> Result<(), Error> {
+    let mut listed: HashMap<&Text, &Lister> = HashMap::new();
+    let mut first: Option<(&Text, &Lister, &Lister)> = None;
+    for &lister in outside {
+        for &test in &lister.tests {
+            let Some(&earlier) = listed.get(test) else {
+                listed.insert(test, lister);
+                continue;
+            };
+            if first.is_none_or(|(least, ..)| test < least) {
+                first = Some((test, earlier, lister));
+            }
+        }
+    }
+    let Some((test, earlier, later)) = first else {
+        return Ok(());
+    };
+    let shown = |lister: &Lister| text!(lister.target, " of crate ", lister.krate);
+    let targets = text!(shown(earlier), " and ", shown(later));
+    let words = text!("the required targets ", targets, " both list ", test);
+    Err(refused(INVENTORY_MISMATCH, words))
+}
+
 /// `derived` returns the tests that catalog records contribute to `held[at]` for its job, or `None`
-/// when its `catalog` field is missing or falsy. A truthy non-string job value causes an error. A
-/// cited test is runnable on an architecture unless `ignored.of(held[at].target)` includes the test
-/// or its module is unbuilt there. For the module check, `derived` uses another target in `held` that
-/// lists the test, or falls back to `held[at]`.
+/// when its `catalog` field is missing or falsy. A truthy non-string job value causes an error. For
+/// the job [`WORKSPACE`], a
+/// cited test that a target of `outside`, the required targets of the other crates, lists is that
+/// target's test: `derived` leaves it out, and it is runnable on an architecture unless that
+/// target's own `unbuilt` list holds its module. Every other cited test, and each cited test of
+/// another job, is runnable on an
+/// architecture unless `ignored.of(held[at].target)` includes the test or its module is unbuilt
+/// there. For the module check, `derived` uses another target in `held` that lists the test, or falls
+/// back to `held[at]`.
 ///
 /// # Errors
 ///
 /// `derived` returns [`Error::Refused`] with [`INVENTORY_MISMATCH`] for a test the target lists that
-/// the job's records cite, and for an architecture listed in any target's `unbuilt` map on which a job
-/// record that cites a test has no runnable test. `derived` returns [`Error::Fault`] when
-/// [`records_of`] rejects the catalog.
+/// the job's records cite, for the job [`WORKSPACE`] for the first cited test that a target of
+/// `outside` and a second required target both list and then for the refusal of [`twice`],
+/// and for an architecture on which a job record that cites a test has no runnable
+/// test: an architecture listed in the `unbuilt` map of a target of `held` or, for the job
+/// [`WORKSPACE`], of a target of `outside` that lists a cited test. The refusal names each crate that declares modules unbuilt
+/// for that architecture, the scope first. For a target that names a job, `derived` returns the errors of [`shaped`] for the catalog
+/// ahead of those: a fault for a catalog [`records_of`] rejects and a refusal with [`TOOL_FAILURE`]
+/// for a record [`check_shape`] fails. For the job [`WORKSPACE`] and a target of `outside` that lists a
+/// cited test, `derived` returns the fault of [`unbuilt`]: for a list of that target's `unbuilt`
+/// map that is no list of strings, on the architecture of its own key, which the map brings in
+/// whatever the list holds; and for an `unbuilt` member that is no map, which names no
+/// architecture of its own, on an architecture that a target of `held` or another such target
+/// declares.
 fn derived(
     scope: &Text,
     held: &[Witnessed],
     at: usize,
     ignored: &Ignores,
-    catalog: &Value,
+    catalog: Catalog,
+    outside: &[&Lister],
 ) -> Result<Option<Vec<Text>>, Error> {
     let own = &held[at];
     let job = match own.object.get("catalog") {
@@ -773,7 +1018,7 @@ fn derived(
         _ => return Ok(None),
     };
     let mut records = Vec::new();
-    for record in records_of(catalog)? {
+    for record in shaped(catalog)? {
         if let Value::Object(record) = record
             && matches!(record.get("job"), Some(Value::String(found)) if found == job)
         {
@@ -796,41 +1041,81 @@ fn derived(
         ));
     }
     let mut others: HashMap<&Text, usize> = HashMap::new();
+    // A second listing is a committed one: a test an earlier holder of the crate gained from
+    // the catalog is no list of the inventory, so the order of the targets decides nothing here.
+    let mut committed: HashMap<&Text, usize> = HashMap::new();
     for (other, witnessed) in held.iter().enumerate().filter(|(other, _)| *other != at) {
         others.extend(witnessed.tests.iter().map(|name| (name, other)));
+        let listed = &witnessed.tests[..witnessed.committed];
+        committed.extend(listed.iter().map(|name| (name, other)));
     }
+    let local = |test: &Text| {
+        let other = committed.get(test)?;
+        Some(text!(held[*other].target, " of ", scope))
+    };
+    let abroad = if *job == WORKSPACE {
+        let abroad = abroad(job, &named, outside, local)?;
+        twice(outside)?;
+        abroad
+    } else {
+        HashMap::new()
+    };
     let ignores: HashSet<&Text> = ignored.of(own.target).iter().collect();
-    let mut arches = BTreeSet::new();
+    // Each architecture with the crates that declare modules unbuilt for it: the scope where one
+    // of its targets does, then the crate of each cited test whose own target does.
+    let mut arches: BTreeMap<&Text, Vec<Text>> = BTreeMap::new();
     for witnessed in held {
         match witnessed.object.get("unbuilt") {
             None => {}
-            Some(Value::Object(unbuilt)) => arches.extend(unbuilt.iter().map(|(arch, _)| arch)),
+            Some(Value::Object(unbuilt)) => {
+                for (arch, _) in unbuilt.iter() {
+                    arches.entry(arch).or_insert_with(|| vec![scope.clone()]);
+                }
+            }
             other => {
                 let place = text!("the unbuilt modules of ", witnessed.target, " in ", scope);
                 return Err(unread(place, "a map", other));
             }
         }
     }
-    for arch in arches {
+    for lister in named.iter().filter_map(|test| abroad.get(test)) {
+        let declarer = text!("crate ", lister.krate);
+        for arch in lister.arches() {
+            let declarers = arches.entry(arch).or_default();
+            if !declarers.contains(&declarer) {
+                declarers.push(declarer.clone());
+            }
+        }
+    }
+    for (arch, declarers) in arches {
+        let mut declarer = text!(declarers[0], " declares");
+        for other in &declarers[1..] {
+            declarer = text!(declarer, " and ", other, " declares");
+        }
         let Some(name) = arch.to_str() else {
-            let words = text!(scope, " declares unbuilt modules for ", arch);
+            let words = text!(declarer, " unbuilt modules for ", arch);
             return Err(Error::Fault(text!(words, ", which holds a lone surrogate")));
         };
         let prefixes = held
             .iter()
             .map(|witnessed| unbuilt(witnessed.witnesses, Some(name)))
             .collect::<Result<Vec<_>, _>>()?;
-        let runnable: HashSet<&Text> = named
-            .iter()
-            .copied()
-            .filter(|test| {
-                let holder = others.get(test).copied().unwrap_or(at);
-                let built = !prefixes[holder]
-                    .iter()
-                    .any(|prefix| test.starts_with(prefix));
-                built && !ignores.contains(test)
-            })
-            .collect();
+        let mut runnable: HashSet<&Text> = HashSet::new();
+        for &test in &named {
+            let runs = match abroad.get(test) {
+                Some(lister) => lister.builds(test, name)?,
+                None => {
+                    let holder = others.get(test).copied().unwrap_or(at);
+                    let built = !prefixes[holder]
+                        .iter()
+                        .any(|prefix| test.starts_with(prefix));
+                    built && !ignores.contains(test)
+                }
+            };
+            if runs {
+                runnable.insert(test);
+            }
+        }
         let mut bare: Vec<Text> = records
             .iter()
             .filter(|(_, tests)| {
@@ -845,8 +1130,8 @@ fn derived(
         if !bare.is_empty() {
             bare.sort_unstable();
             let words = text!(
-                scope,
-                " declares unbuilt for ",
+                declarer,
+                " unbuilt for ",
                 arch,
                 " every runnable test of the"
             );
@@ -861,15 +1146,21 @@ fn derived(
             return Err(refused(INVENTORY_MISMATCH, text!(words, records)));
         }
     }
-    let added = |name: &&Text| !others.contains_key(name) && !ignores.contains(name);
+    let added = |name: &&Text| {
+        !others.contains_key(name) && !ignores.contains(name) && !abroad.contains_key(name)
+    };
     Ok(Some(named.into_iter().filter(added).cloned().collect()))
 }
 
+/// `derive_witnesses` returns `required` with the tests of [`derived`] behind those of each target
+/// that names a catalog job. `outside` holds the required targets of the other crates for a crate's
+/// map, and nothing for the `asan` entry, whose targets take no part in that rule.
 fn derive_witnesses(
     scope: &Text,
     required: &Object,
     ignored: &Ignores,
-    catalog: &Value,
+    catalog: Catalog,
+    outside: &[&Lister],
 ) -> Result<Object, Error> {
     let mut held = Vec::with_capacity(required.len());
     for (target, witnesses) in required.iter() {
@@ -879,11 +1170,13 @@ fn derive_witnesses(
         )?;
         let place = text!("the tests of ", target, " in ", scope);
         let tests = strings(object.get("tests"), place)?;
+        let tests: Vec<Text> = tests.into_iter().cloned().collect();
         held.push(Witnessed {
             target,
             witnesses,
             object,
-            tests: tests.into_iter().cloned().collect(),
+            committed: tests.len(),
+            tests,
             derived: false,
         });
     }
@@ -903,7 +1196,7 @@ fn derive_witnesses(
         }
     }
     for at in 0..held.len() {
-        if let Some(added) = derived(scope, &held, at, ignored, catalog)? {
+        if let Some(added) = derived(scope, &held, at, ignored, catalog, outside)? {
             held[at].tests.extend(added);
             held[at].derived = true;
         }
@@ -963,10 +1256,19 @@ pub fn cited_tests(record: &Value) -> Vec<Text> {
 /// [`derived`]; an `asan` row that repeats an ordinary ignore of its target; the same two refusals for
 /// the `asan` entry; a test of the `qemu` entry outside its target's ignores; and a test of a
 /// qualified test lane whose `ignored` flag differs from the test's membership in its target's
-/// ignores. `declare` returns [`Error::Fault`] when [`records_of`] rejects the catalog and when a
-/// member of `inventory` has another type than the schema gives it.
+/// ignores. Where a required target names a job, `declare` returns [`Error::Refused`] with
+/// [`TOOL_FAILURE`] for the first record of `catalog` that [`check_shape`] fails under the fuzz
+/// lanes [`qualified_lanes`] reads from `inventory`, and for the first key of a `records` map or
+/// character of a `records` string, in the place of the refusals of [`derived`] for that target.
+/// `declare` returns [`Error::Fault`] when [`records_of`] rejects the catalog and when a member of
+/// `inventory` has another type than the schema gives it.
 pub fn declare(inventory: &Value, registry: &Registry, catalog: &Value) -> Result<Value, Error> {
     let top = map(Some(inventory), "the inventory")?;
+    let fuzz = qualified_lanes(inventory).fuzz;
+    let catalog = Catalog {
+        document: catalog,
+        fuzz: &fuzz,
+    };
     let loom = map(top.get("loom"), "the loom cfg")?;
     let miri = map(top.get("miri"), "the miri cfg")?;
     let ordinary = map(top.get("ordinary"), "the ordinary cfg")?;
@@ -1063,13 +1365,18 @@ pub fn declare(inventory: &Value, registry: &Registry, catalog: &Value) -> Resul
     copied.insert("ignored", names_value(&miri_ignored));
     declared.insert("miri", Value::Object(copied));
     let mut copied = ordinary.clone();
+    let listers = listers(&crates);
     for held in &crates {
         let scope = text!("crate ", held.name);
         let mut declaration = held.object.clone();
         declaration.insert("ignored", held.ignored.value());
         if let Some(required) = held.object.get("required") {
             let required = map(Some(required), text!("the required map of ", scope))?;
-            let required = derive_witnesses(&scope, required, &held.ignored, catalog)?;
+            let outside: Vec<&Lister> = listers
+                .iter()
+                .filter(|lister| lister.krate != held.name)
+                .collect();
+            let required = derive_witnesses(&scope, required, &held.ignored, catalog, &outside)?;
             declaration.insert("required", Value::Object(required));
         }
         copied.insert(held.name.clone(), Value::Object(declaration));
@@ -1085,7 +1392,7 @@ fn sanitized_and_lanes(
     (asan, asan_targets, sanitized): (&Object, &[&Text], &Ignores),
     crates: &[Crate],
     owners: &HashMap<&Text, usize>,
-    catalog: &Value,
+    catalog: Catalog,
 ) -> Result<Value, Error> {
     let mut asan_ignored = Ignores::default();
     for target in asan_targets {
@@ -1119,7 +1426,7 @@ fn sanitized_and_lanes(
     }
     let scope = Text::from("the asan entry");
     let required = map(asan.get("required"), "the asan entry's required map")?;
-    let required = derive_witnesses(&scope, required, &asan_ignored, catalog)?;
+    let required = derive_witnesses(&scope, required, &asan_ignored, catalog, &[])?;
     let mut copied = asan.clone();
     copied.insert("ignored", asan_ignored.value());
     copied.insert("required", Value::Object(required));
@@ -1186,7 +1493,7 @@ fn sanitized_and_lanes(
 fn parsed(
     path: &Path,
     kind: &str,
-    reader: fn(&Path) -> Result<Text, Error>,
+    reader: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Value, Error> {
     let text = reader(path)?;
     // `reader` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
@@ -1221,7 +1528,31 @@ fn parsed(
 /// [`check_inventory`] gives, or its fault; an error of [`load_registry`]; an error of [`parsed`] for
 /// the catalog; and an error of [`declare`].
 pub fn load_inventory(inventory: &Path, registry: &Path, catalog: &Path) -> Result<Value, Error> {
-    declared_with_registry(inventory, registry, catalog, read).map(|loaded| loaded.declared)
+    declared_with_registry(inventory, registry, catalog, &read).map(|loaded| loaded.declared)
+}
+
+/// `Committed` holds the three documents a load reads ahead of its declaration: the inventory, which
+/// [`check_inventory`] passes, the registry loaded under the inventory's baseline, and the catalog as
+/// its text parses.
+pub struct Committed {
+    pub inventory: Value,
+    pub registry: Registry,
+    pub catalog: Value,
+}
+
+/// `read_committed` reads the three files as [`load_inventory`] reads them and declares nothing. A
+/// caller that judges the catalog's records itself gives [`declare`] the records it admits, so that
+/// its own report names each record [`check_shape`] fails.
+///
+/// # Errors
+///
+/// `read_committed` returns the errors of [`load_inventory`] ahead of its declaration.
+pub fn read_committed(
+    inventory: &Path,
+    registry: &Path,
+    catalog: &Path,
+) -> Result<Committed, Error> {
+    committed_through(inventory, registry, catalog, &read)
 }
 
 pub(super) struct Documents {
@@ -1235,8 +1566,23 @@ pub(super) fn declared_with_registry(
     inventory: &Path,
     registry: &Path,
     catalog: &Path,
-    reader: fn(&Path) -> Result<Text, Error>,
+    reader: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Documents, Error> {
+    let read = committed_through(inventory, registry, catalog, reader)?;
+    Ok(Documents {
+        declared: declare(&read.inventory, &read.registry, &read.catalog)?,
+        registry: read.registry,
+        committed: read.inventory,
+        catalog: read.catalog,
+    })
+}
+
+fn committed_through(
+    inventory: &Path,
+    registry: &Path,
+    catalog: &Path,
+    reader: &dyn Fn(&Path) -> Result<Text, Error>,
+) -> Result<Committed, Error> {
     let document = parsed(inventory, "inventory", reader)?;
     if let Some(problem) = check_inventory(&document)? {
         let words = text!("malformed inventory ", inventory, ": ", problem);
@@ -1252,10 +1598,9 @@ pub(super) fn declared_with_registry(
     };
     let rows = registry_through(registry, baseline, reader)?;
     let records = parsed(catalog, "catalog", reader)?;
-    Ok(Documents {
-        declared: declare(&document, &rows, &records)?,
+    Ok(Committed {
+        inventory: document,
         registry: rows,
-        committed: document,
         catalog: records,
     })
 }

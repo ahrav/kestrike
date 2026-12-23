@@ -53,12 +53,24 @@ pub fn reach(family: &str, witness: &str) -> Result<Case, Refusal> {
 }
 
 /// Callers provide the full safety-case name; its `-reached` companion shares the recipe and bound.
+/// The companion's witness holds at the turn the recipe's last action reaches, so it declares a violating
+/// trace of the recipe's length plus one states: the initial state and the state after each action.
+///
+/// # Errors
+///
+/// For an empty `recipe`, `directed` returns a `Refusal` containing `name`. An empty recipe would place
+/// the companion's witness at turn 0, the initial state.
 pub fn directed(
     family: &str,
     name: &str,
     recipe: &[&str],
     outcome: &str,
 ) -> Result<[Case; 2], Refusal> {
+    if recipe.is_empty() {
+        return Err(Refusal(format!(
+            "{name}: a directed run takes a recipe of one action or more"
+        )));
+    }
     let mut run = declaration(family, name.into());
     let len = recipe.len();
     run.recipe = recipe.iter().map(|&action| action.into()).collect();
@@ -69,6 +81,7 @@ pub fn directed(
     reached.name.push_str("-reached");
     reached.expected = Expected::Violation;
     reached.invariant = Some("runWitness".into());
+    reached.trace = Some(Integer::from(len + 1));
     reached.extra = format!("  val runWitness = not(turn == {len} and ({outcome}))\n");
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
@@ -254,6 +267,25 @@ pub(super) fn framed(
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
+    framed_with(
+        case,
+        source,
+        family,
+        bindings,
+        frame,
+        super::dispatch::read_model,
+    )
+}
+
+/// `framed_with` follows [`framed`]'s contract using the supplied model reader.
+pub(super) fn framed_with(
+    case: &Case,
+    source: &Path,
+    family: &str,
+    bindings: &str,
+    frame: fn(Option<&[&str]>) -> String,
+    read: impl FnOnce(&Path) -> Result<String, Refusal>,
+) -> Result<InputTexts, Refusal> {
     instance_as(
         case,
         source,
@@ -261,6 +293,7 @@ pub(super) fn framed(
         &format!("{family}Case"),
         bindings,
         frame,
+        read,
     )
 }
 
@@ -273,16 +306,22 @@ pub(super) fn instance_as(
     main: &str,
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
+    read: impl FnOnce(&Path) -> Result<String, Refusal>,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
-    let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
-    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
-    let text = mutate(case, super::dispatch::read_model(&path)?)?;
+    let path = pure_joined(source, &file);
+    let text = mutate(case, read(&path)?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
     let instance = fixtures::case::module(main, family, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+/// `pure_joined` strips `.` components before the model reader receives the path.
+pub(super) fn pure_joined(base: &Path, tail: impl AsRef<OsStr>) -> PathBuf {
+    let joined = paths::join(base.as_os_str().as_bytes(), tail.as_ref().as_bytes());
+    PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)))
 }
 
 pub(super) fn setting<'c>(case: &'c Case, name: &str, default: &'c str) -> &'c str {

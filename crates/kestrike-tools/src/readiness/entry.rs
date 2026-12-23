@@ -330,7 +330,7 @@ fn verified_status(
 /// one absolute, resolved path, shared by the runbook's read and the repository's reads. A refusal
 /// writes a value of `entry` by recursion, so each value nests within [`crate::json::MAX_DEPTH`]
 /// levels, the JSON reader's limit. `sources` reads
-/// the repository: the actions' anchors can start Git, Cargo, the lister and the Python command on the
+/// the repository: the actions' anchors can start Git, Cargo and the lister on the
 /// conditions [`check_action`] states; [`cited_readings`] reads Git's listing through `sources`, which
 /// starts Git where `sources` holds no listing yet, and placing a cited Rust source in a build can start
 /// Cargo and the lister.

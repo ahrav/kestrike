@@ -504,7 +504,8 @@ impl Machine {
             && self.epoch == session.epoch()
     }
 
-    #[cfg(test)]
+    /// The availability withhold's inputs. Whether they withhold a GET is judged at a clock reading
+    /// ([`Withhold::withholds`]).
     pub(crate) fn withhold(&self) -> &Withhold {
         &self.withhold
     }
@@ -850,7 +851,7 @@ impl Machine {
 
     /// The Register, Acquire and Report gate uses the returned `PreBoundary` machine as input, with its window
     /// anchored at time zero.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn issued(bounds: Bounds, session: &Session, pair: Pair) -> Self {
         let mut machine = Self::gated(bounds, session, pair);
         machine.renew(0);

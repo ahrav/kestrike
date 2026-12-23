@@ -14,14 +14,17 @@ use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
-use super::fixture::{ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture};
+use super::fixture::{
+    ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ,
+};
 use super::host::Kernel;
+use super::replay_control::lists;
 
-/// The wait between two lookup probes, and between a failed batch and its second lookup.
+/// The wait between two lookup probes, and between a failed replay and its second lookup.
 const INTERVAL: Duration = Duration::from_millis(100);
-/// The first command of every restore batch for the fixture's ENI.
+/// The first command of every restore of the fixture's ENI.
 const MTU: &str = "ip link set dev if6 mtu 9001";
-/// The link listing that precedes every batch; it names no device and writes none.
+/// The link listing that precedes every restore's commands; it names no device and writes none.
 const LISTING: &str = "ip -o link show";
 
 /// What one release did, in plain values.
@@ -36,7 +39,8 @@ struct Seen {
     settles_left: usize,
     /// Every command release ran, in order.
     runs: Vec<String>,
-    /// Whether the binding record is still in the state directory.
+    /// Whether the binding record is still in the state directory, byte for byte as it stood ahead of
+    /// the release.
     record_kept: bool,
 }
 
@@ -62,6 +66,7 @@ fn whole_intervals(waited: Duration) -> u32 {
 
 /// Runs release and records what it did. It asserts nothing.
 fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
+    let before = fs::read(mappings_path(&fixture.state_dir())).ok();
     let started = binder.kernel.now();
     let ended = match binder.release(&[]) {
         Ok(_) => "ok".to_owned(),
@@ -75,7 +80,8 @@ fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
         waits: whole_intervals(waited),
         settles_left: binder.kernel.on_settle.borrow().len(),
         runs: binder.kernel.runs.borrow().clone(),
-        record_kept: mappings_path(&fixture.state_dir()).exists(),
+        record_kept: before.is_some()
+            && fs::read(mappings_path(&fixture.state_dir())).ok() == before,
     }
 }
 
@@ -105,15 +111,20 @@ fn returning_after(fixture: &Fixture, binder: &Binder<FakeKernel>, waits: usize)
     settles.push(Box::new(move || fs::rename(&away, &home).unwrap()));
 }
 
-/// Whether every command but the link listings names the ENI by its interface index, the whole word
-/// behind `dev`, and one does.
+/// Whether every command but the listings of the host's links and routes names the ENI by its
+/// interface index, the whole word behind `dev`, and one of them writes: a log of listings alone,
+/// the route read's listing by device among them, restores nothing. The listings that name no device
+/// are the link listing ahead of a replay's commands and the last two of the route read.
 fn targets_only_if6(runs: &[String]) -> bool {
     let on_if6 = |run: &String| {
         let mut words = run.split_whitespace().skip_while(|word| *word != "dev");
         words.nth(1) == Some("if6")
     };
-    let mut writes = runs.iter().filter(|run| *run != LISTING).peekable();
-    writes.peek().is_some() && writes.all(on_if6)
+    let of_the_host = |run: &String| *run == LISTING || ROUTE_READ[1..].contains(&run.as_str());
+    // The replay control's rule tells a listing a restore reads from every other run, which writes or
+    // is a listing no restore is known to read.
+    let writes = |run: &String| !lists(run);
+    runs.iter().any(writes) && runs.iter().filter(|run| !of_the_host(run)).all(on_if6)
 }
 
 /// Two devices carry the recorded MAC on the recorded function, so no device is the
@@ -265,10 +276,10 @@ fn a_lookup_makes_at_most_fifty_probes_and_forty_nine_waits() {
     );
 }
 
-/// One restore runs at most 51 batches. Every batch fails at its first command and every interval
+/// One restore runs at most 51 replays. Every replay fails at its first command and every interval
 /// renames the device, so each failure is followed by one wait and a rerun under the new name; the
 /// 51st failure, after the 50th rename, is returned as the network step's error with the record
-/// kept. Each batch is a link listing and the refused command on the interface index.
+/// kept. Each replay is a link listing and the refused command on the interface index.
 #[test]
 fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
     let (fixture, binder) = bound();
@@ -306,10 +317,65 @@ fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
     );
 }
 
-/// A failed batch reruns only under a newly resolved name. A rename that lands while the batch
+/// One restore runs at most 102 write batches, two for each of its 51 replays. Every replay passes
+/// its batch of the MTU, the link state and the addresses and its route read and is refused its
+/// route command, and every interval renames the device. Each replay is then four `ip` processes:
+/// the link listing, the batch ahead of the route read, the read, and the batch of the routes. No
+/// word of the fixture's record makes a batch run as several processes, so each write batch is one
+/// process here, and the count of processes that write is the count of write batches. The
+/// 51st failure, after the 50th rename, is returned as the network step's error with the record
+/// kept.
+#[test]
+fn a_restore_runs_at_most_two_write_batches_a_replay_and_one_hundred_and_two_across_renames() {
+    const ROUTE: &str =
+        "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6";
+    let (fixture, binder) = bound();
+    binder.kernel.processes.borrow_mut().clear();
+    (binder.kernel.outputs.borrow_mut()).insert(ROUTE.into(), None);
+    let names = ["ens6", "eth0"];
+    let renames = (0..60).map(|turn| {
+        let (from, to) = (
+            net(&fixture, names[turn % 2]),
+            net(&fixture, names[(turn + 1) % 2]),
+        );
+        Box::new(move || fs::rename(&from, &to).unwrap()) as Box<dyn FnOnce()>
+    });
+    binder.kernel.on_settle.borrow_mut().extend(renames);
+    let seen = release(&fixture, &binder);
+    let starts = binder.kernel.processes.borrow().clone();
+    drop(binder);
+    drop(fixture);
+
+    // The first command each `ip` process of the release read.
+    let first: Vec<&str> = (starts.iter())
+        .map(|start| seen.runs[*start].as_str())
+        .collect();
+    let replays = first.iter().filter(|run| **run == LISTING).count();
+    let write_batches = first.iter().filter(|run| !lists(run)).count();
+    assert_eq!(
+        (
+            seen.ended.as_str(),
+            replays,
+            write_batches,
+            first.len(),
+            seen.waits,
+            seen.settles_left,
+            seen.record_kept
+        ),
+        ("step:network", 51, 102, 204, 51, 60 - 51, true),
+        "{seen:?}"
+    );
+    assert!(
+        (first.chunks(4)).all(|replay| replay == [LISTING, MTU, ROUTE_READ[0], ROUTE]),
+        "each replay lists the links, writes its first batch, reads the routes and is refused its \
+         route: {first:?}"
+    );
+}
+
+/// A failed replay reruns only under a newly resolved name. A rename that lands while the replay
 /// fails is seen by the lookup right after it, so the rerun follows with no wait. A rename that
 /// lands during the next interval is seen by the second lookup, so the rerun follows one wait. In
-/// both the first batch stops at its refused command and the rerun completes on the same index.
+/// both the first replay stops at its refused command and the rerun completes on the same index.
 #[test]
 fn a_failed_batch_reruns_under_a_new_name_found_at_once_or_after_one_interval() {
     let renamed_before_release = |binder: &Binder<FakeKernel>, fixture: &Fixture| {
@@ -371,8 +437,8 @@ fn a_failed_batch_reruns_under_a_new_name_found_at_once_or_after_one_interval() 
     }
 }
 
-/// A batch that fails under a name the device keeps through one interval is not rerun: release
-/// returns that batch's error as the network step's after exactly one wait, and keeps the record.
+/// A replay that fails under a name the device keeps through one interval is not rerun: release
+/// returns that replay's error as the network step's after exactly one wait, and keeps the record.
 #[test]
 fn a_failed_batch_under_an_unchanged_name_returns_its_error() {
     let (fixture, binder) = bound();
@@ -397,11 +463,12 @@ fn a_failed_batch_under_an_unchanged_name_returns_its_error() {
     );
 }
 
-/// Each batch sets the MTU, then the link state, then the recorded addresses in the recorded
-/// order, then the recorded routes: host-scope routes, then link-scope and other gateway-less
-/// routes, then the rest. The recorded host-scope route of the local table is the kernel's own
-/// and is not replayed. Every command names the interface index, after the link listing. The
-/// record the batch replays holds the MTU, the link state, each address with its broadcast
+/// Each restore sets the MTU, then the link state, then the recorded addresses in the recorded
+/// order, reads the host's routes, then writes the recorded routes: host-scope routes, then
+/// link-scope and other gateway-less routes, then the rest. The recorded host-scope route of the
+/// local table is the kernel's own and is not replayed. Every command that writes, and the route
+/// read's listing by device, names the interface index, after the link listing. The
+/// record the restore replays holds the MTU, the link state, each address with its broadcast
 /// address, metric and `noprefixroute`, and the main-table routes alone, and the device release
 /// restores holds interface index 6.
 #[test]
@@ -466,6 +533,9 @@ fn each_restore_batch_orders_the_mtu_link_addresses_and_routes() {
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
             "ip addr replace 10.0.1.6/24 brd 10.0.1.255 noprefixroute dev if6",
+            ROUTE_READ[0],
+            ROUTE_READ[1],
+            ROUTE_READ[2],
             "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
             "ip route replace 10.9.0.0/16 via 10.0.1.1 metric 50 dev if6",
         ]
@@ -484,21 +554,36 @@ fn a_wait_that_is_no_whole_number_of_intervals_matches_no_count() {
     assert_eq!(whole_intervals(Duration::from_millis(101) * 49), u32::MAX);
 }
 
-/// The control for the first clause of `targets_only_if6`: a log of link listings alone holds no
-/// command on the ENI, so it does not count as targeting it.
+/// The control for the first clause of `targets_only_if6`: a log of listings alone holds no command
+/// that writes to the ENI, so it does not count as targeting it, whether or not it holds the route
+/// read's listing by the ENI's index.
 #[test]
 fn a_log_without_a_command_targets_no_device() {
     assert!(targets_only_if6(&[LISTING.to_owned(), MTU.to_owned()]));
     assert!(!targets_only_if6(&[LISTING.to_owned()]));
+    assert!(!targets_only_if6(&[
+        LISTING.to_owned(),
+        ROUTE_READ[1].to_owned(),
+        ROUTE_READ[2].to_owned()
+    ]));
+    let read_only: Vec<String> = std::iter::once(LISTING)
+        .chain(ROUTE_READ)
+        .map(str::to_owned)
+        .collect();
+    assert!(!targets_only_if6(&read_only), "{read_only:?}");
     assert!(!targets_only_if6(&[]));
 }
 
 /// The control for the second clause of `targets_only_if6`: one command on another interface index
 /// beside the ENI's own commands is a command on another device, and so is one on an index whose
-/// name only starts with `if6`.
+/// name only starts with `if6`, and so is the route read's listing by device on another index.
 #[test]
 fn a_log_with_a_command_on_another_index_does_not_target_if6_alone() {
-    for other in ["ip link set dev if7 up", "ip link set dev if60 up"] {
+    for other in [
+        "ip link set dev if7 up",
+        "ip link set dev if60 up",
+        "ip -4 -o route show table all dev if7",
+    ] {
         assert!(
             !targets_only_if6(&[LISTING.to_owned(), MTU.to_owned(), other.to_owned()]),
             "{other}"

@@ -214,10 +214,10 @@ pub(crate) fn placed_again(path: &Path, bytes: &[u8]) {
 
 /// The thread's limit under which a case runs a command whose reservation is to fail. The committed
 /// catalog, the largest file a command reads in place, is smaller.
-pub(crate) const UNFIT_LIMIT: usize = 4 << 20;
+pub(crate) const UNFIT_LIMIT: usize = 16 << 20;
 
-/// The text of `object` with a first member `key` of an array of a million zeros. The zeros and
-/// commas occupy 1,999,999 bytes, under half of [`UNFIT_LIMIT`], so for a small `object` a read under
+/// The text of `object` with a first member `key` of an array of four million zeros. The zeros and
+/// commas occupy 7,999,999 bytes, under half of [`UNFIT_LIMIT`], so for a small `object` a read under
 /// the limit takes the file, and the parsed array requires a reservation above the limit. Where
 /// `object` holds `key` again, a read that gives a repeated key its last value returns the value of
 /// `object`. `padded` panics where the committed catalog no longer fits under the limit, since a
@@ -232,7 +232,7 @@ pub(crate) fn padded(object: &str, key: &str) -> String {
          {UNFIT_LIMIT} bytes: raise UNFIT_LIMIT and the count of zeros together"
     );
     let rest = object.strip_prefix('{').expect("an object's text");
-    format!("{{\"{key}\": [{}], {rest}", vec!["0"; 1_000_000].join(","))
+    format!("{{\"{key}\": [{}], {rest}", vec!["0"; 4_000_000].join(","))
 }
 
 #[cfg(test)]

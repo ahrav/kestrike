@@ -20,7 +20,7 @@ use super::{
     CHILD, COPY, Case, child, guardrails, killed_run, listing, listing_top, set, started_again,
     tail, text_of,
 };
-use crate::host_stop_support::{START, Scratch, TARGET, free_lock};
+use crate::host_stop_support::{START, TARGET, free_lock, scratch};
 use crate::restart::bounded;
 
 const ALL: [&str; 4] = ["roles", "stop", "stopped", "abort"];
@@ -449,7 +449,7 @@ fn an_ignored_hangup_stays_ignored() {
         assert_eq!(disposition(libc::SIGHUP), libc::SIG_IGN);
         return;
     }
-    let place = Scratch::new("ignored-child");
+    let place = scratch("ignored-child");
     let (status, shown) = child(IGNORED, &place.0, &[]);
     assert!(status.success(), "{shown}");
     assert!(shown.contains("1 passed"), "{shown}");
@@ -542,7 +542,7 @@ fn a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_t
         (Vec::new(), vec![COPY.to_owned()])
     );
 
-    let place = Scratch::new("read-ignored-child");
+    let place = scratch("read-ignored-child");
     let (status, shown) = child(READ, &place.0, &[]);
     assert!(status.success(), "{shown}");
     assert!(shown.contains("1 passed"), "{shown}");
@@ -556,7 +556,7 @@ fn a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_t
 /// starts for its ignored hangup finds the token and prints no count.
 #[test]
 fn the_child_variable_without_the_parents_token_runs_the_signal_rows() {
-    let scratch = Scratch::new("read-variable");
+    let scratch = scratch("read-variable");
     let mut command = Command::new(std::env::current_exe().expect("the test executable"));
     command
         .args(["--exact", &format!("host_stop_controller::{READ}")])

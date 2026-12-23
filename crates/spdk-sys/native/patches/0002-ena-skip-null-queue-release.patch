@@ -1,0 +1,38 @@
+net/ena: return from a queue release on a null queue slot
+
+A null slot is a queue slot below the port's configured queue count that
+holds no ring: no queue setup filled it, or the setup that was to replace its
+ring failed after ethdev had cleared it. ena_close, in the primary process
+and on an adapter it has not closed, releases every configured receive and
+transmit slot. At the pinned DPDK commit ena_rx_queue_release and
+ena_tx_queue_release read a member of the ring and test the slot nowhere, so
+the close of a port that holds a null slot reads through a null pointer.
+
+Upstream DPDK holds a null test ahead of the first member access of both
+functions at its tag v25.11, added by its commit b417bd3d2b1e ("net/ena:
+rework sanity checks"). The two hunks add that test as the tag holds it and
+take nothing else of that commit.
+
+diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev.c
+--- a/dpdk/drivers/net/ena/ena_ethdev.c
++++ b/dpdk/drivers/net/ena/ena_ethdev.c
+@@ -999,6 +999,9 @@ static void ena_rx_queue_release(struct rte_eth_dev *dev, uint16_t qid)
+ {
+ 	struct ena_ring *ring = dev->data->rx_queues[qid];
+ 
++	if (!ring)
++		return;
++
+ 	/* Free ring resources */
+ 	rte_free(ring->rx_buffer_info);
+ 	ring->rx_buffer_info = NULL;
+@@ -1019,6 +1022,9 @@ static void ena_tx_queue_release(struct rte_eth_dev *dev, uint16_t qid)
+ {
+ 	struct ena_ring *ring = dev->data->tx_queues[qid];
+ 
++	if (!ring)
++		return;
++
+ 	/* Free ring resources */
+ 	rte_free(ring->push_buf_intermediate_buf);
+ 

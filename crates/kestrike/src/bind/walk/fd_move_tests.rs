@@ -10,7 +10,9 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::sync::Mutex;
 
-use super::{Facts, Node, Os, Queue, SHARE, Status, TASK_LINKS, Walker, answer};
+use super::super::identity::walk_label;
+use super::super::reading_label_tests::printed;
+use super::{Facts, Node, Os, Queue, SHARE, Status, TASK_LINKS, Unanswered, Walker, answer};
 
 const PID: u32 = 1 << 23;
 /// The process's second thread.
@@ -87,6 +89,13 @@ impl Moving {
     /// The walk's answer for a table holding [`HELD`] at `held`, with one
     /// walker, and the number that holds [`HELD`] once the walk ends.
     fn walk(others: Vec<u32>, held: u32, moves: Move) -> (Option<Vec<Node>>, u32) {
+        let (answer, held) = Self::walked(others, held, moves);
+        (answer.ok(), held)
+    }
+
+    /// As [`walk`](Self::walk), with the cause of a walk that has no
+    /// answer.
+    fn walked(others: Vec<u32>, held: u32, moves: Move) -> (Result<Vec<Node>, Unanswered>, u32) {
         let os = Self {
             moves,
             others,
@@ -102,7 +111,7 @@ impl Moving {
             walkers: 1,
         };
         let queue = Queue::<String>::default();
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let listed = queue.list(&os, &String::new(), &mut Default::default());
         Walker::new(&os, &queue, &|node| node == HELD, facts).walk(&found);
         let answer = answer(found, listed);
@@ -256,14 +265,22 @@ fn a_descriptor_of_a_queued_share_moved_before_its_read_is_reported() {
 }
 
 /// A descriptor that moves at every read is never read, so the walk has no
-/// answer: it fails instead of reporting the node unused.
+/// answer: it fails instead of reporting the node unused. Each listing of
+/// the table returns a number the walk has yet to read, so the walk fails
+/// at its bound on listing a table again, and the check prints that cause
+/// under the walk's descriptors label.
 #[test]
 fn a_descriptor_that_moves_at_every_read_fails_the_walk() {
-    let (answer, held) = Moving::walk(vec![3], 9, Move::OnEveryRead);
+    let (answer, held) = Moving::walked(vec![3], 9, Move::OnEveryRead);
     assert!(held > 9, "premise: the descriptor moved when it was read");
     assert_eq!(
-        answer, None,
+        answer,
+        Err(Unanswered::Descriptors),
         "a node open through the whole walk and never read left the walk an answer"
+    );
+    assert_eq!(
+        answer.map_err(|cause| printed(walk_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=processes-descriptors".to_owned())
     );
 }
 
@@ -272,13 +289,14 @@ fn a_descriptor_that_moves_at_every_read_fails_the_walk() {
 /// fails instead of reporting the node unused.
 #[test]
 fn a_descriptor_that_moves_between_two_numbers_at_every_read_fails_the_walk() {
-    let (answer, held) = Moving::walk(vec![3], 9, Move::Between { a: 9, b: 12 });
+    let (answer, held) = Moving::walked(vec![3], 9, Move::Between { a: 9, b: 12 });
     assert!(
         held == 9 || held == 12,
         "premise: the descriptor stayed on one of its two numbers"
     );
     assert_eq!(
-        answer, None,
+        answer,
+        Err(Unanswered::Descriptors),
         "a node open through the whole walk and never read left the walk an answer"
     );
 }

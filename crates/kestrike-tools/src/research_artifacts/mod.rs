@@ -11,6 +11,8 @@ mod rules;
 mod scan;
 
 pub use command::command;
+pub(crate) use manifests::on_stack;
+pub(crate) use rules::{Entry, tree_entries};
 pub use scan::scan;
 
 pub const TOOL: &str = "scan-research-artifacts";

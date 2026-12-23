@@ -118,17 +118,17 @@
       },
       "kind": "history",
       "judge": "chaos-judge-invariant ks-no-fill-admitted-after-close",
-      "oracle": "The closed owner's check of the scripted history k9-placement-across-close, in the simulation harness (crates/kestrike/src/net/world_tests/histories/keyops.rs, a cfg(test) tree). After the owner's close it places the fill promised before the close and asks for its shard hold, and it fails the run through the rule text when the closed cache grants the placement and then the shard hold, or refuses either Closed and keeps an additional-key claim, apart from the cache's own admission code.",
+      "oracle": "Two checks of scripted histories in the simulation harness (crates/kestrike/src/net/world_tests/histories/keyops.rs, a cfg(test) tree), each apart from the cache's own admission code. In ks-closed-owner-admits-no-fill, the closed storage's check closed_admits_nothing of the history k5-closed-admits-nothing: after the storage's close it publishes the fill kept before the close, begins a fill of a second key and looks the first key up, and it fails the run through the rule text when the closed storage admits the fill of the second key. The same check fails an admitted publication and a leased lookup through two other rule texts, which this row does not judge. In ks-escape-2075, the closed owner's check of the history k9-placement-across-close: after the owner's close it places the fill promised before the close and asks for its shard hold, and it fails the run through the rule text when the closed cache grants the placement and then the shard hold, or refuses either Closed and keeps an additional-key claim.",
       "witness": {
-        "check": "a run of a scenario whose history declares this violation: the history reaches the defect of #298 with no plant, so a live run of the unfixed cache is broken through the row's rule",
+        "check": "a valid run of ks-closed-owner-admits-no-fill: at least the witness minimum of passes of k5-closed-admits-nothing, and a pass ends only after closed_admits_nothing read Closed for the publication, for the fill of the second key and for the lookup on the closed storage and close service returned every slot and fill record; a valid run of ks-escape-2075 is a witness by the closed owner's check of k9-placement-across-close",
         "obligation": 2,
         "expect": "no violation under the row's rule"
       },
       "control": {
         "kind": "seeded-defect",
-        "defect": "k9-placement-judged-open",
-        "how": "the history k9-placement-judged-open, the control of k9-placement-across-close, runs the pin's steps with the owner's close skipped, so the open owner grants the placed fill and the same check fails that grant through the row's rule whatever the cache does; named as the control, it joins the swept profiles and the sweep counts its caught runs under the rule in caught_rules",
-        "scenario": "ks-escape-2075",
+        "defect": "k5-open-fill-judged-closed",
+        "how": "the history k5-open-fill-judged-closed runs the steps of k5-closed-admits-nothing with the owner's close in the place of the storage's close, so the closed owner refuses the kept fill's publication Closed, the storage's own admission stays open and admits the fill of the second key, and closed_admits_nothing fails that admission through the row's rule; named as the control, it joins the swept profiles and the sweep counts its caught runs under the rule in caught_rules. It plants no cache defect: the storage it judges never closed, so the admission it fails is legal",
+        "scenario": "ks-closed-owner-admits-no-fill",
         "expect": "a fill admitted after the cache closed"
       }
     },
@@ -309,6 +309,40 @@
       ],
       "deadline_s": 3600,
       "judge": "chaos-judge-validity ks-escape-2075",
+      "invariants": [
+        "ks-no-fill-admitted-after-close"
+      ],
+      "runs_required": 2,
+      "status": "open"
+    },
+    {
+      "id": "ks-closed-owner-admits-no-fill",
+      "text": "One sweep of the scripted history k5-closed-admits-nothing by name, which closes the storage's admission while a written fill is kept and judges the closed storage's answers to that fill's publication, to a fill of a second key and to a lookup, at default counts, runs 28 workers in batches of 30 s for 120 s on a new root, and counts at least 500 passing runs of it.",
+      "source": {
+        "kind": "owner",
+        "ref": "the answer of the owner's delegate to the stop note chaos/loop/stops/closed-owner-admits-no-fill.md, which names this scenario and which chaos/approval-policy.md asks of a scenario outside an agreed scenario's envelope; the scripted history k5-closed-admits-nothing of crates/kestrike/src/net/world_tests/histories/keyops.rs, family K5, which judges the rule text of ks-no-fill-admitted-after-close (docs/agents/simulation.md, An agreed property, place 2), with its control k5-open-fill-judged-closed; the count of 500 is the tally of a scripted history in docs/agents/simulation.md"
+      },
+      "load": {
+        "reference": "k5-closed-admits-nothing; no production figure applies: a sweep runs seeds in virtual time at the rate the worker's cores allow, so its load is a count of runs and not a rate of requests",
+        "multiple": 1,
+        "workers": 28,
+        "batch_s": 30,
+        "for_s": 120
+      },
+      "fault": {
+        "kind": "none"
+      },
+      "load_delivery": {
+        "min_passes_per_profile": 500
+      },
+      "restoration": "Each run sweeps a new root under its own campaign name with the archive the harness is given, so no state of an earlier run reaches it. The harness records in run.json left_a_process 0, the count of processes in every cgroup under the cgroup root it gave the run's campaign sweep and campaign confirm, read at the run's end after every command exited, with that root present, so a missing or unreadable root stops the record; and archive_verified true, which restates the sweep's own closing verification of the archive, read as campaign sweep's return by itself with exit 0, or with its verdict exit 1 for alarm, no_pass or unreached, both of which follow that verification, with its checkpoint unmarked for a changed archive. The validity judge requires both.",
+      "stop_conditions": [
+        "the campaign process passes the run deadline deadline_s",
+        "campaign sweep exits 2, 3 or 4",
+        "the sweep is killed or receives SIGINT or SIGTERM"
+      ],
+      "deadline_s": 3600,
+      "judge": "chaos-judge-validity ks-closed-owner-admits-no-fill",
       "invariants": [
         "ks-no-fill-admitted-after-close"
       ],

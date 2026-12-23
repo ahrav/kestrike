@@ -6,7 +6,7 @@
 //! lists no host in the reconciler's zone.
 
 use kestrike::failover::attachments::Unlisted;
-use kestrike::failover::records::Host;
+use kestrike::failover::records::{Host, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{
@@ -46,5 +46,9 @@ impl<R, I: InstanceSource, V> InstanceSource for Sources<R, I, V> {
 impl<R, I, V: VolumeSource> VolumeSource for Sources<R, I, V> {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         self.volumes.volumes(zone)
+    }
+
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        self.volumes.sighted()
     }
 }

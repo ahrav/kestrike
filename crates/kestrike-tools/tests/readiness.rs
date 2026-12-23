@@ -14,8 +14,9 @@ use std::time::Duration;
 use kestrike_tools::json::Text;
 use kestrike_tools::paths::DEPTH;
 use kestrike_tools::readiness::{PINS, RECORD};
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::launcher;
+use crate::paths::tests::Scratch;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
@@ -29,7 +30,8 @@ const BUILT_WITHIN: Duration = Duration::from_secs(1800);
 const LIMIT: usize = 4096;
 /// `STACK_LIMIT` is the soft stack limit of a run under `prlimit`, in bytes.
 const STACK_LIMIT: usize = 256 << 10;
-/// `KEPT` names the variables of the test process that reach the launcher: `PATH` holds rustup,
+/// `KEPT` names the variables of the test process that reach the launcher beside the entries of
+/// Cargo's incremental setting that [`launcher::kept`] hands on: `PATH` holds rustup,
 /// Cargo, Python and Git, `HOME`, `RUSTUP_HOME` and `CARGO_HOME` place the toolchains and Cargo's
 /// registry, `RUSTUP_TOOLCHAIN` names the toolchain of the Cargo that builds the lister,
 /// `CARGO_BUILD_JOBS` caps the jobs of both builds, and `TMPDIR` names the directory of their
@@ -51,22 +53,9 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("readiness-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// `made` makes a scratch directory of this suite under the scratch root.
+fn made() -> Scratch {
+    Scratch::within(scratch_root(), "readiness")
 }
 
 fn text(bytes: Vec<u8>) -> String {
@@ -84,7 +73,7 @@ fn started(words: &[&OsStr]) -> Command {
 /// `kestrike-tools <checkout> readiness -h` exits 0 with an empty standard error.
 #[test]
 fn the_script_run_as_a_command_exits_with_the_status_of_its_check() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let absent = scratch.0.join("absent.json");
     let refused: Output = bounded(
         started(&["check".as_ref(), "--record".as_ref(), absent.as_os_str()]),
@@ -116,7 +105,7 @@ fn the_script_run_as_a_command_exits_with_the_status_of_its_check() {
 /// starts under an empty environment, so standard error holds the tool's line alone.
 #[test]
 fn help_past_the_file_size_limit_exits_120_with_the_write_s_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let out = scratch.0.join("out");
     File::create_new(&out)
         .and_then(|mut full| full.write_all(&[b'x'; LIMIT]))
@@ -162,7 +151,7 @@ fn pinned(record: &Path) -> Output {
 /// copy itself.
 #[test]
 fn pin_repairs_a_record_behind_the_deepest_chain_of_links_under_a_stack_limit_of_256_kib() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let committed = text(fs::read(tree().join(RECORD)).expect("the committed record reads"));
     let (key, file, _) = PINS[0];
     let opening = format!("\"{key}\": \"");
@@ -203,10 +192,10 @@ fn pin_repairs_a_record_behind_the_deepest_chain_of_links_under_a_stack_limit_of
     assert!(kept.file_type().is_symlink());
 }
 
-/// The launcher checks the live catalog and record under an environment of the variables of `KEPT`
-/// alone, each with the test process's value. The launcher's shell, Cargo, Python and Git then read
-/// their defaults where the test process names a startup file, a trace, a locale, a repository or a
-/// target directory.
+/// The launcher checks the live catalog and record under an environment of the entries that
+/// [`launcher::kept`] gives for `KEPT` alone, each with the test process's value. The launcher's
+/// shell, Cargo, Python and Git then read their defaults where the test process names a startup
+/// file, a trace, a locale, a repository or a target directory.
 #[test]
 fn the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error() {
     let top = tree();
@@ -215,10 +204,7 @@ fn the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error() {
         .arg(top.join("scripts/tool.sh"))
         .args(["readiness", "check"])
         .env_clear()
-        .envs(
-            KEPT.iter()
-                .filter_map(|name| Some((name, std::env::var_os(name)?))),
-        )
+        .envs(launcher::kept(&KEPT, std::env::vars_os()))
         .current_dir(&top);
     let checked = bounded(command, BUILT_WITHIN);
     let report = text(checked.stdout);

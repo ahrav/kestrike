@@ -16,6 +16,9 @@
 //! - [`stop_port`] proves the port's DMA off; its proof releases the packet
 //!   mempools and then retires the port's lease, so the registration may
 //!   undo.
+//! - [`PATCHES`] states two digests of the native patch set, as the binding
+//!   crate's library holds them: the one the linked install's build record
+//!   states and the one of the checkout the build read.
 //!
 //! Datagrams to a peer leave from [`SOURCE_PORTS`] consecutive ports at this
 //! host's base port, addressed to the peer's base port through the next-hop
@@ -119,6 +122,21 @@ impl fmt::Display for StartupReport {
     }
 }
 
+/// Two digests of the native patch set, as the binding crate's library holds
+/// them: the digest the linked install's build record states, `None` where
+/// the binding crate's build handed none on, ahead of the digest of the patch
+/// set the build read in its checkout. Each digest is 64 lowercase
+/// hexadecimal digits. The first is the record's statement and no measure of
+/// the linked archives: the two differ where the record states another patch
+/// set than the checkout holds, and two equal digests say that the record and
+/// the checkout agree. The archives are held to the record only where the
+/// starter of the build states their measure to the binding crate's build,
+/// which then hands on no digest for a record that describes other archives.
+/// The lab-built owner program states the two in the line its start prints;
+/// its package names no binding crate, so it reads them here, and the item
+/// stands under no cfg, since the two are facts of every build.
+pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
+
 /// Why the dataplane did not attach or start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataplaneError {
@@ -190,6 +208,23 @@ pub fn stations(
     Ok((local, peers))
 }
 
+/// Checks that the inventory is this host's, from this boot.
+///
+/// # Errors
+///
+/// `Inventory` naming the host, instance or boot check.
+pub(crate) fn current(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
+    let (instance, boot) = host
+        .instance_and_boot()
+        .ok_or(DataplaneError::Inventory("host"))?;
+    mappings.check_current(&instance, &boot).map_err(|error| {
+        DataplaneError::Inventory(match error {
+            MappingsError::Instance => "instance",
+            _ => "boot",
+        })
+    })
+}
+
 /// The inventory's ENI, once the inventory is this host's, from this boot.
 ///
 /// # Errors
@@ -199,15 +234,7 @@ pub(crate) fn current_eni<'m>(
     host: &Host,
     mappings: &'m Mappings,
 ) -> Result<&'m EniBinding, DataplaneError> {
-    let (instance, boot) = host
-        .instance_and_boot()
-        .ok_or(DataplaneError::Inventory("host"))?;
-    mappings.check_current(&instance, &boot).map_err(|error| {
-        DataplaneError::Inventory(match error {
-            MappingsError::Instance => "instance",
-            _ => "boot",
-        })
-    })?;
+    current(host, mappings)?;
     mappings.eni.as_ref().ok_or(DataplaneError::NoEni)
 }
 
@@ -290,7 +317,20 @@ pub(crate) fn stop_port_watched(
     port: &mut EnaPort<'_>,
     watchdog: &super::watchdog::Watchdog,
 ) -> Result<DeviceStopped, StopFailure> {
-    let stopped = stop_port(port);
+    watched(stop_port(port), watchdog)
+}
+
+/// The outcome of the stop `stopped`, which the caller made just ahead of
+/// this call, under `watchdog`: `Late` where the watchdog has expired by
+/// now, whatever the stop returned, else the stop's own value or
+/// `Unproven`. A late stop's value is dropped: a proof passed in is then
+/// withheld, so the registration keeps its hold, and a stop made through
+/// [`Port::stop`](super::Port::stop) leaves its proof with the port.
+#[cfg(test)]
+pub(crate) fn watched<T>(
+    stopped: Result<T, Unproven>,
+    watchdog: &super::watchdog::Watchdog,
+) -> Result<T, StopFailure> {
     if watchdog.expired() {
         return Err(StopFailure::Late);
     }

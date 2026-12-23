@@ -21,9 +21,8 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::fis_support::process::report;
 use crate::pre_push_checks::validated::{SYSCALL_STOP, trace, try_trace};
-use crate::process_support::{Pinned, Stat, marker};
+use crate::process_support::{Pinned, Stat, marker, report};
 use crate::rust_lane::{Lane, cancel, scanned};
 
 /// `HANG` bounds each event wait, measured from a monotonic clock reading taken before the wait.

@@ -354,15 +354,13 @@ fn watched(tree: &OneTree) -> (Sources, Starts) {
         at
     };
     let cargo = wrapper("cargo", &tree.stand_ins.cargo);
-    let python = wrapper("python3", &tree.stand_ins.python);
     wrapper("git", &git);
     let searched =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
             .expect("the search path joins");
     set(&mut environ, "PATH", searched);
     let sources = Sources::new(tree.root.clone(), tree.root.clone(), environ)
-        .with_cargo(cargo.into_os_string())
-        .with_python(python.into_os_string());
+        .with_cargo(cargo.into_os_string());
     (
         sources,
         Starts {
@@ -509,6 +507,18 @@ fn an_absent_or_unknown_word_and_a_missing_or_foreign_option_are_usage_faults() 
         ],
         "evaluate to standard output",
     );
+}
+
+/// The head's member `receipt_sha256` is the SHA-256 of the receipt the evidence holds as `f3`.
+/// [`Inputs::of`] writes the digest of the receipt it plants over the head's pin in the inputs
+/// file, so each case that plants its inputs through it passes a head whose pin, with its one
+/// copy in the inputs file, is the digest of other bytes than the recorded receipt's, as a pin
+/// that a change of the receipt's bytes left behind.
+#[test]
+fn the_head_pins_the_bytes_of_the_recorded_receipt() {
+    let evidence = members(recorded("evidence"));
+    let receipt = word(evidence.get("f3").expect("the evidence holds the receipt"));
+    assert_eq!(about("receipt_sha256"), hexdigest(receipt.as_bytes()));
 }
 
 #[test]

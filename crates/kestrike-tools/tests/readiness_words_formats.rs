@@ -19,9 +19,7 @@ use kestrike_tools::text::Text;
 use crate::readiness_access::scans::{
     array, committed, indexed_files, indexed_runbooks, member, pairs, string,
 };
-use crate::readiness_words::{
-    Region, Table, cut, document, hand, hand_rows, table, without_comments,
-};
+use crate::readiness_words::{Region, Table, cut, document, hand, hand_rows, reading, table};
 
 const CASE: &str =
     "every_runbook_literal_of_a_root_version_above_this_builds_is_the_sealed_encodings";
@@ -187,7 +185,7 @@ fn a_runbook_that_holds_a_comment_is_refused_ahead_of_the_sealed_literal_check()
     let over = |text: &str| {
         let text = text.to_owned();
         unsealed(&names, "0x8006", &move |read: &str| {
-            without_comments(read, text.clone())
+            reading(read, text.clone())
         })
     };
     for (commented, line) in [

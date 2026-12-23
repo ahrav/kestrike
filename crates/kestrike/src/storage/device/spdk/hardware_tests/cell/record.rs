@@ -3,9 +3,9 @@
 use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
-use super::ops::Drained;
+use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
-use super::phases::{PHASES, Ran};
+use super::phases::{Busy, PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -114,6 +114,35 @@ pub(crate) struct Unjudged {
     pub(crate) late: bool,
 }
 
+/// The serialized `busy_ns` member equals `turns.busy_us * 1000` where the product fits `u64`, and is JSON `null` otherwise.
+pub(crate) fn busy_text(busy: &Busy) -> String {
+    let Busy {
+        turns,
+        span_us,
+        cpu_ns,
+        owner_cpu_ns,
+    } = busy;
+    json!({
+        "phase": "saturation",
+        "busy_ns": turns.busy_us.checked_mul(1_000),
+        "busy_turns": turns.busy,
+        "idle_turns": turns.idle,
+        "hits": turns.hits,
+        "span_us": span_us,
+        "cpu_ns": cpu_ns,
+        "owner_cpu_ns": owner_cpu_ns,
+    })
+    .to_string()
+}
+
+pub(crate) fn busy_relayed(mut ended: Ended, ran: Option<&Ran>) -> Ended {
+    let busy = ran.and_then(|ran| ran.busy_in("saturation"));
+    if let (0, Some(busy)) = (ended.exit, busy) {
+        ended.measures.push(format!("BUSY {}", busy_text(&busy)));
+    }
+    ended
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ended {
     pub(crate) exit: i32,
@@ -121,12 +150,35 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
+#[cfg(test)]
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
     released: Released,
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
+) -> Ended {
+    let rows = |ran: &Ran| ran.opens.iter().map(|open| open.json()).collect();
+    ended_with((inputs, kind), ran, released, judge, provenance, rows)
+}
+
+pub(crate) fn cell_ended(
+    (inputs, kind): (&Inputs, &str),
+    ran: Result<&Ran, String>,
+    released: Released,
+    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
+    provenance: Provenance,
+) -> Ended {
+    ended_with((inputs, kind), ran, released, judge, provenance, Ran::rows)
+}
+
+fn ended_with(
+    (inputs, kind): (&Inputs, &str),
+    ran: Result<&Ran, String>,
+    released: Released,
+    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
+    provenance: Provenance,
+    rows: impl Fn(&Ran) -> Vec<Value>,
 ) -> Ended {
     let ungenerated = |ran: &Ran| ran.samples.whole() && !probe_form(&provenance.generator);
     let cut = match &ran {
@@ -154,13 +206,18 @@ pub(crate) fn ended(
         _ => Vec::new(),
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
-    let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
-        ran.opens.iter().map(|open| open.json()).collect()
-    });
+    let opens: Vec<Value> = ran.map_or(Vec::new(), rows);
     let drained: serde_json::Map<String, Value> = (PHASES.iter())
         .map(|&phase| {
             let counts = ran.map_or(Drained::default(), |ran| ran.drained_in(phase));
             let counts = json!({"hit": counts.hit, "other": counts.other});
+            (phase.to_owned(), counts)
+        })
+        .collect();
+    let written: serde_json::Map<String, Value> = (PHASES.iter())
+        .map(|&phase| {
+            let counts = ran.map_or(Written::default(), |ran| ran.written_in(phase));
+            let counts = json!({"commands": counts.commands, "members": counts.members});
             (phase.to_owned(), counts)
         })
         .collect();
@@ -195,6 +252,8 @@ pub(crate) fn ended(
         "hugepages": provenance.hugepages,
         "opens": opens,
         "gets_reported_from_draining": drained,
+        "payload_writes": written,
+        "restart_wait_us": ran.and_then(|ran| ran.restart_wait_us),
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),
         "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },

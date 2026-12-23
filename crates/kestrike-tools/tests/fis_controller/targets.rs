@@ -19,7 +19,7 @@ use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
 use crate::fis_support::rows::{RAISES, changed, is, patch, rows, text};
 use crate::fis_support::takeover::takeover_free;
-use crate::fis_support::{Scratch, VOLUME, delivered, member, operator, profiles, value};
+use crate::fis_support::{Folder, VOLUME, delivered, member, operator, profiles, value};
 
 const START: f64 = 100.0;
 
@@ -41,7 +41,7 @@ struct Answer {
 }
 
 fn answer(row: &Object) -> Answer {
-    let scratch = Scratch::new("targets");
+    let scratch = Folder::new("targets");
     let contract = changed(&operator("2"), row, "operator");
     let operator = check_operator(&contract).expect("the row's contract is admitted");
     let file = changed(&profiles(), row, "profiles");
@@ -314,7 +314,7 @@ fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target()
     }
     assert_eq!(eligible, 16, "row count of eligible records");
     assert_eq!(held.len() - eligible, 25, "row count of refused records");
-    let scratch = Scratch::new("record");
+    let scratch = Folder::new("record");
     for (at, row) in rows("validate", "record") {
         let mappings = text(row.get("mappings").expect("the row holds its mappings"));
         let path = scratch.file(&format!("mappings-{at}"), mappings.as_bytes());
@@ -336,7 +336,7 @@ fn mapped(path: &Path) -> Result<String, String> {
 #[test]
 fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
     assert_eq!(MAPPINGS_BYTES, 3_276_766);
-    let scratch = Scratch::new("mappings");
+    let scratch = Folder::new("mappings");
     let path = scratch.path().join("mappings");
     let line = format!("nvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n").into_bytes();
     let filled = |comment: usize| [vec![b'#'; comment], b"\n".to_vec(), line.clone()].concat();
@@ -477,7 +477,7 @@ fn check(
     run: Option<f64>,
     deadline: Option<f64>,
 ) -> Checked {
-    let scratch = Scratch::new("targets-check");
+    let scratch = Folder::new("targets-check");
     let mappings = scratch.file(
         "mappings",
         format!("format=4\nnvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n").as_bytes(),
@@ -831,7 +831,7 @@ fn describe_under(
     deadlines: &Deadlines,
     deadline: Option<f64>,
 ) -> (Result<Target, Failure>, usize) {
-    let scratch = Scratch::new("targets-under");
+    let scratch = Folder::new("targets-under");
     let mappings = scratch.file(
         "mappings",
         format!("format=4\nnvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n").as_bytes(),

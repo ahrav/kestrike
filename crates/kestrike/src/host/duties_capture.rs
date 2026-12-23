@@ -243,6 +243,28 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         policy: CapturePolicy,
         budget: EngineBudget,
     ) -> Result<Self, Box<Uncaptured<'l, S, L, P>>> {
+        match self.set_capturing(policy, budget) {
+            Ok(()) => Ok(self),
+            Err(cause) => Err(Box::new(Uncaptured {
+                duties: self,
+                cause,
+            })),
+        }
+    }
+
+    /// [`Duties::capturing`] on duties that stay where their caller keeps them, so an unwind of this builder
+    /// leaves the duties, and the lane they hold, with that caller.
+    ///
+    /// # Errors
+    ///
+    /// The refusal [`Duties::capturing`] returns, with the duties as they were.
+    pub(in crate::host) fn set_capturing(
+        &mut self,
+        policy: CapturePolicy,
+        budget: EngineBudget,
+    ) -> Result<(), CaptureRefusal> {
+        #[cfg(test)]
+        super::tests::building(super::tests::Builder::Capturing);
         #[cfg(test)]
         let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
         #[cfg(not(test))]
@@ -259,10 +281,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             None => None,
         };
         if let Some(cause) = refusal {
-            return Err(Box::new(Uncaptured {
-                duties: self,
-                cause,
-            }));
+            return Err(cause);
         }
         self.capture.get_or_insert(Capture {
             policy,
@@ -284,7 +303,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             #[cfg(test)]
             encoded_on: None,
         });
-        Ok(self)
+        Ok(())
     }
 
     /// The tenure's capture counts, each `Some` under a capture policy. `refused` counts refused starts, at most
@@ -302,6 +321,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// [`Pressure::unresolved`] over the possibly-named set as it last returned to the owner thread.
     pub fn quarantine(&self) -> Gauge {
         self.quarantine
+    }
+
+    /// At turn-clock time `now` (microseconds), `capture_due` returns `Some(true)` when capture is idle and either
+    /// the byte trigger or the time ceiling is due. For configured capture, it returns `Some(false)` otherwise.
+    #[cfg(test)]
+    pub(crate) fn capture_due(&self, now: u64) -> Option<bool> {
+        let capture = self.capture.as_ref()?;
+        Some(capture.policy.due(nanos(now), false, false))
     }
 
     #[inline(never)]
@@ -651,7 +678,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             UnitRefused::Unreserved
             | UnitRefused::Range
             | UnitRefused::Encoding
-            | UnitRefused::Tenure => None,
+            | UnitRefused::Tenure
+            | UnitRefused::Layout => None,
         };
         let units = staged.units().len() as u32;
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
@@ -771,6 +799,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             cut,
             epoch,
             staged,
+            loss: owner.loss_word(),
         };
         match self.lane.submit(Job::Publish(Box::new(publish))) {
             Ok(()) => {

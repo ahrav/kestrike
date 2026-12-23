@@ -1455,19 +1455,65 @@ Prepare the host once, as root unless a step says otherwise:
    `crates/spdk-sys/src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2`,
    which was taken from an install configured with
    `--prefix=/usr/local`. The installed `rte_build_config.h` holds the
-   prefix, so an install under another prefix has another digest, and
+   prefix, and the build takes the digest with the install's prefix
+   replaced by the record's. An install of the same headers under
+   another prefix therefore has the record's digest and passes that
+   check. An
+   install whose headers differ in a byte outside the quoted lead of a
+   path at its prefix has another digest, and
    step 3's archive build then fails and names that digest and the
    record. `native/install.sh build` takes only a prefix that is absent
-   or empty, which `/usr/local` is not, so build from the SPDK tree with
-   the `configure`, `make` and `make install` commands under
-   "Prerequisite install" in `crates/spdk-sys/src/lib.rs`, at the SPDK
-   and DPDK commits that section names. Step 3 sets no
+   or empty, which `/usr/local` is not, so build from the SPDK tree as
+   "Prerequisite install" in `crates/spdk-sys/src/lib.rs` states for a
+   manual build: the three submodules, each patch of
+   `crates/spdk-sys/native/patches/`, then the `configure`, `make` and
+   `make install` commands, at the SPDK and DPDK commits that section
+   names. Each build of the install starts from a fresh clone of the
+   SPDK tree with its three submodules checked out anew: a tree that an
+   earlier build patched still holds that build's patches. Step 3 sets no
    `SPDK_PKG_CONFIG_PATH`, and with the variable unset the archive build
    reads `/usr/local/lib/pkgconfig`.
+
+   The install holds the patch set of one revision, and every archive
+   the host builds links it. The archive build checks two of the
+   patches, by the symbols of the NVMe archive and of the environment
+   archive, so it links an install built from a patch set that differs
+   in another patch and reports nothing. Take the patches from a
+   clean checkout of the revision the first archive is built at, and
+   keep that revision's commit id with the host's records as the
+   install's once `make install` has exited 0. A later build of the
+   install deletes the kept id ahead of `make install`, its first write
+   under `/usr/local`, and keeps the id of the revision whose patches it
+   applied once `make install` has exited 0. A host that holds no commit
+   id for its install builds and installs the native SPDK again ahead of
+   its next archive build. Step 3 compares the patch set of the revision
+   it checks out with the install's.
 3. As `fuzz`, install the pinned stable and nightly Rust toolchains,
-   check out the revision to fuzz into `/data/fuzz-src`, leave it clean,
-   and build `campaign` and the instrumented archive. The archive build
-   keeps the flags of `campaign_fuzz` in `scripts/rust-lane.sh`,
+   check out the revision to fuzz into `/data/fuzz-src` and leave it
+   clean. Then compare its patch set with the install's, and build
+   `campaign` and the instrumented archive.
+
+   Before each archive build, this step's and each one that follows
+   `main`, run the comparison below, with the commit id kept in step 2
+   in place of `BUILT`. Exit status 0 means that the checked-out
+   revision holds the install's patches. On exit status 1, or where the
+   host holds no commit id for its install, build and install the native
+   SPDK again as step 2 states, with the patches of the checked-out
+   revision, ahead of the archive build. Any other exit status means
+   that Git could not compare the two revisions, and stops the build: no
+   archive is built until the comparison has exited 0. The comparison
+   reads the two revisions and no file of the checkout. It holds for a
+   clean checkout, whose patch directory holds its tracked files alone,
+   and for patches tracked as regular files: a manual build applies each
+   patch file of the directory, an untracked one among them, and Git
+   compares a tracked link by its text, not by the file it leads to.
+
+   ```sh
+   git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/native/patches
+   ```
+
+   The archive build keeps the flags of `campaign_fuzz` in
+   `scripts/rust-lane.sh`,
    AddressSanitizer with coverage counters, and adds two for this host.
    `-C target-feature=+lse` compiles atomic operations to the LSE
    instructions of the host's cores. `-Clink-arg=-Wl,-z,start-stop-gc`
@@ -1483,7 +1529,7 @@ Prepare the host once, as root unless a step says otherwise:
      .github/workflows/agent-checks.yml)
    NIGHTLY=$(sed -n 's/^ *NIGHTLY: "\(.*\)"$/\1/p' \
      .github/workflows/agent-checks.yml)
-   RUSTUP_TOOLCHAIN="${STABLE:?}" cargo build --release -p campaign-supervisor
+   RUSTUP_TOOLCHAIN="${STABLE:?}" cargo build --locked --release -p campaign-supervisor
    FLAGS="-Zsanitizer=address -Cpasses=sancov-module"
    FLAGS="$FLAGS -Cllvm-args=-sanitizer-coverage-level=4"
    FLAGS="$FLAGS -Cllvm-args=-sanitizer-coverage-inline-8bit-counters"
@@ -1605,6 +1651,11 @@ Every later start on that root, a boot's included, exits 4 and leaves
 `control/`, which holds the missed control's files, as that run stored
 it.
 
+A new archive links the install of step 2: before it is built, run
+step 3's comparison in the clean checkout of the new revision. On exit
+status 1, or where the host holds no commit id for its install, build
+and install the native SPDK again with that checkout's patches; any
+other exit status but 0 stops the build, as step 3 states.
 To follow `main`, stop the unit, build a new archive at a new path and
 reinstall `campaign` from the same checkout, rename `/data/fuzz/archive`
 to a path named for its build digest and put the new one in its place.

@@ -2,15 +2,27 @@
 //! `build_receipt` derives from it. `planted` uses a small inventory and a scratch checkout;
 //! the cases that run the selection judge use the checkout this crate stands in.
 
-use std::fs;
+use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
-use super::{COMMITTED, LaneRun, build_receipt, ci_of, selection_args};
+use super::{
+    COMMITTED, FuzzLogs, Held, LaneRun, build_receipt, ci_of, declared_lanes, digests,
+    selection_args,
+};
 use crate::json::{self, Text, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
-use crate::python;
+use crate::verify_receipts::fuzz::Logs;
+use crate::verify_receipts::fuzz_tests::{Lane as FuzzLane, ROWS as FUZZ_ROWS};
 use crate::verify_receipts::shared::read_json;
+use crate::{python, selector};
 
 const INVENTORY: &str = r#"{
     "qualified": {
@@ -453,4 +465,457 @@ fn a_completed_lane_is_judged_again_from_its_raw_files_in_the_checkout() {
     );
     assert_eq!(line(&receipt, &["selection", "report", "credited"]), "true");
     assert_eq!(line(&receipt, &["bounds", "exit"]), "0");
+}
+
+/// `once` requires one observed `IN_OPEN` event per name and the SHA-256 of the file's bytes
+/// under the name in the receipt's `inputs`.
+fn once(receipt: &Value, evidence: &Path, opens: &BTreeMap<String, usize>, names: &[&str]) {
+    for name in names {
+        assert_eq!(opens.get(*name), Some(&1), "{name} of {opens:?}");
+        let held = python::hexdigest(&fs::read(evidence.join(name)).unwrap());
+        assert_eq!(
+            line(receipt, &["inputs", name]),
+            format!("{held:?}"),
+            "{name}"
+        );
+    }
+}
+
+const JUDGED: [&str; 4] = ["list.txt", "ignored.txt", "run.txt", "exit.txt"];
+
+#[test]
+fn a_lane_without_a_selection_judge_opens_its_run_and_its_texts_once_each() {
+    let planted = Planted::new(&[
+        ("report.json", CREDITED),
+        ("run.txt", RUN),
+        ("exit.txt", "0\n"),
+        ("failure.txt", "late\n"),
+        ("pins.txt", "rustc 1.99.0\n"),
+    ]);
+    let evidence = planted.evidence();
+    let mut opens = Opens::own(&evidence);
+    let receipt = planted.receipt("campaigns").unwrap();
+    let opens = opens.counted();
+    once(
+        &receipt,
+        &evidence,
+        &opens,
+        &["run.txt", "exit.txt", "failure.txt", "pins.txt"],
+    );
+    assert_eq!(line(&receipt, &["executed"]), r#"["a::one", "a::two"]"#);
+    assert_eq!(line(&receipt, &["detail"]), r#""late""#);
+}
+
+#[test]
+fn a_judgment_that_ends_at_the_listings_opens_each_judged_file_once() {
+    let top = checkout();
+    let inventory = read_json(&top.join(COMMITTED[0])).unwrap();
+    let planted = Planted::new(&[
+        ("report.json", CREDITED),
+        ("run.txt", RUN),
+        ("list.txt", "a::one: test\na::two: test\n"),
+        ("ignored.txt", ""),
+        ("exit.txt", "0\n"),
+    ]);
+    let evidence = planted.evidence();
+    let mut opens = Opens::own(&evidence);
+    let receipt = built(&top, &inventory, "workspace", None, &evidence).unwrap();
+    let opens = opens.counted();
+    once(&receipt, &evidence, &opens, &JUDGED);
+    assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
+    assert_eq!(line(&receipt, &["selection", "credited"]), "false");
+    let reason = line(&receipt, &["selection", "reason"]);
+    assert!(
+        reason.starts_with(r#""--list lists "#)
+            && reason.ends_with(r#" before any Running header""#),
+        "{reason}"
+    );
+    assert_eq!(line(&receipt, &["executed"]), r#"["a::one", "a::two"]"#);
+}
+
+fn names(value: &Value, path: &[&str]) -> Vec<String> {
+    match at(value, path) {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(name) => name.to_str().unwrap().to_owned(),
+                other => panic!("{other:?} is no name"),
+            })
+            .collect(),
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+#[test]
+fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
+    const HEADER: &str = "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
+    let top = checkout();
+    let [inventory, registry, catalog] = COMMITTED.map(|name| top.join(name));
+    let declared = selector::load_inventory(&inventory, &registry, &catalog).unwrap();
+    let tests = names(&declared, &["loom", "credit_model", "tests"]);
+    let ignored = names(&declared, &["loom", "credit_model", "ignored"]);
+    let listing = |names: &[String]| {
+        let mut text = format!("{HEADER}\n");
+        text.extend(names.iter().map(|name| format!("{name}: test\n")));
+        let plural = if names.len() == 1 { "" } else { "s" };
+        text + &format!("\n{} test{plural}, 0 benchmarks\n", names.len())
+    };
+    let mut ran: Vec<&String> = tests
+        .iter()
+        .filter(|name| !ignored.contains(name))
+        .collect();
+    let mut run = format!("{HEADER}\n\nrunning {} tests\n", tests.len());
+    run.extend(ran.iter().map(|name| format!("test {name} ... ok\n")));
+    run.extend(
+        ignored
+            .iter()
+            .map(|name| format!("test {name} ... ignored\n")),
+    );
+    run += &format!(
+        "\ntest result: ok. {} passed; 0 failed; {} ignored; 0 measured; 0 filtered out; finished in 0.79s\n",
+        ran.len(),
+        ignored.len()
+    );
+    let planted = Planted::new(&[
+        ("report.json", CREDITED),
+        ("run.txt", &run),
+        ("list.txt", &listing(&tests)),
+        ("ignored.txt", &listing(&ignored)),
+        ("exit.txt", "0\n"),
+    ]);
+    let evidence = planted.evidence();
+    let committed = read_json(&inventory).unwrap();
+    let mut opens = Opens::own(&evidence);
+    let receipt = built(&top, &committed, "loom", Some("credit_model"), &evidence).unwrap();
+    let opens = opens.counted();
+    once(&receipt, &evidence, &opens, &JUDGED);
+    assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
+    assert_eq!(line(&receipt, &["selection", "reason"]), "null");
+    assert_eq!(line(&receipt, &["selection", "credited"]), "true");
+    ran.sort();
+    assert!(!ran.is_empty());
+    assert_eq!(
+        names(&receipt, &["executed"]).iter().collect::<Vec<_>>(),
+        ran
+    );
+}
+
+#[test]
+fn a_fuzz_lane_under_a_selection_job_s_name_is_judged_over_its_run() {
+    // The inventory declares `workspace` with rows and no target, so the lane is a fuzz lane
+    // whose job also names a selection cfg. Its completion comes from the fuzz record and logs,
+    // and its selection from the listings and the run.
+    let top = checkout();
+    let declared = format!(r#"{{"qualified": {{"workspace": {{"rows": {FUZZ_ROWS}}}}}}}"#);
+    let inventory = json::parse(&declared).unwrap();
+    let lane = FuzzLane::honest();
+    lane.write("list.txt", "a::one: test\na::two: test\n");
+    lane.write("ignored.txt", "");
+    lane.write("exit.txt", "0\n");
+    let evidence = &lane.0.0;
+    let receipt = built(&top, &inventory, "workspace", None, evidence).unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""completed""#);
+    assert_eq!(line(&receipt, &["tool", "name"]), r#""cargo fuzz""#);
+    assert_eq!(line(&receipt, &["executions"]), "500");
+    assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
+    assert_eq!(line(&receipt, &["selection", "cfg"]), r#""ordinary""#);
+    assert_eq!(line(&receipt, &["selection", "credited"]), "false");
+    let reason = line(&receipt, &["selection", "reason"]);
+    assert!(
+        reason.ends_with(r#" before any Running header""#),
+        "{reason}"
+    );
+    assert_eq!(line(&receipt, &["executed"]), "[]");
+    for name in JUDGED {
+        let held = python::hexdigest(&fs::read(evidence.join(name)).unwrap());
+        assert_eq!(line(&receipt, &["inputs", name]), format!("{held:?}"));
+    }
+    // The same lane under a name with no selection cfg runs no selection judgment.
+    let declared = format!(r#"{{"qualified": {{"fuzz": {{"rows": {FUZZ_ROWS}}}}}}}"#);
+    let inventory = json::parse(&declared).unwrap();
+    let receipt = built(&top, &inventory, "fuzz", None, evidence).unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""completed""#);
+    assert!(
+        matches!(at(&receipt, &["selection"]), Value::Object(selection)
+        if selection.get("unbound").is_none())
+    );
+}
+
+const FUZZ_LOGS: [&str; 8] = [
+    "run.txt",
+    "campaign.txt",
+    "record.txt",
+    "wire.txt",
+    "campaign-seeded.txt",
+    "record-seeded.txt",
+    "wire-seeded.txt",
+    "campaign-control.txt",
+];
+
+#[test]
+fn a_completed_fuzz_lane_opens_each_raw_log_once_for_its_completion_its_selection_and_its_digest() {
+    let top = checkout();
+    let lane = FuzzLane::honest();
+    lane.write("list.txt", "a::one: test\na::two: test\n");
+    lane.write("ignored.txt", "");
+    lane.write("exit.txt", "0\n");
+    let evidence = &lane.0.0;
+    // The `workspace` selection cfg makes selection and fuzz completion share `run.txt`.
+    for (job, judged) in [("fuzz", &["exit.txt"][..]), ("workspace", &JUDGED[..])] {
+        let declared = format!(r#"{{"qualified": {{"{job}": {{"rows": {FUZZ_ROWS}}}}}}}"#);
+        let inventory = json::parse(&declared).unwrap();
+        let mut opens = Opens::own(evidence);
+        let receipt = built(&top, &inventory, job, None, evidence).unwrap();
+        let opens = opens.counted();
+        assert_eq!(line(&receipt, &["completion"]), r#""completed""#, "{job}");
+        assert_eq!(line(&receipt, &["executions"]), "500", "{job}");
+        once(&receipt, evidence, &opens, &FUZZ_LOGS);
+        once(&receipt, evidence, &opens, judged);
+    }
+}
+
+fn bound(inputs: &Value, names: &[&str]) -> Vec<Option<String>> {
+    let Value::Object(inputs) = inputs else {
+        panic!("{inputs:?} is no object");
+    };
+    names
+        .iter()
+        .map(|name| inputs.get(name).map(json::line))
+        .collect()
+}
+
+#[test]
+fn a_completed_fuzz_lane_binds_each_raw_log_its_completion_judged_under_every_job_s_name() {
+    let top = checkout();
+    let lane = FuzzLane::honest();
+    lane.write("exit.txt", "0\n");
+    let evidence = &lane.0.0;
+    let read: Vec<Option<String>> = FUZZ_LOGS
+        .iter()
+        .map(|name| python::hexdigest(&fs::read(evidence.join(name)).unwrap()))
+        .map(|digest| Some(format!("{digest:?}")))
+        .collect();
+    for job in ["fuzz", "sweep", "miri", "qemu", "asan"] {
+        let declared = format!(
+            r#"{{"qualified": {{"{job}": {{"rows": {FUZZ_ROWS}}}}}, "miri": {{"controls": []}}}}"#
+        );
+        let inventory = json::parse(&declared).unwrap();
+        let receipt = built(&top, &inventory, job, None, evidence).unwrap();
+        assert_eq!(line(&receipt, &["completion"]), r#""completed""#, "{job}");
+        assert_eq!(bound(at(&receipt, &["inputs"]), &FUZZ_LOGS), read, "{job}");
+    }
+}
+
+#[test]
+fn a_log_read_through_held_is_bound_by_its_record_whatever_stands_at_its_name_afterwards() {
+    let logs = [
+        ("campaign.txt", "fuzz: campaign\n"),
+        ("wire.txt", "fuzz: wire\n"),
+        ("record.txt", "fuzz: record\n"),
+    ];
+    let planted = Planted::new(&logs);
+    let evidence = planted.evidence();
+    let mut held = Held::new(&evidence);
+    for (name, text) in logs {
+        assert_eq!(held.bytes(name).unwrap().as_deref(), Some(text.as_bytes()));
+    }
+    assert_eq!(held.bytes("campaign-control.txt").unwrap(), None);
+    fs::remove_file(evidence.join("campaign.txt")).unwrap();
+    fs::remove_file(evidence.join("wire.txt")).unwrap();
+    fs::create_dir(evidence.join("wire.txt")).unwrap();
+    fs::write(evidence.join("record.txt"), "fuzz: another record\n").unwrap();
+    fs::write(
+        evidence.join("campaign-control.txt"),
+        "fuzz: a late control\n",
+    )
+    .unwrap();
+    let (job, revision, ci) = (Text::from("fuzz"), Text::from("r1"), ci_of(|_| None));
+    let lane = LaneRun {
+        top: &planted.scratch.0,
+        inventory: &planted.inventory,
+        job: &job,
+        module: None,
+        revision: &revision,
+        ci: &ci,
+    };
+    let inputs = Value::Object(digests(&lane, &mut held, true).unwrap());
+    let names = [
+        "campaign.txt",
+        "wire.txt",
+        "record.txt",
+        "campaign-control.txt",
+    ];
+    let read = logs.map(|(_, text)| Some(format!("{:?}", python::hexdigest(text.as_bytes()))));
+    assert_eq!(bound(&inputs, &names), [&read[..], &[None]].concat());
+}
+
+#[test]
+fn a_fuzz_log_keeps_the_digest_of_the_bytes_its_completion_read() {
+    let frame = "INFO: seed corpus: files: 3 min: 1b max: 9b\nDone 500 runs in 60 second(s)\n";
+    let planted = Planted::new(&[("run.txt", frame), ("wire.txt", "fuzz: wire\n")]);
+    let evidence = planted.evidence();
+    let mut held = Held::new(&evidence);
+    let mut logs = FuzzLogs {
+        held: &mut held,
+        keep: true,
+        frame: None,
+    };
+    assert_eq!(&*logs.read("run.txt", 1 << 20).unwrap(), frame.as_bytes());
+    assert_eq!(&*logs.read("wire.txt", 1 << 20).unwrap(), b"fuzz: wire\n");
+    fs::write(evidence.join("record.txt"), "fuzz: record\n").unwrap();
+    assert!(logs.read("record.txt", 4).is_err());
+    let gone = logs.read("campaign.txt", 1 << 20).unwrap_err().to_string();
+    assert!(gone.contains("campaign.txt"), "{gone}");
+    // The overwrites distinguish a digest of the completion's input from a digest of the
+    // replacement bytes.
+    fs::write(evidence.join("run.txt"), frame.replace("500", "900")).unwrap();
+    fs::write(evidence.join("wire.txt"), "fuzz: other\n").unwrap();
+    for name in ["run.txt", "wire.txt"] {
+        let fault = logs.read(name, 1 << 20).unwrap_err().to_string();
+        assert_eq!(
+            fault,
+            format!("Crash: the receipt reads {name} for its content a second time")
+        );
+    }
+    assert_eq!(logs.frame.as_deref(), Some(frame.as_bytes()));
+    for (name, read) in [
+        ("run.txt", frame),
+        ("wire.txt", "fuzz: wire\n"),
+        ("record.txt", "fuzz: record\n"),
+    ] {
+        let digest = python::hexdigest(read.as_bytes());
+        assert_eq!(
+            held.digest(name).unwrap(),
+            Some(Value::String(digest.as_str().into())),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_name_read_for_its_content_keeps_its_first_digest_and_is_read_no_second_time() {
+    let planted = Planted::new(&[("run.txt", RUN)]);
+    let evidence = planted.evidence();
+    let mut held = Held::new(&evidence);
+    assert_eq!(
+        held.bytes("run.txt").unwrap().as_deref(),
+        Some(RUN.as_bytes())
+    );
+    assert_eq!(held.bytes("exit.txt").unwrap(), None);
+    // Another run replaces the one read, and the absent exit code appears.
+    fs::write(evidence.join("run.txt"), RUN.replace("a::two", "a::six")).unwrap();
+    fs::write(evidence.join("exit.txt"), "0\n").unwrap();
+    for name in ["run.txt", "exit.txt"] {
+        let fault = held.bytes(name).unwrap_err().to_string();
+        assert_eq!(
+            fault,
+            format!("Crash: the receipt reads {name} for its content a second time")
+        );
+        assert!(held.text(name).is_err() && held.selected(name).is_err());
+    }
+    let first = python::hexdigest(RUN.as_bytes());
+    for _ in 0..2 {
+        assert_eq!(
+            held.digest("run.txt").unwrap(),
+            Some(Value::String(first.as_str().into()))
+        );
+        assert_eq!(held.digest("exit.txt").unwrap(), None);
+    }
+    // A name first asked for its digest is read then, once.
+    fs::write(evidence.join("pins.txt"), "rustc 1.99.0\n").unwrap();
+    let pins = python::hexdigest(b"rustc 1.99.0\n");
+    assert_eq!(
+        held.digest("pins.txt").unwrap(),
+        Some(Value::String(pins.as_str().into()))
+    );
+    fs::write(evidence.join("pins.txt"), "rustc 1.98.0\n").unwrap();
+    assert_eq!(
+        held.digest("pins.txt").unwrap(),
+        Some(Value::String(pins.as_str().into()))
+    );
+}
+
+#[test]
+fn a_fifo_at_a_committed_file_s_path_is_a_fault_with_no_wait_for_a_writer() {
+    let planted = Planted::new(&[("report.json", CREDITED), ("run.txt", RUN)]);
+    let path = planted.scratch.0.join(COMMITTED[2]);
+    fs::remove_file(&path).unwrap();
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that lives for the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, answered) = mpsc::channel();
+    let (top, inventory, evidence) = (
+        planted.scratch.0.clone(),
+        planted.inventory.clone(),
+        planted.evidence(),
+    );
+    thread::spawn(move || {
+        answer
+            .send(built(&top, &inventory, "campaigns", None, &evidence))
+            .ok();
+    });
+    let receipt = answered.recv_timeout(Duration::from_secs(20));
+    if receipt.is_err() {
+        // A writer's open ends the wait of a reader that blocks in its own open.
+        File::options().write(true).open(&path).ok();
+    }
+    assert_eq!(
+        receipt.expect("the read waits for no writer"),
+        Err(format!(
+            "ValueError: {}: it is no regular file",
+            path.display()
+        ))
+    );
+}
+
+#[test]
+fn a_run_that_is_no_utf_8_is_a_tool_failure_that_binds_the_digest_of_its_bytes() {
+    let run = [b'o', b'k', 0xff, b'\n'];
+    let planted = Planted::new(&[("report.json", CREDITED)]);
+    fs::write(planted.evidence().join("run.txt"), run).unwrap();
+    let receipt = planted.receipt("campaigns").unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""tool failure""#);
+    let detail = line(&receipt, &["detail"]);
+    assert!(
+        detail.starts_with(r#""unreadable input "#)
+            && detail.contains("run.txt: invalid utf-8 sequence"),
+        "{detail}"
+    );
+    assert_eq!(line(&receipt, &["executed"]), "[]");
+    let held = python::hexdigest(&run);
+    assert_eq!(line(&receipt, &["inputs", "run.txt"]), format!("{held:?}"));
+}
+
+#[test]
+fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_entry() {
+    let inventory = r#"{"qualified": {"zeta": {"target": "unit"}, "omega": {}, "mid": {"target": null}, "alpha": {"rows": []}}}"#;
+    let inventory = json::parse(inventory).unwrap();
+    let names = |targeted: bool| -> Vec<String> {
+        let lanes = declared_lanes(&inventory, targeted).unwrap();
+        lanes.iter().map(|lane| lane.to_string()).collect()
+    };
+    let listed = |lanes: &[Text]| -> Vec<String> { lanes.iter().map(Text::to_string).collect() };
+    let lanes = crate::selector::qualified_lanes(&inventory);
+    assert_eq!(names(true), ["zeta", "mid"]);
+    assert_eq!(names(false), ["omega", "alpha"]);
+    assert_eq!(names(true), listed(&lanes.tests));
+    assert_eq!(names(false), listed(&lanes.fuzz));
+    for (inventory, fault) in [
+        ("[]", "TypeError: a list holds no member 'qualified'"),
+        ("{}", "KeyError: 'qualified'"),
+        (
+            r#"{"qualified": []}"#,
+            "AttributeError: the inventory's qualified lanes are no object",
+        ),
+        (
+            r#"{"qualified": {"a": {}, "b": 1, "c": 2}}"#,
+            "TypeError: the qualified lane 'b' is no object",
+        ),
+    ] {
+        let inventory = json::parse(inventory).unwrap();
+        for targeted in [true, false] {
+            let refused = declared_lanes(&inventory, targeted).map(|_| ());
+            assert_eq!(refused.unwrap_err().to_string(), fault, "{targeted}");
+        }
+    }
 }

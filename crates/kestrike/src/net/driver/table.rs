@@ -1,0 +1,866 @@
+//! The completion table of a hosted handle: a fixed set of entries, each with a generation and one heap buffer, and the inbox of the requests that wait for the polling side. The state is plain: it holds no lock and reads no clock, so the handle's lock wraps it and every call takes the time it needs.
+//!
+//! Invariants owned by this module:
+//!
+//! - BOUNDED: the entries and their buffers are allocated at construction, and the free list, the inbox and the cancel list are threaded through the entries' own links, so no call allocates. A call that finds no free entry is refused `Busy` and changes nothing but the count of such refusals.
+//! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it. It comes home only as the buffer that left: each call that brings one back holds it to the address and the length the table recorded when it left.
+//! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
+//! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
+//!
+//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`].
+//!
+//! # What the table trusts
+//!
+//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing. A call that brings a buffer back is held to the buffer that left, by the buffer's address and length as the table recorded them at the lend or at the start: a put, an unlend and a release of a [`Done`] that carries the buffer panic for another buffer ahead of any change, a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer its holder freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address: in a table whose caps are both zero a terminal swapped between two requests that are both with the polling side is taken as the named one's, as is a start swapped between two such requests that agree in their key, their request and their three instants, and a [`Lent`] or a [`Done`] of another such table is told from this table's own by its entry's state alone. So is a [`Done`] that carries no buffer, in any table. A [`Ticket`] and a [`Started`] are plain values, which name whatever request stands at their entry and generation. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
+//!
+//! # What the late count rests on
+//!
+//! [`Counters::late_results`] counts a dropped publication of a sent invalidate that reads `Failed` and none that reads `Expired` or `Cancelled`, so it tells the first ending from the other two. Which of the three the request driver publishes rests on CONFIRM UNCHALLENGED, the premise of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, the driver can miss an activation, and an invalidate sent before it then ends `Failed` one activation late, or `Expired`, or `Cancelled`, and this count moves with that. None of the three endings says whether the invalidate applied, and neither does the count.
+
+use std::mem::replace;
+
+use super::operation::{Limits, Outcome, Refusal, Request, Submit, Terminal, place_of};
+
+/// Names one request: its entry and the entry's generation at the submit. It is valid with the table that issued it alone: another table reads it as a ticket of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a request's terminal, and with it its entry, is reached through its ticket alone"]
+pub struct Ticket {
+    pub entry: u32,
+    pub generation: u64,
+}
+
+/// One entry's buffer, lent for writing ahead of a put, with the time of the call that lent it. It holds its entry until [`Table::put`] or [`Table::unlend`] of the table that lent it takes it; a dropped one keeps the entry for the table's life. Its `Debug` prints the buffer's length and no byte of it.
+#[cfg_attr(test, derive(Clone))]
+#[must_use = "a lent buffer holds its entry until a put or an unlend takes it"]
+pub struct Lent {
+    entry: u32,
+    attempted_us: u64,
+    buffer: Box<[u8]>,
+}
+
+impl std::fmt::Debug for Lent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lent")
+            .field("entry", &self.entry)
+            .field("attempted_us", &self.attempted_us)
+            .field("room", &self.buffer.len())
+            .finish()
+    }
+}
+
+impl Lent {
+    /// The buffer, metadata then body, of both caps. The table clears no buffer and tracks no write: what an earlier loan or request left stands in it, and a put sends the lengths it declares of it as they stand.
+    pub fn buffer(&mut self) -> &mut [u8] {
+        &mut self.buffer
+    }
+
+    /// The time of the call that lent the buffer.
+    pub fn attempted_us(&self) -> u64 {
+        self.attempted_us
+    }
+}
+
+/// A request's terminal as a take removed it from the table, with the clock read behind the deciding turn. It holds its entry until [`Table::release`] of the table it was taken from takes it; a dropped one keeps the entry for the table's life.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
+#[must_use = "a taken terminal holds its entry until a release takes it"]
+pub struct Done {
+    entry: u32,
+    /// Whether `terminal` holds the entry's buffer.
+    carried: bool,
+    terminal: Terminal,
+    end_us: u64,
+}
+
+impl Done {
+    /// The request's one terminal.
+    pub fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
+    /// The clock read behind the deciding turn; the terminal's own `decided_us` where a take, the stop, or a turn that found the request at its deadline unstarted wrote it.
+    pub fn end_us(&self) -> u64 {
+        self.end_us
+    }
+}
+
+/// What a take of a ticket found.
+#[derive(Debug)]
+#[must_use = "a taken terminal holds its entry until a release takes it"]
+pub enum Taken {
+    /// The request has no terminal, and its deadline is later than the take.
+    Pending { deadline_us: u64 },
+    /// The request's terminal, which this take removed.
+    Done(Done),
+    /// The ticket names no request: its terminal was taken, it was cancelled, or its entry holds another generation.
+    Gone,
+}
+
+/// Names one started request to the polling side: its entry and the entry's generation at the start, which are its ticket's. [`Table::next`] mints it, and the polling side's reports carry it back, so a report of an earlier request of the entry names none. It is valid with the table that minted it alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Started {
+    pub entry: u32,
+    pub generation: u64,
+}
+
+/// One piece of work the table hands the polling side.
+#[derive(Debug)]
+pub enum Work {
+    /// A queued request, which the polling side starts and answers with [`Table::publish`] and then [`Table::retired`], or returns with [`Table::unstarted`] where its driver does not take it.
+    Start { started: Started, submit: Submit },
+    /// The caller cancelled the request the polling side holds under `started`.
+    Cancel { started: Started },
+    /// A queued request reached its deadline unstarted: its terminal reads `Expired`, or `NotStarted` for a put, and its waiters are to be woken.
+    Expired { entry: u32 },
+}
+
+/// One owned snapshot of the table's counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counters {
+    /// Entries that hold something: a loan, a request, its terminal, or what a request left to return. An entry that retired at its last generation is neither counted here nor free, so the table's entries less this count can pass the entries a lend can take.
+    pub entries_in_use: u32,
+    /// Calls refused `Busy`.
+    pub busy: u64,
+    /// Results the polling side published behind a terminal or a cancel, which were dropped, where a reply of the owner decided them. Three kinds of dropped result are not counted. One that reads `Expired`, `Cancelled`, `Stopped`, `NotStarted` or `OwnerUnavailable` is an ending that no reply of the owner decided: a deadline, a cancel, the runtime's stop, or an ending the driver wrote with no send call that reported a frame of the request taken. An `Unknown` put ended with no reply that told its outcome. A `Failed` get whose terminal names no deciding endpoint ended in the engine, by its wait, a cancel, its session's end, a route that stopped admitting its session, or its refusal of an object above the caps. Every other dropped result counts. A `Failed` sent invalidate is one of them, though its terminal names no endpoint: the activation of a later session decided it. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
+    pub late_results: u64,
+}
+
+/// Where an entry's request stands, as a ticket sees it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// No request a ticket names: the entry is free, lent, or waits for what its last request left to return.
+    Idle,
+    /// Submitted and waiting in the inbox, its buffer in the entry.
+    Queued,
+    /// With the polling side, its terminal unwritten.
+    Driven,
+    /// Its terminal is written and unread.
+    Ended,
+}
+
+/// What the polling side still owes an entry whose request it started.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owed {
+    Nothing,
+    /// The request's terminal, which brings the buffer back, and then its retirement.
+    Terminal,
+    /// The report that the engine's request retired.
+    Retirement,
+}
+
+/// One entry. Its fields are plain values beside the buffer and the terminal, so a call writes the fields it changes and moves no request as a whole.
+#[cfg_attr(test, derive(Clone))]
+struct Entry {
+    generation: u64,
+    /// Whether a ticket was issued at this generation; the entry's next request then takes the next one.
+    ticketed: bool,
+    /// The buffer while it stands in the entry: at home, and with a queued request until the polling side starts it.
+    buffer: Option<Box<[u8]>>,
+    /// The address and the length of the entry's buffer as it last left the entry, with a [`Lent`] or with the polling side; a call that brings a buffer back is held to both of them.
+    out: (usize, usize),
+    /// A [`Lent`] or a [`Done`] of this entry is out.
+    held: bool,
+    owed: Owed,
+    phase: Phase,
+    /// Whether the entry stands in the cancel list.
+    cancelled: bool,
+    /// The entries before and after this one in the list it stands in.
+    before: u32,
+    after: u32,
+    /// The request and its instants, from its queueing on.
+    key: [u8; 32],
+    request: Request,
+    intended_us: u64,
+    attempted_us: u64,
+    deadline_us: u64,
+    /// The time of the turn that admitted the request, once the polling side published it.
+    admitted_us: Option<u64>,
+    /// The unread terminal, the clock read behind its deciding turn, and whether it holds the entry's buffer.
+    terminal: Option<Terminal>,
+    end_us: u64,
+    carried: bool,
+}
+
+/// No entry: the end of a list.
+const NONE: u32 = u32::MAX;
+
+/// A list of entries in order, threaded through their own links. An entry stands in at most one of the table's lists at a time: free, queued, or cancelled with the polling side untold.
+#[derive(Clone)]
+struct List {
+    head: u32,
+    tail: u32,
+}
+
+impl List {
+    const EMPTY: Self = Self {
+        head: NONE,
+        tail: NONE,
+    };
+
+    fn is_empty(&self) -> bool {
+        self.head == NONE
+    }
+
+    /// Appends `at`, which stands in no list.
+    fn push(&mut self, entries: &mut [Entry], at: u32) {
+        (entries[at as usize].before, entries[at as usize].after) = (self.tail, NONE);
+        match self.tail {
+            NONE => self.head = at,
+            tail => entries[tail as usize].after = at,
+        }
+        self.tail = at;
+    }
+
+    /// Puts `at`, which stands in no list, first.
+    fn push_first(&mut self, entries: &mut [Entry], at: u32) {
+        (entries[at as usize].before, entries[at as usize].after) = (NONE, self.head);
+        match self.head {
+            NONE => self.tail = at,
+            head => entries[head as usize].before = at,
+        }
+        self.head = at;
+    }
+
+    /// Takes out `at`, which stands in this list.
+    fn unlink(&mut self, entries: &mut [Entry], at: u32) {
+        let (before, after) = (entries[at as usize].before, entries[at as usize].after);
+        match before {
+            NONE => self.head = after,
+            before => entries[before as usize].after = after,
+        }
+        match after {
+            NONE => self.tail = before,
+            after => entries[after as usize].before = before,
+        }
+    }
+
+    /// Takes out the first entry.
+    fn pop(&mut self, entries: &mut [Entry]) -> Option<u32> {
+        let first = self.head;
+        (first != NONE).then(|| {
+            self.unlink(entries, first);
+            first
+        })
+    }
+}
+
+/// The completion table: see the module's invariants.
+#[cfg_attr(test, derive(Clone))]
+pub struct Table {
+    limits: Limits,
+    entries: Box<[Entry]>,
+    /// The free entries in the order they were freed; a lend takes the first.
+    free: List,
+    /// The queued entries, in submit order.
+    inbox: List,
+    /// The entries whose driven request the caller cancelled, until the polling side takes the notice.
+    cancels: List,
+    closed: bool,
+    in_use: u32,
+    busy: u64,
+    late_results: u64,
+    /// A negative control's planted defect: a ticket reaches its entry's request whatever generation it names.
+    #[cfg(any(test, kani))]
+    forgetful: bool,
+}
+
+impl Entry {
+    /// Whether the entry holds a put that waits in it, started by no polling turn: no send call was offered a frame of it, so a terminal the table writes for it reads `NotStarted`.
+    fn holds_unstarted_put(&self) -> bool {
+        self.phase == Phase::Queued && matches!(self.request, Request::Put { .. })
+    }
+
+    /// A free entry at `generation` with a buffer of `room` bytes at home.
+    fn free(room: usize, generation: u64) -> Self {
+        Self {
+            generation,
+            ticketed: false,
+            buffer: Some(vec![0; room].into_boxed_slice()),
+            out: (0, 0),
+            held: false,
+            owed: Owed::Nothing,
+            phase: Phase::Idle,
+            cancelled: false,
+            before: NONE,
+            after: NONE,
+            key: [0; 32],
+            request: Request::Get,
+            intended_us: 0,
+            attempted_us: 0,
+            deadline_us: 0,
+            admitted_us: None,
+            terminal: None,
+            end_us: 0,
+            carried: false,
+        }
+    }
+}
+
+/// The bytes the allocator is asked for one entry's record, the entry's fixed fields beside its buffer: the size this build gives the record. A caller that charges the table's memory counts it once for each entry, beside each entry's buffer of both caps.
+pub(crate) const RECORD_BYTES: usize = size_of::<Entry>();
+
+impl Table {
+    /// A table of `entries` free entries at generation 1, each with a buffer of both caps of `limits`; with that first generation no ticket of the table is all zero. The buffers are `entries` allocations of both caps each: the table forms no product of them and charges no budget, so its caller bounds the total.
+    pub fn new(entries: u32, limits: Limits) -> Self {
+        Self::starting_at(entries, limits, 1)
+    }
+
+    /// [`new`](Self::new) with every entry at `generation`.
+    pub(super) fn starting_at(entries: u32, limits: Limits, generation: u64) -> Self {
+        let room = limits.metadata_cap as usize + limits.body_cap as usize;
+        let mut table = Self {
+            limits,
+            entries: (0..entries)
+                .map(|_| Entry::free(room, generation))
+                .collect(),
+            free: List::EMPTY,
+            inbox: List::EMPTY,
+            cancels: List::EMPTY,
+            closed: false,
+            in_use: 0,
+            busy: 0,
+            late_results: 0,
+            #[cfg(any(test, kani))]
+            forgetful: false,
+        };
+        for at in 0..entries {
+            table.free.push(&mut table.entries, at);
+        }
+        table
+    }
+
+    /// The entries the table holds, free or not.
+    pub fn entries(&self) -> u32 {
+        self.entries.len() as u32
+    }
+
+    /// Reserves a free entry and lends its buffer at `now_us`, the time of the caller's call.
+    ///
+    /// # Errors
+    ///
+    /// `Stopped` once admission is closed, then `Busy` for a table with no free entry, which the counters count. A refusal changes nothing else.
+    pub fn lend(&mut self, now_us: u64) -> Result<Lent, Refusal> {
+        if self.closed {
+            return Err(Refusal::Stopped);
+        }
+        let Some(at) = self.free.pop(&mut self.entries) else {
+            self.busy += 1;
+            return Err(Refusal::Busy);
+        };
+        self.in_use += 1;
+        let entry = &mut self.entries[at as usize];
+        entry.held = true;
+        // ONE BUFFER: a free entry's buffer is home.
+        let buffer = entry.buffer.take().expect("a free entry holds its buffer");
+        entry.out = place_of(&buffer);
+        Ok(Lent {
+            entry: at,
+            attempted_us: now_us,
+            buffer,
+        })
+    }
+
+    /// Returns a lent buffer unused; its entry is free again, last among the free ones.
+    ///
+    /// # Panics
+    ///
+    /// For a [`Lent`] whose entry does not stand lent in this table, or whose buffer is not the one this table lent from that entry by its address and length, as one of another table can be. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life. In a table whose buffers hold no byte, a `Lent` of another such table at an entry that stands lent here is not told from this table's own.
+    pub fn unlend(&mut self, lent: Lent) {
+        let entry = self.lent(lent.entry, &lent.buffer);
+        (entry.buffer, entry.held) = (Some(lent.buffer), false);
+        self.settle(lent.entry);
+    }
+
+    /// Queues `request` for `key` with the lent buffer at `now_us`, the time of the caller's call; the request's `attempted_us` is the time of the call that lent the buffer.
+    ///
+    /// # Errors
+    ///
+    /// `Stopped` once admission is closed, then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry, which is free again, last among the free ones, at the generation it had: no ticket names it.
+    ///
+    /// # Panics
+    ///
+    /// For a [`Lent`] whose entry does not stand lent in this table, or whose buffer is not the one this table lent from that entry by its address and length, as one of another table can be. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life. In a table whose buffers hold no byte, a `Lent` of another such table at an entry that stands lent here is not told from this table's own.
+    pub fn put(
+        &mut self,
+        lent: Lent,
+        key: [u8; 32],
+        request: Request,
+        intended_us: u64,
+        deadline_us: u64,
+        now_us: u64,
+    ) -> Result<Ticket, Refusal> {
+        let (at, attempted_us) = (lent.entry, lent.attempted_us);
+        let submit = Submit {
+            key,
+            request,
+            intended_us,
+            attempted_us,
+            deadline_us,
+            buffer: lent.buffer,
+        };
+        let refused = if self.closed {
+            Some(Refusal::Stopped)
+        } else if !self.limits.admits(&submit, now_us) {
+            Some(Refusal::Invalid)
+        } else {
+            None
+        };
+        let entry = self.lent(at, &submit.buffer);
+        (entry.buffer, entry.held) = (Some(submit.buffer), false);
+        if let Some(cause) = refused {
+            self.settle(at);
+            return Err(cause);
+        }
+        (entry.key, entry.request) = (key, request);
+        (entry.intended_us, entry.attempted_us) = (intended_us, attempted_us);
+        (entry.deadline_us, entry.admitted_us) = (deadline_us, None);
+        entry.phase = Phase::Queued;
+        entry.ticketed = true;
+        let generation = entry.generation;
+        self.inbox.push(&mut self.entries, at);
+        Ok(Ticket {
+            entry: at,
+            generation,
+        })
+    }
+
+    /// Queues a get or an invalidate of `key` with a free entry's own buffer at `now_us`, the time of the caller's call: a [`lend`](Self::lend) and a [`put`](Self::put) in one call. A put's bytes are the caller's to write, so a put goes through a lent buffer.
+    ///
+    /// # Errors
+    ///
+    /// As [`lend`](Self::lend) refuses, `Stopped` and then `Busy`; then `Invalid` for a put, and for a get or an invalidate as [`put`](Self::put) judges it. A refusal changes no request, no generation and no entry's place among the free ones; a `Busy` one is counted.
+    pub fn submit(
+        &mut self,
+        key: [u8; 32],
+        request: Request,
+        intended_us: u64,
+        deadline_us: u64,
+        now_us: u64,
+    ) -> Result<Ticket, Refusal> {
+        let lent = self.lend(now_us)?;
+        let at = lent.entry;
+        let queued = if matches!(request, Request::Put { .. }) {
+            self.unlend(lent);
+            Err(Refusal::Invalid)
+        } else {
+            self.put(lent, key, request, intended_us, deadline_us, now_us)
+        };
+        if queued.is_err() {
+            // The refused loan was freed last among the free entries; it goes back first, where this call's lend found it.
+            self.free.unlink(&mut self.entries, at);
+            self.free.push_first(&mut self.entries, at);
+        }
+        queued
+    }
+
+    /// Reads and removes the terminal of `ticket`'s request at `now_us`. A request with no terminal at or after its deadline gets one here, stamped `now_us`, and that terminal is returned: `Expired`, or `NotStarted` for a put that still waits in its entry. A queued request never starts, and a driven one's later result is dropped.
+    pub fn take(&mut self, ticket: Ticket, now_us: u64) -> Taken {
+        let Some(entry) = self.named(ticket) else {
+            return Taken::Gone;
+        };
+        let (at, deadline_us) = (ticket.entry, entry.deadline_us);
+        if entry.phase != Phase::Ended {
+            if now_us < deadline_us {
+                return Taken::Pending { deadline_us };
+            }
+            let outcome = match entry.holds_unstarted_put() {
+                true => Outcome::NotStarted,
+                false => Outcome::Expired,
+            };
+            self.end(at, outcome, now_us);
+        }
+        let entry = &mut self.entries[at as usize];
+        // ONE TERMINAL: an ended request holds its terminal until this take or a cancel removes it.
+        let Some(terminal) = entry.terminal.take() else {
+            return Taken::Gone;
+        };
+        (entry.phase, entry.held) = (Phase::Idle, true);
+        Taken::Done(Done {
+            entry: at,
+            carried: entry.carried,
+            terminal,
+            end_us: entry.end_us,
+        })
+    }
+
+    /// Returns a taken terminal; its entry is free again once the polling side owes nothing for its request.
+    ///
+    /// # Panics
+    ///
+    /// For a [`Done`] whose entry does not stand taken in this table with a terminal that carried the buffer as this one does, or that carries another buffer than the one that terminal carried, by its address and length, as one of another table can be. This table is unchanged; the refused `Done` is dropped with the panic, so the table that issued it keeps its entry for its life. A `Done` that carries no buffer, and in a table whose buffers hold no byte one of another such table that carries its buffer, is told from this table's own by its entry's state alone.
+    pub fn release(&mut self, done: Done) {
+        // ONE BUFFER: a taken entry is held under the ticket of its request, and a taken terminal that carries the buffer left none in its entry and brings back the one its publication was held to.
+        let entry = (self.entries.get_mut(done.entry as usize))
+            .filter(|entry| entry.held && entry.ticketed && entry.phase == Phase::Idle)
+            .filter(|entry| entry.carried == done.carried)
+            .filter(|entry| !done.carried || entry.buffer.is_none())
+            .filter(|entry| !done.carried || done.terminal.stands_at(entry.out))
+            .expect("a Done returns to the table it was taken from");
+        if done.carried {
+            entry.buffer = Some(done.terminal.into_buffer());
+        }
+        entry.held = false;
+        self.settle(done.entry);
+    }
+
+    /// Cancels `ticket`'s request and returns whether this call did: true for a request whose terminal no take removed and no earlier call cancelled. A queued request never starts; a driven one ends with the polling side, unread: [`next`](Self::next) hands its cancel on, unless the request's retirement comes first and drops the notice; an unread terminal is discarded.
+    pub fn cancel(&mut self, ticket: Ticket) -> bool {
+        let Some(entry) = self.named(ticket) else {
+            return false;
+        };
+        let at = ticket.entry;
+        match replace(&mut entry.phase, Phase::Idle) {
+            Phase::Queued => self.inbox.unlink(&mut self.entries, at),
+            Phase::Driven => {
+                entry.cancelled = true;
+                self.cancels.push(&mut self.entries, at);
+            }
+            Phase::Ended => {
+                if let Some(terminal) = entry.terminal.take()
+                    && entry.carried
+                {
+                    entry.buffer = Some(terminal.into_buffer());
+                }
+            }
+            Phase::Idle => {}
+        }
+        self.settle(at);
+        true
+    }
+
+    /// Whether the polling side has something to take: a cancel, a queued request, or the close of admission.
+    pub fn waiting(&self) -> bool {
+        self.closed || !self.cancels.is_empty() || !self.inbox.is_empty()
+    }
+
+    /// The next piece of work for the polling side's turn at `now_us`: each cancel, then the queued requests, each one that [`unstarted`](Self::unstarted) returned ahead of the others, the last returned first, and then each other in submit order. A request queued at or after its deadline never starts and gets its terminal here, stamped `now_us`: `Expired`, or `NotStarted` for a put. Once admission is closed it hands out cancels alone and writes no terminal: a queued request starts no more and ends at a take at or after its deadline, or at the stop.
+    #[must_use = "a start that is dropped keeps its entry and its buffer for the table's life"]
+    pub fn next(&mut self, now_us: u64) -> Option<Work> {
+        if let Some(at) = self.cancels.pop(&mut self.entries) {
+            let entry = &mut self.entries[at as usize];
+            entry.cancelled = false;
+            let started = Started {
+                entry: at,
+                generation: entry.generation,
+            };
+            return Some(Work::Cancel { started });
+        }
+        let at = self.inbox.head;
+        // Behind the close the stop ends what is queued, with each buffer in its entry.
+        if at == NONE || self.closed {
+            return None;
+        }
+        let entry = &mut self.entries[at as usize];
+        if now_us >= entry.deadline_us {
+            let outcome = match entry.holds_unstarted_put() {
+                true => Outcome::NotStarted,
+                false => Outcome::Expired,
+            };
+            self.end(at, outcome, now_us);
+            return Some(Work::Expired { entry: at });
+        }
+        // ONE BUFFER: a queued request's buffer stands in its entry.
+        let buffer = (entry.buffer.take()).expect("a queued entry holds its buffer");
+        (entry.owed, entry.phase) = (Owed::Terminal, Phase::Driven);
+        entry.out = place_of(&buffer);
+        let submit = Submit {
+            key: entry.key,
+            request: entry.request,
+            intended_us: entry.intended_us,
+            attempted_us: entry.attempted_us,
+            deadline_us: entry.deadline_us,
+            buffer,
+        };
+        let started = Started {
+            entry: at,
+            generation: entry.generation,
+        };
+        self.inbox.unlink(&mut self.entries, at);
+        Some(Work::Start { started, submit })
+    }
+
+    /// Records `admitted_us`, the time of the turn whose engine call admitted the request the polling side holds under `started`, while the entry owes that request's terminal: a terminal written here behind the report carries it, and the start is the driver's and goes back through [`unstarted`](Self::unstarted) no more. A take at the deadline, a cancel or the stop can come ahead of the report, which is recorded behind each of them as well; a terminal the table wrote ahead of the report stays as written. A report whose key names no request the entry holds, or one for an entry that owes no terminal, is ignored.
+    pub fn admitted(&mut self, started: Started, admitted_us: u64) {
+        if let Some(entry) = self.started(started)
+            && entry.owed == Owed::Terminal
+        {
+            entry.admitted_us = Some(admitted_us);
+        }
+    }
+
+    /// Publishes `terminal`, the polling side's one answer to the request it holds under `started`, with `end_us`, the clock read behind the deciding turn.
+    ///
+    /// `Ok(true)` says that this call wrote the request's terminal, so the entry's waiters are to be woken. `Ok(false)` says that a terminal written here first, or a cancel, came ahead: the result is dropped, counted as [`Counters::late_results`] states, and its buffer goes home. Neither says whether an earlier terminal stands unread.
+    ///
+    /// # Errors
+    ///
+    /// `terminal` itself, whole, for a key that names no request its entry holds, for an entry that owes no terminal, and for a terminal that carries another buffer than the one its request was started with: nothing changed, nothing is counted, and the buffer the terminal holds stays with the polling side.
+    pub fn publish(
+        &mut self,
+        started: Started,
+        terminal: Terminal,
+        end_us: u64,
+    ) -> Result<bool, Terminal> {
+        let owing = (self.started(started))
+            .filter(|entry| entry.owed == Owed::Terminal && terminal.stands_at(entry.out));
+        let Some(entry) = owing else {
+            return Err(terminal);
+        };
+        entry.owed = Owed::Retirement;
+        if entry.phase == Phase::Driven {
+            (entry.phase, entry.end_us, entry.carried) = (Phase::Ended, end_us, true);
+            entry.terminal = Some(terminal);
+            return Ok(true);
+        }
+        // The result is dropped, and it counts as late only where a reply of the owner decided it. `Expired` and `Cancelled` are a deadline's and a cancel's ending; `Stopped` is the runtime's own ending; `NotStarted` and `OwnerUnavailable` are endings the driver wrote with no send call that reported a frame of the request taken; an `Unknown` put ended with no reply that told its outcome; and a `Failed` get with no deciding endpoint ended in the engine. A `Failed` invalidate names no endpoint and counts: a later session's activation decided it.
+        let undecided = match terminal.outcome {
+            Outcome::Expired
+            | Outcome::Cancelled
+            | Outcome::Stopped
+            | Outcome::NotStarted
+            | Outcome::OwnerUnavailable
+            | Outcome::Unknown => true,
+            Outcome::Failed => entry.request == Request::Get && terminal.endpoint.is_none(),
+            _ => false,
+        };
+        entry.buffer = Some(terminal.into_buffer());
+        self.late_results += u64::from(!undecided);
+        Ok(false)
+    }
+
+    /// Records that the engine's request behind the terminal published under `started` retired; the entry is free again once its terminal was taken and returned, or discarded. Returns whether it applied: false, with nothing changed, for a key that names no request its entry holds and for an entry that owes no retirement, as one whose terminal is not published or whose retirement was reported before.
+    pub fn retired(&mut self, started: Started) -> bool {
+        let owing = (self.started(started)).filter(|entry| entry.owed == Owed::Retirement);
+        let Some(entry) = owing else {
+            return false;
+        };
+        let at = started.entry;
+        entry.owed = Owed::Nothing;
+        // A cancel the polling side never took names a request that is gone; the entry's next request is another.
+        if replace(&mut entry.cancelled, false) {
+            self.cancels.unlink(&mut self.entries, at);
+        }
+        self.settle(at);
+        true
+    }
+
+    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it. A request that is still pending waits in its entry again, first among the queued requests, also where it returns at or after its deadline. A turn of the open table ahead of its deadline starts it again. Where a terminal writer comes first, it ends as a request that never started: a take or a turn of the open table at or after its deadline writes `Expired`, the stop `Stopped`, and each `NotStarted` for a put. One that a take at the deadline, a cancel or the stop ended meanwhile stays ended.
+    ///
+    /// # Errors
+    ///
+    /// `submit` itself, whole, with nothing changed: for a key that names no request its entry holds; for an entry whose start is not out; for a start whose admission was reported, which the driver took; and for a submit that is not the start's own by its key, its request, one of its three instants or its buffer.
+    pub fn unstarted(&mut self, started: Started, submit: Submit) -> Result<(), Submit> {
+        let owing = (self.started(started))
+            .filter(|entry| entry.owed == Owed::Terminal && entry.admitted_us.is_none())
+            .filter(|entry| (entry.key, entry.request) == (submit.key, submit.request))
+            .filter(|entry| {
+                (entry.intended_us, entry.attempted_us, entry.deadline_us)
+                    == (submit.intended_us, submit.attempted_us, submit.deadline_us)
+            })
+            .filter(|entry| entry.out == place_of(&submit.buffer));
+        let Some(entry) = owing else {
+            return Err(submit);
+        };
+        let at = started.entry;
+        // ONE BUFFER: a start's buffer is its entry's own, and it comes home with the request.
+        (entry.owed, entry.buffer) = (Owed::Nothing, Some(submit.buffer));
+        if entry.phase == Phase::Driven {
+            entry.phase = Phase::Queued;
+            self.inbox.push_first(&mut self.entries, at);
+            return Ok(());
+        }
+        // The request ended while its start was out; a cancel the polling side never took goes with it.
+        if replace(&mut entry.cancelled, false) {
+            self.cancels.unlink(&mut self.entries, at);
+        }
+        self.settle(at);
+        Ok(())
+    }
+
+    /// Closes admission: every later lend, put and submit is refused `Stopped`. A request the polling side holds goes on; a queued one starts no more and ends at a take at or after its deadline, or at the stop.
+    pub fn close(&mut self) {
+        self.closed = true;
+    }
+
+    /// Whether admission is closed.
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Closes admission and ends every request that has no terminal, stamped `now_us`: `Stopped`, the stop's outcome, or `NotStarted` for a put that still waits in its entry. Its caller calls it behind a proven stop alone: the table checks no proof. Written terminals stay readable, a [`Lent`] and a [`Done`] stay valid, and the polling side is handed no further work.
+    pub fn stop(&mut self, now_us: u64) {
+        self.closed = true;
+        while let Some(at) = self.cancels.pop(&mut self.entries) {
+            self.entries[at as usize].cancelled = false;
+        }
+        for at in 0..self.entries() {
+            let entry = &self.entries[at as usize];
+            if !matches!(entry.phase, Phase::Queued | Phase::Driven) {
+                continue;
+            }
+            let outcome = match entry.holds_unstarted_put() {
+                true => Outcome::NotStarted,
+                false => Outcome::Stopped,
+            };
+            self.end(at, outcome, now_us);
+        }
+    }
+
+    /// An owned snapshot of the counters.
+    pub fn counters(&self) -> Counters {
+        Counters {
+            entries_in_use: self.in_use,
+            busy: self.busy,
+            late_results: self.late_results,
+        }
+    }
+
+    /// The entry a [`Lent`] of this table names, which brings `buffer` back: held under no ticket, with no request, nothing owed, and its buffer out at the address and with the length its lend recorded.
+    fn lent(&mut self, at: u32, buffer: &[u8]) -> &mut Entry {
+        // ONE BUFFER: a lent entry's buffer is with its `Lent` and no ticket names the entry, so an entry in any other state, one held by its taken terminal among them, was lent by another table or by none; and the buffer that comes home is the one the lend took out.
+        (self.entries.get_mut(at as usize))
+            .filter(|entry| entry.held && !entry.ticketed && entry.phase == Phase::Idle)
+            .filter(|entry| entry.owed == Owed::Nothing && entry.buffer.is_none())
+            .filter(|entry| entry.out == place_of(buffer))
+            .expect("a Lent returns to the table that lent it")
+    }
+
+    /// The entry `started` names, while it holds the request of that start. An entry's generation rises only once the polling side owes nothing more for its request, so the key of an earlier request of the entry names none. It tells no two requests apart that are both with the polling side: a report under the key of another one is taken as that one's.
+    fn started(&mut self, started: Started) -> Option<&mut Entry> {
+        (self.entries.get_mut(started.entry as usize))
+            .filter(|entry| entry.generation == started.generation)
+    }
+
+    /// The entry `ticket` names, while it holds that ticket's request with its terminal unread.
+    fn named(&mut self, ticket: Ticket) -> Option<&mut Entry> {
+        #[cfg(any(test, kani))]
+        let forgetful = self.forgetful;
+        let entry = self.entries.get_mut(ticket.entry as usize)?;
+        let own = entry.generation == ticket.generation;
+        #[cfg(any(test, kani))]
+        let own = own || forgetful;
+        (own && entry.phase != Phase::Idle).then_some(entry)
+    }
+
+    /// This table with the planted defect of a negative control: its takes and cancels ignore the generation a ticket names.
+    #[cfg(any(test, kani))]
+    pub(super) fn forgetting_generations(mut self) -> Self {
+        self.forgetful = true;
+        self
+    }
+
+    /// Writes `outcome` at `now_us` as the terminal of the request entry `at` holds queued or driven, with no result. A queued request leaves the inbox with its buffer where it stands, in the entry; a driven one's buffer stays with the polling side, which still owes its answer.
+    fn end(&mut self, at: u32, outcome: Outcome, now_us: u64) {
+        let entry = &mut self.entries[at as usize];
+        entry.terminal = Some(Terminal::without_result(
+            outcome,
+            entry.intended_us,
+            entry.attempted_us,
+            entry.admitted_us,
+            now_us,
+        ));
+        (entry.end_us, entry.carried) = (now_us, false);
+        if replace(&mut entry.phase, Phase::Ended) == Phase::Queued {
+            self.inbox.unlink(&mut self.entries, at);
+        }
+    }
+
+    /// Frees entry `at`, last among the free ones, once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. Each caller passes an entry that is in use.
+    fn settle(&mut self, at: u32) {
+        let entry = &mut self.entries[at as usize];
+        let settled = entry.phase == Phase::Idle
+            && !entry.held
+            && entry.owed == Owed::Nothing
+            && entry.buffer.is_some();
+        if !settled {
+            return;
+        }
+        self.in_use -= 1;
+        // GENERATIONS: a ticket of the entry's next request differs from every earlier one, so an entry whose last generation a ticket named takes no further request.
+        if replace(&mut entry.ticketed, false) {
+            let Some(next) = entry.generation.checked_add(1) else {
+                return;
+            };
+            entry.generation = next;
+        }
+        self.free.push(&mut self.entries, at);
+    }
+}
+
+#[cfg(kani)]
+impl Table {
+    /// The generation entry `at` holds: its request's while it holds one, and its next ticket's while it is free. `None` for an index past the table.
+    pub(super) fn generation(&self, at: u32) -> Option<u64> {
+        self.entries.get(at as usize).map(|entry| entry.generation)
+    }
+
+    /// The entry the next lend takes; `None` for a table with no free entry.
+    pub(super) fn next_free(&self) -> Option<u32> {
+        (self.free.head != NONE).then_some(self.free.head)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A report that brings a buffer back is held to the length its entry recorded at the start, beside the address. With the address as recorded and the recorded length one byte short, the start does not go back and its terminal is not published; with the length as recorded again, the same terminal is published.
+    #[test]
+    fn a_buffer_that_comes_back_is_held_to_the_recorded_length_at_one_address() {
+        let limits = Limits {
+            metadata_cap: 4,
+            body_cap: 12,
+        };
+        let mut table = Table::new(1, limits);
+        let _ticket = (table.submit([7; 32], Request::Get, 1, 100, 10)).unwrap();
+        let Some(Work::Start { started, submit }) = table.next(11) else {
+            panic!("the queued get starts");
+        };
+        let at = started.entry as usize;
+        let recorded = table.entries[at].out;
+        assert_eq!(
+            recorded,
+            (submit.buffer.as_ptr().addr(), 16),
+            "the premise: the entry recorded the buffer's address and its length"
+        );
+
+        table.entries[at].out.1 = 15;
+        let submit = (table.unstarted(started, submit))
+            .expect_err("a start whose buffer has another length than the recorded one");
+        let terminal = Terminal::of(submit, Outcome::Complete, 12);
+        let terminal = (table.publish(started, terminal, 12))
+            .expect_err("a terminal whose buffer has another length than the recorded one");
+
+        table.entries[at].out = recorded;
+        assert_eq!(table.publish(started, terminal, 13), Ok(true));
+    }
+
+    /// A lent buffer comes home held to the length its entry recorded at the lend, beside the address. The table's own `Lent` returns; from the same entry, with the address as recorded and the recorded length one byte short, the unlend panics and the entry stays lent.
+    #[test]
+    fn a_lent_buffer_comes_home_held_to_the_recorded_length_at_one_address() {
+        let limits = Limits {
+            metadata_cap: 4,
+            body_cap: 12,
+        };
+        let mut table = Table::new(1, limits);
+        let lent = table.lend(10).unwrap();
+        table.unlend(lent);
+
+        let lent = table.lend(11).unwrap();
+        assert_eq!(
+            table.entries[0].out,
+            (lent.buffer.as_ptr().addr(), 16),
+            "the premise: the entry recorded the buffer's address and its length"
+        );
+        table.entries[0].out.1 = 15;
+        let unlend = std::panic::AssertUnwindSafe(|| table.unlend(lent));
+        assert!(
+            std::panic::catch_unwind(unlend).is_err(),
+            "a lent buffer of another length than the recorded one"
+        );
+        assert!(
+            table.entries[0].held && table.entries[0].buffer.is_none(),
+            "the entry stays lent"
+        );
+    }
+}

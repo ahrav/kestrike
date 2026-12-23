@@ -1,3 +1,4 @@
+#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 //! Kestrike's AWS client: one SigV4-signed blocking HTTPS request
 //! per `Client::send`, under one deadline, with instance-role credentials
 //! read through IMDSv2. The crate builds on 64-bit Linux, where
@@ -5,8 +6,35 @@
 //!
 //! The [`ec2`] module holds the reconciler's EC2 reads over that client
 //! and, in `ec2::VolumeActions`, its create, attach and detach requests.
-
-#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+//!
+//! The package's binary `kestrike-owner` (`src/bin/kestrike-owner/`), the
+//! owner process of a lab host, refuses every invocation with exit status
+//! 2. A default build prints one line, its refusal, and a build under the
+//! lab cfg prints a line that names it a lab build ahead of that refusal.
+//! The serving composition of `kestrike::host` stands behind
+//! the host gate and the standby gate, whose lab constructors compile under
+//! the lab cfg alone; this library names that cfg nowhere. Naming either lab
+//! constructor in a default build of this library fails to compile:
+//!
+//! ```compile_fail,E0599
+//! let _ = kestrike::host::HostGate::lab;
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let _ = kestrike::failover::reconcile::StandbyGate::lab;
+//! ```
+//!
+//! Both gate types resolve by those paths in a default build, so each block
+//! above fails on the constructor it names and on no unresolved path:
+//!
+//! ```
+//! let _ = core::mem::size_of::<kestrike::host::HostGate>();
+//! let _ = core::mem::size_of::<kestrike::failover::reconcile::StandbyGate>();
+//! ```
+//!
+//! The crate's `cfg` attribute stands ahead of this documentation, so a
+//! target other than 64-bit Linux, on which this package does not depend on
+//! `kestrike`, compiles none of the three blocks.
 
 mod client;
 mod clock;

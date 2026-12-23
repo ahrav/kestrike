@@ -1,5 +1,6 @@
 use super::super::cell::cap::Capped;
-use super::relay::Relayed;
+use super::relay::{Relayed, Sampled};
+use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{
     Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
 };
@@ -7,8 +8,8 @@ use crate::storage::{CompletionSink, Disk};
 
 const BLOCK: u32 = 4096;
 
-fn relayed() -> (Relayed<SimDisk>, SimControl) {
-    let config = SimConfig {
+fn simulated() -> (SimDisk, SimControl) {
+    sim(SimConfig {
         seed: 7,
         capacity: 64 * u64::from(BLOCK),
         queue_depth: 4,
@@ -16,16 +17,75 @@ fn relayed() -> (Relayed<SimDisk>, SimControl) {
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: SCRIPT,
-    };
-    let (disk, control) = sim(config);
+    })
+}
+
+fn relayed() -> (Relayed<SimDisk>, SimControl) {
+    let (disk, control) = simulated();
     let capped = Capped::new(disk, 32 * u64::from(BLOCK))
         .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
     (Relayed::over(capped), control)
 }
 
+#[test]
+fn the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    reports::<Sampled<SimDisk>>(|| {
+        let (disk, control) = simulated();
+        Subject::simulated(Sampled::new(disk), control)
+    });
+}
+
+#[test]
+fn the_relay_s_word_reads_the_loss_of_the_driver_it_samples() {
+    reports::<Relayed<SimDisk>>(|| {
+        let (disk, control) = relayed();
+        Subject::simulated(disk, control)
+    });
+}
+
+#[test]
+#[should_panic(expected = "a word taken behind the fault misses the loss")]
+fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing() {
+    use crate::storage::device::disk_contract_control_tests::{Broken, fresh_at_fault};
+    reports::<Relayed<Broken>>(|| {
+        let (disk, control) = fresh_at_fault();
+        let cap = disk.geometry().capacity;
+        let capped = Capped::new(disk, cap)
+            .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+        Subject::simulated(Relayed::over(capped), control)
+    });
+}
+
 fn pick(disk: &mut Relayed<SimDisk>) {
     let mut scratch = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut scratch, 1));
+}
+
+#[test]
+fn the_relay_returns_its_driver_s_drained_answer_and_samples_the_loss_at_the_read() {
+    for unwinds in [false, true] {
+        let (mut disk, control) = relayed();
+        assert!(
+            !disk.drained(),
+            "unwinds {unwinds}: ahead of any pick the relay reads the driver's false answer"
+        );
+        pick(&mut disk);
+        let queries = control.loss_queries();
+        if unwinds {
+            control.unwind_next(Some(Unwind::LossQuery));
+        }
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| disk.drained()));
+        assert_eq!(
+            (read.ok(), control.loss_queries() - queries, control.gone()),
+            (Some(true), 1, false),
+            "unwinds {unwinds}: behind an empty pick of an idle device the relay reads the driver's true answer, and the read samples the loss once"
+        );
+        assert_eq!(
+            disk.lost(),
+            unwinds,
+            "unwinds {unwinds}: the relay keeps the loss that the read's sample recorded"
+        );
+    }
 }
 
 #[test]
@@ -81,6 +141,27 @@ fn a_sample_behind_a_driver_call_keeps_a_loss_an_earlier_sample_recorded() {
 }
 
 #[test]
+fn a_loss_handle_taken_from_the_relay_before_a_device_loss_reads_it_and_reads_none_with_no_loss() {
+    for gone in [true, false] {
+        let (mut disk, control) = relayed();
+        let Some(word) = disk.loss_word() else {
+            panic!("gone {gone}: the relay hands out the inner driver's loss handle");
+        };
+        assert!(!word.is_lost(), "premise: the device is present");
+        if gone {
+            control.set_gone();
+        }
+        pick(&mut disk);
+        let later = disk.loss_word().is_some_and(|word| word.is_lost());
+        assert_eq!(
+            (word.is_lost(), later, disk.lost()),
+            (gone, gone, gone),
+            "gone {gone}: the handle taken before the event, a handle taken behind it and the relay's loss query read the inner driver's latch"
+        );
+    }
+}
+
+#[test]
 fn a_table_over_the_relay_records_a_sample_s_unwound_query_behind_a_later_sample_that_reads_none() {
     use crate::storage::{CommandTable, EngineBudget};
     for unwinds in [true, false] {
@@ -97,8 +178,8 @@ fn a_table_over_the_relay_records_a_sample_s_unwound_query_behind_a_later_sample
         table.poll(&mut out);
         assert_eq!(
             (control.loss_queries() - queries, control.gone()),
-            (2, false),
-            "premise: unwinds {unwinds}: the pick's sample and the table's own query each asked a live device"
+            (3, false),
+            "premise: unwinds {unwinds}: the pick's sample, the drain read's sample and the table's own query each asked a live device"
         );
         assert_eq!(
             table.recorded_loss(),

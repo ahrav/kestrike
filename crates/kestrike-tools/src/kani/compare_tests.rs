@@ -1,15 +1,19 @@
 use std::fmt::Debug;
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{compare, compared_runs, exported};
+use super::{ARGV_BOUND, EXIT_BOUND, compare, compared_runs, exported};
+use crate::genmc::case::tests::{in_time, socket_at};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{Value, parse};
 use crate::kani::declaration::declaration_with_unlisted;
+use crate::kani::evidence::READ_BOUND;
 use crate::kani::{EXPECTED, INVENTORY, VERUS};
 use crate::paths::tests::Scratch;
+use crate::red_green::evidence::tests::mkfifo;
 use crate::restart::{rerun, started_again};
 
 const DECLARATION: &str = r#"{"kani": "0.68.0", "package": "kestrike",
@@ -110,7 +114,7 @@ impl Comparison {
 
     /// `argv` is the lane's recorded command of the run `arm` over `names`.
     fn argv(&self, names: &[&str], arm: &str) -> Vec<String> {
-        let mut argv = words(&["cargo", "kani", "-p", "kestrike", "--exact"]);
+        let mut argv = words(&["cargo", "kani", "-p", "kestrike", "--lib", "--exact"]);
         for name in names {
             argv.extend(words(&["--harness", name]));
         }
@@ -684,6 +688,15 @@ fn a_record_other_than_the_lanes_two_runs_is_a_tool_failure() {
             "compare-with.argv is ",
         ),
         (
+            without
+                .iter()
+                .filter(|word| *word != "--lib")
+                .cloned()
+                .collect(),
+            under.clone(),
+            "compare-without.argv is ",
+        ),
+        (
             without.clone(),
             swapped(&under, "2", "1234567"),
             "compare-with.argv is ",
@@ -712,8 +725,8 @@ fn a_record_other_than_the_lanes_two_runs_is_a_tool_failure() {
     assert_eq!(
         refused(comparison.compared()),
         format!(
-            "compare-with.argv is ['cargo', 'kani', '-p', 'kestrike', '--exact', '--harness']...['-Z', \
-             'unstable-options', '--export-json', '{path}'], not cargo kani -p kestrike --exact with \
+            "compare-with.argv is ['cargo', 'kani', '-p', 'kestrike', '--lib', '--exact', '--harness']...['-Z', \
+             'unstable-options', '--export-json', '{path}'], not cargo kani -p kestrike --lib --exact with \
              its harnesses, -j N, --output-format terse, --target-dir DIR, -Z unstable-options, \
              --export-json {path} and --cbmc-args --max-field-sensitivity-array-size 128"
         )
@@ -942,9 +955,9 @@ fn a_package_with_a_lone_surrogate_matches_no_recorded_word() {
         comparison.arm(arm, &argv, "0", &exported);
     }
     let found = refused(compared_runs(&comparison.evidence, &expected));
-    let head = r"compare-without.argv is ['cargo', 'kani', '-p', '\\ud800', '--exact', ";
+    let head = r"compare-without.argv is ['cargo', 'kani', '-p', '\\ud800', '--lib', '--exact', ";
     assert!(found.starts_with(head), "{found}");
-    let named = r"not cargo kani -p \ud800 --exact with its harnesses";
+    let named = r"not cargo kani -p \ud800 --lib --exact with its harnesses";
     assert!(found.contains(named), "{found}");
 }
 
@@ -993,9 +1006,145 @@ fn a_package_that_is_no_string_matches_no_recorded_word() {
         }
         let found = refused(found);
         let shown = crate::python::repr(&Value::String(crate::text::Text::from(word)));
-        let head = format!("compare-without.argv is ['cargo', 'kani', '-p', {shown}, '--exact', ");
+        let head = format!(
+            "compare-without.argv is ['cargo', 'kani', '-p', {shown}, '--lib', '--exact', "
+        );
         assert!(found.starts_with(&head), "{found}");
-        let named = format!("not cargo kani -p {word} --exact with its harnesses");
+        let named = format!("not cargo kani -p {word} --lib --exact with its harnesses");
         assert!(found.contains(&named), "{found}");
+    }
+}
+
+const ARM_FILES: [(&str, &str); 6] = [
+    ("without", "json"),
+    ("without", "argv"),
+    ("without", "exit"),
+    ("with", "json"),
+    ("with", "argv"),
+    ("with", "exit"),
+];
+
+fn equal_runs(arm: &str, kind: &str) -> (Comparison, String, PathBuf) {
+    let comparison = Comparison::new();
+    let all = base();
+    let runs: &[Harness] = &[("m::a", "Success", &all)];
+    comparison.record(runs, runs);
+    assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
+    let name = format!("compare-{arm}.{kind}");
+    let path = comparison.evidence.join(&name);
+    (comparison, name, path)
+}
+
+#[test]
+fn a_link_at_an_arm_file_is_refused_with_the_files_name() {
+    for (arm, kind) in ARM_FILES {
+        let (comparison, name, path) = equal_runs(arm, kind);
+        let kept = comparison.top.join(&name);
+        fs::rename(&path, &kept).expect("the arm file moves out of the evidence directory");
+        symlink(&kept, &path).expect("the link is made");
+        assert_eq!(
+            refused(comparison.compared()),
+            format!("{name} is a symbolic link in the evidence directory")
+        );
+    }
+}
+
+/// A blocking read-only open waits until a writer opens the FIFO.
+#[test]
+fn a_fifo_without_a_writer_at_an_arm_file_is_refused_at_once() {
+    for (arm, kind) in ARM_FILES {
+        let (comparison, name, path) = equal_runs(arm, kind);
+        fs::remove_file(&path).expect("the arm file is removed");
+        mkfifo(&path);
+        let (top, evidence) = (comparison.top.clone(), comparison.evidence.clone());
+        let found = in_time(move || compare(&top, &evidence));
+        assert_eq!(refused(found), format!("{name} is no regular file"));
+    }
+}
+
+#[test]
+fn a_directory_or_a_socket_at_an_arm_file_is_refused_with_the_files_name() {
+    let directory = |path: &Path| fs::create_dir(path).expect("the directory is made");
+    let planted: [&dyn Fn(&Path); 2] = [&directory, &socket_at];
+    for (arm, kind) in ARM_FILES {
+        for plant in planted {
+            let (comparison, name, path) = equal_runs(arm, kind);
+            fs::remove_file(&path).expect("the arm file is removed");
+            plant(&path);
+            assert_eq!(
+                refused(comparison.compared()),
+                format!("{name} is no regular file")
+            );
+        }
+    }
+}
+
+#[test]
+fn an_arm_file_above_the_bound_of_its_kind_is_refused_with_the_files_name() {
+    for (arm, kind) in ARM_FILES {
+        let (comparison, name, path) = equal_runs(arm, kind);
+        let bound = match kind {
+            "argv" => ARGV_BOUND,
+            "exit" => EXIT_BOUND,
+            _ => READ_BOUND,
+        };
+        let file = fs::File::create(&path).expect("the arm file is emptied");
+        file.set_len(bound + 1).expect("the arm file is sized");
+        let found = refused(comparison.compared());
+        let head: String = found.chars().take(200).collect();
+        assert_eq!(head, format!("{name} is larger than {bound} bytes"));
+    }
+}
+
+#[test]
+fn an_exit_code_or_an_argv_at_its_own_bound_is_read_and_one_byte_above_it_is_refused() {
+    let room = |length: u64| usize::try_from(length).expect("the bound is a length");
+    assert_eq!((ARGV_BOUND, EXIT_BOUND), (6 << 20, 64));
+    for arm in ["without", "with"] {
+        let (comparison, name, path) = equal_runs(arm, "exit");
+        fs::write(&path, format!("0{}", " ".repeat(room(EXIT_BOUND) - 1))).expect("the exit");
+        assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
+        fs::write(&path, format!("0{}", " ".repeat(room(EXIT_BOUND)))).expect("the exit");
+        assert_eq!(
+            refused(comparison.compared()),
+            format!("{name} is larger than {EXIT_BOUND} bytes")
+        );
+
+        let (comparison, name, path) = equal_runs(arm, "argv");
+        let sized = |length: u64| {
+            let mut argv = comparison.argv(&["m::a"], arm);
+            let lines = format!("{}\n", argv.join("\n"));
+            let padded = room(length) - lines.len() + "target".len();
+            let at = argv.iter().position(|word| word == "target");
+            argv[at.expect("the argv names its target directory")] = "t".repeat(padded);
+            let lines = format!("{}\n", argv.join("\n"));
+            assert_eq!(lines.len(), room(length));
+            fs::write(&path, lines).expect("the argv is written");
+        };
+        sized(ARGV_BOUND);
+        assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
+        sized(ARGV_BOUND + 1);
+        assert_eq!(
+            refused(comparison.compared()),
+            format!("{name} is larger than {ARGV_BOUND} bytes")
+        );
+    }
+}
+
+#[test]
+fn an_arm_file_the_judge_may_not_open_is_refused_in_its_readers_own_line() {
+    for (arm, kind) in ARM_FILES {
+        let (comparison, _, path) = equal_runs(arm, kind);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+        if fs::File::open(&path).is_ok() {
+            return;
+        }
+        let denied = "Permission denied (os error 13)";
+        let expected = match kind {
+            "argv" => format!("{}: {denied}", path.display()),
+            "exit" => format!("the run {arm} the cbmc arguments records no exit code: {denied}"),
+            _ => format!("unreadable {}: {denied}", path.display()),
+        };
+        assert_eq!(refused(comparison.compared()), expected);
     }
 }

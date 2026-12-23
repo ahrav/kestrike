@@ -19,7 +19,7 @@ use super::restoring::{digest, replace_mark, restore_alone, write_json};
 use super::steps::{Step, TakenLock, errno, links};
 use super::stop_run::{instance_row, mkfifo, operator_seconds, seconds, time};
 use super::{COPY, Case, guardrails, listing, member, set, tail, text_of};
-use crate::host_stop_support::{START, TARGET, free_lock, object, value};
+use crate::host_stop_support::{START, TARGET, free_lock, object, value, write};
 
 const POLL: f64 = 5.0;
 const SKEW: f64 = 5.0;
@@ -1084,7 +1084,7 @@ fn a_restoration_that_fails_before_its_link_is_unwritten_with_exit_1_and_can_run
 fn a_review_with_no_abort_is_refused() {
     let mut case = Case::new("restore-no-abort");
     assert_eq!(case.run(), 0, "{}", case.output());
-    let path = case.scratch.write("reviewed.json", b"{}");
+    let path = write(&case.scratch, "reviewed.json", b"{}");
     case.assert_restore_refused(Some(&path), "no abort stands");
 }
 

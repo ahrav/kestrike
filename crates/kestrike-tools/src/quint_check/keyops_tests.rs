@@ -241,7 +241,7 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
             fs::copy(fixtures.0.join(leaf), &candidate).unwrap();
             fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
         }
-        damage(&directory, defect);
+        damage(&directory, ("expiry", FAMILY_NAME), defect);
         let result = DISPATCH.inputs(&case, &source);
         match row.get("refusal").unwrap() {
             Value::Null => assert_eq!(result.unwrap().len(), 2),
@@ -249,8 +249,11 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
         }
     }
 }
-fn damage(directory: &Path, defect: &str) {
-    let first = directory.join("expiry.itf.json");
+
+/// Plants `defect` in the committed traces copied to `directory`: on the trace `first`, whose record
+/// stands under `key` of its `#meta`, or as a file beside it.
+pub(in crate::quint_check) fn damage(directory: &Path, (first, key): (&str, &str), defect: &str) {
+    let first = directory.join(format!("{first}.itf.json"));
     match defect {
         "clean" => (),
         "missing" => fs::remove_file(first).unwrap(),
@@ -270,11 +273,11 @@ fn damage(directory: &Path, defect: &str) {
                     states.pop().unwrap();
                 }
                 "digest" => {
-                    keyops_metadata(body)
+                    recorded(body, key)
                         .insert("model_sha256", Value::String("0".repeat(64).into()));
                 }
                 "recipe" => {
-                    let Some(Value::Array(recipe)) = keyops_metadata(body).get_mut("recipe") else {
+                    let Some(Value::Array(recipe)) = recorded(body, key).get_mut("recipe") else {
                         panic!("expected recipe array")
                     };
                     recipe[0] = Value::String("tick".into());
@@ -287,12 +290,12 @@ fn damage(directory: &Path, defect: &str) {
     }
 }
 
-fn keyops_metadata(body: &mut Object) -> &mut Object {
+fn recorded<'b>(body: &'b mut Object, key: &str) -> &'b mut Object {
     let Some(Value::Object(meta)) = body.get_mut("#meta") else {
         panic!("expected metadata object")
     };
-    let Some(Value::Object(keyops)) = meta.get_mut(FAMILY_NAME) else {
-        panic!("expected keyops record")
+    let Some(Value::Object(record)) = meta.get_mut(key) else {
+        panic!("expected the writer's record")
     };
-    keyops
+    record
 }

@@ -498,32 +498,43 @@ fn each_relation_validates_at_its_inside_edge() {
     }
 }
 
+/// The default debt bound passes its relation at each settle time the fence's bound admits, up to the largest,
+/// `u64::MAX / FENCE_PERIODS`, whose fence bound is `u64::MAX` itself. The settle time one above it, and every
+/// larger one, is refused `FenceBound` ahead of the debt's relation.
 #[test]
-fn the_default_debt_bound_passes_its_relation_at_each_settle_time_below_u64_max() {
+fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_bound_admits() {
     assert_eq!(debt_max_default(DETACH_SETTLE_US), DEBT_MAX_US);
     let validated = |settle_us: u64| {
         let mut config = config_of(8);
         config.detach_settle_us = settle_us;
         config.debt_max_us = debt_max_default(settle_us);
-        config.validate().err()
+        config.validate()
     };
+    let largest = u64::MAX / FENCE_PERIODS;
     for (settle_us, bound_us) in [
         (DETACH_SETTLE_FLOOR_US + 1, DEBT_MAX_US),
         (DEBT_MAX_US / 3 + 1, DEBT_MAX_US + 3),
         (DEBT_MAX_US, 3 * DEBT_MAX_US),
-        (u64::MAX / 3 + 1, u64::MAX),
-        (u64::MAX - 1, u64::MAX),
+        (largest, u64::MAX),
     ] {
         assert_eq!(debt_max_default(settle_us), bound_us, "{settle_us}");
-        assert_eq!(validated(settle_us), None, "{settle_us}");
+        let bounds = validated(settle_us).unwrap_or_else(|error| panic!("{settle_us}: {error:?}"));
+        assert_eq!(bounds.fence_us(), FENCE_PERIODS * settle_us, "{settle_us}");
     }
-    assert_eq!(validated(u64::MAX), Some(ConfigRefusal::DebtMax));
+    assert_eq!(
+        validated(largest).map(|bounds| bounds.fence_us()),
+        Ok(u64::MAX)
+    );
+    for settle_us in [largest + 1, u64::MAX - 1, u64::MAX] {
+        let refused = validated(settle_us).err();
+        assert_eq!(refused, Some(ConfigRefusal::FenceBound), "{settle_us}");
+    }
 }
 
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 28] = [
+    let cases: [(Change, ConfigRefusal); 29] = [
         (
             |c| {
                 c.name.clear();
@@ -673,6 +684,13 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.debt_max_us = 1;
             },
             ConfigRefusal::DetachSettle,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = u64::MAX / FENCE_PERIODS + 1;
+                c.debt_max_us = 1;
+            },
+            ConfigRefusal::FenceBound,
         ),
         (
             |c| {

@@ -25,7 +25,7 @@ use super::custody::{Checkpoint, Custodian};
 use super::evidence::{Decision, DurableFact, Evidence};
 use super::ids::{
     ClientId, ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, Ordinal, ResourceId,
-    ResourceKind, SessionId, Subject, Tenure,
+    ResourceKind, SessionId, Subject, Tenure, UntrustedReading,
 };
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::tenure::Place;
@@ -101,6 +101,9 @@ pub(crate) struct Row {
     pub(crate) damaged_unit: Option<u32>,
     /// The load cause a `Dropped` row names.
     pub(crate) load_cause: Option<LoadCause>,
+    /// The script's witness that the provider it gave the publishing tenure
+    /// read untrusted at this publication.
+    pub(crate) provider: Option<UntrustedReading>,
 }
 
 impl Row {
@@ -231,6 +234,7 @@ impl Row {
     }
 
     /// The tenure-order fields each sit on the kinds that carry them, a
+    /// publication or a replacement alone carries a provider witness, a
     /// client's answer carries its tenure tag and the client's acceptance,
     /// and an acceptance names the client and the tag it judged and belongs
     /// only to an answer; a `Restart` activates a tenure.
@@ -253,6 +257,11 @@ impl Row {
         if self.version.is_some() && !matches!(self.kind, ActionKind::Publish | ActionKind::Replace)
         {
             return Some(Field::Version);
+        }
+        if self.provider.is_some()
+            && !matches!(self.kind, ActionKind::Publish | ActionKind::Replace)
+        {
+            return Some(Field::Provider);
         }
         if let Some(cover) = self.covers
             && (self.kind != ActionKind::Invalidate
@@ -352,6 +361,7 @@ impl Row {
             captured_units: None,
             damaged_unit: None,
             load_cause: None,
+            provider: None,
         }
     }
 
@@ -489,6 +499,7 @@ impl Row {
             Field::CapturedUnits => self.captured_units.is_some(),
             Field::DamagedUnit => self.damaged_unit.is_some(),
             Field::LoadCause => self.load_cause.is_some(),
+            Field::Provider => self.provider.is_some(),
             Field::Evidence | Field::Open => true,
         }
     }
@@ -534,6 +545,8 @@ pub(crate) enum Field {
     CapturedUnits,
     DamagedUnit,
     LoadCause,
+    /// The provider witness a publication carries.
+    Provider,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::support::{Scratch, supervisor, tool};
+use super::support::{Stage, supervisor, tool};
 use crate::pre_push_checks::push::{Run, Tool, finished};
 use crate::process_support::{Pinned, marker};
 
@@ -23,7 +23,7 @@ const DEFAULTS: [&str; 2] = ["/usr/bin/env", "--default-signal=HUP,INT,TERM"];
 
 const MARKING: &str = "printf 'ran\\n' >> \"$BOUNDED_START_SCRATCH/ran\"\nexit 1\n";
 
-fn ran(scratch: &Scratch, name: &str) -> Option<String> {
+fn ran(scratch: &Stage, name: &str) -> Option<String> {
     match marker(&scratch.path().join(name)) {
         Ok(bytes) => Some(String::from_utf8(bytes).expect("the marker is UTF-8")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -58,7 +58,7 @@ fn an_ignored_sigchld_is_refused_ahead_of_any_start() {
         ("--default-signal=CHLD", Some("ran\n")),
     ];
     for (disposition, starts) in rows {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         scratch.stand_in("git", MARKING);
         let run = held(supervisor(
             &scratch,
@@ -79,7 +79,7 @@ fn an_ignored_sigchld_is_refused_ahead_of_any_start() {
 
 #[test]
 fn an_unknown_tool_name_passes_the_binary_s_own_refusal_and_exit_2_on() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let args = ["--seconds", "30", "--bytes", "4096", "--", "no-such-tool"];
     let run = held(supervisor(&scratch, &[], &args));
     assert_eq!(run.code, Some(2), "{run:?}");
@@ -102,7 +102,7 @@ fn an_unknown_tool_name_passes_the_binary_s_own_refusal_and_exit_2_on() {
 /// among them.
 #[test]
 fn the_words_behind_the_tool_s_name_reach_the_tool_and_its_end_passes_through() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let body = "printf '|%s' \"$@\" >> \"$BOUNDED_START_SCRATCH/ran\"\n\
                 printf '\\n' >> \"$BOUNDED_START_SCRATCH/ran\"\nexit 1\n";
     scratch.stand_in("git", body);
@@ -138,7 +138,7 @@ fn a_signal_the_supervisor_takes_ends_the_tool_and_its_descendants() {
     let body = "exec 3>\"$BOUNDED_START_SCRATCH/holders\"\n\
                 /bin/sh -c 'printf x >&3; exec /bin/sleep 300' &\nexec /bin/sleep 300\n";
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         let (mut holders, _) = scratch.holders("holders");
         scratch.stand_in("git", body);
         let args = ["--seconds", "90", "--bytes", "4096", "--", SCAN];
@@ -170,7 +170,7 @@ fn a_standard_input_at_its_end_or_holding_a_byte_is_refused_ahead_of_any_start()
     let closed = ["/bin/sh", "-c", "exec \"$0\" \"$@\" <&-"];
     let at_end = "standard input is at its end or holds a byte";
     for row in ["closed", "null", "byte", "ended", "open"] {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         scratch.stand_in("git", MARKING);
         let wrapper: &[&str] = if row == "closed" { &closed } else { &[] };
         let mut command = supervisor(&scratch, wrapper, &BOUNDED);
@@ -202,7 +202,7 @@ fn a_standard_input_at_its_end_or_holding_a_byte_is_refused_ahead_of_any_start()
 
 #[test]
 fn a_byte_from_the_requester_while_the_tool_runs_ends_the_start() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let (mut holders, _) = scratch.holders("holders");
     let body = "exec 3>\"$BOUNDED_START_SCRATCH/holders\"\nprintf x >&3\nexec /bin/sleep 300\n";
     scratch.stand_in("git", body);
@@ -321,7 +321,7 @@ fn the_command_line_s_refusals_start_nothing() {
         ),
     ];
     for (args, code, reason) in rows {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         scratch.stand_in("git", MARKING);
         let run = held(supervisor(&scratch, &[], args));
         assert_eq!(run.code, Some(code), "{args:?}: {run:?}");
@@ -334,7 +334,7 @@ fn the_command_line_s_refusals_start_nothing() {
         assert_eq!(run.stdout, "", "{args:?}");
         assert_eq!(ran(&scratch, "ran"), None, "{args:?} starts nothing");
     }
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     scratch.stand_in("git", MARKING);
     let run = held(supervisor(&scratch, &[], &["--help"]));
     assert_eq!(run.code, Some(0), "{run:?}");
@@ -344,7 +344,7 @@ fn the_command_line_s_refusals_start_nothing() {
 
 #[test]
 fn the_supervisor_s_address_space_limit_reaches_the_tool_s_children() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let body = "/usr/bin/grep '^Max address space' /proc/self/limits > \
                 \"$BOUNDED_START_SCRATCH/limits\"\nexit 1\n";
     scratch.stand_in("git", body);
@@ -362,7 +362,7 @@ fn the_supervisor_s_address_space_limit_reaches_the_tool_s_children() {
 /// where the supervisor catches the signal.
 #[test]
 fn a_write_past_the_file_size_limit_exits_125_with_the_supervisor_s_line() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let out = scratch.path().join("out");
     let file = File::create_new(&out).expect("the output file is made");
     let wrapper = [
@@ -413,7 +413,7 @@ fn waited_for(what: &str, deadline: Instant, mut holds: impl FnMut() -> bool) {
 /// child it holds unreaped; while one of them stays in `SigCgt`, the wait for the reset fails.
 #[test]
 fn a_signal_behind_the_reset_ends_a_supervisor_that_waits_in_its_report() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let (mut holders, _) = scratch.holders("holders");
     let freed = scratch.fifo("release");
     let release = OpenOptions::new()

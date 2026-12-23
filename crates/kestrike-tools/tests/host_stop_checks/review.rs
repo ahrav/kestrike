@@ -12,7 +12,7 @@ use kestrike_tools::host_stop::{
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::host_stop_support::{Scratch, bounded, gd2_mut, json, met, set, value};
+use crate::host_stop_support::{bounded, gd2_mut, json, met, scratch, set, value, write};
 
 /// The stop request the marks close.
 const STOP: &str = r#"{"instance": "i-h1", "time": 105.0, "identity": "arn:aws:sts::account:assumed-role/gameday-operator/gd2-run"}"#;
@@ -69,7 +69,7 @@ fn reviewed(
     review: fn(&mut Value),
     place: Place,
 ) -> (Result<(String, Number), Refusal>, String) {
-    let scratch = Scratch::new("reviewed");
+    let scratch = scratch("reviewed");
     let injection = scratch.0.join("evidence/injection");
     std::fs::create_dir_all(&injection).expect("the evidence directory is made");
     let mut mark = abort_mark();
@@ -488,7 +488,7 @@ fn restore_refuses_a_stopped_mark_that_does_not_show_the_stop() {
     ];
     let stop = stop();
     for (name, key, new, now, expected) in rows {
-        let scratch = Scratch::new("stopped");
+        let scratch = scratch("stopped");
         let mut mark = value(r#"{"instance": "i-h1", "state": "stopped", "time": 108.5}"#);
         set(&mut mark, &["request"], value(STOP));
         if key.is_empty() {
@@ -496,7 +496,7 @@ fn restore_refuses_a_stopped_mark_that_does_not_show_the_stop() {
         } else {
             set(&mut mark, &key.split('/').collect::<Vec<_>>(), value(new));
         }
-        let path = scratch.write("stopped.json", json(&mark).as_bytes());
+        let path = write(&scratch, "stopped.json", json(&mark).as_bytes());
         match (
             check_stopped(&path, &stop, Number::from(now), FILE_LIMIT),
             expected,
@@ -516,7 +516,7 @@ fn restore_refuses_a_stopped_mark_that_does_not_show_the_stop() {
 #[test]
 fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
     use std::os::unix::fs::symlink;
-    let scratch = Scratch::new("review-links");
+    let scratch = scratch("review-links");
     let evidence = scratch.0.join("evidence");
     let injection = evidence.join("injection");
     std::fs::create_dir_all(&injection).expect("the evidence directory is made");
@@ -539,7 +539,11 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
     let loop_a = scratch.0.join("loop-a");
     symlink(scratch.0.join("loop-b"), &loop_a).expect("the link is made");
     symlink(&loop_a, scratch.0.join("loop-b")).expect("the link is made");
-    let repeated = scratch.write("repeated.json", br#"{"reviewer": "a", "reviewer": "b"}"#);
+    let repeated = write(
+        &scratch,
+        "repeated.json",
+        br#"{"reviewer": "a", "reviewer": "b"}"#,
+    );
     let pipe = scratch.0.join("pipe.json");
     assert!(
         std::process::Command::new("mkfifo")
@@ -550,7 +554,7 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
     );
     let within = "the reviewed record lies inside the evidence directory, where the judge admits no file \
                   outside its layout; keep it outside";
-    let away = scratch.write("away.json", json(&record).as_bytes());
+    let away = write(&scratch, "away.json", json(&record).as_bytes());
     let with_nul = |path: &std::path::Path| {
         let mut bytes = path.as_os_str().as_bytes().to_vec();
         bytes.extend_from_slice(b"\0x");

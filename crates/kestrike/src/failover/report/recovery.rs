@@ -358,6 +358,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::Volume(_) => (R::Volume, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::SuffixOnly => (R::SuffixOnly, None),
+        C::Named => (R::Named, None),
         C::Local(_) => (R::Local, None),
         C::Driver(_) => (R::Driver, None),
         C::Ready(_) => (R::Ready, None),
@@ -399,6 +400,7 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Superseded => (R::Superseded, None),
         C::Coverage(refused) => (R::Coverage, fence_store(refused)),
         C::SuffixOnly => (R::SuffixOnly, None),
+        C::Named => (R::Named, None),
     }
 }
 
@@ -431,7 +433,8 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Confirm(error) => (R::Confirm, Some(error)),
         C::Superseded => (R::Superseded, None),
         C::Named => (R::Named, None),
-        C::Fencing(_) => (R::Fencing, None),
+        // The page cap refused at the record checks reads the label of the fence's refusal of it.
+        C::PageCap | C::Fencing(_) => (R::Fencing, None),
         C::Fence(withdraw) => (R::Fence, withdraw_store(withdraw)),
         C::UnresolvedPage { .. } => (R::UnresolvedPage, None),
         C::Release(_) => (R::Release, None),

@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::frame_support::{anchors, written as added};
 use crate::measurement_frame::replay;
-use crate::measurement_frame::sources_support::{self, Replayed, replayed};
+use crate::measurement_frame::sources_support::{self, Replayed, replayed, replies};
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::tracked_tree::{
     sources as tree_sources, starts as log_lines, tracked_tree,
@@ -137,9 +137,20 @@ pub(crate) fn one_tree() -> OneTree {
 
 /// `one_tree_under` builds the recorded tree for the producers and anchors of `frame`, where
 /// [`one_tree`] passes the recorded frame. For each anchor path of `frame` that the recorded files
-/// lack, `one_tree_under` plants a file and a reply; for an anchor path the recorded files hold, it
-/// appends the anchor's missing symbols to that file's recorded reply.
+/// lack, `one_tree_under` plants a file and, unless the path ends in `.py`, a reply; for an anchor
+/// path the recorded files hold, it appends the anchor's missing symbols to that file's recorded
+/// reply. It writes each recorded reply and refusal to a file named by its key beside the
+/// replaying lister, and reads the two members through [`replies`], which holds each key to a
+/// SHA-256 digest.
 pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
+    let recorded_replies = |member: &str| {
+        replies(check_support::recorded(member), member)
+            .into_iter()
+            .map(|(digest, text)| {
+                let text = text.to_str().expect("a recorded reply is UTF-8");
+                (digest.to_string(), text)
+            })
+    };
     let mut files: Vec<(String, String)> = items(check_support::recorded("files"))
         .iter()
         .map(|pair| match items(pair) {
@@ -147,11 +158,9 @@ pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
             other => panic!("a file is a path and a text, not {other:?}"),
         })
         .collect();
-    let mut rust: BTreeMap<String, String> = members(check_support::recorded("replies"))
-        .iter()
-        .map(|(digest, reply)| (digest.to_string(), word(reply).to_owned()))
+    let mut rust: BTreeMap<String, String> = recorded_replies("replies")
+        .map(|(digest, text)| (digest, text.to_owned()))
         .collect();
-    let mut python = BTreeMap::new();
     let mut framed = Vec::new();
     let held = |files: &[(String, String)], path: &Path| {
         files.iter().any(|(known, _)| Path::new(known) == path)
@@ -216,15 +225,8 @@ pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
             content.push('\n');
         }
         let digest = hexdigest(content.as_bytes());
-        framed.push(digest.clone());
-        if path.ends_with(".py") {
-            let mut rows = String::from("declared\n");
-            for symbol in &symbols {
-                rows.push_str(symbol);
-                rows.push('\n');
-            }
-            python.insert(digest, rows);
-        } else {
+        if !path.ends_with(".py") {
+            framed.push(digest.clone());
             let mut rows = String::new();
             for symbol in &symbols {
                 rows.push_str(&format!("production\t{}\t{symbol}\n", declared_as(symbol)));
@@ -250,25 +252,22 @@ pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
     made(&root);
     let stand_ins = replayed(&scratch.0);
     let mut replied = Vec::new();
-    for (folder, written) in [("rust", &rust), ("python", &python)] {
-        for (digest, rows) in written {
-            assert!(
-                !refused_anywhere(digest),
-                "{digest} stands as rows and as refused"
-            );
-            reply(&scratch.0.join(folder).join(digest), rows);
-            replied.push(digest.clone());
-        }
+    for (digest, rows) in &rust {
+        assert!(
+            !refused_anywhere(digest),
+            "{digest} stands as rows and as refused"
+        );
+        reply(&scratch.0.join("rust").join(digest), rows);
+        replied.push(digest.clone());
     }
-    for (digest, text) in members(check_support::recorded("refused")).iter() {
-        let digest = digest.to_string();
+    for (digest, text) in recorded_replies("refused") {
         assert!(
             !rows_anywhere(&digest),
             "{digest} stands as refused and as rows"
         );
         reply(
             &scratch.0.join("rust").join(format!("{digest}.refused")),
-            word(text),
+            text,
         );
     }
     for manifest in &manifests {
@@ -289,16 +288,11 @@ pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
 
 impl OneTree {
     pub(crate) fn sources(&self) -> Sources {
-        tree_sources(&self.root)
-            .with_cargo(self.stand_ins.cargo.clone().into_os_string())
-            .with_python(self.stand_ins.python.clone().into_os_string())
+        tree_sources(&self.root).with_cargo(self.stand_ins.cargo.clone().into_os_string())
     }
 
     pub(crate) fn unread(&self) -> Vec<String> {
-        let listed: Vec<String> = [&self.stand_ins.rust_log, &self.stand_ins.python_log]
-            .into_iter()
-            .flat_map(|log| log_lines(log))
-            .collect();
+        let listed = log_lines(&self.stand_ins.rust_log);
         self.replied
             .iter()
             .filter(|digest| !listed.contains(digest))

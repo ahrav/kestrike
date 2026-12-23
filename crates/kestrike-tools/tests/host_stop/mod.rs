@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::gameday::{FileId, Standing};
 use kestrike_tools::host_stop::{Disk, Files, Links};
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::restart::{expect_child, own_proc, started_again, without_token};
 
 /// The variable that names the window a re-started test executable runs.
@@ -32,29 +32,14 @@ const MARKER_LIMIT: Duration = Duration::from_secs(30);
 const CLAIMED: &str = "the window claimed its start: ";
 const PASSED: &str = "the window passed: ";
 
-/// A directory the test process created with mode 0700, removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(label: &str) -> Self {
-        let parent = std::env::temp_dir()
-            .canonicalize()
-            .expect("the temporary directory resolves");
-        let prefix = format!("kestrike-tools-host-stop-{label}-");
-        Self(make_temp_dir(&prefix, &parent).expect("the scratch directory is made"))
-    }
-
-    fn dir(&self, name: &str) -> PathBuf {
-        let path = self.0.join(name);
-        fs::create_dir(&path).expect("the directory is made");
-        path
-    }
+fn scratch(label: &str) -> Scratch {
+    Scratch::new(&format!("host-stop-{label}"))
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn dir_in(scratch: &Scratch, name: &str) -> PathBuf {
+    let path = scratch.0.join(name);
+    fs::create_dir(&path).expect("the directory is made");
+    path
 }
 
 /// The sorted names of the entries of `directory`.

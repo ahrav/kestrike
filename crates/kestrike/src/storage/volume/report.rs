@@ -69,6 +69,8 @@ pub struct RecoveryReport {
     /// it opened.
     pub io_peak_bytes: u64,
     pub io_saturated_windows: u64,
+    /// `warm_reads_peak` records the maximum number of outstanding warm slot reads, or 0 if attach reads no slots.
+    pub warm_reads_peak: u32,
     /// The warm bootstrap's loss record.
     pub warm: WarmReport,
 }
@@ -163,6 +165,7 @@ struct Record {
     peak_input_bytes: u64,
     peak_output_bytes: u64,
     held_units: u64,
+    warm_reads_peak: u32,
     suffix_missed: u64,
     suffix_overlong: u64,
     cause: Option<LoadCause>,
@@ -241,6 +244,10 @@ impl Recorder {
         self.report.held_units = units;
     }
 
+    pub(super) fn record_warm_reads(&mut self, outstanding: u32) {
+        self.report.warm_reads_peak = self.report.warm_reads_peak.max(outstanding);
+    }
+
     /// Records `load`'s damage and suffix report as the warm bootstrap's loss record.
     pub(super) fn warm_load(&mut self, load: &super::super::recovery::checkpoint::SlotLoad) {
         self.warm_loaded = true;
@@ -301,6 +308,7 @@ impl Recorder {
             peak_input_bytes,
             peak_output_bytes,
             held_units,
+            warm_reads_peak,
             suffix_missed,
             suffix_overlong,
             cause,
@@ -317,6 +325,7 @@ impl Recorder {
             held_units,
             io_peak_bytes: 0,
             io_saturated_windows: 0,
+            warm_reads_peak,
             warm: WarmReport {
                 failed_units: warm.failed_units,
                 unread_units: warm.unread_units,

@@ -27,9 +27,9 @@ use crate::failover::zone_loop::evidence::{
     VolumeCondition, VolumeStatus,
 };
 use crate::failover::zone_loop::observe::{
-    Completeness, Observation, ShardRecords, Source, ZoneView,
+    Completeness, Observation, ShardRecords, Source, ZoneView, one_form,
 };
-use crate::failover::zone_loop::sources::{Unreachable, VolumeSource};
+use crate::failover::zone_loop::sources::{ListedVolume, Unreachable, VolumeSource};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key, StoreError};
@@ -1717,6 +1717,76 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
         assert_eq!(observation.complete, Completeness { volumes, ..ALL });
         assert_eq!(zone(&observation).volumes, Err(Unlisted), "retag {retag}");
         assert_eq!(records(&observation, 0).judgement.health, None);
+    }
+}
+
+/// The tick's volume completeness on nine listings: a failed listing reads incomplete, a listing that repeats a
+/// row in one form, its attachment entries in the same order or in another, reads complete, and a listing that
+/// names a volume in two forms by its state, its status, its attachments (one entry more, or another entry at
+/// the same count), its capacity or its layout tag reads incomplete. `volume_read` is the one function that
+/// feeds a listing to a volume memory, for the tick and for a reader of one listing outside the loop, so each
+/// listing reads the same for both. A listing that names one volume with two conditions is refused by the form test and, behind it, by the
+/// volume memory, so each listing the source returns is held on [`one_form`] itself as well.
+#[test]
+fn a_tick_reads_its_volumes_complete_only_where_the_listing_names_each_volume_in_one_form() {
+    type Change = fn(&mut ListedVolume, &mut ListedVolume);
+    let cases: [(&str, bool, Option<Change>); 9] = [
+        ("a failed listing", false, None),
+        ("a row repeated in one form", true, Some(|_, _| {})),
+        (
+            "a row repeated with its attachment entries in another order",
+            true,
+            Some(|first, second| {
+                let [one, other] = [1, 2].map(|number| instance(number).as_str().to_owned());
+                first.attachments = vec![one.clone(), other.clone()];
+                second.attachments = vec![other, one];
+            }),
+        ),
+        (
+            "the state",
+            false,
+            Some(|_, row| row.condition.state = ListedVolumeState::Error),
+        ),
+        (
+            "the status",
+            false,
+            Some(|_, row| row.condition.status = VolumeStatus::Impaired),
+        ),
+        (
+            "the attachments",
+            false,
+            Some(|_, row| row.attachments.push(instance(2).as_str().to_owned())),
+        ),
+        (
+            "one attachment entry swapped for another",
+            false,
+            Some(|first, second| {
+                first.attachments = vec![instance(1).as_str().to_owned()];
+                second.attachments = vec![instance(2).as_str().to_owned()];
+            }),
+        ),
+        ("the capacity", false, Some(|_, row| row.units += 1)),
+        (
+            "the layout tag",
+            false,
+            Some(|_, row| row.layout = Some(layout())),
+        ),
+    ];
+    for (case, expected, change) in cases {
+        let mut fixture = Fixture::new(2, 1);
+        match change {
+            Some(change) => {
+                let mut second = fixture.world.volumes[0].clone();
+                change(&mut fixture.world.volumes[0], &mut second);
+                fixture.world.volumes.push(second);
+            }
+            None => fixture.world.faults.volumes = true,
+        }
+        if let Ok(listed) = fixture.world.volumes(ZONE) {
+            assert_eq!(one_form(&listed), expected, "one_form: {case}");
+        }
+        let observation = fixture.observe(START);
+        assert_eq!(observation.complete.volumes, expected, "{case}");
     }
 }
 

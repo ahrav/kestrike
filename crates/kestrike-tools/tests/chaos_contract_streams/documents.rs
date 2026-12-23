@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
-use super::{BINARY, ENVIRONMENT, Scratch, checked, count, differences, finished, member, text};
+use super::{BINARY, ENVIRONMENT, Inputs, checked, count, differences, finished, member, text};
 
 const RECORDED: &str = include_str!("documents_recorded.json");
 const DOCUMENTS: usize = 104;
@@ -40,8 +40,8 @@ fn bytes(digits: &str) -> Vec<u8> {
 }
 
 fn replayed(site: &str) {
-    let scratch = Scratch::new();
-    let receipt = scratch.0.join("receipts/run-1");
+    let scratch = Inputs::new();
+    let receipt = scratch.path().join("receipts/run-1");
     fs::create_dir_all(&receipt).expect("the receipt directory is made");
     let mut failures = Vec::new();
     let of_site: Vec<Object> = rows()
@@ -52,16 +52,16 @@ fn replayed(site: &str) {
     for row in of_site {
         let label = text(member(&row, "id"));
         let document = bytes(text(member(&row, "document")));
-        fs::write(scratch.0.join("doc.json"), &document).expect("the document is written");
+        fs::write(scratch.path().join("doc.json"), &document).expect("the document is written");
         fs::write(receipt.join("row.json"), &document).expect("the receipt is written");
         let Value::Array(args) = member(&row, "args") else {
             panic!("{label}: args is no array");
         };
         let child = Command::new(BINARY)
-            .arg(&scratch.0)
+            .arg(scratch.path())
             .arg(NAME)
             .args(args.iter().map(text))
-            .current_dir(&scratch.0)
+            .current_dir(scratch.path())
             .env_clear()
             .envs(ENVIRONMENT)
             .stdin(Stdio::null())

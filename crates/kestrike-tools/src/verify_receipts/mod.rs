@@ -52,6 +52,22 @@ mod models;
 mod module_walk;
 #[cfg(target_os = "linux")]
 mod peak;
+#[cfg(target_os = "linux")]
+mod placement;
+#[cfg(target_os = "linux")]
+mod pointer;
+#[cfg(target_os = "linux")]
+mod pointer_frozen;
+#[cfg(target_os = "linux")]
+mod pointer_items;
+#[cfg(target_os = "linux")]
+mod pointer_ledgers;
+#[cfg(target_os = "linux")]
+mod pointer_links;
+#[cfg(target_os = "linux")]
+mod pointer_sides;
+#[cfg(target_os = "linux")]
+mod pointer_standing;
 mod policy;
 #[cfg(target_os = "linux")]
 mod quint_cases;
@@ -65,6 +81,17 @@ mod regression;
 mod rejudge;
 mod report;
 mod results;
+mod rooting;
+#[cfg(target_os = "linux")]
+mod row;
+#[cfg(target_os = "linux")]
+mod row_copy;
+#[cfg(target_os = "linux")]
+mod row_quint;
+#[cfg(target_os = "linux")]
+mod row_receipt;
+#[cfg(target_os = "linux")]
+mod row_workspace;
 mod rows;
 #[cfg(target_os = "linux")]
 mod saved;
@@ -78,6 +105,7 @@ mod terminations;
 mod unheld;
 mod values;
 mod views;
+pub(crate) mod walk;
 mod witnesses;
 mod workspace;
 mod world_rules;
@@ -135,6 +163,11 @@ pub use policy::PENDING_JOBS;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
 pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
+pub use records::unlisted;
+#[cfg(target_os = "linux")]
+pub(crate) use register::{
+    DESCRIPTORS, Unreopened, on_procfs, open_at, open_followed, reopened, reopened_within,
+};
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use regression::Regressions;
 #[cfg(target_os = "linux")]
@@ -156,7 +189,7 @@ pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
 pub use starts::{Ended, Limit, REJUDGE, SLACK, Starts, Variable};
 pub use unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated, stands_once};
 pub use views::{Views, rust_views};
-pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, tree_targets, witness_sources};
+pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 pub use world_rules::rule_texts;
 
@@ -181,6 +214,8 @@ mod entry_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod envelope_tests;
 #[cfg(test)]
+mod evidence_tests;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod fuzz_tests;
@@ -200,6 +235,10 @@ mod models_tests;
 mod module_walk_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod peak_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod pointer_sides_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod pointer_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -212,6 +251,10 @@ mod register_tests;
 mod regression_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod replay_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod row_copy_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod row_receipt_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

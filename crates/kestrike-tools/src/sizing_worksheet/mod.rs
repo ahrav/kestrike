@@ -5,8 +5,8 @@
 //! the `qualification` of the manifest `--manifest`, [`hit_gate::MANIFEST`](crate::hit_gate::MANIFEST)
 //! by default, through [`measurement_frame::check`](crate::measurement_frame::check). Resolving the
 //! frame's and the worksheet's source anchors builds the source lister with Cargo and starts it, and
-//! reads a source whose name ends in `.py` through the Python command, so the commands need the
-//! pinned Rust toolchain and `python3`. `evaluate` reads its inputs file before that validation.
+//! refuses an anchor on a source whose name ends in `.py`, so the commands need the
+//! pinned Rust toolchain. `evaluate` reads its inputs file before that validation.
 //!
 //! # The worksheet
 //!

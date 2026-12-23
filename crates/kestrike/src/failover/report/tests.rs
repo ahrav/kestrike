@@ -72,6 +72,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         withheld: false,
         quarantine: false,
         flip: false,
+        spent: false,
         withdrawal: None,
         refusal: None,
         enumeration: Enumeration::Unavailable,
@@ -251,6 +252,18 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
+}
+
+/// The fixture models the owner's reservation state during a record-basis tenure.
+fn record_basis(entry: VolumeEntry) -> VolumeEntry {
+    VolumeEntry {
+        report_age_us: None,
+        own_records: None,
+        registrants: None,
+        hold: Some(Hold::Clear),
+        refusal: Some(Refusal::Admission),
+        ..entry
+    }
 }
 
 fn standby_unavailable() -> (HostState, Vec<VolumeEntry>) {
@@ -536,6 +549,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "withheld": e.withheld,
         "quarantine": e.quarantine,
         "flip": e.flip,
+        "spent": e.spent,
         "withdrawal": e.withdrawal.map(withdrawal_label),
         "refusal": e.refusal.map(refusal_label),
         "enumeration": enumeration_label(e.enumeration),
@@ -767,12 +781,25 @@ fn assert_labels_match(contract: &Value) {
             .map(|label| label.as_str().unwrap())
             .collect();
         let first = contract["label_first_code"][field].as_u64().unwrap() as usize;
+        let code_of = |table: &str, label: &str| {
+            let listed = contract["labels"][table].as_array().unwrap();
+            let at = listed.iter().position(|named| named == label).unwrap();
+            let first = contract["label_first_code"][table].as_u64().unwrap() as usize;
+            (at + first) as u8
+        };
         for code in 0..=255u8 {
+            let listed = usize::from(code)
+                .checked_sub(first)
+                .and_then(|at| labels.get(at).copied());
             let mut bytes = base.clone();
             if field == "load_cause" {
-                // The cause stands in bits 3 and 4 of the flags byte beside a refusal.
-                if code > 7 {
+                // The cause occupies bits 3 and 4 of the flags byte. Codes 4 through 7 set `spent`, while code 8 sets
+                // bit 6.
+                if code > 8 {
                     break;
+                }
+                if (4..8).contains(&code) {
+                    continue;
                 }
                 bytes[ENTRY + 37] = bytes[ENTRY + 37] & 7 | code << 3;
                 bytes[label_offset("load_refusal")] = 1;
@@ -799,20 +826,18 @@ fn assert_labels_match(contract: &Value) {
                 bytes[ENTRY + 196] = 24;
             }
             if field == "withdrawal"
-                && usize::from(code)
-                    .checked_sub(first)
-                    .and_then(|at| labels.get(at))
-                    .is_some_and(|label| ["unverified", "holder-volume"].contains(label))
+                && listed.is_some_and(|label| ["unverified", "holder-volume"].contains(&label))
             {
                 // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-                let serving = contract["labels"]["serving"].as_array().unwrap();
-                let withdrawn = serving
-                    .iter()
-                    .position(|label| label == "withdrawn")
-                    .unwrap();
-                let first = contract["label_first_code"]["serving"].as_u64().unwrap() as usize;
-                bytes[label_offset("serving")] = (withdrawn + first) as u8;
+                bytes[label_offset("serving")] = code_of("serving", "withdrawn");
                 bytes[label_offset("serving") + 1] &= !4;
+            }
+            if field == "withdrawal" && listed == Some("holder-volume") {
+                // The fixture models the owner's reservation state during a record-basis tenure.
+                bytes[ENTRY + 42..ENTRY + 56].fill(0);
+                bytes[label_offset("registrants")] = 0;
+                bytes[label_offset("hold")] = code_of("hold", "clear");
+                bytes[label_offset("refusal")] = code_of("refusal", "admission");
             }
             if field == "retention.first_damage" && [0, 5].contains(&code) {
                 // No damage reads no failed or unread unit, and an unread first damage reads unread units alone.
@@ -820,16 +845,17 @@ fn assert_labels_match(contract: &Value) {
                 bytes[ENTRY + 294] = u8::from(code == 5);
             }
             let decoded = Reader::default().accept(&retagged(bytes), key_of);
-            let listed = usize::from(code)
-                .checked_sub(first)
-                .and_then(|at| labels.get(at).copied());
             match (decoded, listed) {
                 (Ok(report), Some(label)) => {
                     assert_eq!(
                         label_of(&report, field).as_deref(),
                         Some(label),
                         "{field} {code}"
-                    )
+                    );
+                    let entry = report.entries[0];
+                    if label == "holder-volume" {
+                        assert_eq!(entry, record_basis(entry), "{field} {code}");
+                    }
                 }
                 (Ok(report), None) if code == 0 => assert_eq!(label_of(&report, field), None),
                 (Err(ReportError::Flag), None) if code != 0 => {}
@@ -1028,7 +1054,12 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
                     bytes[0] >> (count + 2)
                 }
             };
-            assert_eq!(rest, 0, "{field}");
+            let after = row["after"].as_array().map_or(&[][..], Vec::as_slice);
+            for (bit, name) in after.iter().enumerate() {
+                let name = name.as_str().unwrap();
+                assert_eq!(at(name), Some(&json!(rest >> bit & 1 == 1)), "{name}");
+            }
+            assert_eq!(rest >> after.len(), 0, "{field}");
             for (bit, name) in bits().enumerate() {
                 assert_eq!(at(name), Some(&json!(bytes[0] >> bit & 1 == 1)), "{name}");
             }
@@ -1124,6 +1155,9 @@ fn assert_wire_table(contract: &Value) {
     for row in ["header", "host", "entry"].into_iter().flat_map(rows) {
         named.insert(row["field"].as_str().unwrap().to_owned());
         for bit in row["bits"].as_array().into_iter().flatten() {
+            named.insert(bit.as_str().unwrap().to_owned());
+        }
+        for bit in row["after"].as_array().into_iter().flatten() {
             named.insert(bit.as_str().unwrap().to_owned());
         }
         if let Some(label) = row["label"]["field"].as_str() {
@@ -1402,11 +1436,17 @@ fn fields_and_fixtures() {
         }))
         .chain(WITHDRAWALS.iter().map(|&v| match v {
             // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified | Withdrawal::HolderVolume => VolumeEntry {
+            Withdrawal::Unverified => VolumeEntry {
                 withdrawal: Some(v),
                 serving: Some(serving::State::Withdrawn),
                 flip: false,
                 ..base
+            },
+            Withdrawal::HolderVolume => VolumeEntry {
+                withdrawal: Some(v),
+                serving: Some(serving::State::Withdrawn),
+                flip: false,
+                ..record_basis(base)
             },
             v => VolumeEntry {
                 withdrawal: Some(v),
@@ -1450,15 +1490,17 @@ fn fields_and_fixtures() {
         let bytes = sealed(1, &host, &entries);
         assert_eq!(Reader::default().accept(&bytes, key_of).unwrap().host, host);
     }
-    for (withheld, quarantine, flip, byte) in [
-        (true, false, false, 1u8),
-        (false, true, false, 2),
-        (false, false, true, 4),
+    for (withheld, quarantine, flip, spent, byte) in [
+        (true, false, false, false, 1u8),
+        (false, true, false, false, 2),
+        (false, false, true, false, 4),
+        (false, false, false, true, 0x20),
     ] {
         let entry = VolumeEntry {
             withheld,
             quarantine,
             flip,
+            spent,
             ..entries[0]
         };
         let bytes = sealed(1, &state, &[entry]);
@@ -1467,8 +1509,8 @@ fn fields_and_fixtures() {
         assert_wire_report(&contract, &bytes, &view(&report), "a first-byte flag");
         let got = report.entries[0];
         assert_eq!(
-            (got.withheld, got.quarantine, got.flip),
-            (withheld, quarantine, flip)
+            (got.withheld, got.quarantine, got.flip, got.spent),
+            (withheld, quarantine, flip, spent)
         );
     }
     let causes = [
@@ -2108,9 +2150,9 @@ mod field_by_field {
         };
         let (volume_state, serving) = (optional(r, &STATES)?, optional(r, SERVING)?);
         let flags = Some(r.u8()?)
-            .filter(|flags| flags >> 5 == 0 && (serving.is_some() || *flags & 7 == 0))
+            .filter(|flags| flags >> 6 == 0 && (serving.is_some() || *flags & 0x27 == 0))
             .ok_or(ReportError::Flag)?;
-        let load_cause = match flags >> 3 {
+        let load_cause = match (flags >> 3) & 3 {
             0 => None,
             code => Some(LOAD_CAUSES[usize::from(code) - 1]),
         };
@@ -2287,6 +2329,7 @@ mod field_by_field {
             withheld: flags & 1 != 0,
             quarantine: flags & 2 != 0,
             flip: flags & 4 != 0,
+            spent: flags & 0x20 != 0,
             withdrawal,
             refusal,
             enumeration,
@@ -2567,9 +2610,9 @@ fn mac_and_bounds() {
             Box::new(|b| b[ENTRY + 31..ENTRY + 35].fill(0xFF)),
             ReportError::Field,
         ),
-        (full, Box::new(|b| b[ENTRY + 37] = 0x20), ReportError::Flag),
         (full, Box::new(|b| b[ENTRY + 37] = 0x40), ReportError::Flag),
         (full, Box::new(|b| b[ENTRY + 37] = 0x80), ReportError::Flag),
+        (bare, Box::new(|b| b[ENTRY + 37] = 0x20), ReportError::Flag),
         (full, Box::new(|b| b[ENTRY + 37] = 0x08), ReportError::Field),
         (bare, Box::new(|b| b[ENTRY + 37] = 1), ReportError::Flag),
         (bare, Box::new(|b| b[ENTRY + 43] = 1), ReportError::Flag),
@@ -2790,6 +2833,7 @@ fn report_grants_no_authority() {
             publication_due: Some(false),
             roll_due: Some(false),
             roll_active: Some(false),
+            spent: false,
         };
         for cycle in 0..64 {
             let at = cycle * PERIOD.get();
@@ -2797,8 +2841,6 @@ fn report_grants_no_authority() {
             let entry = scene.owner.report_entry(at, &observed).unwrap();
             let sealed = writer.seal(&state, &[entry], at, at).unwrap();
             assert_eq!(reader.accept(&sealed, key_of).unwrap().entries, [entry]);
-            // Foreign entries for the owner's shard carry every schema-3 field: a completed takeover at a later
-            // tenure with a clear watermark, and a named standby on another volume.
             let claimed = VolumeEntry {
                 volume: entry.volume,
                 shard: entry.shard,
@@ -3071,8 +3113,6 @@ fn report_types_appear_only_in_the_allowed_readers() {
     );
 }
 
-/// The sources of `sources`, given by their path under the crate's `src`, outside the status module's files whose
-/// tokens include `StatusReader` or `ReconcilerStatus`.
 fn status_readers(sources: &[(String, String)]) -> Vec<String> {
     let names_status = |text: &str| {
         (text.contains("StatusReader") || text.contains("ReconcilerStatus"))
@@ -3082,7 +3122,11 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
     };
     sources
         .iter()
-        .filter(|(path, text)| !path.starts_with("failover/report/status/") && names_status(text))
+        .filter(|(path, text)| {
+            !test_source(path)
+                && !path.starts_with("crates/kestrike/src/failover/report/status/")
+                && names_status(text)
+        })
         .map(|(path, _)| path.clone())
         .collect()
 }
@@ -3094,19 +3138,23 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// status through an inferred type passes it.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = Vec::new();
-    crate::oracle::guard_tests::sources(&root, &root, &mut sources);
-    sources.retain(|(path, _)| !test_source(path));
-    let codec = "failover/report/status/codec.rs";
+    let sources = crate::oracle::guard_tests::workspace();
+    let codec = "crates/kestrike/src/failover/report/status/codec.rs";
     assert!(
         sources
             .iter()
             .any(|(path, text)| path == codec && text.contains("pub struct StatusReader")),
         "the scan reads the file that defines the reader"
     );
-    assert_eq!(status_readers(&sources), Vec::<String>::new());
-    let plant = |text: &str| ("failover/reconcile.rs".to_owned(), text.to_owned());
+    let run = "crates/kestrike-reconciler/src/run.rs";
+    for fleet in [run, "crates/kestrike-aws/src/bin/kestrike-owner/main.rs"] {
+        assert!(
+            sources.iter().any(|(path, _)| path == fleet),
+            "the scan reads {fleet}"
+        );
+    }
+    assert_eq!(status_readers(sources), Vec::<String>::new());
+    let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",
         "fn count(readers: StatusReaderCount) {}",
@@ -3121,10 +3169,12 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         "fn zones(reader: &mut StatusReader, bytes: &[u8]) {}",
         "fn zones(status: &ReconcilerStatus) -> usize { status.zones.len() }",
     ] {
+        assert_eq!(status_readers(&[plant(reader)]), [run], "control: {reader}");
+        let elsewhere = "crates/kestrike-aws/src/failover/report/status/codec.rs";
         assert_eq!(
-            status_readers(&[plant(reader)]),
-            ["failover/reconcile.rs"],
-            "control: {reader}"
+            status_readers(&[(elsewhere.to_owned(), reader.to_owned())]),
+            [elsewhere],
+            "control: {reader} under the status module's path in another crate"
         );
     }
 }
@@ -3162,6 +3212,83 @@ fn a_sealed_schema_2_report_refuses_by_schema() {
     assert_eq!(reader.seen.len(), 1);
 }
 
+/// The reader rejects the contract's sealed schema-3 report with `Schema { found: 3 }` before the key lookup, and keeps
+/// the writer host's boot list and `reader.seen.len()` unchanged.
+#[test]
+fn a_sealed_schema_3_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-3"];
+    assert_eq!(refusal["error"], "schema 3");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x03"[..], report_len(1))
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 3 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+/// Setting `spent` on a serving entry changes only bit 5 of the flags byte. Without a serving state the encoder and
+/// the reader return `Flag` for bit 5. For serving entries, the reader returns `Flag` if either bit 6 or bit 7 is set.
+#[test]
+fn the_spent_flag_reads_bit_5_under_a_serving_state_and_bits_6_and_7_refuse() {
+    let (state, entries) = owner_serving();
+    let spent = VolumeEntry {
+        spent: true,
+        ..entries[0]
+    };
+    let bytes = spent
+        .encode()
+        .expect("a spent entry under a serving state encodes");
+    let base = entries[0].encode().unwrap();
+    let changed: Vec<usize> = (0..ENTRY_LEN).filter(|&at| bytes[at] != base[at]).collect();
+    assert_eq!((changed, bytes[37] ^ base[37]), (vec![37], 0x20));
+    assert_eq!(VolumeEntry::decode(&bytes), Ok(spent));
+    let report = Reader::default().accept(&sealed(1, &state, &[spent]), key_of);
+    assert_eq!(report.map(|report| report.entries), Ok(vec![spent]));
+    let unserved = VolumeEntry {
+        serving: None,
+        ..bare("vol-0b", RecordedRole::Standby)
+    };
+    assert_eq!(unserved.encode().map(|_| ()), Ok(()));
+    let unserved_spent = VolumeEntry {
+        spent: true,
+        ..unserved
+    };
+    assert_eq!(unserved_spent.encode(), Err(ReportError::Flag));
+    let at = HEADER_LEN + HOST_LEN + 37;
+    let unserved_bytes = sealed(1, &state, &[unserved]);
+    let refused = edited(&unserved_bytes, |b| b[at] |= 0x20);
+    assert_eq!(
+        Reader::default().accept(&refused, key_of),
+        Err(ReportError::Flag)
+    );
+    let served = sealed(1, &state, &[spent]);
+    for bit in [0x40, 0x80] {
+        let refused = edited(&served, |b| b[at] |= bit);
+        assert_eq!(
+            Reader::default().accept(&refused, key_of),
+            Err(ReportError::Flag),
+            "bit {bit:#x}"
+        );
+    }
+}
+
 /// An entry with every field at its largest encodable value: the last label of each table, every flag set, the
 /// largest counts, times and identities, and every gauge at `u64::MAX` of `u64::MAX`.
 fn largest(at: usize) -> VolumeEntry {
@@ -3183,7 +3310,8 @@ fn largest(at: usize) -> VolumeEntry {
         withheld: true,
         quarantine: true,
         flip: true,
-        withdrawal: WITHDRAWALS.iter().rev().nth(2).copied(),
+        spent: true,
+        withdrawal: Some(Withdrawal::Regression),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),
@@ -3312,6 +3440,25 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         recovery_io: top,
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
+    let flipped = largest(0);
+    let admitted = WITHDRAWALS.iter().rposition(|&label| {
+        VolumeEntry {
+            withdrawal: Some(label),
+            ..flipped
+        }
+        .encode()
+        .is_ok()
+    });
+    assert_eq!(
+        admitted.map(|at| WITHDRAWALS[at]),
+        flipped.withdrawal,
+        "the largest entry carries the last withdrawal label the codec encodes beside the set flip bit"
+    );
+    assert_eq!(
+        admitted.map(|at| &WITHDRAWALS[at + 1..]),
+        Some(&[Withdrawal::Unverified, Withdrawal::HolderVolume][..]),
+        "the labels after it take no flip request"
+    );
     let bytes = writer(u64::MAX - 1)
         .seal(&host, &entries, u64::MAX, 0)
         .unwrap();
@@ -3335,9 +3482,13 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
 fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
     let (state, entries) = owner_serving();
     for label in [Withdrawal::Unverified, Withdrawal::HolderVolume] {
+        let base = match label {
+            Withdrawal::HolderVolume => record_basis(entries[0]),
+            _ => entries[0],
+        };
         let unverified = VolumeEntry {
             withdrawal: Some(label),
-            ..entries[0]
+            ..base
         };
         for serving in [serving::State::Withdrawn, serving::State::Closed] {
             let entry = VolumeEntry {
@@ -3381,6 +3532,56 @@ fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
             );
             let refused = writer(1).seal(&state, &[invalid], 0, 0);
             assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+        }
+    }
+}
+
+#[test]
+fn a_holder_volume_entry_beside_each_reservation_report_field_decodes_as_it_stands() {
+    let (state, entries) = owner_serving();
+    let clean = record_basis(VolumeEntry {
+        withdrawal: Some(Withdrawal::HolderVolume),
+        flip: false,
+        ..entries[0]
+    });
+    let evidence = [
+        VolumeEntry {
+            report_age_us: entries[0].report_age_us,
+            ..clean
+        },
+        VolumeEntry {
+            own_records: entries[0].own_records,
+            ..clean
+        },
+        VolumeEntry {
+            registrants: entries[0].registrants,
+            ..clean
+        },
+    ];
+    for evidenced in evidence {
+        assert_ne!(
+            evidenced,
+            record_basis(evidenced),
+            "premise: the entry carries one reservation Report field"
+        );
+        for serving in [serving::State::Withdrawn, serving::State::Closed] {
+            let entry = VolumeEntry {
+                serving: Some(serving),
+                ..evidenced
+            };
+            let bytes = entry.encode().unwrap();
+            assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{entry:?}");
+            let sealed = writer(1)
+                .seal(&state, &[entry], 0, 0)
+                .unwrap_or_else(|refused| panic!("the writer seals {entry:?}: {refused:?}"));
+            let report = Reader::default()
+                .accept(&sealed, key_of)
+                .unwrap_or_else(|refused| panic!("the reader accepts {entry:?}: {refused:?}"));
+            assert_eq!(
+                report.entries,
+                [entry],
+                "the authenticated reader takes the sealed entry as the writer was given it"
+            );
         }
     }
 }
@@ -3778,7 +3979,11 @@ fn label_bytes_refuse_past_their_tables_and_identity_bytes() {
     let identity = b"vol-0123456789abcdef";
     for (field, labels) in contract["labels"].as_object().unwrap() {
         let first = contract["label_first_code"][field].as_u64().unwrap() as usize;
-        let past = first + labels.as_array().unwrap().len();
+        // `load_cause` occupies bits 3 and 4. Codes 4 through 7 set `spent`; code 8 sets bit 6.
+        let past = match field.as_str() {
+            "load_cause" => 8,
+            _ => first + labels.as_array().unwrap().len(),
+        };
         let codes = [u8::try_from(past).unwrap()].into_iter().chain(
             identity
                 .iter()
@@ -3794,7 +3999,7 @@ fn label_bytes_refuse_past_their_tables_and_identity_bytes() {
                 }
                 _ => bytes[label_offset(field)] = code,
             });
-            if field == "load_cause" && code > 7 {
+            if field == "load_cause" && code > 31 {
                 continue;
             }
             let refused = Reader::default().accept(&bytes, key_of);

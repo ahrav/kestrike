@@ -282,7 +282,7 @@ pub fn barrier_receipt(
     for name in BARRIER_EVIDENCE {
         let path = named(evidence, name);
         if ownership::is_file(&path)?
-            && let Some(file) = opened(&path)?
+            && let Some(file) = opened(evidence, name)?
         {
             let bytes = read_open(file, &path, READ_LIMIT)?;
             inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));

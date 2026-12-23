@@ -43,6 +43,7 @@ pub const RUN_TABLE: &[&str] = &[
     "session",
     "settle",
     "standbys",
+    "starting",
     "suffix",
     "tenure",
     "visit",

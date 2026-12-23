@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::super::*;
+use super::gone;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
@@ -25,6 +26,27 @@ static HEAD: LazyLock<json::Object> = LazyLock::new(|| {
     object(document.get("recorded").unwrap()).clone()
 });
 static SECONDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\d+\.\d+s\)").unwrap());
+
+/// The recording's `standins` member maps exactly these roles to one body each. [`laid`] writes each
+/// body at its role under the stand-ins directory.
+const ROLES: [&str; 13] = [
+    "apalache",
+    "apalache-incomplete",
+    "bin/cargo",
+    "changes-input",
+    "exit-15",
+    "exit-9",
+    "exit124",
+    "exit130",
+    "exit137",
+    "exit143",
+    "mismatch",
+    "quint",
+    "undecoded",
+];
+
+/// `ABSENT` names the path a case command attempts to execute in a missing-program row.
+const ABSENT: &str = "absent";
 
 fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,6 +70,84 @@ fn command_of(word: &str) -> Command {
         "simulate" => Command::Simulate,
         other => panic!("no command {other}"),
     }
+}
+
+/// # Errors
+///
+/// The error identifies `name` and the reason for rejection: an absolute path, a `..` component, or
+/// an unlisted role.
+fn role(name: &str) -> Result<&'static str, String> {
+    crate::paths::plain(Path::new(name)).map_err(|outside| outside.to_string())?;
+    let listed = ROLES.iter().copied().find(|role| *role == name);
+    listed.ok_or_else(|| format!("{name} is no stand-in role"))
+}
+
+/// `bodies` returns the body of each entry of [`ROLES`], in the table's order.
+///
+/// # Errors
+///
+/// The error identifies the first key rejected by [`role`] in `recorded` iteration
+/// order. If all keys pass, it identifies the first role whose body is missing or is not text.
+fn bodies(recorded: &json::Object) -> Result<Vec<&str>, String> {
+    for (key, _) in recorded.iter() {
+        role(&key.to_string()).map_err(|refusal| format!("stand-in key {refusal}"))?;
+    }
+    let body = |role: &&str| {
+        let found = recorded.get(role);
+        let found = found.ok_or_else(|| format!("the recording holds no stand-in {role}"))?;
+        let body = match found {
+            Value::String(body) => body.to_str(),
+            _ => None,
+        };
+        body.ok_or_else(|| format!("the stand-in {role} is no text"))
+    };
+    ROLES.iter().map(body).collect()
+}
+
+/// One recording row determines both paths.
+#[derive(Debug, PartialEq)]
+struct Laid {
+    /// The row's `quint` names this path under `standins`: a role of [`ROLES`] or [`ABSENT`].
+    program: PathBuf,
+    /// The row's `case` names this path under `output`. [`laid`] creates the directory when `premade`
+    /// is `true`.
+    directory: PathBuf,
+}
+
+/// `laid` writes each stand-in body of `recorded` at its role under `standins` and creates the case
+/// directory of a premade `row` under `output`.
+///
+/// The checks precede the first write: [`bodies`] admits the keys of `recorded`, the row's `quint` is
+/// a role or [`ABSENT`], and the row's `case` is one plain file name.
+///
+/// # Errors
+///
+/// The error identifies the rejected key, role or row member. `standins` and `output` are unchanged.
+fn laid(
+    standins: &Path,
+    output: &Path,
+    recorded: &json::Object,
+    row: &json::Object,
+) -> Result<Laid, String> {
+    let bodies = bodies(recorded)?;
+    let program = match text(row.get("quint").unwrap()) {
+        ABSENT => ABSENT,
+        name => role(name).map_err(|refusal| format!("row quint {refusal}"))?,
+    };
+    let case = text(row.get("case").unwrap());
+    let case = plain(case).map_err(|refusal| format!("row case {refusal}"))?;
+    mkdir(&standins.join("bin")).unwrap();
+    for (role, body) in ROLES.iter().zip(bodies) {
+        script(&standins.join(role), body);
+    }
+    let directory = output.join(case);
+    if row.get("premade") == Some(&Value::Bool(true)) {
+        mkdir(&directory).unwrap();
+    }
+    Ok(Laid {
+        program: standins.join(program),
+        directory,
+    })
 }
 
 /// The run of one row's case through `run_case`, with the stand-ins of the head, and the masked
@@ -85,20 +185,10 @@ fn made(name: &str) -> Made {
         }
     };
     let standins = Scratch::new("quint-standins");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(standins.0.join("bin"))
-        .unwrap();
-    for (file, body) in object(HEAD.get("standins").unwrap()).iter() {
-        script(&standins.0.join(file.to_string()), text(body));
-    }
     let output = Scratch::new("quint-output");
-    if row.get("premade") == Some(&Value::Bool(true)) {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(output.0.join(wanted))
-            .unwrap();
-    }
+    let recorded = object(HEAD.get("standins").unwrap());
+    let Laid { program, directory } = laid(&standins.0, &output.0, recorded, row)
+        .unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
     let mut environ: Environ = std::env::vars_os().collect();
     let mut path = standins.0.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
@@ -108,7 +198,6 @@ fn made(name: &str) -> Made {
         environ::remove(&mut environ, "PATH");
     }
     let interrupt = Interrupt::new();
-    let quint = standins.0.join(text(row.get("quint").unwrap()));
     let mut out = Vec::new();
     let workers = Integer::from(3u64);
     let end = Runner::new(&environ, &interrupt, &mut out).run_case(
@@ -116,7 +205,7 @@ fn made(name: &str) -> Made {
         &case,
         &source,
         &output.0,
-        quint.as_os_str(),
+        program.as_os_str(),
         &workers,
     );
     let port = match &end {
@@ -127,7 +216,6 @@ fn made(name: &str) -> Made {
         _ => None,
     };
     let mask = masker(&output.0, &standins.0, source.parent().unwrap(), port);
-    let directory = output.0.join(wanted);
     let tree = directory.exists().then(|| listed_tree(&directory));
     let mut files = BTreeMap::new();
     for entry in tree.iter().flatten().filter(|entry| !entry.ends_with('/')) {
@@ -440,6 +528,123 @@ fn the_recording_names_the_tree_s_runner_and_models() {
     assert!(!DOCUMENT.contains("/home/") && !DOCUMENT.contains("/data/"));
 }
 
+fn with(object: &json::Object, key: &str, value: &str) -> json::Object {
+    let mut changed = object.clone();
+    changed.insert(key, Value::String(value.into()));
+    changed
+}
+
+#[test]
+fn a_recorded_name_outside_the_listed_places_is_refused_before_a_file_is_written() {
+    let recorded = object(HEAD.get("standins").unwrap());
+    let premade = row("exists");
+    let scratch = Scratch::new("quint-refused");
+    let (standins, output) = (scratch.0.join("standins"), scratch.0.join("output"));
+    for root in [&standins, &output] {
+        mkdir(root).unwrap();
+    }
+    let escaped = scratch.0.join("escaped");
+    let absolute = escaped.to_str().unwrap();
+    let refused = |recorded: &json::Object, row: &json::Object, sentence: String| {
+        let found = laid(&standins, &output, recorded, row);
+        let left = listed_tree(&scratch.0);
+        assert_eq!(
+            (found, left),
+            (Err(sentence), vec!["output/".into(), "standins/".into()])
+        );
+    };
+    let keys = [
+        (absolute, format!("stand-in key {absolute} is absolute")),
+        (
+            "../escaped",
+            "stand-in key ../escaped holds a .. component".into(),
+        ),
+        ("escaped", "stand-in key escaped is no stand-in role".into()),
+    ];
+    for (key, sentence) in keys {
+        refused(&with(recorded, key, "#!/bin/sh\n"), premade, sentence);
+    }
+    refused(
+        &recorded.without("exit124"),
+        premade,
+        "the recording holds no stand-in exit124".into(),
+    );
+    let mut untexted = recorded.clone();
+    untexted.insert("exit124", Value::Null);
+    refused(&untexted, premade, "the stand-in exit124 is no text".into());
+    let members = [
+        (
+            "quint",
+            absolute,
+            format!("row quint {absolute} is absolute"),
+        ),
+        (
+            "quint",
+            "../escaped",
+            "row quint ../escaped holds a .. component".into(),
+        ),
+        (
+            "quint",
+            "escaped",
+            "row quint escaped is no stand-in role".into(),
+        ),
+        (
+            "case",
+            absolute,
+            format!("row case {absolute:?} is not a plain file name"),
+        ),
+        (
+            "case",
+            "../escaped",
+            "row case \"../escaped\" is not a plain file name".into(),
+        ),
+        (
+            "case",
+            "bin/cargo",
+            "row case \"bin/cargo\" is not a plain file name".into(),
+        ),
+        (
+            "case",
+            "type\0check",
+            "row case \"type\\0check\" is not a plain file name".into(),
+        ),
+    ];
+    for (member, name, sentence) in members {
+        for row in [premade, row("typecheck")] {
+            refused(recorded, &with(row, member, name), sentence.clone());
+        }
+    }
+    let unstarted = with(premade, "quint", ABSENT);
+    let found = laid(&standins, &output, recorded, &unstarted).unwrap();
+    let wanted = Laid {
+        program: standins.join(ABSENT),
+        directory: output.join("typecheck"),
+    };
+    assert_eq!(found, wanted);
+    let mut written: Vec<String> = ROLES
+        .iter()
+        .map(|role| format!("standins/{role}"))
+        .collect();
+    written
+        .extend(["output/", "output/typecheck/", "standins/", "standins/bin/"].map(String::from));
+    written.sort();
+    assert_eq!(listed_tree(&scratch.0), written);
+    for role in ROLES {
+        let body = text(recorded.get(role).unwrap());
+        let installed = fs::read(standins.join(role)).unwrap();
+        assert_eq!(installed, body.as_bytes(), "{role}");
+    }
+    let (programs, cases) = (Scratch::new("quint-standins"), Scratch::new("quint-output"));
+    let nested = with(row("typecheck"), "quint", "bin/cargo");
+    let found = laid(&programs.0, &cases.0, recorded, &nested).unwrap();
+    let wanted = Laid {
+        program: programs.0.join("bin/cargo"),
+        directory: cases.0.join("typecheck"),
+    };
+    assert_eq!(found, wanted);
+    assert_eq!(fs::read_dir(&cases.0).unwrap().count(), 0);
+}
+
 struct Own {
     end: End,
     lines: String,
@@ -497,24 +702,6 @@ const SLEEPER: &str =
 fn pids(directory: &Path) -> Vec<u32> {
     let read = fs::read_to_string(directory.join("pids")).unwrap();
     read.lines().map(|line| line.parse().unwrap()).collect()
-}
-
-fn gone(pid: u32) -> bool {
-    let limit = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < limit {
-        match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(_) => return true,
-            Ok(stat)
-                if stat
-                    .rsplit_once(") ")
-                    .is_some_and(|(_, rest)| rest.starts_with('Z')) =>
-            {
-                return true;
-            }
-            Ok(_) => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
-    false
 }
 
 #[test]
@@ -612,7 +799,7 @@ fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
         &Interrupt::new(),
     );
     assert!(ran.output.0.join("plain").is_dir());
-    for name in ["..", "a/b", "../escaped"] {
+    for name in ["..", "a/b", "../escaped", "type\0check"] {
         let ran = own(
             &typecheck(name, None),
             "#!/bin/sh\nexit 0\n",

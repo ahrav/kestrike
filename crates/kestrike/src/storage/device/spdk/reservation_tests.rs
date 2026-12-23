@@ -642,7 +642,9 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
         table.poll(&mut out),
         PollReport {
             delivered: 0,
-            stale: 0
+            stale: 0,
+            limit: 8,
+            drained: true,
         },
         "the device completed nothing"
     );
@@ -661,7 +663,9 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
         table.poll(&mut out),
         PollReport {
             delivered: 1,
-            stale: 0
+            stale: 0,
+            limit: 8,
+            drained: true,
         }
     );
     assert_eq!(table.report().stale, 0);
@@ -2360,6 +2364,11 @@ fn successful_volume_attach_subtracts_and_charges_the_physical_reservation_share
     )
     .unwrap();
     assert_eq!(volume.write_share(), 1);
+    assert_eq!(
+        volume.write_room(),
+        8 - 2 - 1,
+        "the idle room is the depth less the reservation share and the read slot kept back"
+    );
     assert_eq!(
         (
             arena.report(PoolKind::Reservation).free,

@@ -16,7 +16,7 @@ use super::cuts::cut_all;
 use super::held::{document_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk};
-use super::{Cut, Region, Step, cut, document, hand, held, table, top};
+use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top};
 use crate::scratch_support::scratch_root;
 
 /// A directory of mode 0700 that the case made under a fresh name in the scratch root; drop removes it.
@@ -64,6 +64,11 @@ impl Tree {
         held_in(&self.0, &table.rows()[0])
     }
 
+    /// `held` checks `row`, a row of any table, against the documents below the case's directory.
+    pub(super) fn held(&self, row: &Row) -> Vec<String> {
+        held_in(&self.0, row)
+    }
+
     /// `document` reads `path` below the case's directory as the row check reads a row's document.
     pub(super) fn document(&self, path: &str) -> Result<String, String> {
         document_in(&self.0, path)
@@ -86,6 +91,28 @@ fn os(code: i32) -> String {
 
 pub(super) fn row_on(document: &str, region: &str, keys: &str) -> String {
     format!(r#"{{"case": "c", "document": "{document}", "region": {region}{keys}}}"#)
+}
+
+pub(super) const NONE: [String; 0] = [];
+
+/// The `in` key's report for a mark whose every place in the region stands veiled.
+pub(super) const VEILED: &str = "stands in the region only inside a literal's content, a link's destination or a \
+                                 fence's info string";
+
+/// `keyed` writes the key `key` over the one mark `mark`, in the form that follows a row's region.
+pub(super) fn keyed(key: &str, mark: &str) -> String {
+    format!(
+        r#", "{key}": [{}]"#,
+        json::line(&Value::String(Text::from(mark)))
+    )
+}
+
+pub(super) fn within(mark: &str) -> String {
+    keyed("in", mark)
+}
+
+pub(super) fn without(mark: &str) -> String {
+    keyed("out", mark)
 }
 
 fn words(region: &str, keys: &str) -> String {
@@ -193,6 +220,25 @@ fn a_field_runs_to_the_next_field_of_its_step_or_the_step_s_end_joined() {
     assert_eq!(
         refused(cut_all(RUNBOOK, &[field("9", "Action")])),
         "cut step \"9\" field \"Action\": no line opens with it"
+    );
+}
+
+/// A second item of one name whose label ends its line, with its text on the next line, opens no
+/// line with the label and a blank, so the span of the first item ends at it and holds the first
+/// item's text alone. The field cut counts the lines that open with the bare label and refuses
+/// the two; with the second item under another name the same step gives the first item's text.
+#[test]
+fn a_field_is_refused_where_a_second_label_of_its_name_ends_its_line() {
+    let once = "### Step G1: Deviate\n- **Deviation:** the hold\n  stays.\n- **Evidence:**\n  \
+                release the hold.\n";
+    assert_eq!(
+        text(cut_all(once, &[field("G1", "Deviation")])),
+        "the hold stays."
+    );
+    let twice = once.replace("- **Evidence:**", "- **Deviation:**");
+    assert_eq!(
+        refused(cut_all(&twice, &[field("G1", "Deviation")])),
+        "cut step \"G1\" field \"Deviation\": 2 lines open with it"
     );
 }
 

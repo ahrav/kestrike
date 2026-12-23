@@ -1,0 +1,1031 @@
+//! Each case that calls `planted` reads a scratch top that holds the registry of the checkout
+//! this crate stands in, whose root is two directories above `CARGO_MANIFEST_DIR`, beside the
+//! inventory and the catalog that the case gives it, most often that checkout's with the
+//! case's edits.
+//! The case of a strict read whose parse finds no room reads one file alone, which it writes
+//! into an empty scratch top.
+//! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
+//! The cases of a citation's place read the checkout itself.
+//! The case of the `saved-join-only` list and the case of the `blocked` mapping read a scratch
+//! top that holds a workflow and a Quint declaration alone, and the second removes the
+//! declaration for its last answers. The first reads the checkout's workflow first. The case of
+//! the path list as the runner and the upload action read it reads a scratch top that holds a
+//! workflow alone.
+
+use std::ffi::CString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::fs::{CWD, FileType, Mode, mknodat};
+
+use super::{
+    Checkout, QUINT, WORKFLOW, limited, quint_shards_uploaded, read_strict, saved_join_only,
+};
+use crate::heap::{self, refusals};
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+use crate::selector::{READ_BYTES, load_inventory, read_committed};
+use crate::verify_receipts::fault::Fault;
+use crate::verify_receipts::records::{keyed, malformed};
+use crate::verify_receipts::shared::READ_LIMIT;
+use crate::verify_receipts::test_support::{ROOM, no_room, wide};
+
+const INVENTORY: &str = "scripts/test-inventory.json";
+const REGISTRY: &str = "scripts/test-registry.json";
+const CATALOG: &str = "verification/obligations.json";
+
+const NEEDS_FIELDS: &str = "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn text(name: &str) -> String {
+    fs::read_to_string(checkout().join(name)).expect("the checkout's file reads")
+}
+
+fn records(catalog: &Value) -> &[Value] {
+    match catalog {
+        Value::Object(top) => match top.get("records") {
+            Some(Value::Array(records)) => records,
+            other => panic!("a list of records, not {other:?}"),
+        },
+        other => panic!("a catalog, not {other:?}"),
+    }
+}
+
+/// The checkout's catalog with the records of `more` ahead of its own, so a filter that stops at
+/// the first record it drops keeps none of the checkout's.
+fn catalog_with(more: &[&str]) -> String {
+    let mut catalog = json::parse(&text(CATALOG)).expect("the catalog is JSON");
+    let Value::Object(members) = &mut catalog else {
+        panic!("the catalog is an object");
+    };
+    let Some(Value::Array(records)) = members.get_mut("records") else {
+        panic!("the catalog holds a list of records");
+    };
+    let more = more.iter().map(|record| json::parse(record));
+    records.splice(0..0, more.map(|record| record.expect("the record is JSON")));
+    json::line(&catalog)
+}
+
+/// The checkout's inventory with `target` as the target of the qualified lane `lane`, or with
+/// that lane's target removed.
+fn inventory_with(lane: &str, target: Option<&str>) -> String {
+    let mut inventory = json::parse(&text(INVENTORY)).expect("the inventory is JSON");
+    let declared = match &mut inventory {
+        Value::Object(top) => match top.get_mut("qualified") {
+            Some(Value::Object(lanes)) => lanes.get_mut(lane),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(Value::Object(declared)) = declared else {
+        panic!("the inventory declares the qualified lane {lane}");
+    };
+    match target {
+        Some(target) => declared.insert("target", Value::String(target.into())),
+        None => assert!(declared.remove("target").is_some(), "{lane} holds a target"),
+    }
+    json::line(&inventory)
+}
+
+/// `planted` makes a scratch top with the checkout's registry, `inventory` and `catalog`.
+fn planted(inventory: &str, catalog: &str) -> Scratch {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let registry = text(REGISTRY);
+    for (name, text) in [
+        (INVENTORY, inventory),
+        (REGISTRY, registry.as_str()),
+        (CATALOG, catalog),
+    ] {
+        let path = scratch.0.join(name);
+        fs::create_dir_all(path.parent().expect("a directory")).expect("the directory is made");
+        let mut file = fs::File::create_new(&path).expect("the file is new");
+        file.write_all(text.as_bytes())
+            .expect("the file is written");
+    }
+    scratch
+}
+
+/// Each record of `read`'s catalog the shape rule fails under `read`'s own fuzz lanes, as the
+/// admission names it: the record and the rule's sentence.
+fn refused(read: &Checkout) -> Vec<String> {
+    let kept = records(&read.catalog).iter().enumerate();
+    kept.filter_map(|(index, record)| malformed(index, record, &read.fuzz))
+        .map(|refusal| format!("{}: {}", json::line(&refusal.record), refusal.reason))
+        .collect()
+}
+
+/// A record the catalog's shape rule fails gives the declared inventory no test, and the read
+/// keeps it in the catalog, where the admission's judgment refuses it by the rule's sentence.
+#[test]
+fn a_record_of_the_wrong_shape_gives_the_declaration_no_test_and_stays_for_the_admission() {
+    let lacking =
+        r#"{"id": "lacking", "job": "workspace", "tests": ["unit::a_test_no_record_cites"]}"#;
+    let scratch = planted(&text(INVENTORY), &catalog_with(&[lacking]));
+    let top = checkout();
+    let committed = Checkout::read(&top).expect("the checkout reads");
+    // The checkout's catalog holds admitted records alone, so the selector's own load, which
+    // filters none, declares the same inventory.
+    let [inventory, registry, catalog] = [INVENTORY, REGISTRY, CATALOG].map(|name| top.join(name));
+    let loaded = load_inventory(&inventory, &registry, &catalog).expect("the checkout loads");
+    assert_eq!(committed.inventory, loaded);
+    let read = Checkout::read(&scratch.0).expect("the scratch top reads");
+    assert_eq!(read.inventory, committed.inventory);
+    let (held, kept) = (records(&committed.catalog), records(&read.catalog));
+    assert_eq!(kept.len(), held.len() + 1);
+    assert_eq!(refused(&read), [format!(r#""lacking": {NEEDS_FIELDS}"#)]);
+}
+
+/// The inventory the selector checked names the lanes of the filter, of the declaration and of
+/// the judgments. The first read of the inventory lends them no lane: where it holds another
+/// lane as a fuzz lane, or a fuzz lane as a test lane, the checkout reads as under the selector's
+/// read alone. Each bare record of a fuzz lane stays admitted, and a bare record of a test lane
+/// gives the declaration no refusal and stays for the admission.
+#[test]
+fn the_inventory_the_selector_checked_alone_names_the_lanes() {
+    let top = checkout();
+    let committed = Checkout::read(&top).expect("the checkout reads");
+    assert!(committed.fuzz.contains(&"fuzz-smoke".into()));
+    assert!(committed.qualified.contains(&"campaigns".into()));
+    let bare = r#"{"id": "bare", "property": "p", "transition": "t", "invariant": "i", "job": "campaigns", "tests": [], "controls": [], "reference": "r"}"#;
+    let catalog = catalog_with(&[bare]);
+    let checked = top.join(INVENTORY);
+    for (lane, target) in [("campaigns", None), ("fuzz-smoke", Some("kestrike"))] {
+        let scratch = planted(&inventory_with(lane, target), &catalog);
+        let read = Checkout::read_through(&scratch.0, READ_BYTES, |_, registry, catalog| {
+            read_committed(&checked, registry, catalog)
+        });
+        let read = read.unwrap_or_else(|fault| panic!("{lane}: {fault}"));
+        assert_eq!(read.fuzz, committed.fuzz, "{lane}");
+        assert_eq!(read.qualified, committed.qualified, "{lane}");
+        assert_eq!(read.inventory, committed.inventory, "{lane}");
+        assert_eq!(
+            refused(&read),
+            [r#""bare": needs a test or a control"#],
+            "{lane}"
+        );
+    }
+}
+
+/// `apart` reads the top of `strict`, whose catalog the strict parse reads, with the selector
+/// reading the catalog of `other`.
+fn apart<'a>(strict: &'a Scratch, other: &Scratch) -> Checkout<'a> {
+    let other = other.0.join(CATALOG);
+    let read = Checkout::read_through(&strict.0, READ_BYTES, |inventory, registry, _| {
+        read_committed(inventory, registry, &other)
+    });
+    read.expect("the scratch top reads")
+}
+
+/// The declaration takes its records from the strict parse of the catalog, the one the admission
+/// judges. Where the selector's parse reads a record apart from the strict parse, the strict
+/// parse decides: a record it admits gives the declaration its test, and a record it fails gives
+/// none and stays for the admission.
+#[test]
+fn the_strict_parse_of_the_catalog_decides_what_the_declaration_takes() {
+    let cited = "unit::a_test_no_record_cites";
+    let sound = format!(
+        r#"{{"id": "apart", "property": "p", "transition": "t", "invariant": "i", "job": "workspace", "tests": ["{cited}"], "controls": [], "reference": "r"}}"#
+    );
+    let lacking = sound.replace(r#", "reference": "r""#, "");
+    let inventory = text(INVENTORY);
+    let admitted = planted(&inventory, &catalog_with(&[&sound]));
+    let failed = planted(&inventory, &catalog_with(&[&lacking]));
+    let read = apart(&admitted, &failed);
+    let whole = Checkout::read(&admitted.0).expect("the scratch top reads");
+    assert!(json::line(&whole.inventory).contains(cited));
+    assert_eq!(read.inventory, whole.inventory);
+    assert_eq!(refused(&read), [""; 0]);
+    let read = apart(&failed, &admitted);
+    let top = checkout();
+    let committed = Checkout::read(&top).expect("the checkout reads");
+    assert!(!json::line(&committed.inventory).contains(cited));
+    assert_eq!(read.inventory, committed.inventory);
+    assert_eq!(refused(&read), [format!(r#""apart": {NEEDS_FIELDS}"#)]);
+}
+
+#[test]
+fn an_inventory_that_repeats_a_member_is_an_unreadable_checkout() {
+    let inventory = json::parse(&text(INVENTORY)).expect("the inventory is JSON");
+    let once = json::line(&inventory);
+    let twice = once.replacen('{', r#"{"qualified": {}, "#, 1);
+    let catalog = text(CATALOG);
+    let sound = planted(&once, &catalog);
+    assert!(Checkout::read(&sound.0).is_ok());
+    let scratch = planted(&twice, &catalog);
+    let crash = match Checkout::read(&scratch.0) {
+        Ok(_) => panic!("the read returns a crash"),
+        Err(crash) => crash.to_string(),
+    };
+    let read = scratch.0.join(INVENTORY);
+    assert_eq!(
+        crash,
+        format!(
+            "Crash: unreadable {}: repeats the member 'qualified'",
+            read.display()
+        )
+    );
+}
+
+/// `FIFO_WAIT` bounds the writer's loop and the case's wait for the read's outcome.
+const FIFO_WAIT: Duration = Duration::from_secs(60);
+
+fn crash_of(read: Result<Checkout<'_>, Fault>) -> String {
+    read.map_or_else(|crash| crash.to_string(), |_| "no crash".to_owned())
+}
+
+fn fed(fifo: PathBuf, text: &'static str, done: Arc<AtomicBool>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let ends = Instant::now() + FIFO_WAIT;
+        let mut offer = Some(text);
+        let mut writing = OpenOptions::new();
+        writing.write(true).custom_flags(libc::O_NONBLOCK);
+        while !done.load(Ordering::Relaxed) && Instant::now() < ends {
+            if let Ok(mut end) = writing.open(&fifo)
+                && let Some(text) = offer.take()
+            {
+                end.write_all(text.as_bytes())
+                    .expect("the first reader holds the FIFO");
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    })
+}
+
+#[test]
+fn an_inventory_the_selector_s_reader_refuses_ends_the_strict_read_with_the_reader_s_sentence() {
+    let twice = r#"{"qualified": {}, "qualified": {}}"#;
+    let catalog = text(CATALOG);
+    let parsed = |top: &Path| {
+        let read = top.join(INVENTORY);
+        format!(
+            "Crash: unreadable {}: repeats the member 'qualified'",
+            read.display()
+        )
+    };
+    let refused = |top: &Path, words: &str| {
+        let read = top.join(INVENTORY);
+        format!(
+            "Crash: unreadable {0}: unreadable input {0}: {words}",
+            read.display()
+        )
+    };
+
+    let regular = planted(twice, &catalog);
+    let length = u64::try_from(twice.len()).expect("the text's length is a bound");
+    let under = length - 1;
+
+    let linked = planted(twice, &catalog);
+    let link = linked.0.join(INVENTORY);
+    fs::rename(&link, link.with_file_name("held-inventory.json")).expect("the inventory moves");
+    symlink("held-inventory.json", &link).expect("the link is made");
+    let looped = io::Error::from_raw_os_error(libc::ELOOP);
+
+    let piped = planted(twice, &catalog);
+    let fifo = piped.0.join(INVENTORY);
+    fs::remove_file(&fifo).expect("the inventory is removed");
+    let mode = Mode::from_raw_mode(0o600);
+    mknodat(CWD, fifo.as_path(), FileType::Fifo, mode, 0).expect("the FIFO is made");
+    let done = Arc::new(AtomicBool::new(false));
+    let writer = fed(fifo, twice, Arc::clone(&done));
+    let (sender, outcome) = mpsc::channel();
+    let top = piped.0.clone();
+    thread::spawn(move || sender.send(crash_of(Checkout::read(&top))));
+    let from_fifo = outcome.recv_timeout(FIFO_WAIT);
+    done.store(true, Ordering::Relaxed);
+    writer.join().expect("the writer ends");
+
+    let crashes = [
+        crash_of(Checkout::read(&regular.0)),
+        crash_of(Checkout::read_through(&regular.0, length, read_committed)),
+        crash_of(Checkout::read_through(&regular.0, under, read_committed)),
+        crash_of(Checkout::read(&linked.0)),
+        from_fifo.expect("the read of the FIFO's top ends within the wait"),
+    ];
+    let held = [
+        parsed(&regular.0),
+        parsed(&regular.0),
+        refused(&regular.0, &format!("over {under} bytes")),
+        refused(&linked.0, &looped.to_string()),
+        refused(&piped.0, "not a regular file"),
+    ];
+    assert_eq!(crashes, held);
+}
+
+fn catalog_of(records: &str) -> String {
+    let mut catalog = json::parse(&text(CATALOG)).expect("the catalog is JSON");
+    let Value::Object(members) = &mut catalog else {
+        panic!("the catalog is an object");
+    };
+    let records = json::parse(records).expect("the records are JSON");
+    members.insert("records", records);
+    json::line(&catalog)
+}
+
+#[test]
+fn a_records_map_or_text_gives_the_declaration_no_record_and_stays_for_the_admission() {
+    let inventory = text(INVENTORY);
+    let empty = planted(&inventory, &catalog_of("[]"));
+    let declared = Checkout::read(&empty.0).expect("the scratch top reads");
+    for records in [r#"{"x": 1, "y": 2}"#, r#""ab""#] {
+        let scratch = planted(&inventory, &catalog_of(records));
+        let [inventory, registry, catalog] =
+            [INVENTORY, REGISTRY, CATALOG].map(|name| scratch.0.join(name));
+        let loaded = load_inventory(&inventory, &registry, &catalog);
+        let refusal = loaded.expect_err("a target names a catalog job, so the selector refuses");
+        let needs = format!("malformed catalog record 0: {NEEDS_FIELDS}");
+        assert_eq!(refusal.to_string(), needs, "{records}");
+        let read = Checkout::read(&scratch.0).expect("the scratch top reads");
+        assert_eq!(read.inventory, declared.inventory, "{records}");
+        let places: Vec<String> = keyed(&read.catalog, &read.fuzz)
+            .map(|refusal| json::line(&refusal.record))
+            .collect();
+        assert_eq!(places, ["0", "1"], "{records}");
+    }
+}
+
+#[test]
+fn a_catalog_over_the_read_limit_is_a_crash_and_one_at_the_limit_is_read() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let path = scratch.0.join(CATALOG);
+    fs::create_dir_all(path.parent().expect("the catalog stands in a directory"))
+        .expect("the directory is made");
+    let file = File::create_new(&path).expect("the catalog is new");
+    let longest = usize::try_from(READ_LIMIT + 1).expect("the limit is a length");
+    crate::fixtures::fits(longest).expect("RLIMIT_FSIZE admits a file one byte over the limit");
+    let sentence = || {
+        read_strict(&scratch.0, CATALOG, limited)
+            .expect_err("a catalog of NUL bytes is no JSON")
+            .to_string()
+    };
+    let shown = path.display();
+    file.set_len(READ_LIMIT).expect("the catalog grows");
+    assert_eq!(
+        sentence(),
+        format!("Crash: unreadable {shown}: expected a value at byte 0")
+    );
+    file.set_len(READ_LIMIT + 1).expect("the catalog grows");
+    assert_eq!(
+        sentence(),
+        format!("Crash: unreadable {shown}: {shown}: it holds more than {READ_LIMIT} bytes")
+    );
+}
+
+#[test]
+fn a_fifo_at_the_catalog_s_path_is_refused_with_no_wait_for_a_writer() {
+    let scratch = Scratch::new("verify-receipts-admit-fifo");
+    let path = scratch.0.join(CATALOG);
+    fs::create_dir_all(path.parent().expect("the catalog stands in a directory"))
+        .expect("the directory is made");
+    let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives for the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, answered) = mpsc::channel();
+    let top = scratch.0.clone();
+    thread::spawn(move || {
+        let read = read_strict(&top, CATALOG, limited)
+            .map(|catalog| json::line(&catalog))
+            .map_err(|fault| fault.to_string());
+        answer.send(read).ok();
+    });
+    let read = answered.recv_timeout(Duration::from_secs(20));
+    if read.is_err() {
+        // A writer's open ends the wait of a reader that blocks in its own open.
+        File::options().write(true).open(&path).ok();
+    }
+    let shown = path.display();
+    assert_eq!(
+        read.expect("the read waits for no writer"),
+        Err(format!(
+            "Crash: unreadable {shown}: {shown}: it is no regular file"
+        ))
+    );
+}
+
+/// The architecture of the hosts the workflow runs `job` on, as `jobs` read its runner.
+fn runner_of(
+    jobs: &[(
+        crate::json::Text,
+        crate::verify_receipts::catalog::WorkflowJob,
+    )],
+    job: &str,
+) -> Option<crate::verify_receipts::lane::Arch> {
+    let found = jobs.iter().find(|(name, _)| *name == job);
+    found.and_then(|(_, job)| job.arch)
+}
+
+/// The module that the record of `fields` names, which places a `loom` record's tests.
+fn module_of(fields: &json::Object) -> Option<&json::Text> {
+    match fields.get("module") {
+        Some(Value::String(module)) => Some(module),
+        _ => None,
+    }
+}
+
+/// The checkout's records of the lanes `miri` and `sweep` run the library of the crate that the
+/// inventory's `miri` entry names. Each test they cite is placed in that library, is a test
+/// function in its file under those lanes' build, and has one text there for its controls.
+#[test]
+fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_library() {
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
+    let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
+    let mut cited = 0;
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        let Some(lane) = job.to_str().filter(|job| ["miri", "sweep"].contains(job)) else {
+            continue;
+        };
+        for test in cited_tests(record) {
+            let resolved = required.resolved(&test, job, module_of(fields));
+            let placed = matches!(resolved, Resolved::Library(Some(krate)) if krate.to_str() == Some("kestrike"));
+            assert!(placed, "{test:?}");
+            let builds = catalog.builds_of(lane, runner(lane));
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{test:?}");
+            let text = catalog.resolved_text(
+                &test,
+                lane,
+                required.resolved(&test, job, module_of(fields)),
+                builds,
+            );
+            let text = text.unwrap().expect("the library gives a text");
+            assert!(!text.is_empty(), "{test:?}");
+            cited += 1;
+        }
+    }
+    assert!(cited >= 15, "{cited} citations of the two lanes");
+}
+
+/// The checkout's records cite tests that the committed lists of five targets of the kernel
+/// crate hold, none of them a holder: three unit targets at their own files of `src`, the
+/// integration target `soak_cli` and the worker `sim_worker`, which runs its own harness. Each
+/// citation that a committed list places in a target that is no holder holds there: as a test
+/// function of the target's own source, or for the worker as a case of the table of cases in
+/// its root.
+#[test]
+fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_source() {
+    use std::collections::BTreeMap;
+
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
+    let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
+    let mut cited: BTreeMap<String, usize> = BTreeMap::new();
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        for test in cited_tests(record) {
+            let Resolved::Target(place) = required.resolved(&test, job, module_of(fields)) else {
+                continue;
+            };
+            let target = format!("{:?}/{:?}", place.krate, place.target);
+            let resolved = required.resolved(&test, job, module_of(fields));
+            let word = job.to_str().unwrap();
+            let builds = catalog.builds_of(word, runner(word));
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{test:?}");
+            *cited.entry(target).or_default() += 1;
+        }
+    }
+    for target in [
+        "failover_unit",
+        "net_unit",
+        "sim_worker",
+        "soak_cli",
+        "storage_unit",
+    ] {
+        let place = format!("'kestrike'/'{target}'");
+        assert!(cited.contains_key(&place), "{target}: {cited:?}");
+    }
+}
+
+/// No citation of the checkout's catalog is left to a search: each is placed in one target, by
+/// a holder, by a committed list, by the library of the lane that runs one crate's library or
+/// by the entry of its own lane, or it is a case of a checker's declaration. The library
+/// holder's citations are test functions of the library file its crate's manifest selects, and
+/// the citations that the entry of a lane places are held by that entry's target under the
+/// lane's own build: the `loom`, `asan` and `qemu` lanes and each qualified lane that names a
+/// crate and a target.
+#[test]
+fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case() {
+    use std::collections::BTreeMap;
+
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::checker::Checker;
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
+    let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let runner = |job: &str| runner_of(&jobs, job);
+    let mut placed: BTreeMap<&str, usize> = BTreeMap::new();
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        let word = job.to_str().unwrap();
+        let builds = catalog.builds_of(word, runner(word));
+        for test in cited_tests(record) {
+            let kind = match required.resolved(&test, job, module_of(fields)) {
+                Resolved::Unplaced
+                | Resolved::Shared(..)
+                | Resolved::Foreign(_)
+                | Resolved::NoLibrary(_) => panic!("{word}: {test:?}"),
+                Resolved::Case => {
+                    assert!(Checker::of(word).is_some(), "{word}: {test:?}");
+                    "case"
+                }
+                Resolved::Holder(_) => "holder",
+                Resolved::Library(_) => "library",
+                Resolved::Target(_) => "target",
+                Resolved::Lane(_) => "lane",
+            };
+            let resolved = required.resolved(&test, job, module_of(fields));
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{word}: {test:?}");
+            *placed.entry(kind).or_default() += 1;
+        }
+    }
+    for kind in ["case", "holder", "library", "target", "lane"] {
+        assert!(placed.contains_key(kind), "{kind}: {placed:?}");
+    }
+}
+
+/// A stand-in for the `evidence-quint` upload step up to its path list: the name and the
+/// `path: |` line, which the admission reads, in the committed workflow's form and at its
+/// indentation.
+const AHEAD_OF_LIST: &str = "      - name: Evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: >-
+            evidence-quint-${{ github.run_id
+            }}-${{ github.run_attempt }}
+          path: |
+";
+
+/// A stand-in for what stands behind the path list in the committed workflow: a next key of
+/// the step at the `path` key's indentation, and a later step that uploads the raw shards of a
+/// refused judgment, whose own path is the shards directory.
+const BEHIND_LIST: &str = "          retention-days: 90
+      - name: Raw shards of a refused judgment
+        uses: actions/upload-artifact@v4
+        with:
+          name: >-
+            quint-refused-${{ github.run_id
+            }}-${{ github.run_attempt }}
+          path: ${{ steps.prepare.outputs.path }}/shards
+";
+
+/// A workflow whose `evidence-quint` upload lists each of `paths` below the join's evidence
+/// directory, as [`listed_workflow`] writes a list, with [`BEHIND_LIST`] behind the list also
+/// where `paths` holds no path.
+fn quint_workflow(paths: &[&str]) -> String {
+    let list: String = paths
+        .iter()
+        .map(|path| format!("${{{{ steps.prepare.outputs.path }}}}/{path}\n"))
+        .collect();
+    let mut workflow = listed_workflow(&list);
+    if paths.is_empty() {
+        workflow.push_str(BEHIND_LIST);
+    }
+    workflow
+}
+
+/// A workflow whose `evidence-quint` upload lists the text `list`, with the committed list's
+/// indentation ahead of each of its lines, so a line that opens with blanks stands deeper
+/// than that list. A list that ends with a newline has [`BEHIND_LIST`] behind it, and a list
+/// that ends with none ends the file.
+fn listed_workflow(list: &str) -> String {
+    let mut workflow = AHEAD_OF_LIST.to_owned();
+    for line in list.split_inclusive('\n') {
+        workflow.push_str("            ");
+        workflow.push_str(line);
+    }
+    if list.ends_with('\n') {
+        workflow.push_str(BEHIND_LIST);
+    }
+    workflow
+}
+
+/// The admission reads the upload of the Quint join's evidence by the text of its path list
+/// alone: the leading run of lines that open with an expression, which every planted list is.
+/// It answers that the list names the shard runs' directory where a line names the directory
+/// `shards` directly behind its leading expression, behind one separator or more, once the
+/// blanks and the separators behind it are dropped, as the upload action drops them: the
+/// blanks at the line's end first, so a blank ahead of a separator stays part of the name. A
+/// directory `shards` under another parent, a second expression among them, a name in another
+/// case, the expression with `shards` appended behind no separator, and a glob answer false, a
+/// glob the action would expand to the shard runs among them.
+/// Under every other list the admission names, under `saved-join-only` and sorted, the two
+/// Quint records that no gate withholds, and neither the record a gate withholds, the record
+/// of another job nor the Quint record that lacks the members of a record.
+/// The committed workflow lists the directory. A step of another form is a crash.
+#[test]
+fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lists_the_shards_directory()
+ {
+    let uploaded = |top: &Path| quint_shards_uploaded(top).map_err(|fault| fault.to_string());
+    assert_eq!(uploaded(&checkout()), Ok(true));
+    let scratch = Scratch::new("verify-receipts-admit");
+    let [workflow, declaration] = [WORKFLOW, QUINT].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    let withheld = r#"{"tests": ["unit::held"], "blocked": {"unit::held": "a gate"}}"#;
+    fs::write(&declaration, withheld).expect("the declaration is written");
+    let record = |id: &str, job: &str, test: &str| {
+        format!(
+            r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": ["{test}"], "controls": [], "reference": "r"}}"#
+        )
+    };
+    // The second unwithheld record sorts ahead of the first, and the last record is a Quint
+    // record of no valid shape.
+    let records = [
+        record("joined", "quint", "unit::a_case"),
+        record("held", "quint", "unit::held"),
+        record("built", "workspace", "unit::a_case"),
+        record("ahead", "quint", "unit::a_case"),
+        r#"{"id": "lacking", "job": "quint"}"#.to_owned(),
+    ]
+    .join(", ");
+    let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
+    // Each shape lists its paths below the join's evidence directory.
+    let shapes: [(&[&str], bool); 17] = [
+        (&["receipt.json", "shards"], true),
+        (&["shards", "receipt.json"], true),
+        (&["receipt.json", "/shards"], true),
+        (&["receipt.json", "shards "], true),
+        (&["receipt.json", "shards/ "], true),
+        (&["receipt.json", "shards//"], true),
+        (&["receipt.json", "shards /"], false),
+        (&["receipt.json", "archive/shards"], false),
+        (&["receipt.json", "backup/shards"], false),
+        (&["receipt.json", "shards/*/shards"], false),
+        (&["receipt.json", "${{ github.run_id }}/shards"], false),
+        (&["receipt.json", "Shards"], false),
+        (&["receipt.json", "shards/report.json"], false),
+        (&["receipt.json", "shards/**"], false),
+        (&["receipt.json", "shards.json"], false),
+        (&["receipt.json", "quint-shards"], false),
+        (&["receipt.json"], false),
+    ];
+    for (paths, answered) in shapes {
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        assert_eq!(uploaded(&scratch.0), Ok(answered), "{paths:?}");
+        let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
+        let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
+        assert_eq!(named, wanted, "{paths:?}");
+    }
+    let listed = "${{ steps.prepare.outputs.path }}";
+    let appended = listed_workflow(&format!("{listed}/receipt.json\n{listed}shards\n"));
+    fs::write(&workflow, appended).expect("the workflow is written");
+    assert_eq!(uploaded(&scratch.0), Ok(false));
+    // A `}}` inside a single-quoted string ends no expression, and a doubled quote stands for
+    // a quote inside one. The last line leaves its string open, so no expression ends on it.
+    let quoted = [
+        ("${{ steps.prepare.outputs.path || '}}' }}/shards", true),
+        (
+            "${{ format('it''s }} {0}', steps.prepare.outputs.path) }}/shards",
+            true,
+        ),
+        ("${{ format('}}/shards", false),
+    ];
+    for (line, answered) in quoted {
+        let listed = listed_workflow(&format!("{line}\n"));
+        fs::write(&workflow, listed).expect("the workflow is written");
+        assert_eq!(uploaded(&scratch.0), Ok(answered), "{line}");
+        let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
+        let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
+        assert_eq!(named, wanted, "{line}");
+    }
+    let plain = AHEAD_OF_LIST.replace(
+        "path: |\n",
+        "path: ${{ steps.prepare.outputs.path }}/shards\n",
+    );
+    fs::write(&workflow, plain).expect("the workflow is written");
+    assert_eq!(
+        uploaded(&scratch.0),
+        Err(
+            "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads"
+                .to_owned()
+        )
+    );
+}
+
+/// The admission answers for a path list as the workflow's runner ends an expression and as
+/// the upload action trims a listed line, in three forms. A final entry that ends the file
+/// with no newline is an entry, behind another entry and alone, whatever it names. An
+/// expression ends at its first `}}` outside a single-quoted string, on whichever line of
+/// the list that stands: a line inside a quoted string is no entry, whether the leading
+/// expression or one behind a name holds the string and whether or not that expression ends
+/// in the list, and the name is what stands behind the leading expression's end on that
+/// end's line. The action trims each listed line as JavaScript's `trim` does, which drops
+/// U+FEFF, behind a final entry and behind one ahead of another, and keeps U+0085.
+/// The answers are of the list's text. The list ends at the first line that opens with no
+/// expression or stands shallower than its first line: a key of the step at the `path` key's
+/// depth ends it, with the directory in the key's value and a final newline or none behind
+/// that value. A line ends at a line feed, which the read also gives for a carriage return,
+/// and at no other character; each list here is written with line feeds alone.
+/// Thirteen lists hold the read to its rule beside those: the name starts at a byte offset,
+/// a quote opens a string only inside an expression, a blank inside the line stays part of
+/// the name, a blank outside ASCII behind the name does not, a name ahead of an expression
+/// with no end in the list stays a name, the name runs to the end of its line, through an
+/// expression behind it, a line end inside an expression gives the expression that opens
+/// behind it no listed line, the walk goes on behind a line that holds a second expression
+/// and behind a name whose expression ends on a later line, a comment or an exclusion that
+/// names the directory is no entry, a comment ends the list ahead of an entry behind it, and
+/// a line deeper than the list's first line stays in the list.
+/// A `path` key with no list behind it is no upload step of the form the admission reads,
+/// whether the step's next key behind it opens with a name or with an expression: a key at
+/// the `path` key's depth that opens with an expression is no entry, and neither is the line
+/// of its value that names the directory, with a final newline or none behind it. A list
+/// whose first line is blank, a comment, an exclusion or a path behind no expression is no
+/// such step either.
+#[test]
+fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let workflow = scratch.0.join(WORKFLOW);
+    fs::create_dir_all(workflow.parent().expect("a directory")).expect("the directory is made");
+    let lists = [
+        // A final entry with no newline: the directory behind another entry, the directory
+        // alone, another name alone, and a name below another directory that ends in
+        // `/shards`.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n${{ env.EVIDENCE }}/shards",
+            true,
+        ),
+        ("${{ env.EVIDENCE }}/shards", true),
+        ("${{ env.EVIDENCE }}/receipt.json", false),
+        ("${{ env.EVIDENCE }}/archive/shards", false),
+        // A second line inside a quoted string: of a leading expression that ends on a line
+        // that opens otherwise, of one that ends on a third line that opens with `${{`, and of
+        // an expression behind a name, whose own end has `/shards` behind it or stands on a
+        // line that opens otherwise. A leading expression holds its string in a comparison
+        // and gives the directory, as `&&` gives its second operand behind a first that holds.
+        (
+            "${{ env.EVIDENCE != '\n${{ env.EVIDENCE }}/shards\n' && env.EVIDENCE }}/receipt.json\n",
+            false,
+        ),
+        (
+            "${{ env.EVIDENCE != '\n${{ env.EVIDENCE }}/shards\n${{ ' && env.EVIDENCE }}/receipt.json\n",
+            false,
+        ),
+        (
+            "${{ env.EVIDENCE }}/receipt.json${{ format('\n${{ env.EVIDENCE }}/shards\n${{ ') }}/shards\n",
+            false,
+        ),
+        (
+            "${{ env.EVIDENCE }}/receipt.json${{ format('\n${{ env.EVIDENCE }}/shards\n') }}\n",
+            false,
+        ),
+        // An expression that ends on its second line, behind a quoted `}}`.
+        (
+            "${{ env.EVIDENCE != '}}\n${{ ' && env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        // The action's trim of each line drops a run of U+FEFF and a blank, ahead of another
+        // entry and behind the list's last name, and it keeps U+0085. The no of the third row
+        // follows that trim: the line break that a YAML reader of the workflow makes of U+0085
+        // is not modelled.
+        (
+            "${{ env.EVIDENCE }}/shards\u{feff} \u{feff}\n${{ env.EVIDENCE }}/receipt.json\n",
+            true,
+        ),
+        ("${{ env.EVIDENCE }}/shards\u{feff} \u{feff}\n", true),
+        ("${{ env.EVIDENCE }}/shards\u{85}\n", false),
+        // U+00A0 behind the list's last name, a blank outside ASCII.
+        ("${{ env.EVIDENCE }}/shards\u{a0}\n", true),
+        // A character of two bytes ahead of the `}}`.
+        ("${{ env.EVIDENCE || '\u{e9}' }}/shards\n", true),
+        // A quote in a name, outside every expression.
+        (
+            "${{ env.EVIDENCE }}/it's.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        // A blank between the expression's end and the separator.
+        ("${{ env.EVIDENCE }} /shards\n", false),
+        // The directory ahead of an expression that ends on a line that opens otherwise.
+        (
+            "${{ env.EVIDENCE }}/shards\n${{ env.EVIDENCE != '\n' && env.EVIDENCE }}/receipt.json\n",
+            true,
+        ),
+        // An expression behind the name, on the name's line.
+        ("${{ env.EVIDENCE }}/shards${{ github.run_id }}\n", false),
+        // An expression that opens behind the end of one that runs over a line end.
+        ("${{ format('\n${{ ') }}${{ env.EVIDENCE }}/shards\n", false),
+        // The directory on a line of its own behind a line that holds a second expression, and
+        // behind a name whose expression ends on a later line than it opens.
+        (
+            "${{ env.EVIDENCE }}/receipt-${{ github.run_id }}.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        (
+            "${{ env.EVIDENCE != '}}\n${{ ' && env.EVIDENCE }}/receipt.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        // A comment that names the directory, behind a listed line.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n# ${{ env.EVIDENCE }}/shards\n",
+            false,
+        ),
+        // An entry that names the directory behind a comment. The no is the read's own: it
+        // ends the list at the comment, where the upload action passes over a comment and
+        // reads the entry behind it.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n# a note\n${{ env.EVIDENCE }}/shards\n",
+            false,
+        ),
+        // An exclusion that names the directory, behind a listed line.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n!${{ env.EVIDENCE }}/shards\n",
+            false,
+        ),
+        // A line two blanks deeper than the list's first line, and the directory on a line
+        // back at the first line's depth.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n  ${{ env.EVIDENCE }}/pins.txt\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+    ];
+    let no_step = "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads";
+    // Each list stands at its own depths behind the `path` key, which stands ten blanks deep.
+    let stepped: [(&str, Result<bool, &str>); 4] = [
+        // A key of the step's inputs at the `path` key's depth, behind a list of one entry at
+        // the committed list's depth. The key's value names the directory, and the list ends
+        // ahead of the key, with a final newline behind the value and with none.
+        (
+            "            ${{ env.EVIDENCE }}/receipt.json\n          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards\n",
+            Ok(false),
+        ),
+        (
+            "            ${{ env.EVIDENCE }}/receipt.json\n          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards",
+            Ok(false),
+        ),
+        // The same key behind a `path` key with no list: the key's line is no entry, so the
+        // step holds no list, with a final newline behind the key's value and with none.
+        (
+            "          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards\n",
+            Err(no_step),
+        ),
+        (
+            "          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards",
+            Err(no_step),
+        ),
+    ];
+    let mut differing = Vec::new();
+    let mut held = |written: String, list: &str, wanted: Result<bool, &str>| {
+        fs::write(&workflow, written).expect("the workflow is written");
+        let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
+        if said != wanted.map_err(str::to_owned) {
+            differing.push(format!("{list:?} answers {said:?}, not {wanted:?}"));
+        }
+    };
+    for (list, answered) in lists {
+        held(listed_workflow(list), list, Ok(answered));
+    }
+    for (list, wanted) in stepped {
+        held(format!("{AHEAD_OF_LIST}{list}"), list, wanted);
+    }
+    // The step's next key stands behind a `path` key with no list, and a valid entry that
+    // names the directory stands behind each first line that is no entry.
+    assert_eq!(quint_workflow(&[]), format!("{AHEAD_OF_LIST}{BEHIND_LIST}"));
+    held(quint_workflow(&[]), "", Err(no_step));
+    for first in [
+        "",
+        "# a note",
+        "!${{ env.EVIDENCE }}/pins.txt",
+        "receipt.json",
+    ] {
+        let list = format!("{first}\n${{{{ env.EVIDENCE }}}}/shards\n");
+        held(listed_workflow(&list), &list, Err(no_step));
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// The admission holds the `blocked` mapping of the Quint declaration to the lane's own
+/// validation whatever the upload lists. A mapping that names an undeclared case, an empty
+/// gate, or a case beside no `tests` member is the same fault under an upload that lists the
+/// shards directory as under one that lists the saved files alone, with no Quint record in the
+/// catalog. So is a declaration that stands and holds no JSON text, or a list in an object's
+/// place. A checkout with no declaration is admitted under an upload that lists the
+/// directory and names no record.
+#[test]
+fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let [workflow, declaration] = [WORKFLOW, QUINT].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    let catalog = json::parse(r#"{"records": []}"#).expect("a catalog");
+    let named = |top: &Path| saved_join_only(top, &catalog, &[]).map_err(|fault| fault.to_string());
+    let undeclared = "Crash: the blocked mapping names an undeclared case or empty gate";
+    let malformed = [
+        (
+            r#"{"tests": ["unit::held"], "blocked": {"unit::other": "a gate"}}"#,
+            undeclared,
+        ),
+        (
+            r#"{"tests": ["unit::held"], "blocked": {"unit::held": ""}}"#,
+            undeclared,
+        ),
+        (
+            r#"{"blocked": {"unit::held": "a gate"}}"#,
+            "KeyError: 'tests'",
+        ),
+    ];
+    let lists: [&[&str]; 2] = [&["receipt.json", "shards"], &["receipt.json"]];
+    for (declared, fault) in malformed {
+        fs::write(&declaration, declared).expect("the declaration is written");
+        for paths in lists {
+            fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+            assert_eq!(
+                named(&scratch.0),
+                Err(fault.to_owned()),
+                "{declared} {paths:?}"
+            );
+        }
+    }
+    let unread = [("{", "Crash: unreadable "), ("[]", "AttributeError: ")];
+    for (declared, opening) in unread {
+        fs::write(&declaration, declared).expect("the declaration is written");
+        for paths in lists {
+            fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+            let fault = named(&scratch.0).expect_err("the declaration is a fault");
+            assert!(fault.starts_with(opening), "{declared} {paths:?}: {fault}");
+        }
+    }
+    fs::remove_file(&declaration).expect("the declaration is removed");
+    for paths in [lists[0], &["receipt.json", "/shards"]] {
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
+    }
+}
+
+/// A valid file whose parse finds no room is a crash that names the file and the reservation:
+/// under the thread's limit the reader is refused the one reservation of the file's wide
+/// array, and with the limit lifted the same file is read. The control is a file that is no
+/// JSON ahead of its wide array, which is the crash of its own fault under the limit, on no
+/// refused request, and without it. The crash names the file and the parser's reservation, so
+/// the case rejects a split form that words a refused reservation as a file that is no
+/// document, or that leaves the reservation out of its sentence.
+#[test]
+fn a_strict_read_whose_parse_finds_no_room_is_a_crash_of_the_file_and_the_reservation() {
+    let scratch = Scratch::new("verify-receipts-admit-no-room");
+    let catalog = |first: &str| format!(r#"{{"records": [], "samples": {}}}"#, wide(first, "0"));
+    let path = scratch.0.join("catalog.json");
+    let shown = path.display();
+    let read = || {
+        let read = read_strict(&scratch.0, "catalog.json", limited);
+        read.map(|read| matches!(read, Value::Object(_)))
+            .map_err(|fault| fault.to_string())
+    };
+
+    fs::write(&path, catalog("0")).expect("the catalog is written");
+    let fault = format!("Crash: unreadable {shown}: {}", no_room(&catalog("0")));
+    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    assert_eq!(read(), Ok(true));
+
+    fs::write(&path, catalog("NaN")).expect("the catalog is written");
+    let blamed = Err(format!(
+        "Crash: unreadable {shown}: holds NaN, which is no JSON value"
+    ));
+    assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed.clone(), 0));
+    assert_eq!(read(), blamed);
+}

@@ -5,7 +5,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::evidence::{named, read_once};
+use super::evidence::read_once;
 use super::fault::Fault;
 use super::shared::{READ_LIMIT, dict_of};
 use super::values::{listed, members, said};
@@ -42,7 +42,7 @@ pub(super) fn bound_within(
     if !paths::single(OsStr::new(name)) {
         return Ok(None);
     }
-    let Ok(data) = read_once(&named(evidence, name), limit) else {
+    let Ok(data) = read_once(evidence, name, limit) else {
         return Ok(None);
     };
     let digest = python::hexdigest(&data);

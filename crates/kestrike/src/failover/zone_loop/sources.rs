@@ -5,7 +5,7 @@
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
-use crate::failover::reconcile::{Detachable, Relisted};
+use crate::failover::reconcile::{Detachable, DisplacedInstance, Relisted};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
@@ -84,6 +84,16 @@ pub trait VolumeSource {
     /// [`Unlisted`] when the source gave no complete listing: a page failed or was unreadable, or the source refused
     /// `zone` before any request.
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted>;
+
+    /// The attachment sightings of the last [`VolumeSource::volumes`] call, where that call returned [`Unlisted`]:
+    /// for each row whose volume and attachment records it read before it refused the listing, the row's volume and
+    /// attachment entries, with a row that reads `in-use` and no attachment record as one empty entry, an attachment
+    /// whose instance cannot be read.
+    /// A sighting shows an attachment whatever the listing's completeness (SIGHTING-RESETS in `zone_loop::reclaim`).
+    /// The call takes the sightings, so a second call returns none, and a source that keeps none returns none.
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,12 +129,14 @@ pub trait Attacher {
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply;
 }
 
-/// The witness a detach request takes: an ended entry with no recorded pair ([`Detachable`]), or a gone entry whose
-/// instance no attach or ended entry of the volume record binds ([`Relisted`]).
+/// The witness a detach request takes: an ended entry the record leaves unpaired ([`Detachable`]), a gone entry whose
+/// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), or a displaced instance
+/// ([`DisplacedInstance`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Witness<'a> {
     Ended(&'a Detachable),
     Relisted(&'a Relisted),
+    Displaced(DisplacedInstance<'a>),
 }
 
 impl Witness<'_> {
@@ -132,6 +144,7 @@ impl Witness<'_> {
         match self {
             Self::Ended(witness) => witness.volume(),
             Self::Relisted(witness) => witness.volume(),
+            Self::Displaced(witness) => witness.volume(),
         }
     }
 
@@ -139,6 +152,7 @@ impl Witness<'_> {
         match self {
             Self::Ended(witness) => witness.instance(),
             Self::Relisted(witness) => witness.instance(),
+            Self::Displaced(witness) => witness.instance(),
         }
     }
 }

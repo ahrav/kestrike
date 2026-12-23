@@ -40,6 +40,10 @@ pub(in crate::soak) fn mapped(setup: &Setup, kind: DeviceKind, pci: (u16, u16)) 
     };
     mappings.nvme = Some(nvme.clone());
     mappings.write(&setup.state.join("mappings")).unwrap();
+    // The host shows the mapped pair at the function, as a claim of the entry reads it.
+    let function = setup.host().pci(&nvme.bdf);
+    std::fs::write(function.join("vendor"), format!("{:#06x}\n", pci.0)).unwrap();
+    std::fs::write(function.join("device"), format!("{:#06x}\n", pci.1)).unwrap();
     nvme
 }
 

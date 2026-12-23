@@ -249,7 +249,7 @@ fn each_broken_comparison_list_budget_weight_or_closure_is_refused_by_name() {
         _ => panic!("an object"),
     };
     let run = format!(
-        "cargo kani -p {package} --exact --harness {harness} ... -Z unstable-options --export-json"
+        "cargo kani -p {package} --lib --exact --harness {harness} ... -Z unstable-options --export-json"
     );
     assert_eq!(
         reason,

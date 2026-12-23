@@ -301,7 +301,7 @@ fn walk_over(leaver_exits: bool, child_stays_unread: bool, reads_no_tick: bool) 
         begun: Some(BEGUN),
         walkers: 1,
     };
-    let found = Mutex::new(Some(Vec::new()));
+    let found = Mutex::new(Ok(Vec::new()));
     let matches = |node| node == DEVICE;
     let round = |seen: &mut BTreeSet<Listed>| {
         let queue = Queue::<Option<u32>>::default();
@@ -312,7 +312,7 @@ fn walk_over(leaver_exits: bool, child_stays_unread: bool, reads_no_tick: bool) 
     let walked = settled(round, || table.last_task());
     let state = table.0.into_inner().unwrap();
     Walked {
-        answer: answer(found, walked),
+        answer: answer(found, walked).ok(),
         forks: state.forks,
         end: state.processes,
     }

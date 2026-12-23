@@ -8,12 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 3 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 4 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the fields schema 3 leaves out and sealed fixtures, a schema-2 report
-//! among them:
+//! label tables, the unavailable encodings, the schema-4 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -154,7 +153,7 @@ pub use observed::{Observed, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 3;
+pub const SCHEMA: u16 = 4;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -331,8 +330,8 @@ labels! {
         /// pair of the host. A deposed owner's pair on the same volume reads as standby until a fence drops it. The
         /// role reports enrollment: the shard record's named standby, which alone holds takeover authority, and any
         /// other enrolled host both read as standby. A waiting process's entry reads standby only on a volume whose
-        /// record reads neither retired nor deleted, for an enrolled pair whose live attach binds the waiting host's
-        /// instance or none.
+        /// record reads neither retired nor deleted and names no other shard than the shard record's, for an enrolled
+        /// pair whose live attach binds the waiting host's instance or none.
         Standby,
         /// The shard record names the volume and host as its spare.
         Replacement,
@@ -354,6 +353,13 @@ labels! {
         Unverified,
         HolderVolume,
     ]
+}
+
+impl Withdrawal {
+    /// For matching labels, the decoder requires a clear `flip` bit and a serving state of `Withdrawn` or `Closed`.
+    pub(crate) const fn decodes_withdrawn_unflipped(self) -> bool {
+        matches!(self, Self::Unverified | Self::HolderVolume)
+    }
 }
 
 labels! {
@@ -461,8 +467,11 @@ labels! {
 
 labels! {
     /// The check that refused the last recovery attempt: one label per top-level check variant of the restart, the
-    /// takeover and the fresh first acquisition, a variant name the sequences share reading as one label. The
-    /// restart's `Lineage` refusals read `RecordedHolder`, the hold they share with a recorded holder.
+    /// takeover and the fresh first acquisition, a variant name the sequences share reading as one label. Three
+    /// kinds of variant read another label than their name's. The restart's `Lineage` refusals read
+    /// `RecordedHolder`, the hold they share with a recorded holder. The `Reach` of the restart and of the fresh first
+    /// acquisition reads `Records`. The fresh first acquisition's `PageCap` reads `Fencing`, the label of the fence's
+    /// refusal of the same page cap.
     RecoveryCheck, CHECKS, [
         Records, Deposed, RecordedHolder, Unheld, Fresh, Volume, Exhausted, SuffixOnly, Local, Driver, Ready,
         HostId, FirstReport, NotHolding, Unobserved, Bump, Preempt, SecondReport, NotSole, Coverage, Stale,
@@ -653,8 +662,8 @@ pub struct VolumeEntry {
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
     pub volume_state: Option<VolumeState>,
-    /// The serving state when the producer builds the entry. Without it the three flags are unavailable, and the
-    /// codec carries them only as false.
+    /// `None` makes `withheld`, `quarantine`, `flip` and `spent` unavailable.
+    /// The codec carries an unavailable flag as `false` and refuses an entry that sets one with [`ReportError::Flag`].
     pub serving: Option<serving::State>,
     /// Readiness is withheld; bit 0 of the flags byte.
     pub withheld: bool,
@@ -664,6 +673,8 @@ pub struct VolumeEntry {
     pub quarantine: bool,
     /// The serving machine holds a flip request; bit 2.
     pub flip: bool,
+    /// [`Observed::spent`]; bit 5. The decoder accepts a set `spent` flag only when `serving` is `Some`.
+    pub spent: bool,
     pub withdrawal: Option<Withdrawal>,
     pub refusal: Option<Refusal>,
     pub enumeration: Enumeration,
@@ -722,8 +733,8 @@ pub struct VolumeEntry {
     pub coverage: Coverage,
     /// Held INVALIDATEs awaiting their coverage write, of the hold bound.
     pub invalidations: Gauge,
-    /// Reads of the tenure whose terminal outcome was a header or chunk mismatch, a key mismatch of the first extent
-    /// excepted, which the owner answers missing.
+    /// Reads of the tenure whose terminal outcome was a header or chunk mismatch. A key mismatch of the first extent,
+    /// which the owner answers missing, counts among them, and a fingerprint's collision counts as one.
     pub read_defects: Option<u64>,
     /// Reads of the tenure that completed.
     pub served: Option<u64>,
@@ -1246,6 +1257,11 @@ listed! {
     LOAD_CAUSES, LoadCause, [Saved, Limit, Clock]
 }
 
+const _: () = assert!(
+    LOAD_CAUSES.len() == 3,
+    "cause codes 1 to 3 fill bits 3 and 4 of the flags byte; a fourth code would land on the spent bit, bit 5"
+);
+
 /// The code of an optional label: 0 for `None`, else one past its position in `table`, or 255, which no table
 /// reaches, for a value `table` lacks.
 fn code<T: PartialEq>(table: &[T], value: Option<&T>) -> u8 {
@@ -1369,6 +1385,7 @@ impl VolumeEntry {
             withheld: false,
             quarantine: false,
             flip: false,
+            spent: false,
             withdrawal: None,
             refusal: None,
             enumeration: Enumeration::Unavailable,
@@ -1532,7 +1549,11 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     w.label(&STATES, e.volume_state);
     w.label(SERVING, e.serving);
     let cause = code(LOAD_CAUSES, e.load_cause.as_ref()) << 3;
-    w.u8(u8::from(e.withheld) | u8::from(e.quarantine) << 1 | u8::from(e.flip) << 2 | cause);
+    w.u8(u8::from(e.withheld)
+        | u8::from(e.quarantine) << 1
+        | u8::from(e.flip) << 2
+        | cause
+        | u8::from(e.spent) << 5);
     w.label(WITHDRAWALS, e.withdrawal);
     w.label(REFUSALS, e.refusal);
     w.u8(index(ENUMERATIONS, &e.enumeration));
@@ -1990,7 +2011,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     let serving = f.label(SERVING)?;
     out.serving = serving;
     let flags = f.u8();
-    flag((flags >> 5 == 0) & (serving.is_some() | (flags & 7 == 0)))?;
+    flag((flags >> 6 == 0) & (serving.is_some() | (flags & 0x27 == 0)))?;
     out.load_cause = match (flags >> 3) & 3 {
         0 => None,
         code => Some(LOAD_CAUSES[usize::from(code) - 1]),
@@ -1998,17 +2019,15 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.withheld = flags & 1 != 0;
     out.quarantine = flags & 2 != 0;
     out.flip = flags & 4 != 0;
+    out.spent = flags & 0x20 != 0;
     let withdrawal = f.label(WITHDRAWALS)?;
     out.withdrawal = withdrawal;
     let withdrawn = matches!(
         serving,
         Some(serving::State::Withdrawn | serving::State::Closed)
     );
-    let no_flip = matches!(
-        withdrawal,
-        Some(Withdrawal::Unverified | Withdrawal::HolderVolume)
-    );
-    field(!no_flip | (withdrawn & (flags & 4 == 0)))?;
+    let no_flip = withdrawal.is_some_and(Withdrawal::decodes_withdrawn_unflipped);
+    field(!no_flip | (withdrawn & !out.flip))?;
     out.refusal = f.label(REFUSALS)?;
     out.enumeration = f.pick(ENUMERATIONS)?;
     out.watermark = f.pick(WATERMARKS)?;

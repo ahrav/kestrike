@@ -208,7 +208,7 @@ pub(super) fn unhooked() {
 pub(super) struct Pass {
     armed: Instant,
     holds: Arc<Holds>,
-    /// The record of the standing hold is published.
+    /// The record of the standing hold is published, or given up behind a publication that failed.
     recorded: bool,
     taken: Option<Taken>,
 }

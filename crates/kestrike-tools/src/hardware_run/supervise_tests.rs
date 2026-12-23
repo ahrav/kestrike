@@ -55,7 +55,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// sleep of 120 seconds, `kill` raises SIGKILL on itself,
 /// `fsize` runs [`past_the_size_limit`], and `pass` returns. `watch` runs [`watch`] ahead of the
 /// parent-death signal, since its parent is the `fork` role, which exits, or the `fork-wait` role,
-/// which the case ends.
+/// which the case ends. Ahead of every mode the role writes to `death` the number of the
+/// parent-death signal it started with, 0 for none.
 #[test]
 fn role_of_the_supervised_cases() {
     let tester = std::os::unix::process::parent_id();
@@ -64,6 +65,9 @@ fn role_of_the_supervised_cases() {
     }
     let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
+    let death = crate::restart::inherited_death_signal();
+    fs::write(directory.join("death"), death.to_string())
+        .expect("the role records its parent-death signal");
     if mode == "watch" {
         watch(&directory);
     }
@@ -169,13 +173,15 @@ fn pidfd_send_signal(fd: BorrowedFd<'_>, signal: libc::c_int) -> libc::c_long {
 /// refers to the test process. Once `watch` has written `ran`, the role sleeps for `stay` and exits
 /// 0.
 fn fork_a_watched_member(directory: &Path, tester: u32, stay: Duration) -> ! {
-    let member = std::process::Command::new("/usr/bin/sleep")
-        .arg("120")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the member starts");
+    let member = crate::restart::exempt(|| {
+        std::process::Command::new("/usr/bin/sleep")
+            .arg("120")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    })
+    .expect("the member starts");
     let members = pidfd_open(member.id());
     let testers = pidfd_open(tester);
     assert_eq!(
@@ -220,6 +226,12 @@ fn fork_a_watched_member(directory: &Path, tester: u32, stay: Duration) -> ! {
     assert!(
         watched.join("ran").exists(),
         "the watch holds its descriptors"
+    );
+    let death = fs::read_to_string(watched.join("death"));
+    assert_eq!(
+        death.expect("the watch records its parent-death signal"),
+        "0",
+        "the watch starts under crate::restart::exempt, so no fork handler requests SIGKILL for it"
     );
     drop(token);
     thread::sleep(stay);
@@ -535,6 +547,13 @@ fn a_case_past_its_deadline_ends_with_its_leader_running_and_the_ending_step_hol
     );
     assert_eq!(member(&entry, "stop"), string("deadline"));
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+    let death = fs::read_to_string(run.directory.join("death"));
+    assert_eq!(
+        death.expect("the role records its parent-death signal"),
+        libc::SIGKILL.to_string(),
+        "a role started outside crate::restart::exempt starts with the fork handler's request \
+         for SIGKILL"
+    );
     let Some(Value::Float(seconds)) = entry.get("seconds") else {
         panic!("the seconds are a float");
     };
@@ -3575,10 +3594,14 @@ fn driver_of_an_abrupt_end() {
     let [member] = members_of(reaped.0.pid())[..] else {
         panic!("one member stands beside the leader");
     };
-    fs::copy(run.directory.join("watch/ran"), directory.join("watch.new"))
-        .expect("the watch is named");
-    fs::rename(directory.join("watch.new"), directory.join("watch"))
-        .expect("the watch's name is published");
+    fs::copy(run.directory.join("watch/ran"), directory.join("watch")).expect("the watch is named");
+    let death = fs::read_to_string(run.directory.join("death"));
+    assert_eq!(
+        death.expect("the role records its parent-death signal"),
+        "0",
+        "the driver starts its role under crate::restart::exempt, so no fork handler requests \
+         SIGKILL for it"
+    );
     let naming = directory.join("member.new");
     fs::write(&naming, member.to_string()).expect("the member is named");
     fs::rename(&naming, directory.join("member")).expect("the name is published");

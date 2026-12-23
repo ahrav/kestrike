@@ -272,22 +272,25 @@ pub(crate) fn objects() -> u8 {
 
 /// The draw's model of each host's free tenure slots after boot, with [`RERUN_SLOTS`] per host held out of the draw
 /// for reruns: a restart or a zone's return charges each shard the host holds, a loss, pause or isolation charges
-/// each taking standby, and a brief stall charges the shard's modeled owner. A restart whose bump reply is unknown
-/// charges both of its outcomes: the host's restart, and a takeover of each shard the host holds by that shard's
-/// standby, since a held restart reads the whole host unhealthy to its standbys. The model names each such shard's
-/// standby its owner and keeps the restarted host as a possible one (`shadow`): a later restart of that host charges
-/// the shard too, and later restarts beside a store outage, losses, pauses, isolations and stalls go to other hosts
-/// and shards. `lose`, `restart` and the stall debit take a target that `targets` admitted. The ledger and the draw
-/// order are part of what `IDENTITY_TAG` stands for.
+/// each taking standby, and a window of device errors charges the shard's modeled owner. A round that ends in a hold
+/// charges both of its outcomes, since a held restart reads the whole host unhealthy to its standbys: a restart whose
+/// bump reply is unknown charges the host's restart, a brief stall charges the stalled shard's restart on its modeled
+/// owner, and each charges a takeover of each shard the host holds by that shard's standby. The model names each
+/// such shard's standby its owner and keeps the held host as a possible one (`shadow`): a later restart of that host
+/// charges the shard too, and later restarts beside a store outage, losses, pauses, isolations and stalls go to
+/// other hosts and shards. A timed impairment and a restart beside a store outage end in no hold and charge none of
+/// those takeovers, and a released volume loss holds inside the zone the ledger closes to every later host and
+/// volume round. `lose`, `restart` and the stall debit take a target that `targets` admitted. The ledger and the
+/// draw order are part of what `IDENTITY_TAG` stands for.
 struct Ledger {
     owner: Vec<usize>,
     standby: Vec<Option<usize>>,
     slots: Vec<usize>,
-    /// The shards of each host whose owner the model moved to their standby on an unknown restart reply, by host.
+    /// The shards of each host whose owner the model moved to their standby behind a hold of the host, by host.
     shadow: Vec<usize>,
-    /// The shards whose owner an unknown restart reply left uncertain.
+    /// The shards whose owner a hold of their host left uncertain.
     uncertain: Vec<bool>,
-    /// The hosts that took a shard over in the model of an unknown restart reply.
+    /// The hosts that took a shard over in the model of a hold.
     takers: BTreeSet<usize>,
     /// Whether the script holds a zone loss: a run draws at most one.
     zone_lost: bool,
@@ -296,7 +299,7 @@ struct Ledger {
     planes: BTreeSet<u64>,
     volume_lost: bool,
     /// The cells whose boot tenure a drawn round ended: a restart or a zone's loss of their host, a loss, pause or
-    /// isolation that a standby took over, a stall, or a window of device errors. A volume loss needs a cell whose boot tenure serves, since the
+    /// isolation that a standby took over, a stall of a volume of their host, or a window of device errors. A volume loss needs a cell whose boot tenure serves, since the
     /// history's judgment of a lost volume needs every tenure that read before the loss to have read every object.
     moved: BTreeSet<usize>,
     /// The zone of a drawn volume loss. No later round targets a host of the zone or a volume in it: the zone loop
@@ -304,7 +307,6 @@ struct Ledger {
     /// its fresh replacement is no warm restart the fleet models, and a timed impairment's heal would list the lost
     /// volume or the impaired one beside it `ok` again.
     volume_zone: Option<u16>,
-    /// The reconcilers of each zone.
     reconcilers: u64,
 }
 
@@ -352,7 +354,7 @@ impl Ledger {
         self.held(member) + self.shadow[member]
     }
 
-    /// Whether an unknown restart reply left `member`'s shards, or shards it took, of uncertain owner.
+    /// Whether a hold left `member`'s shards, or shards it took, of uncertain owner.
     fn uncertain_host(&self, member: usize) -> bool {
         self.shadow[member] > 0 || self.takers.contains(&member)
     }
@@ -398,8 +400,9 @@ impl Ledger {
         self.slots[member] -= self.restarted(member);
     }
 
-    /// The takeover of each shard `member` holds by its standby after `member`'s restart held on an unknown bump
-    /// reply: the standby takes a slot and the model's owner, and `member` keeps the shard as a shadow.
+    /// The takeover of each shard `member` holds by its standby after a restart on `member` ended in a hold, on an
+    /// unknown bump reply or over a stalled volume: the standby takes a slot and the model's owner, and `member` keeps
+    /// the shard as a shadow.
     fn hand_over_held(&mut self, member: usize) {
         for at in 0..self.owner.len() {
             if self.owner[at] != member {
@@ -487,7 +490,16 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
             .filter(|&m| ledger.held(m) > 0 && ledger.hands_over(m))
             .map(|m| m as u64)
             .collect(),
-        Kind::Stall | Kind::DeviceError => (0..ledger.owner.len())
+        // A stall ends its owner's restart in a hold, whose label reads the whole host unhealthy to its standbys, so
+        // the draw admits one only where each shard the host holds has a standby with a slot for it.
+        Kind::Stall => (0..ledger.owner.len())
+            .filter(|&at| {
+                let owner = ledger.owner[at];
+                !ledger.uncertain[at] && ledger.slots[owner] >= 1 && ledger.hands_over(owner)
+            })
+            .map(|at| at as u64)
+            .collect(),
+        Kind::DeviceError => (0..ledger.owner.len())
             .filter(|&at| !ledger.uncertain[at] && ledger.slots[ledger.owner[at]] >= 1)
             .map(|at| at as u64)
             .collect(),
@@ -505,11 +517,8 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
             .filter(|zone| !ledger.planes.contains(zone))
             .collect(),
         Kind::DutyOutage | Kind::DutyLatency => zones.map(u64::from).collect(),
-        // A reconciler kind names one reconciler by its number from 1, zone by zone, as `Fleet::start_hosts` numbers
-        // them: with one reconciler a zone, the number is the zone's.
         Kind::ReconcilerOutage | Kind::ReconcilerLatency | Kind::ReconcilerCrash => {
-            let reconcilers = u64::from(*zones.end()) * ledger.reconcilers;
-            (1..=reconcilers).collect()
+            (1..=ledger.reconcilers).collect()
         }
         Kind::LinkDrop | Kind::LinkDelay => members.map(|m| m as u64).collect(),
         Kind::VolumeImpair => (0..ledger.owner.len()).map(|at| at as u64).collect(),
@@ -693,12 +702,12 @@ fn episode(kind: Kind, target: u64, at: u64, topology: &Topology) -> Episode {
 }
 
 pub(super) fn draw(
-    (topology, reconcilers): (&Topology, u8),
+    (topology, roster): (&Topology, &super::roster::Roster),
     draws: &mut Draws,
     drawn: Kinds,
 ) -> Result<(Vec<Episode>, Vec<Drawn>), Refusal> {
     let mut ledger = Ledger::new(topology);
-    ledger.reconcilers = u64::from(reconcilers.max(1));
+    ledger.reconcilers = roster.len() as u64;
     let (mut episodes, mut kinds) = (Vec::new(), Vec::new());
     for round in 0..ROUNDS {
         let open: Vec<(Kind, Vec<u64>)> = (Kind::ALL.into_iter())
@@ -725,8 +734,16 @@ pub(super) fn draw(
                 ledger.restart(target as usize);
                 ledger.hand_over_held(target as usize)
             }
+            // A stall's restart takes a slot of the shard's owner and ends in a hold, behind which each shard the
+            // host holds may go to its standby, as behind a restart held on an unknown bump reply.
+            Kind::Stall => {
+                let owner = ledger.owner[target as usize];
+                ledger.move_held(owner);
+                ledger.slots[owner] -= 1;
+                ledger.hand_over_held(owner);
+            }
             // An error window can end the tenure at an exit whose rerun takes a slot of the owner.
-            Kind::Stall | Kind::DeviceError => {
+            Kind::DeviceError => {
                 ledger.slots[ledger.owner[target as usize]] -= 1;
                 ledger.moved.insert(target as usize);
             }
@@ -950,8 +967,8 @@ impl Fleet<'_> {
                 .filter(|s| s.tenure == flight.tenure)
             {
                 super::collect(&mut serving.client, flight.id, &mut flight.bytes);
-                let high_water = self.cells[flight.at].world.high_water();
-                flight.surface(serving.unrouted, high_water);
+                let world = &mut self.cells[flight.at].world;
+                flight.surface(serving.unrouted, world.high_water(), &mut world.events);
             }
             self.interrupt(flight);
         }
@@ -962,18 +979,24 @@ impl Fleet<'_> {
     /// high-water and the client's admission of the turn they surfaced. It earns no hit.
     pub(super) fn interrupt(&mut self, flight: super::Flight) {
         self.cycles.work.interrupted += 1;
-        let Some((high_water, accepted)) = flight.surfaced else {
+        let Some(surfaced) = flight.surfaced else {
             return;
         };
+        let label = super::super::first(flight.n);
+        let whole = flight.bytes == super::super::content(flight.n, label);
         let world = &mut self.cells[flight.at].world;
         let read = super::super::Event::Read {
             n: flight.n,
             tenure: flight.tenure,
-            high_water,
-            accepted,
-            answer: super::super::Answer::Cut(super::super::first(flight.n), flight.bytes),
+            high_water: surfaced.high_water,
+            accepted: surfaced.accepted,
+            answer: super::super::Answer::Cut(label, flight.bytes),
         };
-        world.events.push(read);
+        surfaced.take(&mut world.events, read);
+        if whole && surfaced.accepted {
+            let hit = super::oracles::Admitted::Hit;
+            self.admit(flight.at, flight.tenure, hit, flight.pages);
+        }
     }
 
     /// The background workload of one drawn span, [`WORK_ROUND`] rounds after the span's first host round once the
@@ -1804,15 +1827,13 @@ pub(crate) struct Reconciled {
 }
 
 impl Reconciled {
-    /// Reads the reconciler ticks and store windows of `degraded` against the drawn rounds `kinds` of a topology of
-    /// `shape`, whose reconcilers' actors follow its members'. Each drawn round's episodes take the next script
+    /// Reads the reconciler ticks and store windows of `degraded` against the drawn rounds `kinds`. Each drawn round's episodes take the next script
     /// positions, so a drawn reconciler fault's window carries the position its round's episodes start at.
     pub(crate) fn of(
         degraded: &super::degraded::DegradedLog,
         kinds: &[Drawn],
-        shape: &super::Shape,
+        roster: &super::roster::Roster,
     ) -> Self {
-        let members = shape.members();
         let (mut faults, mut reached, mut episode) = (0, 0, 0);
         for &(kind, target) in kinds {
             let at = episode;
@@ -1823,12 +1844,14 @@ impl Reconciled {
                 _ => continue,
             };
             faults += 1;
-            let named = members + target as u32 - 1;
-            reached += usize::from(Self::reaches(degraded, (at, action), named, shape));
+            let named = usize::try_from(target.saturating_sub(1)).ok();
+            let named = named.and_then(|index| roster.actor(index));
+            let reaches = |named| Self::reaches(degraded, (at, action), named, roster);
+            reached += usize::from(named.is_some_and(reaches));
         }
         // A reconciler ticked where the log holds a tick of its zone's loops under its actor.
         let looped =
-            (degraded.ticks.iter()).filter(|tick| super::oracles::of_loop(shape, tick, tick.zone));
+            (degraded.ticks.iter()).filter(|tick| super::oracles::of_loop(roster, tick, tick.zone));
         let actors: BTreeSet<u32> = looped.map(|tick| tick.actor).collect();
         Self {
             ticking: actors.len(),
@@ -1839,7 +1862,7 @@ impl Reconciled {
 
     /// Whether the drawn reconciler fault of script position `episode` and store action `action` reached reconciler
     /// `named` alone: exactly one window holds that position, of that action and listing `named` alone; it healed;
-    /// `named`'s first tick is a tick of its zone's loops and another reconciler `shape` runs in that zone ticked
+    /// `named`'s first tick is a tick of its zone's loops and another reconciler in that zone ticked
     /// as one in the window's rounds `fired..healed` (`oracles::of_loop`); an outage stopped a request of
     /// `named` in them and none of that peer's, and the fleet took a latency charge of `named` in the rounds
     /// `fired..=healed` and none of that peer's, the heal's round holding the charge of a request sent in the last
@@ -1849,7 +1872,7 @@ impl Reconciled {
         degraded: &super::degraded::DegradedLog,
         (episode, action): (usize, Action),
         named: u32,
-        shape: &super::Shape,
+        roster: &super::roster::Roster,
     ) -> bool {
         use super::faults::Reach;
         let ticks = &degraded.ticks;
@@ -1870,13 +1893,13 @@ impl Reconciled {
         let Some(zone) = (ticks.iter())
             .find(|tick| tick.actor == named)
             .map(|tick| tick.zone)
-            .filter(|zone| loop_zone(shape, named) == Some(*zone))
+            .filter(|zone| loop_zone(roster, named) == Some(*zone))
         else {
             return false;
         };
         let peers: BTreeSet<u32> = (ticks.iter())
             .filter(|tick| {
-                of_loop(shape, tick, zone)
+                of_loop(roster, tick, zone)
                     && tick.actor != named
                     && (window.fired..healed).contains(&tick.round)
             })
@@ -1905,11 +1928,10 @@ impl Reconciled {
         took && !peers.is_empty() && peers.iter().all(|&peer| spared(peer))
     }
 
-    /// Whether every reconciler of the shape ticked and every drawn reconciler fault reached its named reconciler
+    /// Whether every reconciler ticked and every drawn reconciler fault reached its named reconciler
     /// alone beside a ticking peer of its zone.
-    pub(crate) fn complete(self, shape: &super::Shape) -> bool {
-        let reconcilers = usize::from(shape.zones) * usize::from(shape.reconcilers);
-        self.ticking == reconcilers && self.reached == self.faults
+    pub(crate) fn complete(self, roster: &super::roster::Roster) -> bool {
+        self.ticking == roster.len() && self.reached == self.faults
     }
 }
 
@@ -1943,7 +1965,7 @@ pub(crate) fn reconciled_discovery(
     let (mut runs, mut faults) = (0, 0);
     for root in roots {
         let config = reconciled_config(root);
-        let shape = config.shape;
+        let roster = super::roster::Roster::of(&config);
         let report = match credited_run(config) {
             Ok(report) => report,
             Err(why) => {
@@ -1951,8 +1973,8 @@ pub(crate) fn reconciled_discovery(
                 continue;
             }
         };
-        let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, &shape);
-        if !reconciled.complete(&shape) {
+        let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, &roster);
+        if !reconciled.complete(&roster) {
             failed.push(format!("root {root}: {reconciled:?}"));
             continue;
         }
@@ -2591,15 +2613,15 @@ mod tests {
         assert!(line.contains(lists), "{line}");
     }
 
-    /// A drawn reconciler crash counts as a fired round only when it dropped a running loop. Root 2 of the `large`
+    /// A drawn reconciler crash counts as a fired round only when it dropped a running loop. Root 12 of the `large`
     /// layout draws two reconciler crashes, one in its last round, and each dropped a loop: the run passes, and its
     /// controls read their verdicts, the log that lacks its last round among them, planted with the loop that round
     /// dropped. The same report with one loop fewer dropped, as a crash that fired on a reconciler still down
-    /// leaves it, reads the rounds witness unrun. Root 2 also draws a volume loss, so its controls hold the report
+    /// leaves it, reads the rounds witness unrun. Root 12 also draws a volume loss, so its controls hold the report
     /// whose release fired in the round of its loss.
     #[test]
     fn a_drawn_reconciler_crash_that_dropped_no_loop_leaves_the_rounds_witness_unrun() {
-        let report = run_shared(&Config::large(2)).expect("a run inside the limits");
+        let report = run_shared(&Config::large(12)).expect("a run inside the limits");
         let crashed = |(kind, _): &Drawn| *kind == Kind::ReconcilerCrash;
         assert!(report.cycles.kinds.last().is_some_and(crashed));
         let crashes = report.cycles.kinds.iter().filter(|drawn| crashed(drawn));
@@ -2608,7 +2630,7 @@ mod tests {
         let lost = |(kind, _): &Drawn| *kind == Kind::VolumeLoss;
         assert!(
             report.cycles.kinds.iter().any(lost),
-            "root 2 loses a volume"
+            "root 12 loses a volume"
         );
         assert_eq!(
             hosts::expected(&report),

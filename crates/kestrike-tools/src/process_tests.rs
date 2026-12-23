@@ -6505,6 +6505,7 @@ fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_
                     Ok(())
                 },
                 &spawns,
+                &super::sigchld_ignored,
             );
             (child, seen)
         };
@@ -7220,6 +7221,7 @@ fn searched(
             Ok(())
         },
         &|_| spawns,
+        &super::sigchld_ignored,
     );
     let done = child.and_then(|child| {
         super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
@@ -7227,6 +7229,131 @@ fn searched(
             .ok_or_else(|| std::io::Error::other("the child outlived its minute"))
     });
     (done, seen)
+}
+
+/// The settings register a hook that sets the child's file mode mask, give the child a working
+/// directory and leave an overlong entry ahead of the relative entry `bin` in its `PATH`. The
+/// stand-in prints the path the kernel started it by and its mask: the hook ran ahead of the
+/// search, the skip passed the overlong entry, and the kernel read `bin/tool` from the working
+/// directory.
+#[test]
+fn a_hooked_start_runs_its_settings_hook_and_searches_from_the_childs_directory() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let scratch = crate::paths::tests::Scratch::new("hooked-start");
+    let bin = scratch.0.join("bin");
+    private_dir(&bin);
+    crate::fixtures::tests::script(
+        &bin.join("tool"),
+        "#!/bin/sh\nprintf '%s %s' \"$0\" \"$(umask)\"\n",
+    );
+    let long = "e".repeat(libc::PATH_MAX as usize);
+    let environ = vec![(
+        OsString::from("PATH"),
+        OsString::from(format!("{long}:bin")),
+    )];
+    let mut settings = 0;
+    let child = super::spawned_hooked(
+        OsStr::new("tool"),
+        &environ,
+        super::Overlong::Skipped,
+        &mut |command| {
+            settings += 1;
+            command
+                .current_dir(&scratch.0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            // SAFETY: the hook runs in the forked child before `exec` and calls `umask` alone,
+            // which takes one integer, touches no memory of the caller and is async-signal-safe.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::umask(0o027);
+                    Ok(())
+                });
+            }
+            Ok(())
+        },
+    )
+    .expect("the hooked start finds the program");
+    let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
+        .expect("the case records no signal")
+        .expect("the child's output reads")
+        .expect("the child exits within its minute");
+    assert!(done.status.success(), "{:?}", done.status);
+    assert_eq!(String::from_utf8_lossy(&done.stdout), "bin/tool 0027");
+    assert_eq!(settings, 1, "the hooked start settles one command");
+    let refused = super::spawned_hooked(
+        OsStr::new("tool"),
+        &environ,
+        super::Overlong::Refused,
+        &mut |_| Ok(()),
+    )
+    .expect_err("the refusal turns the overlong entry away");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// Under `SA_NOCLDWAIT` the kernel reaps a child at its exit, and the standard library panics
+/// where the wait for a child whose start failed returns an error. `spawned_hooked` forks on
+/// every start, so it returns the refusal of that action behind the settings and makes no fork.
+/// The first process runs the control: under the default action the same missing program
+/// returns `ENOENT`. The role sets the action for its whole process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hooked_start_refuses_a_sigchld_action_that_reaps_children() {
+    use std::ffi::{OsStr, OsString};
+
+    const NAME: &str = "a_hooked_start_refuses_a_sigchld_action_that_reaps_children";
+    const FLAGGED: &str = "KESTRIKE_HOOKED_START_NOCLDWAIT_ROLE";
+    static FORKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    extern "C" fn counted() {
+        FORKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    let scratch = crate::paths::tests::Scratch::new("hooked-nocldwait");
+    let environ = vec![(OsString::from("PATH"), scratch.0.clone().into_os_string())];
+    let started = || {
+        let mut settings = 0;
+        let child = super::spawned_hooked(
+            OsStr::new("kestrike-missing-program"),
+            &environ,
+            super::Overlong::Skipped,
+            &mut |command| {
+                settings += 1;
+                command.current_dir(&scratch.0);
+                Ok(())
+            },
+        );
+        (child.map(|child| child.id()), settings)
+    };
+    let test = crate::restart::case_id(module_path!(), NAME);
+    if crate::restart::started_alone(FLAGGED, &test).is_some() {
+        let set = crate::restart::sigchld_set(libc::SIG_DFL, libc::SA_NOCLDWAIT);
+        let set = set.map_err(|error| error.raw_os_error());
+        assert_eq!(set, Ok((libc::SIG_DFL, true)), "the role sets SA_NOCLDWAIT");
+        // SAFETY: `counted` adds to an atomic alone, which is async-signal-safe, and lives for
+        // the whole process.
+        let registered = unsafe { libc::pthread_atfork(Some(counted), None, None) };
+        assert_eq!(registered, 0, "the role counts its forks");
+        let (refused, settings) = started();
+        let refused = refused.expect_err("the start is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::Other);
+        assert_eq!(refused.to_string(), super::SIGCHLD_NOCLDWAIT);
+        assert_eq!(settings, 1, "the refusal stands behind the settings");
+        assert_eq!(
+            FORKS.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the refused start forked a child"
+        );
+        return;
+    }
+    let (missing, settings) = started();
+    let missing = missing.expect_err("the program is missing");
+    assert_eq!(missing.raw_os_error(), Some(libc::ENOENT), "{missing}");
+    assert_eq!(settings, 1);
+    let own = Command::new(std::env::current_exe().expect("the test executable"));
+    crate::restart::rerun(own, module_path!(), NAME, FLAGGED);
 }
 
 /// `host_spawns` holds where this host's C library and linkage start a command named by a path

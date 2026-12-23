@@ -10,9 +10,11 @@ use crate::net::owner_tests::{client_config, configured_client};
 use crate::net::ownership::ActivatedEpoch;
 use crate::storage::RefusalReason;
 
-struct Driven<'c, 'w> {
-    fleet: Fleet<'c>,
-    live: Live<'w>,
+/// A fleet a case steps itself, with its live tenures: `driven` boots it, and a sibling module's case reads the
+/// fleet and the tenures through it.
+pub(super) struct Driven<'c, 'w> {
+    pub(super) fleet: Fleet<'c>,
+    pub(super) live: Live<'w>,
     draws: Draws,
     spare: Vec<(&'w Grounds, &'w Pools<'w>)>,
 }
@@ -142,7 +144,7 @@ impl Driven<'_, '_> {
     }
 }
 
-fn driven<R>(
+pub(super) fn driven<R>(
     config: &Config,
     (boot, again): (&[usize], &[usize]),
     prepare: impl FnOnce(&mut Fleet<'_>),

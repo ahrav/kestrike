@@ -6,16 +6,24 @@ use std::rc::Rc;
 use super::super::cell::cap::Capped;
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
-    QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+    LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach,
+    SubmitRefusal,
 };
 
-/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` call.
+/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` and `drained` call.
 pub(crate) struct Sampled<D> {
     disk: D,
     lost: Rc<Cell<bool>>,
 }
 
 impl<D: Disk> Sampled<D> {
+    pub(super) fn new(disk: D) -> Self {
+        Self {
+            disk,
+            lost: Rc::new(Cell::new(false)),
+        }
+    }
+
     /// `sample` stores `true` when the inner driver reports a loss or its loss query unwinds. A stored `true` stays.
     fn sample(&self) {
         let lost = crate::storage::contain(|| self.disk.lost()).unwrap_or(true);
@@ -84,6 +92,11 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         self.sample();
     }
 
+    fn drained(&self) -> bool {
+        self.sample();
+        self.disk.drained()
+    }
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
         self.sample();
@@ -104,6 +117,10 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         self.disk.lost()
     }
 
+    fn loss_word(&self) -> Option<LossWord> {
+        self.disk.loss_word()
+    }
+
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }
@@ -117,11 +134,8 @@ pub(crate) struct Relayed<D> {
 impl<D: Disk> Relayed<D> {
     pub(crate) fn over(capped: Capped<D>) -> Self {
         let bytes = capped.geometry().capacity;
-        let lost = Rc::new(Cell::new(false));
-        let sampled = Sampled {
-            disk: capped.into_inner(),
-            lost: Rc::clone(&lost),
-        };
+        let sampled = Sampled::new(capped.into_inner());
+        let lost = Rc::clone(&sampled.lost);
         sampled.sample();
         let disk =
             Capped::new(sampled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"));
@@ -188,6 +202,11 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
         self.disk.pick_completions(sink);
     }
 
+    /// The cap forwards `drained` to `Sampled`, which samples the loss before it calls the inner driver's `drained`.
+    fn drained(&self) -> bool {
+        self.disk.drained()
+    }
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
     }
@@ -204,6 +223,10 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
     fn lost(&self) -> bool {
         let _ = self.disk.geometry();
         self.lost.get()
+    }
+
+    fn loss_word(&self) -> Option<LossWord> {
+        self.disk.loss_word()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-unsettled-put-stays-unknown",
+  "kind": "contract-change",
+  "changed": "The request driver holds one engine client for each endpoint of a slot and offers a waiting operation to the slot's endpoints in order (net/driver/router.rs). An operation an engine admitted stays with its endpoint, so a put a send call was offered a frame of is never sent to a second endpoint. The invariant of b-unsettled-put-stays-unknown gains that clause for a slot move: where a standby's READY at a higher tenure raises the shard's route above the session of the endpoint that held the put, the put ends Unknown by no endpoint, and its one BEGIN request field left toward the endpoint that held it and none toward the endpoint the slot moved to. The clauses on the deadline, the cancel, the replaced session, the withdrawn route and the settled put stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-unsettled-put-stays-unknown",
+    "reason": "The record held the endings of an unsettled sent put under one endpoint and named a slot move as no part of it. It now also holds the slot move: the case decodes the PUT BEGIN frames of the put's key from both links of the slot, and its control offers a put its endpoint's session ended to the slot's next endpoint, so a second BEGIN leaves."
+  }
+}

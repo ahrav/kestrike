@@ -4,6 +4,7 @@
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
@@ -11,6 +12,9 @@ use kestrike::bind::{DeviceKind, DeviceRequest, Host, IdentityError};
 
 #[path = "../src/scratch.rs"]
 mod scratch;
+
+#[path = "../src/bind/local_fs.rs"]
+mod local_fs;
 
 const BDF: &str = "0000:00:1f.0";
 const VOLUME: &str = "vol-0123456789abcdef0";
@@ -20,15 +24,32 @@ const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 
 fn host(model: &str, device: u16, serial: &str) -> (PathBuf, Host) {
-    let root = scratch::own_dir(&std::env::temp_dir(), "bind-kind", 0o700);
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    let root = scratch::own_dir(&scratch::temp_base(owner), "bind-kind", 0o700);
     let file = |relative: &str, text: &str| {
         let path = root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
+    // The cover rule shows an entry below `sys` only where the base stands on the mount the table selects there,
+    // so the `sysfs` record carries the ID of the mount that holds the fixture's `sys` directory. The root's
+    // record and the parent the table omits take the next two numbers.
+    fs::create_dir_all(root.join("sys")).unwrap();
+    let held = fs::File::open(root.join("sys")).unwrap();
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
+    let on: u64 = (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("procfs reports the descriptor's mount ID")
+        .parse()
+        .unwrap();
+    let (on_root, omitted) = (on + 1, on + 2);
     file(
         "proc/thread-self/mountinfo",
-        "20 1 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 1 0:21 / /sys rw - sysfs sysfs rw\n",
+        &format!(
+            "{on_root} {omitted} 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n\
+             {on} {omitted} 0:21 / /sys rw - sysfs sysfs rw\n"
+        ),
     );
     file(&format!("sys/bus/pci/devices/{BDF}/vendor"), "0x1d0f\n");
     file(

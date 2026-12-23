@@ -13,7 +13,7 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::{cancel::cancel, receipt::credit_command};
 use crate::rust_lane_hosts::uname;
-use crate::rust_lane_workflows::workflow::lane_commands;
+use crate::rust_lane_workflows::workflow::job_lane_commands;
 
 const COPIED: &[&str] = &[
     SCRIPT,
@@ -214,7 +214,8 @@ impl Fixture {
         let mut command = self.lane.lane(&self.root, Path::new(SCRIPT), args);
         command
             .env("HOME", self.lane.path("home"))
-            .env("RUNNER_TEMP", self.lane.path("tmp"));
+            .env("RUNNER_TEMP", self.lane.path("tmp"))
+            .envs(source_pins());
         command
     }
 
@@ -240,12 +241,14 @@ impl Fixture {
 
     pub fn cancel(&self, job: &str, env: &[(&str, OsString)]) -> String {
         let workflow = read(WORKFLOW);
-        let commands = lane_commands(&workflow);
+        let commands = job_lane_commands(&workflow, job)
+            .unwrap_or_else(|refusal| panic!("the workflow's lane steps: {refusal}"));
         let mut env = env.to_vec();
         env.extend([
             ("HOME", self.lane.path("home").into()),
             ("RUNNER_TEMP", self.lane.path("tmp").into()),
         ]);
+        env.extend(source_pins().map(|(name, commit)| (name, commit.into())));
         let borrowed: Vec<_> = env
             .iter()
             .map(|(key, value)| (*key, value.as_os_str()))
@@ -259,6 +262,22 @@ impl Fixture {
         contains(&pins, "rustc 1.99.0");
         pins
     }
+}
+
+pub(super) fn source_pins() -> [(&'static str, String); 2] {
+    let workflow = read(WORKFLOW);
+    ["SPDK_COMMIT", "DPDK_COMMIT"].map(|name| {
+        let prefix = format!("  {name}: ");
+        let mut pinned = workflow
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix));
+        let commit = pinned.next().map(str::to_owned);
+        assert!(pinned.next().is_none(), "the workflow pins {name} twice");
+        (
+            name,
+            commit.unwrap_or_else(|| panic!("the workflow pins no {name}")),
+        )
+    })
 }
 
 pub(crate) fn install_unsanitized(lane: &Lane) {
