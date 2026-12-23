@@ -2437,35 +2437,51 @@ fn a_plan_as_made_is_held_and_the_record_names_its_digest() {
 }
 
 /// The plan's two spans are the workload file's `steady_s` and `saturation_s` and no other
-/// member of it. On a workload file whose `restart_span_s`, `refill_cap_s` and `volume_gib`
+/// member of it. On a workload file that states 9 and 2 for them, values no other workload
+/// of these cases holds, and whose `restart_span_s`, `refill_cap_s` and `volume_gib`
 /// differ from both, the plan that states the file's `steady_s` and `saturation_s` is held,
 /// and a plan that states the restart span as `steady_s`, or the refill cap as
-/// `saturation_s`, is refused by that line.
+/// `saturation_s`, is refused by that line. Each edit of the workload file and of the plan
+/// is held to have changed its text.
 ///
 /// The case rejects a command that builds a span of the plan from another duration of the
-/// workload file.
+/// workload file, and one that states the two spans as the fixture's own.
 #[test]
 fn a_plan_s_spans_are_the_workload_file_s_steady_and_saturation_spans() {
     let desk = Desk::new();
-    let apart = WORKLOAD
-        .replace("\"restart_span_s\": 8", "\"restart_span_s\": 7")
-        .replace("\"refill_cap_s\": 1", "\"refill_cap_s\": 3")
-        .replace("\"volume_gib\": 1", "\"volume_gib\": 2");
+    let edited = |text: String, from: &str, to: &str| {
+        assert_eq!(text.matches(from).count(), 1, "{from} stands once");
+        text.replace(from, to)
+    };
+    let mut apart = WORKLOAD.to_owned();
+    for (from, to) in [
+        ("\"steady_s\": 8", "\"steady_s\": 9"),
+        ("\"saturation_s\": 1", "\"saturation_s\": 2"),
+        ("\"restart_span_s\": 8", "\"restart_span_s\": 7"),
+        ("\"refill_cap_s\": 1", "\"refill_cap_s\": 3"),
+        ("\"volume_gib\": 1", "\"volume_gib\": 2"),
+    ] {
+        apart = edited(apart, from, to);
+    }
     desk.put("workload.json", &apart);
     let workload = Workload::read(apart.as_bytes()).expect("the workload reads");
     let driver = driver_for(&workload, SEED);
-    let made = plan().replace(&sha256(WORKLOAD), &sha256(&apart));
-    assert_ne!(made, plan());
+    let mut made = edited(plan(), &sha256(WORKLOAD), &sha256(&apart));
+    for (from, to) in [
+        ("steady_s 8\n", "steady_s 9\n"),
+        ("saturation_s 1\n", "saturation_s 2\n"),
+    ] {
+        made = edited(made, from, to);
+    }
     let held = |text: &str| {
         let plan = desk.put("plan.txt", text);
         desk.lines(&driver, &["--plan", plan.to_str().expect("UTF-8")])
     };
     let ended = held(&made);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    for (name, from, to) in [("steady_s", "8", "7"), ("saturation_s", "1", "3")] {
-        let edited = made.replace(&format!("{name} {from}\n"), &format!("{name} {to}\n"));
-        assert_ne!(edited, made);
-        let ended = held(&edited);
+    for (name, from, to) in [("steady_s", "9", "7"), ("saturation_s", "2", "3")] {
+        let (stated, other) = (format!("{name} {from}\n"), format!("{name} {to}\n"));
+        let ended = held(&edited(made.clone(), &stated, &other));
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
         let refusal = format!(
             "the plan's line {name} is \"{name} {to}\", and the workload file yields \"{name} \
@@ -2482,7 +2498,8 @@ fn a_plan_s_spans_are_the_workload_file_s_steady_and_saturation_spans() {
 /// edited lines the first; a plan short of its last line; one whose last line ends with no
 /// line feed; and one with a line behind the seventh. A line of the file of 1,024 bytes is
 /// shown in the refusal, and one of 1,025 bytes is named as longer than 1,024 bytes and not
-/// shown. Each is refused alike with `--record` and without it, and a refused plan creates
+/// shown, alike where the line holds letters of one byte and of two.
+/// Each is refused alike with `--record` and without it, and a refused plan creates
 /// no record. A plan's path that holds no entry is refused by that path and creates no
 /// record. A
 /// header's run for which the workload file yields no plan is refused with the reason: a run
@@ -2528,11 +2545,19 @@ fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_lin
     let unended = made.strip_suffix('\n').expect("a line feed");
     let (longest, longer) = ("f".repeat(1_020), "f".repeat(1_021));
     let longer = made.replace("run fixture\n", &format!("run {longer}\n"));
+    // The bound counts bytes: 510 letters of two bytes each fill the same 1,020 bytes.
+    let wide = "\u{e9}".repeat(510);
+    let wider = made.replace("run fixture\n", &format!("run {wide}f\n"));
     for (text, refusal) in [
         edited("run", "fixture", "other"),
         edited("run", "fixture", &longest),
         (
             longer,
+            differs("run", "is longer than 1024 bytes", "run fixture"),
+        ),
+        edited("run", "fixture", &wide),
+        (
+            wider,
             differs("run", "is longer than 1024 bytes", "run fixture"),
         ),
         edited("object_bytes", sizes, "8192 15743 241011 8077"),
