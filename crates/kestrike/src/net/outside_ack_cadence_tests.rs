@@ -33,6 +33,8 @@ struct Setup {
     every: u32,
     /// The length of each read-response buffer in bytes.
     buffer: u32,
+    /// The retry time of the client's fetch ladder and of the owner's serve core, in microseconds.
+    retries: (u64, u64),
 }
 
 thread_local! {
@@ -204,11 +206,12 @@ fn stack(
     (storage, buffers)
 }
 
-fn owner_config(slots: u32, window: u32) -> OwnerConfig {
+fn owner_config(slots: u32, window: u32, retry_us: u64) -> OwnerConfig {
     OwnerConfig {
         caps: super::session::Caps { slots, window },
         serve: super::serve::ServeConfig {
             slots,
+            retry_us,
             ..OWNER.serve
         },
         request_slots: slots,
@@ -227,7 +230,9 @@ fn with_scene(setup: Setup, count: usize, run: impl FnOnce(&mut Scene<'_, '_>, &
     let client_pool = super::packet::test_pool(boxes + 16, 8).unwrap();
     let releases = Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(256, 8384, 11, [Faults::default(); 2]);
-    let mut device = Device::new(&storage, &buffers);
+    let (volume, control) =
+        crate::storage::volume_fixture::attach_with(&storage, &buffers, setup.buffer);
+    let mut device = Device { volume, control };
     let objects: Vec<Vec<u8>> = (CLASSES.iter().enumerate())
         .map(|(at, (body, metadata))| payload(body + metadata, 11 + at as u64))
         .collect();
@@ -250,7 +255,7 @@ fn with_scene(setup: Setup, count: usize, run: impl FnOnce(&mut Scene<'_, '_>, &
         volume,
     };
     let owner = Owner::start(
-        owner_config(slots, setup.window),
+        owner_config(slots, setup.window, setup.retries.1),
         bundle,
         keys,
         Stamped(Mux::new(vec![owner_end])),
@@ -265,6 +270,7 @@ fn with_scene(setup: Setup, count: usize, run: impl FnOnce(&mut Scene<'_, '_>, &
         window: setup.window,
     };
     config.fetch.window = setup.window;
+    config.fetch.retry_us = setup.retries.0;
     config.fetch.boxes = boxes.max(16);
     let memory = ClientMemory {
         receive: &client_pool,
@@ -402,6 +408,7 @@ const MAIN: Setup = Setup {
     strict: false,
     every: 1,
     buffer: 16_384,
+    retries: (3_000, 2_000),
 };
 
 /// The setups `text` names, each as `name:read_ahead:window:tick:strict:every`, separated by commas.
@@ -416,6 +423,10 @@ fn setups(text: &str) -> Vec<(String, Setup)> {
             strict: number(4) != 0,
             every: number(5),
             buffer: fields.get(6).map_or(16_384, |text| text.parse().unwrap()),
+            retries: (
+                fields.get(7).map_or(3_000, |text| text.parse().unwrap()),
+                fields.get(8).map_or(2_000, |text| text.parse().unwrap()),
+            ),
         };
         (fields[0].to_owned(), setup)
     });
@@ -473,6 +484,21 @@ const LOSSES: [Loss; 7] = [
     Loss::Ack(30, 0),
 ];
 
+/// The losses `text` names, separated by commas: `d11` is the first DATA of fragment 11 and `a13.1` the ACK at
+/// place 1 among the ACKs of base 13.
+fn losses(text: &str) -> Vec<Loss> {
+    let parsed = text.split(',').map(|entry| {
+        let (kind, rest) = entry.split_at(1);
+        let mut numbers = rest.split('.').map(|number| number.parse::<u32>().unwrap());
+        let first = numbers.next().unwrap();
+        match kind {
+            "d" => Loss::Data(first),
+            _ => Loss::Ack(first, numbers.next().unwrap_or(0)),
+        }
+    });
+    std::iter::once(Loss::None).chain(parsed).collect()
+}
+
 /// Runs where `OUTSIDE_ACK_COUNTS` names setups: prints a row for a flight of 1 and of 4 GETs of three classes,
 /// then a row for one GET of the largest class under each loss.
 #[test]
@@ -493,7 +519,9 @@ fn outside_probe_prints_the_acks_of_a_hit() {
         }
         with_scene(setup, 1, |scene, objects| {
             let _ = scene.gets(key(3), 1);
-            for loss in LOSSES {
+            let named = std::env::var("OUTSIDE_ACK_LOSSES");
+            let chosen = named.map_or(LOSSES.to_vec(), |text| losses(&text));
+            for loss in chosen {
                 let counted = counted(scene, 2, 1, loss);
                 assert_eq!(counted.flight.bytes, objects[2].len(), "{loss:?}");
                 row(&name, setup, 2, 1, loss, &counted);
@@ -633,4 +661,37 @@ fn a_long_hit_draws_an_ack_for_each_burst_and_one_for_each_grant() {
     assert_eq!((covered.timers[2], covered.frames.resent), (0, 0), "{said}");
     assert_eq!(bare.timers[2], 1, "{said}");
     assert!(bare.flight.turns >= sparse.flight.turns + 19, "{said}");
+}
+
+/// At a window of five fragments the tree's rules draw one ACK for each burst, and a lost receipt ACK waits for
+/// the owner's retry. With one command ahead the ACK of the next burst covers the lost one a turn later.
+#[test]
+fn a_wider_window_draws_no_ack_for_the_grant_alone() {
+    let wide = Setup { window: 5, ..MAIN };
+    let ahead = Setup {
+        read_ahead: 1,
+        window: 8,
+        ..MAIN
+    };
+    let (plain, piped) = (largest(wide, Loss::None), largest(ahead, Loss::None));
+    let said = format!("{plain:?} {piped:?}");
+    assert_eq!((plain.frames.acks, piped.frames.acks), (15, 15), "{said}");
+    assert_eq!((plain.flight.turns, piped.flight.turns), (32, 18), "{said}");
+    if cfg!(debug_assertions) {
+        let alone = (plain.counts.grant_only, piped.counts.grant_only);
+        assert_eq!(alone, (0, 0), "{said}");
+        assert_eq!((plain.counts.held, piped.counts.held), (2, 2), "{said}");
+    }
+    let lost = Loss::Ack(13, 0);
+    let (bare, covered) = (largest(wide, lost), largest(ahead, lost));
+    let said = format!("{bare:?} {covered:?}");
+    assert_eq!(
+        (bare.frames.dropped, covered.frames.dropped),
+        (1, 1),
+        "{said}"
+    );
+    assert_eq!((bare.timers[2], covered.timers[2]), (1, 0), "{said}");
+    assert!(bare.flight.turns >= plain.flight.turns + 19, "{said}");
+    assert_eq!(covered.flight.turns, piped.flight.turns + 1, "{said}");
+    assert_eq!(covered.frames.resent, 0, "{said}");
 }
