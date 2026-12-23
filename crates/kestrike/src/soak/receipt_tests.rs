@@ -61,8 +61,9 @@ fn looped() -> String {
     format!("soak-store/looped: {error}")
 }
 
-fn cannot(receipt: &Path) -> String {
-    format!("{} cannot be created", receipt.display())
+fn cannot(receipt: &Path, code: i32) -> String {
+    let error = std::io::Error::from_raw_os_error(code);
+    format!("{} cannot be created: {error}", receipt.display())
 }
 
 /// `staging` returns the result of `call` with the number of `Entry::stage` calls it made on this thread.
@@ -187,7 +188,7 @@ fn a_file_another_writer_makes_at_the_receipt_s_name_while_the_open_validates_ke
     );
     assert_eq!(
         refused,
-        Some(cannot(&receipt)),
+        Some(cannot(&receipt, libc::EEXIST)),
         "the publish replaces no entry"
     );
     assert_eq!(
@@ -241,7 +242,7 @@ fn another_writer_s_entry_of_each_kind_made_at_the_receipt_s_name_while_the_open
         let target: Option<std::path::PathBuf> = fs::read_link(&receipt).ok();
         let entries = records(&state);
         fs::remove_dir_all(&state).unwrap();
-        let unpublished = refused == Some(cannot(&receipt));
+        let unpublished = refused == Some(cannot(&receipt, libc::EEXIST));
         let is_kind = stands.is_ok_and(|named| is(&named));
         let unnamed = (stages, staged.get());
         seen.push((
@@ -2452,7 +2453,7 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
     }
     fs::remove_dir(&outside).unwrap();
     remove(&state);
-    let expected = format!("{} cannot be created", link.to_string_lossy());
+    let expected = cannot(&link, libc::EEXIST);
     for (name, refusal, entries, still_link) in results {
         assert_eq!(
             refusal,
@@ -2807,10 +2808,7 @@ fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file(
     let created = lookup(&receipt);
     fs::remove_dir_all(&parent).unwrap();
     remove(&state);
-    assert_eq!(
-        refused,
-        Some(format!("{} cannot be created", receipt.display()))
-    );
+    assert_eq!(refused, Some(cannot(&receipt, libc::EACCES)));
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
 }
 
@@ -3323,7 +3321,8 @@ fn write_only(path: &Path) -> Result<(), Option<i32>> {
 }
 
 /// A process with no controlling terminal fails a write-only `O_NONBLOCK` open of `/dev/tty` with `ENXIO`. For a
-/// receipt that links this character device, `open` reports `ENXIO` as `<link> cannot be created`.
+/// receipt that links this character device, `open` returns `<link> cannot be opened for writing` with the `ENXIO`
+/// error.
 #[test]
 fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_text() {
     in_child(
@@ -3365,9 +3364,13 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_te
                 Err(Some(libc::ENXIO)),
                 "the premise: the link to /dev/tty fails ENXIO"
             );
+            let enxio = std::io::Error::from_raw_os_error(libc::ENXIO);
             assert_eq!(
                 refusal,
-                Some(Some(format!("{} cannot be created", receipt.display())))
+                Some(Some(format!(
+                    "{} cannot be opened for writing: {enxio}",
+                    receipt.display()
+                )))
             );
         },
     );
@@ -3541,7 +3544,8 @@ fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_k
     }
 }
 
-/// When a write-only FIFO open fails with `EACCES`, `open` returns `<path> cannot be created`.
+/// When a write-only FIFO open fails with `EACCES`, `open` returns `<path> cannot be opened for writing` with the
+/// `EACCES` error.
 #[test]
 fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
     use std::os::unix::fs::PermissionsExt;
@@ -3565,9 +3569,13 @@ fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
         Err(Some(libc::EACCES)),
         "the premise: the FIFO refuses a write-only open"
     );
+    let denied = std::io::Error::from_raw_os_error(libc::EACCES);
     assert_eq!(
         refusal,
-        Some(Some(format!("{} cannot be created", fifo.display())))
+        Some(Some(format!(
+            "{} cannot be opened for writing: {denied}",
+            fifo.display()
+        )))
     );
 }
 
@@ -4298,7 +4306,7 @@ fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_ope
     );
     assert_eq!(
         refused,
-        [&over, &at].map(|path| (Some(format!("{} cannot be created", path.display())), 0)),
+        [&over, &at].map(|path| (Some(cannot(path, libc::ENAMETOOLONG)), 0)),
         "(the refusal, the files the open staged) of the path past the limit and of the path at it"
     );
     assert_eq!(after_refusals, 0, "the refused paths leave no entry");
@@ -4397,7 +4405,7 @@ fn a_new_receipt_is_refused_where_eintr_spends_the_retries_of_its_umask_read_or_
                 let interrupted = io::Error::from_raw_os_error(libc::EINTR);
                 format!("receipt: {UMASK_SOURCE}: {interrupted}")
             } else {
-                cannot(&path)
+                cannot(&path, libc::EINTR)
             };
             expected.push(if scripted > OPEN_RETRIES {
                 let stages = usize::from(site == OPEN);
@@ -4734,6 +4742,67 @@ fn a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refu
             if !unmounted.is_empty() {
                 not_run("this host refuses a mount in a user and mount namespace");
             }
+        },
+    );
+}
+
+#[test]
+fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_its_bytes() {
+    in_child(
+        "soak::receipt::tests::a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_its_bytes",
+        || {
+            const EARLIER: &[u8] = b"an earlier run's receipt\n";
+            let state = state("receipt-no-room");
+            let outside = state.with_extension("receipts");
+            fs::create_dir(&outside).unwrap();
+            let lock = OwnerLock::acquire(&state).unwrap();
+            let (standing, fresh) = (outside.join("standing"), outside.join("fresh"));
+            fs::write(&standing, EARLIER).unwrap();
+            let roomy = open_receipt(&standing, &lock).map(drop);
+            let rested = read(&standing);
+            assert!(
+                crate::storage::device::connect::file_size_signal_blocked(),
+                "premise: a write past the limit returns EFBIG on this thread"
+            );
+            let mut limit = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
+            // SAFETY: `limit` is writable storage for one `rlimit`, which `getrlimit` fills before `assume_init`
+            // reads it, and `setrlimit` reads the lowered copy.
+            unsafe {
+                assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()), 0);
+                let mut limit = limit.assume_init();
+                limit.rlim_cur = EARLIER.len() as libc::rlim_t;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            }
+            let refusals = [&standing, &fresh].map(|path| {
+                let (refused, stages) = staging(|| open_receipt(path, &lock).err());
+                (refused, stages, read(path))
+            });
+            let entries = fs::read_dir(&outside).unwrap().count();
+            drop(lock);
+            fs::remove_dir_all(&outside).unwrap();
+            remove(&state);
+            assert_eq!(roomy, Ok(()), "premise: the receipt opens with room");
+            assert_eq!(
+                rested,
+                Ok(EARLIER.to_vec()),
+                "an open with room leaves the standing receipt its bytes and its length"
+            );
+            let full = std::io::Error::from_raw_os_error(libc::EFBIG);
+            let refused =
+                |path: &Path| format!("{} has no room for a first line: {full}", path.display());
+            assert_eq!(
+                refusals,
+                [
+                    (Some(refused(&standing)), 0, Ok(EARLIER.to_vec())),
+                    (Some(refused(&fresh)), 1, Err(std::io::ErrorKind::NotFound)),
+                ],
+                "(the refusal, the files the open staged, the bytes at the receipt's name) of a standing \
+                 receipt and of an absent one, under a file size limit at the standing receipt's length"
+            );
+            assert_eq!(
+                entries, 1,
+                "the refused opens leave the standing receipt alone"
+            );
         },
     );
 }

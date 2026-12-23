@@ -189,11 +189,12 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
     }
-    let cannot = || format!("{} cannot be created", path.to_string_lossy());
+    let created =
+        |error: &io::Error| format!("{} cannot be created: {error}", path.to_string_lossy());
     if path.as_os_str().len() >= libc::PATH_MAX as usize {
-        return Err(cannot());
+        return Err(created(&io::Error::from_raw_os_error(libc::ENAMETOOLONG)));
     }
-    let entry = Entry::of(path).map_err(|_| cannot())?;
+    let entry = Entry::of(path).map_err(|error| created(&error))?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_PARENT.take() {
         pause();
@@ -220,7 +221,12 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             return Err(format!("receipt: {}: {error}", path.display()));
         }
-        Err(_) => return Err(cannot()),
+        Err(error) => {
+            return Err(format!(
+                "{} cannot be opened for writing: {error}",
+                path.to_string_lossy()
+            ));
+        }
     };
     let own = file
         .metadata()
@@ -250,11 +256,23 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     if let Some(record) = entry.record(state, store, scanned.as_ref())? {
         return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
     }
+    if own.is_file() {
+        let end = file
+            .metadata()
+            .map_err(|error| format!("receipt: {error}"))?
+            .len();
+        room(&file, end).map_err(|error| {
+            format!(
+                "{} has no room for a first line: {error}",
+                path.to_string_lossy()
+            )
+        })?;
+    }
     if staged {
         entry.still_parent()?;
         if let Err(error) = entry.publish(&file) {
             let failed = || match error.kind() {
-                io::ErrorKind::AlreadyExists => cannot(),
+                io::ErrorKind::AlreadyExists => created(&error),
                 _ => format!("receipt: publishing {}: {error}", path.display()),
             };
             let may_stand = |seen: &dyn std::fmt::Display| {
@@ -386,8 +404,23 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
              no name (O_TMPFILE): {error}",
             path.display()
         ),
-        _ => format!("{} cannot be created", path.to_string_lossy()),
+        _ => format!("{} cannot be created: {error}", path.to_string_lossy()),
     }
+}
+
+const ROOM: usize = 4096;
+
+/// `end` must equal the regular file's length before the probe. If insufficient space, a quota, or a file size
+/// limit blocks the probe's write, `room` returns the write error.
+///
+/// # Errors
+///
+/// `room` returns the write error if the write fails; otherwise it returns the result of `set_len`.
+fn room(file: &File, end: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let written = file.write_all_at(&[0; ROOM], end);
+    let reset = file.set_len(end);
+    written.and(reset)
 }
 
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";

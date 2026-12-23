@@ -1629,3 +1629,56 @@ fn a_stalled_standard_error_holds_a_refused_run_for_its_notice_s_second_and_its_
         "{waited:?}"
     );
 }
+
+#[test]
+fn a_receipt_whose_file_takes_no_further_block_exits_2_at_the_open_and_keeps_an_earlier_receipt() {
+    use std::os::unix::process::CommandExt;
+    let dir = scratch("receipt-no-room");
+    let record = dir.join("mappings");
+    fs::write(&record, b"not a mappings record").unwrap();
+    let earlier = b"{\"line\": \"an earlier run's receipt\"}\n";
+    let bytes = earlier.len() as libc::rlim_t;
+    let (standing, fresh) = (dir.join("receipt"), dir.join("fresh"));
+    fs::write(&standing, earlier).unwrap();
+    let roomy = soak(&record, &standing, "1");
+    let stderr = String::from_utf8_lossy(&roomy.stderr);
+    assert!(
+        after_inputs(&stderr).starts_with("kestrike-soak: mappings: "),
+        "premise: with room the run passes its receipt's open: {stderr}"
+    );
+    for receipt in [&standing, &fresh] {
+        let mut command = soak_command(&record, receipt, "1");
+        // SAFETY: Between fork and exec, the closure calls getrlimit and, if getrlimit succeeds, setrlimit. It uses
+        // its own stack, takes no lock and allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let mut limit: libc::rlimit = std::mem::zeroed();
+                if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = bytes;
+                match libc::setrlimit(libc::RLIMIT_FSIZE, &limit) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            })
+        };
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-soak: {} has no room for a first line: {}\n",
+                receipt.display(),
+                std::io::Error::from_raw_os_error(libc::EFBIG)
+            ),
+            "the refusal stands ahead of the inputs line and of the mappings refusal"
+        );
+    }
+    assert_eq!(fs::read(&standing).unwrap(), earlier);
+    assert!(
+        fs::symlink_metadata(&fresh).is_err(),
+        "the refused open leaves no entry at an absent receipt's name"
+    );
+}
