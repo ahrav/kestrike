@@ -33,33 +33,63 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 /// A failed write leaves no staging file of this call. Where the writer refuses because the staging name links
 /// another file than the one it wrote, that file stays; `foreign_staging` names this refusal.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    published(dir, name, bytes).1
+}
+
+/// `published` is the write of [`publish`] with the written file returned beside its result. The file is the
+/// one this call wrote, returned where the writer's rename ran: beside success, and beside an error that follows
+/// the rename where the writer hands its file back behind such an error. It is `None` behind an error ahead of a
+/// completed rename, and behind every error of a writer that hands its file back on success alone. Beside an
+/// error that [`replaced`] reads true for, the returned file is not the entry at `dir/name`.
+pub(crate) fn published(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> (Option<fs::File>, io::Result<()>) {
     let target = dir.join(name);
     match fs::symlink_metadata(&target) {
         Ok(meta) if !meta.file_type().is_file() => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} is no regular file", target.display()),
-            ));
+            let held = format!("{} is no regular file", target.display());
+            return (
+                None,
+                Err(io::Error::new(io::ErrorKind::AlreadyExists, held)),
+            );
         }
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return (None, Err(error)),
         _ => {}
     }
-    let written = match Files::write_kept(&target, bytes) {
-        Ok(written) => written,
-        Err(error) => {
-            if binding::install_refused(&error) {
-                return Err(io::Error::other(Replaced(target)));
-            }
-            let foreign =
-                binding::staging_refused(&error) || error.kind() == io::ErrorKind::AlreadyExists;
-            if foreign {
-                return Err(io::Error::new(error.kind(), ForeignStaging(error)));
-            }
-            binding::unstaged(&target);
-            return Err(error);
+    let refused = |error: io::Error| {
+        if binding::install_refused(&error) {
+            return io::Error::other(Replaced(target.clone()));
         }
+        let foreign =
+            binding::staging_refused(&error) || error.kind() == io::ErrorKind::AlreadyExists;
+        if foreign {
+            return io::Error::new(error.kind(), ForeignStaging(error));
+        }
+        binding::unstaged(&target);
+        error
     };
-    installed(&target, &written)
+    match binding::written(&target, bytes) {
+        Err(error) => (None, Err(refused(error))),
+        Ok((written, Err(error))) => (Some(written), Err(refused(error))),
+        Ok((written, Ok(()))) => {
+            let installed = installed(&target, &written);
+            (Some(written), installed)
+        }
+    }
+}
+
+/// `named` opens the entry at `dir/name` itself, with no link followed, on a descriptor that reads no byte of it
+/// (`O_PATH`): the descriptor names the entry by its device and inode, a link's own included, for a later
+/// [`unlinked`]. It returns `None` for an absent name, for a directory, which no unlink removes, and where the
+/// open or the read of the entry's type fails.
+pub(crate) fn named(dir: &Path, name: &str) -> Option<fs::File> {
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    let entry = (OpenOptions::new().read(true).custom_flags(flags)).open(dir.join(name));
+    entry
+        .ok()
+        .filter(|entry| entry.metadata().is_ok_and(|meta| !meta.is_dir()))
 }
 
 /// `foreign_staging` returns true for either staging-name conflict: a publish whose staging name linked another

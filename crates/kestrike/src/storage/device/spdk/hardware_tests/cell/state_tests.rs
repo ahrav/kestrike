@@ -927,31 +927,70 @@ fn a_file_swapped_onto_the_aside_name_between_a_removal_s_comparison_and_its_unl
     }
 }
 
+/// The code tokens by which a source of the cell could call the bind module's record writer: its two writes that
+/// hand a file back on success alone, and its entry point that returns the written file beside the writer's
+/// answer.
+const WRITERS: [&str; 3] = ["write_kept", "write_bytes", "write_kept_answered"];
+
 fn names_a_record_writer(text: &str) -> bool {
     let tokens = crate::oracle::guard_tests::tokens(text);
-    (tokens.iter()).any(|token| matches!(*token, "write_kept" | "write_bytes"))
+    (tokens.iter()).any(|token| WRITERS.contains(token))
 }
 
+/// The cell calls the record writer in one place, the binding file's item `written`, which `state::published`
+/// calls, so the one reader of the writer's refusals reads every write of the cell. Among the cell's sources
+/// that hold no cases, the two binding files alone name a writer, each once and in that item: the start form's
+/// file names `write_kept`, and the head form's file names the entry point that returns the written file. A
+/// second source that called the entry point itself would pass a reading of `write_kept` and `write_bytes`
+/// alone.
 #[test]
-fn only_the_state_module_of_the_cell_names_write_kept_or_write_bytes() {
+fn only_the_binding_file_s_item_written_names_a_record_writer_of_the_cell() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut sources = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
     let unchecked: Vec<&str> = (sources.iter())
         .filter(|(path, text)| {
-            path != "state.rs" && !path.ends_with("_tests.rs") && names_a_record_writer(text)
+            let binding = path == "binding.rs" || path == "binding_start.rs";
+            !binding && !path.ends_with("_tests.rs") && names_a_record_writer(text)
         })
         .map(|(path, _)| path.as_str())
         .collect();
     assert_eq!(
         unchecked,
         Vec::<&str>::new(),
-        "a code reference to write_kept or write_bytes outside state.rs"
+        "a code reference to a record writer outside the two binding files"
     );
+    let source = |file: &str| {
+        let found = (sources.iter()).find(|(path, _)| path == file);
+        let (_, text) = found.unwrap_or_else(|| panic!("{file} is a source of the cell"));
+        text.as_str()
+    };
+    let named = |file: &str| {
+        let tokens = crate::oracle::guard_tests::tokens(source(file));
+        WRITERS.map(|writer| tokens.iter().filter(|token| **token == writer).count())
+    };
+    let item = |file: &str| {
+        let text = source(file);
+        let opening = "pub(crate) fn written(path: &Path, bytes: &[u8])";
+        let from = text.find(opening);
+        let body = &text[from.unwrap_or_else(|| panic!("{file} holds the item written"))..];
+        &body[..body.find("\n}\n").expect("the item's closing brace")]
+    };
+    // Laid over the start commit, `binding.rs` holds the bytes of `binding_start.rs`, so there both files name
+    // `write_kept`.
+    let built = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => [1, 0, 0],
+        false => [0, 0, 1],
+    };
+    for (file, writers) in [("binding_start.rs", [1, 0, 0]), ("binding.rs", built)] {
+        assert_eq!(named(file), writers, "{file}: {WRITERS:?}");
+        assert!(names_a_record_writer(item(file)), "{file}: in its item");
+    }
     for (text, names) in [
         ("let write = Files::write_kept;\n", true),
         ("Files::write_bytes (path, b\"x\")?;\n", true),
+        ("Mappings::write_kept_answered(path, bytes)\n", true),
         ("// write_kept(path)\nlet text = \"write_bytes(\";\n", false),
     ] {
         assert_eq!(names_a_record_writer(text), names, "{text}");

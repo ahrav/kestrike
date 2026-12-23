@@ -1087,6 +1087,36 @@ impl Mappings {
         Ok(file)
     }
 
+    /// The write of [`write_kept`](Self::write_kept) for a caller that needs the written file behind an error
+    /// that follows the rename: the steps of [`kept`](Self::kept) in `kept`'s order, with the written file
+    /// returned beside the answer of [`confirmed`](Self::confirmed). `kept` is the one composition of these steps
+    /// that a shipped build holds. This second one stands because `kept` drops the file where `confirmed`
+    /// refuses, and the measurement cell's seal removes a record that its failed publication installed only by
+    /// that file's device and inode.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is an error of `write_kept` ahead of a completed rename: no file of this call stands at
+    /// the record's name. The inner result is the answer of `confirmed` behind the rename, with the errors of
+    /// `write_kept` there: the one that carries [`Unconfirmed::Installed`], where the returned file is not the
+    /// entry at the record's name, and the directory sync's, which carries [`Unsynced`].
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn write_kept_answered(
+        path: &Path,
+        bytes: &[u8],
+    ) -> io::Result<(File, io::Result<()>)> {
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
+        let file = Self::installed_in(&directory, name, bytes, false, None)?;
+        let installed = directory.links(name, &file);
+        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
+            directory.readable()
+        }));
+        let answer = Self::confirmed(installed, synced.map_err(Unsynced::error));
+        Ok((file, answer))
+    }
+
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
     /// [`write_bytes`](Self::write_bytes), with the refusals of [`write_kept`](Self::write_kept): the staging
     /// file, the rename and the sync all act in the held directory, whatever directory its path names by then.

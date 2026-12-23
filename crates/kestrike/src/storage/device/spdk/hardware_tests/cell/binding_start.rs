@@ -855,6 +855,13 @@ pub(crate) fn unstaged(target: &Path) {
     let _ = fs::remove_file(staged);
 }
 
+/// `written` writes `bytes` to `path` through the record writer and returns the written file beside the writer's
+/// answer. The start commit's writer hands its file back on success alone: an error hands no file back, whether
+/// or not the writer's rename ran.
+pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
+    Mappings::write_kept(path, bytes).map(|file| (file, Ok(())))
+}
+
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
     lock.0.state_dir().to_owned()
 }
