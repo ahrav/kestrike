@@ -934,7 +934,9 @@ pub(crate) fn watching(watch: Watch) -> Watching {
 /// its job by unwinding it (LANE-ENDS-UNWOUND of `passes`). The tenure moves one into the closure that the
 /// incarnation calls as its stop of the custody, behind the serving turns and ahead of the lane's end. The guard
 /// drops when that stop returns or unwinds, so the hook at the lane's end and an unwind that drops the duties in
-/// the incarnation's frame find no lane thread waiting in its hook.
+/// the incarnation's frame find no lane thread waiting in its hook. The guard has one limit: an unwind of the
+/// incarnation's own statements between the serving loop's end and its call of that stop would drop the duties
+/// ahead of the guard, and the lane's drop would then join a lane thread that still waits in its hook.
 #[must_use = "the tenure's holds end when this guard drops"]
 pub(super) struct Unhold;
 
@@ -1107,10 +1109,10 @@ impl Watch {
         let Some((journal, _)) = self.sampled(turn) else {
             return;
         };
-        let written = self.published(turn, Cause::Held(instant), journal);
-        if (written || self.failed)
-            && let Some(pass) = self.pass.as_mut()
-        {
+        // `published` returns false only behind a failed publication, of this record or of an earlier one, and
+        // the watch then tries this hold's record no further: the record is published or given up either way.
+        self.published(turn, Cause::Held(instant), journal);
+        if let Some(pass) = self.pass.as_mut() {
             pass.recorded();
         }
     }
@@ -1207,7 +1209,9 @@ impl Watch {
     }
 
     /// `asked` looks for an ask at most once in `ASK_PERIOD_US`. For one whose number is above the last it
-    /// answered it does what the ask wants, once, and then answers it with the record. An ask for a pass that
+    /// answered it does what the ask wants, once, and then answers it with the record. Behind a publication that
+    /// failed, of this answer or of an earlier record, it writes no answer: such an ask's want is done once, the
+    /// ask gets no answer, and its asker ends at its limit. An ask for a pass that
     /// cannot be let go yet stands unanswered until a later look, and so does an ask where the try of the capture
     /// mutex fails. An answer is written and synced on the owner's thread, inside the turn, so a tenure that is
     /// asked pays one publication of its record a look.
