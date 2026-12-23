@@ -1597,12 +1597,14 @@ impl Session<'_> {
             limit: Instant::now() + RERUN,
         };
         let worked = self.watched(cgroup, 1, |_, pen, slot| {
-            let ended = self.waited(pen, &job, slot)?;
-            let Some((ended, log)) = ended.filter(|(ended, _)| !ended.stopped) else {
+            let Some((ended, log)) = self.waited(pen, &job, slot)? else {
                 return Ok(Worked::Stopped);
             };
             self.standing(&control)?;
             let handed = intake::handed(&control, OsStr::new("w"), &job)?;
+            if ended.stopped {
+                return Ok(Worked::Stopped);
+            }
             if !reports_counters(&log).map_err(held)? {
                 return Err(uncounted(&job.log, &ended));
             }

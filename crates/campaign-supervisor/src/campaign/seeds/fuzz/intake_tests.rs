@@ -2808,43 +2808,46 @@ fn a_worker_the_forwarded_stop_ended_gives_no_finding() {
 fn an_interrupted_rerun_stores_its_failure_as_not_run() {
     let _processes = processes();
     let host = Delegation::new("intake-interrupted");
-    let case = Case::new();
-    let mut plan = plan(&case, 1);
-    plan.seconds = 30;
-    let single = "printf x > \"$artifacts.up\"\nwhile :; do sleep 0.05; done";
-    let worker = worker_with(
-        &case,
-        "worker.sh",
-        &failing("i", "a claim"),
-        COPYING,
-        single,
-    );
-    let locked = claim(&plan.root).unwrap();
-    let session = started(&plan, &worker, PEN, &locked).unwrap();
-    let up = plan
-        .root
-        .join("failures")
-        .join(format!("{}.tmp/rerun.up", id("a claim")));
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            awaited(std::slice::from_ref(&up), &session.stop);
-            session.stop.set("signal").unwrap();
+    let waits = "printf x > \"$artifacts.up\"\nwhile :; do sleep 0.05; done";
+    let displaces =
+        format!("mv \"$artifacts\" \"$artifacts.aside\"\nmkdir \"$artifacts\"\n{waits}");
+    for (name, single, displaced) in [("kept.sh", waits, false), ("moved.sh", &displaces, true)] {
+        let case = Case::new();
+        let mut plan = plan(&case, 1);
+        plan.seconds = 30;
+        let worker = worker_with(&case, name, &failing("i", "a claim"), COPYING, single);
+        let locked = claim(&plan.root).unwrap();
+        let session = started(&plan, &worker, PEN, &locked).unwrap();
+        let failures = plan.root.join("failures");
+        let stage = failures.join(format!("{}.tmp", id("a claim")));
+        let up = stage.join("rerun.up");
+        let ran = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                awaited(std::slice::from_ref(&up), &session.stop);
+                session.stop.set("signal").unwrap();
+            });
+            session.fuzzed(&host.root())
         });
-        session.fuzzed(&host.root()).unwrap()
-    });
-    let lines = findings(&plan.root);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(
-        (&lines[0]["key"], &lines[0]["rerun"]),
-        (&json!("a claim"), &json!("not run"))
-    );
-    assert!(
-        plan.root
-            .join("failures")
-            .join(id("a claim"))
-            .join("input")
-            .is_file()
-    );
+        let lines = findings(&plan.root);
+        if displaced {
+            let held = ran.map(|ran| ran.ending);
+            assert!(
+                matches!(&held, Err(Error::Held(reason)) if reason.contains("rerun is another directory")),
+                "{name}: {held:?}"
+            );
+            assert_eq!(lines, [] as [Value; 0], "{name}");
+            assert_eq!(names(&failures), [format!("{}.tmp", id("a claim"))]);
+            assert!(stage.join("rerun.aside").is_dir(), "{name}");
+            continue;
+        }
+        ran.unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            (&lines[0]["key"], &lines[0]["rerun"]),
+            (&json!("a claim"), &json!("not run"))
+        );
+        assert!(failures.join(id("a claim")).join("input").is_file());
+    }
 }
 
 /// A failing input in the merge's artifact directory becomes a finding
@@ -3200,10 +3203,13 @@ fn a_stop_during_the_control_or_its_rerun_changes_no_count() {
     let plan = plan(&case, 1);
     let locked = claim(&plan.root).unwrap();
     let waits = "printf x > \"$artifacts.up\"\nwhile :; do sleep 0.05; done";
+    let moves = "mv \"$artifacts\" \"$artifacts.aside\"\nmkdir \"$artifacts\"\n\
+                 printf x > \"$artifacts.moved\"\nwhile :; do sleep 0.05; done";
     let rerun_waits = format!("case $artifacts in */rerun) {waits};; esac\n{}", planted());
     let rerun_up = format!("control/failures/{}.tmp/rerun.up", id(PLANTED));
     for (name, single, up) in [
         ("worker.sh", waits, "control/w.up"),
+        ("moved.sh", moves, "control/w.moved"),
         ("rerun.sh", rerun_waits.as_str(), rerun_up.as_str()),
     ] {
         let worker = worker_with(&case, name, PASSING, COPYING, single);
@@ -3224,9 +3230,18 @@ fn a_stop_during_the_control_or_its_rerun_changes_no_count() {
             (session.controlled(&host.root()), stopper.join().unwrap())
         });
         assert!(seen, "{name}: {} never appeared", up.display());
+        let control = plan.root.join("control");
+        if name == "moved.sh" {
+            assert!(
+                matches!(&caught, Err(Error::Held(reason)) if reason.contains("w is another directory")),
+                "{name}: {caught:?}"
+            );
+            assert_eq!(controls(&plan.root), (0, 0, false), "{name}");
+            assert!(control.join("w.aside").is_dir(), "{name}");
+            continue;
+        }
         assert_eq!(caught.unwrap(), Control::Interrupted, "{name}");
         assert_eq!(controls(&plan.root), (0, 0, false), "{name}");
-        let control = plan.root.join("control");
         if name == "worker.sh" {
             assert!(!control.join("failures").exists());
             continue;

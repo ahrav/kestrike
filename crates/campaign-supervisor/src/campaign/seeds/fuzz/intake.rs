@@ -1432,12 +1432,14 @@ impl Session<'_> {
             artifacts: stage.artifacts,
             limit: Instant::now() + RERUN,
         };
-        let ended = self.waited(pen, &job, slot)?;
-        let Some((ended, _)) = ended.filter(|(ended, _)| !ended.stopped) else {
+        let Some((ended, _)) = self.waited(pen, &job, slot)? else {
             return Ok("not run");
         };
         standing_under(stage.base, "failures", stage.name, staged)?;
         let artifacts = handed(staged, OsStr::new("rerun"), &job)?;
+        if ended.stopped {
+            return Ok("not run");
+        }
         if !ended.failed() {
             return Ok("unreproduced");
         }
