@@ -1227,6 +1227,14 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         unit("storage"),
         "witnesses of storage_unit",
     );
+    if at(declared, &["asan", "required", "cell_unit"]).is_some() {
+        let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
+        expect(
+            &["asan", "required", "cell_unit", "modules"],
+            strings_value(&trees),
+            "modules of cell_unit",
+        );
+    }
     let shim = [
         "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame",
         "shim_tests::the_golden_header_checksums_to_its_published_value",
@@ -4491,50 +4499,55 @@ fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 
 /// `LAID` lists the directories below `crates/kestrike/src` whose files are laid over the tree of the start
 /// commit, where the baseline executor of the device kind `io2` is built.
-const LAID: [&str; 2] = [
-    "storage/device/spdk/hardware_tests/io2",
-    "storage/device/spdk/hardware_tests/io2_journal",
-];
+const LAID: [&str; 1] = ["storage/device/spdk/hardware_tests/io2"];
 
-/// `LATER_ROOTS` names the root macros that [`laid_roots`] reports in a laid file.
+/// `LIBRARY_BESIDE` lists the directories below `crates/kestrike/src` beside the trees of `cell_unit` whose
+/// tests build in the library's target.
+const LIBRARY_BESIDE: [&str; 1] = ["storage/device/spdk/hardware_tests/io2_journal"];
+
+/// `LATER_ROOTS` names the root macros of `cell_unit` that [`laid_roots`] reports.
 const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
 
-/// `laid_roots` reports each Rust file below a directory of [`LAID`] that holds a name of [`LATER_ROOTS`]
-/// as an identifier token. A laid file compiles over the start commit's tree with the root macros that
-/// tree defines.
+/// `laid_roots` reports each Rust file below a directory of [`LAID`] or of [`LIBRARY_BESIDE`] that holds a
+/// name of [`LATER_ROOTS`] as an identifier token. A laid file compiles over the start commit's tree with
+/// the root macros that tree defines, and a file of [`LIBRARY_BESIDE`] builds its tests in the library's
+/// target.
 fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let source = loaded.top.join("crates/kestrike/src");
     let mut files = Vec::new();
-    let mut pending: Vec<PathBuf> = LAID.iter().map(|laid| source.join(laid)).collect();
-    while let Some(directory) = pending.pop() {
+    let laid = LAID.iter().map(|tree| (source.join(tree), true));
+    let beside = LIBRARY_BESIDE.iter().map(|tree| (source.join(tree), false));
+    let mut pending: Vec<(PathBuf, bool)> = laid.chain(beside).collect();
+    while let Some((directory, laid)) = pending.pop() {
         for (path, kind) in listed(&directory)? {
             if kind.is_dir() {
-                pending.push(path);
+                pending.push((path, laid));
             } else if rust_file(&path) {
-                files.push(path);
+                files.push((path, laid));
             }
         }
     }
     files.sort();
     let mut problems = Vec::new();
-    for path in files {
+    for (path, laid) in files {
         let text = rust_source(&path)?;
         if !LATER_ROOTS.iter().any(|name| text.contains(name)) {
             continue;
         }
         let tokens = tokens_of(&path, &text)?;
         let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+        let reason = match laid {
+            true => "!, which the start tree its module is laid over does not define",
+            false => {
+                "!, a root macro of cell_unit, and its module's tests build in the library's target"
+            }
+        };
         for name in LATER_ROOTS {
             let named = tokens.entries().iter().any(|entry| {
                 matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name
             });
             if named {
-                problems.push(text!(
-                    shown.display().to_string(),
-                    " names ",
-                    name,
-                    "!, which the start tree its module is laid over does not define"
-                ));
+                problems.push(text!(shown.display().to_string(), " names ", name, reason));
             }
         }
     }
