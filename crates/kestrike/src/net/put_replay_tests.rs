@@ -45,7 +45,7 @@ use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner_tests::{PRINCIPALS, key, payload};
 use super::put_tests::{Scene, cancel, error, prepare, request, scene};
 use crate::oracle::BoundaryEvent;
-use crate::replay_trace::{self, Trace, fixtures, n};
+use crate::replay_trace::{self, Trace, fixtures};
 use crate::storage::device::sim::{Captured, Fault};
 use crate::storage::owner_fixture::write_tokens;
 use crate::storage::{CommandToken, DeviceStatus, WorkBudget};
@@ -322,8 +322,8 @@ fn device_start(scene: &Scene<'_, '_>, token: CommandToken) -> u64 {
 
 /// The recipe entry of action `act` with the arguments the event `ev`
 /// records.
-fn recorded(act: &str, ev: &Value) -> String {
-    let (arg, ok) = (n::<u64>(ev, "arg"), ev["ok"] == true);
+fn recorded(act: &str, ev: &Value, arg: u64) -> String {
+    let ok = ev["ok"] == true;
     match act {
         "data" | "differ" => format!("{act}({arg})"),
         "terminal" => format!("terminal({arg}, {ok})"),
@@ -402,10 +402,11 @@ impl Replay {
         &mut self,
         scene: &mut Scene<'_, '_>,
         model: &Value,
+        arg: u64,
         submits: bool,
     ) -> Result<[Vec<String>; 2], String> {
         let ev = &model["ev"];
-        let (arg, ok) = (n::<u64>(ev, "arg"), ev["ok"].as_bool().ok_or("event flag")?);
+        let ok = ev["ok"].as_bool().ok_or("event flag")?;
         match ev["act"].as_str().ok_or("event action")? {
             "begin" => {
                 let header = scene.frame(1, Kind::PutBegin, self.at, NAME, |_| {});
@@ -530,19 +531,33 @@ impl Replay {
     }
 }
 
-/// The model event `ev` names the expected replies in peer order `[1, 0]`.
-fn replies(ev: &Value) -> [Vec<String>; 2] {
-    let reply = match (ev["act"].as_str().unwrap(), ev["reply"].as_str().unwrap()) {
-        (_, "") => return [vec![], vec![]],
-        ("prepare", "READY") => "READY 2".into(),
-        (_, "ACK") => format!("ACK {}", n::<u64>(ev, "base")),
-        (_, reply) => reply.to_owned(),
+fn replies(act: &str, reply: &str, base: Option<u64>) -> [Vec<String>; 2] {
+    let reply = match (act, reply, base) {
+        (_, "", _) => return [vec![], vec![]],
+        ("prepare", "READY", _) => "READY 2".into(),
+        (_, "ACK", Some(base)) => format!("ACK {base}"),
+        (_, reply, _) => reply.to_owned(),
     };
-    if matches!(ev["act"].as_str(), Some("sbegin" | "sterminal")) {
+    if matches!(act, "sbegin" | "sterminal") {
         [vec![], vec![reply]]
     } else {
         [vec![reply], vec![]]
     }
+}
+
+/// `fields` requires `arg` to be a JSON integer representable as `u64` and `reply` to be a string.
+/// For the reply `ACK` it also requires `base` to be such an integer.
+fn fields(ev: &Value) -> Result<(u64, &str, Option<u64>), String> {
+    let number = |field: &str| {
+        let found = &ev[field];
+        found
+            .as_u64()
+            .ok_or_else(|| format!("event {field} {found}"))
+    };
+    let reply = &ev["reply"];
+    let reply = reply.as_str().ok_or(format!("event reply {reply}"))?;
+    let base = (reply == "ACK").then(|| number("base")).transpose()?;
+    Ok((number("arg")?, reply, base))
 }
 
 /// Replays one trace and returns the `(action, reply)` of every state,
@@ -563,6 +578,8 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 ///
 /// Once the trace parses and names the model's digest, `replay` requires each number of the trace to be a `#bigint` object of one member whose text parses as a `u64`, or a JSON integer in `u64`; `plain` returns `fixture number` for every other number, before any state replays.
 ///
+/// From state 1 on, `replay` applies the [`fields`] requirements to each event's `arg` and `reply`. It requires `base` only when `reply` is `ACK`.
+///
 /// From state 1 on, `replay` requires each event's `ok` to be a boolean, the fragment number of a DATA or a differing DATA and the range number of a terminal to be 0 or 1, and each terminal, of the upload or of its successor, to end a write command the device has yet to deliver; on failure the error names the state.
 ///
 /// [`first`] checks state 0 in `init` array order and names the first mismatched field.
@@ -570,8 +587,6 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 /// Starting at state 1, `replay` requires `ws` to map ranges 0 and 1 exactly once each to members of [`RANGE_STATES`], `stage` to belong to [`STAGES`], `succ` to belong to [`SUCCESSORS`], and `published` to be an integer in `0..=2`. Validation errors identify the state index.
 ///
 /// # Panics
-///
-/// `replay` panics if an event's `arg` does not yield a `u64`, its `reply` is not a string, or its `reply` is `ACK` and its `base` does not yield a `u64`.
 ///
 /// `replay` propagates panics from scene helpers and production calls, including `Scene::fetch` when a read back fails to complete.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
@@ -606,17 +621,18 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 if state["mbt::actionTaken"] != act {
                     return Err(format!("action {i}: the event names another action"));
                 }
-                if !recipe.is_empty() && recipe[i - 1] != recorded(act, ev).as_str() {
+                let at = |error: String| format!("{error} at {i}");
+                let (arg, reply, base) = fields(ev).map_err(at)?;
+                if !recipe.is_empty() && recipe[i - 1] != recorded(act, ev, arg).as_str() {
                     return Err(format!("action {i}: recipe"));
                 }
-                let at = |error: String| format!("{error} at {i}");
                 let ws = ranges(model).map_err(at)?;
                 let submits = previous == ["none"; 2] && ws == ["submitted"; 2];
                 previous = ws;
                 let frames = replay
-                    .step(&mut scene, model, submits)
+                    .step(&mut scene, model, arg, submits)
                     .map_err(|error| format!("{act} at {i}: {error}"))?;
-                if frames != replies(ev) {
+                if frames != replies(act, reply, base) {
                     return Err(format!("{act} at {i}: frames {frames:?}"));
                 }
                 let stage = one_of(model, "stage", &STAGES).map_err(at)?;
@@ -646,7 +662,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 if scene.visible(NAME) != (published != 0) {
                     return Err(format!("visible at {i}: {}", scene.visible(NAME)));
                 }
-                reached.push((act.to_owned(), ev["reply"].as_str().unwrap().to_owned()));
+                reached.push((act.to_owned(), reply.to_owned()));
             }
             if published != 0 {
                 if replay.raw_peer_0 {
@@ -1189,6 +1205,33 @@ fn negative_control_fewer_outstanding_commands_than_at_the_scene_s_start_fail_by
     assert_eq!(counted(8, 3, 2, 0), Err("outstanding at 8: 1".into()));
     assert_eq!(counted(8, 3, 2, 1), Ok(()));
     assert_eq!(counted(8, 2, 2, 0), Ok(()));
+}
+
+#[test]
+fn negative_control_an_event_field_of_another_form_fails_at_its_state() {
+    let edited = |name: &str, edit: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        let at = |trace: &mut Value, state: usize| {
+            edit(trace["states"][state][STATE]["ev"].as_object_mut().unwrap());
+        };
+        let first = replay_trace::edited(fixture(name), |trace| at(trace, 1));
+        let acked = replay_trace::edited(fixture(name), |trace| at(trace, 3));
+        [first, acked].map(|trace| replay(&trace, Driver::Faithful))
+    };
+    let refused = |field: &str, value: &str| {
+        [1, 3].map(|state| Err(format!("event {field} {value} at {state}")))
+    };
+    for name in ["published", "step_a"] {
+        let without = edited(name, &|ev| drop(ev.remove("arg")));
+        assert_eq!(without, refused("arg", "null"), "{name}");
+        let worded = edited(name, &|ev| drop(ev.insert("arg".into(), "0".into())));
+        assert_eq!(worded, refused("arg", "\"0\""), "{name}");
+        let numbered = edited(name, &|ev| drop(ev.insert("reply".into(), 7.into())));
+        assert_eq!(numbered, refused("reply", "7"), "{name}");
+        let committed = replay(fixture(name), Driver::Faithful);
+        let [unacked, acked] = edited(name, &|ev| drop(ev.remove("base")));
+        assert_eq!(unacked, committed, "{name}");
+        assert_eq!(acked, Err("event base null at 3".into()), "{name}");
+    }
 }
 
 #[test]
