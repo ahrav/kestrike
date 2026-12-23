@@ -300,6 +300,21 @@ fn aborted(function: &str) -> String {
     )
 }
 
+fn double_free(function: &str) -> String {
+    let frames = [
+        " in free (/archive/worker+0x1b74cac) (BuildId: 9ad5eb9a)",
+        " in <kestrike::instrument::CountingAlloc as core::alloc::global::GlobalAlloc>::dealloc \
+         /src/instrument.rs:240:25",
+        " in __rustc::__rust_dealloc /src/instrument.rs:182:16",
+        " in alloc::alloc::dealloc /rustc/dc3f/library/alloc/src/alloc.rs:169:14",
+        &format!(" in {function} /src/p.rs:176:9"),
+    ];
+    format!(
+        "==7==ERROR: AddressSanitizer: attempting double-free on 0xfc1f8ea14410 in thread T0:\n{}",
+        trace(&frames)
+    )
+}
+
 fn reported(session: &Session<'_>, name: &str, file: (&str, &str), report: &str) -> PathBuf {
     let output = session.directory.join(format!("{name}.stderr"));
     std::fs::write(output, report).unwrap();
@@ -384,6 +399,28 @@ fn two_error_types_in_one_function_are_two_keys() {
 }
 
 #[test]
+fn double_frees_at_two_callers_are_two_keys_each_with_its_input() {
+    session!(case, plan, worker, session);
+    let workers = [
+        ("w0", ("crash-1", "one"), "kestrike::p::freeing"),
+        ("w1", ("crash-2", "two"), "kestrike::q::dropping"),
+    ];
+    for (name, file, function) in workers {
+        let key =
+            format!("libfuzzer: crash in {function}: AddressSanitizer: attempting double-free");
+        let report = double_free(function);
+        let filed = filed(&session, &reported(&session, name, file, &report)).unwrap();
+        assert_eq!((filed.key.as_str(), filed.rerun), (&*key, Some("not run")));
+        let stored = plan.root.join("failures").join(id(&key));
+        assert_eq!(
+            std::fs::read(stored.join("input")).unwrap(),
+            file.1.as_bytes()
+        );
+    }
+    assert_eq!(findings(&plan.root).len(), 2);
+}
+
+#[test]
 fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
     const PRINTER: [&str; 2] = [
         " in __sanitizer_print_stack_trace (/archive/worker+0x1b81884) (BuildId: 7c8acc58)",
@@ -434,18 +471,6 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
         trace(&[" in __interceptor_free (/archive/worker+0x1b78b70) (BuildId: 7c8acc58)"]),
         trace(&[" in kestrike::k::freeing /src/k.rs:1:1"])
     );
-    let freeing = [
-        " in free (/archive/worker+0x1b74cac) (BuildId: 9ad5eb9a)",
-        " in <kestrike::instrument::CountingAlloc as core::alloc::global::GlobalAlloc>::dealloc \
-         /src/instrument.rs:240:25",
-        " in __rustc::__rust_dealloc /src/instrument.rs:182:16",
-        " in alloc::alloc::dealloc /rustc/dc3f/library/alloc/src/alloc.rs:169:14",
-        " in kestrike::p::freeing /src/p.rs:176:9",
-    ];
-    let double = format!(
-        "==7==ERROR: AddressSanitizer: attempting double-free on 0xfc1f8ea14410 in thread T0:\n{}",
-        trace(&freeing)
-    );
     let dumped = "ALARM: working on the last Unit for 61 seconds\nMS: 1 ChangeBit-; base unit: \
                   adc83b19\n0x50,0x4c,\nPL\nartifact_prefix='w/'; Test unit written to \
                   w/timeout-1\nBase64: UEw=\n";
@@ -454,7 +479,7 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
         "kestrike::a::first",
         "0xfc1f90414414",
     );
-    let table = [
+    let mut table = vec![
         (
             "an AddressSanitizer report",
             overread.clone(),
@@ -536,11 +561,30 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
         ),
         (
             "a double free, whose trace starts in the allocator",
-            double,
+            double_free("kestrike::p::freeing"),
             Some((
                 "kestrike::p::freeing",
                 "AddressSanitizer: attempting double-free",
             )),
+        ),
+        (
+            "an impl of GlobalAlloc under another type's name",
+            signal(&[
+                " in <kestrike::arena::Bump as core::alloc::global::GlobalAlloc>::alloc \
+                 /src/arena.rs:31:9",
+                " in kestrike::r::allocating /src/r.rs:12:5",
+            ]),
+            Some(("kestrike::r::allocating", "libFuzzer: deadly signal")),
+        ),
+        (
+            "a function of the cache whose name ends in `free`",
+            signal(&[" in kestrike::ring::free /src/ring.rs:40:9"]),
+            Some(("kestrike::ring::free", "libFuzzer: deadly signal")),
+        ),
+        (
+            "a function of the cache whose name opens with `malloc`",
+            signal(&[" in malloc_shim::take /src/shim.rs:7:5"]),
+            Some(("malloc_shim::take", "libFuzzer: deadly signal")),
         ),
         ("a start frame with a symbol version", signal(&start), None),
         (
@@ -565,6 +609,12 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
             None,
         ),
     ];
+    for name in ["malloc", "calloc", "realloc", "free", "posix_memalign"] {
+        let entry = format!(" in {name} (/archive/worker+0x1b74cac) (BuildId: 9ad5eb9a)");
+        let frames = [&*entry, " in kestrike::q::calling /src/q.rs:9:5"];
+        let expected = ("kestrike::q::calling", "libFuzzer: deadly signal");
+        table.push((name, signal(&frames), Some(expected)));
+    }
     for (row, report, expected) in table {
         let expected = expected.map(|(function, error)| (function.to_owned(), error.to_owned()));
         assert_eq!(place(&report), expected, "{row}");
