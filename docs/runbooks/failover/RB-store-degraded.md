@@ -153,12 +153,22 @@
   INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
   not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, as the client's own rule has it
   (`Client::invalidate` in `net/client.rs`): it keeps polling the client and takes each acknowledgment with
-  `take_invalidated` after a poll, and where none carries the request of a call it made for that key and
-  interval, an earlier call's among them, it sends a new `invalidate` call, which returns a new request field.
+  `take_invalidated` after a poll. An acknowledgment settles a call where the same client received it and its
+  request field, its key and both bounds of its interval equal that call's (`acknowledge` in
+  `net/driver/mod.rs` states the match); each client counts its request fields from zero, and an acknowledgment
+  that matches no call this way settles nothing. Where none settles a call of this invalidation, its earlier
+  attempts for that key and interval among them, it sends a new `invalidate` call: a call that returns `Ok`
+  returns a new request field, and a call that returns an error gives none. It sends one call at a time: the
+  next goes only once the earlier call's own deadline has passed, which the caller sets (the hosted client's
+  `Handle::invalidate` takes it as `deadline_us` and ends the invalidate `Expired` there), so a poll alone
+  sends no copy.
   The owner joins a resend to a row it still holds for that pair where the row is of the same peer and session,
   or was held with no wire asker; a resend under another session is held as a row of its own, under the same
   limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
-  of its pair. A resend of a committed pair is held
+  of its pair while the owner's coverage is open and the write is in flight when its reply is applied
+  (`Owner::cover_end` in `net/owner.rs`). A withdrawal, a close or a spent tenure drops the held rows with no
+  reply, and a spent tenure refuses each later INVALIDATE with no typed reply (`Owner::refuse_mutations`); the
+  caller's own wait and escalation then decide. A resend of a committed pair is held
   as a new pair, under the same limit, which a page write of its own acknowledges. The resend's bound is this
   step's `{store_wait}`: counted from the Precondition (the store answering again), on the operator's clock at
   each report read, and not restarted by a resend; behind it, the Deviation's escalation stands. An INVALIDATE
@@ -204,12 +214,13 @@
   Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no `Invalidated`
   for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted, also where the gauge
   stands below its limit and the three counters stand still, since a reply the owner's ring or the client's inbox
-  dropped moves none of them. Record the key, the interval and the request field of each call, keep the
+  dropped moves none of them. Record the key, the interval, the request field of each call that returned `Ok`
+  and the local error of each call that returned one, keep the
   invalidation unresolved, and escalate to `{escalation_store}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the gauges before and after; for an INVALIDATE with no acknowledgment at `{store_wait}`, its key,
-  its interval and the request field of each call.
+  its interval, the request field of each call that returned `Ok` and the local error of each that did not.
 
 ## Store restore
 

@@ -555,11 +555,11 @@ the deployment runs on AArch64.
   stop procedure `RB-emergency-stop`, step 4: the wait for a copy of an abandoned action's request that reached
   no owner. That end is read from the owner's entry for the action's shard and volume at the action's tenure,
   built from a status the owner published after the bound has passed, where the entry shows no mark of the
-  operation. A report sealed after the bound does not give that reading by itself: the host agent seals a
+  operation. Two entries fit those words and are no such entry: the diagnostic entry of a restart held on a bump whose reply is unknown and that of a restart held on a bump that was not sent (`VolumeEntry::held_restart` and `VolumeEntry::held_unsent` in `failover/report.rs`). `held_status` in `host/recover.rs` builds each with role owner and a tenure that names no session of the held incarnation and can equal the earlier session's, and the loop's own join leaves both out (`shard_records` in `failover/zone_loop/observe.rs`). A report sealed after the bound does not give that reading by itself: the host agent seals a
   status for `STALE_US` after its arrival (`Received::fresh_at` of the host agent), so such a report can carry a status the owner
   published ahead of the bound and ahead of its taking of the copy. A report with no entry for the shard at
   that tenure, and an entry whose exit names another operation, show nothing of this one. The read that shows
-  the entry's status published after the bound is `TBD - BLOCKS EXECUTION`; until it exists, that step's three
+  the entry's status published after the bound is `TBD - BLOCKS EXECUTION`; until it exists, and wherever the entry's session is unread, that step's three
   proofs alone end the wait. It ends no hold for an action whose owner's report shows the
   request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited` or `restarting-*`), and it shows
   nothing of a transfer write an owner already submitted: there that step's three proofs, and for a transfer

@@ -248,6 +248,16 @@
      "path": "crates/kestrike/src/storage/portable/expiry.rs",
      "symbol": "pub fn portable",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn held_status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn shard_records",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2585,6 +2595,11 @@
     {
      "path": "crates/kestrike/src/net/client.rs",
      "symbol": "pub fn invalidate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/driver/mod.rs",
+     "symbol": "fn acknowledge",
      "sha256": null
     }
    ],

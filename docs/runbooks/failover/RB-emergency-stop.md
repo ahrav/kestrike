@@ -41,13 +41,20 @@ operation can still resume in place, so neither the copy's arrival nor its admis
 that holds `OPERATIONS_MAX` (64) accepted operations answers `Full` to every new operation that no earlier check
 refuses, and nothing inside that tenure clears it: the roll intake keeps one ledger a tenure and acts on `Accept`
 alone (`admit_request` in `host/duties_roll.rs`), so no remote caller sees `Full`, or any other refusal, as a typed
-answer. The loop sends an operation again, as the same operation under a new sequence, only behind a delivery
-that read `Unknown` and once its resend interval has passed (`Deploy::resend` and `Deploy::send` in
-`failover/zone_loop/deploy.rs`); a delivery the transport accepted is final, also where the owner then refuses
-the copy. Each copy meets the ledger as it then stands: a repeat of the latest accepted operation is answered as that
+answer. Inside one open deploy phase the loop sends an operation again, as the same operation under a new
+sequence, only behind a delivery that read `Unknown` and once its resend interval has passed (`Deploy::resend`
+and `Deploy::send` in `failover/zone_loop/deploy.rs`); a delivery the transport accepted is final for that
+phase, also where the owner then refuses the copy. A reopened phase holds no record of an earlier phase's
+deliveries (`ZoneLoop::open_deploy`), so it can send again an unreleased action that its rebuild restored,
+while the action is deliverable, as the same operation under a higher sequence, whatever the earlier phase's
+delivery read. Each copy meets the ledger as it then stands: a repeat of the latest accepted operation is answered as that
 operation and an earlier one reads consumed; a copy refused busy is dropped with its sequence kept as seen, so
 once the other operation or the roll has ended only a later copy under a higher sequence can be accepted; and
-`Full` stays for the rest of the tenure, so only a new tenure, which starts an empty ledger, accepts. A copy of an
+`Full` stays for the rest of the tenure. A new tenure starts an empty ledger, but a copy bound to the earlier
+tenure reads `Stale` there, ahead of every other answer: a new tenure accepts only a request bound to its own
+generation and attempt counter, which is that of an action the gate admits at that tenure, since an action
+keeps the tenure of its admission and the loop sends no copy of it once the shard record names another
+(`Deploy::resend`). A copy of an
 operation the tenure has not accepted that arrives at or below the highest sequence the tenure saw reads
 `LowSequence`, ahead of busy and `Full`. A restart
 withdraws
@@ -280,10 +287,13 @@ abandoned action is accounted for.
   [RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound) keeps the production gate
   closed until one is stated. Once stated, that bound ends one wait alone: the wait for a copy that reached no
   owner, read from the owner's entry for the action's shard and volume at the action's tenure, built from a
-  status the owner published after the bound has passed, that shows no mark of the operation. A report sealed
+  status the owner published after the bound has passed, that shows no mark of the operation and is neither the
+  diagnostic entry of a restart held on a bump whose reply is unknown nor that of a restart held on a bump that
+  was not sent, whose tenure names no session of its own. A report sealed
   after the bound can carry a status published ahead of it, so the seal's time does not give that reading, and
   the read that does is `TBD - BLOCKS EXECUTION`
-  ([RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound)): until it exists the three
+  ([RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound)): until it exists, and
+  wherever the entry's session is unread, the three
   proofs alone end the wait.
   An action whose owner's report shows the request taken, and an abandoned transfer whose write may be
   submitted, stay held to the three proofs and to the read of the write past the bound.
