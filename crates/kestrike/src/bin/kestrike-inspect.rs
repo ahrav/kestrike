@@ -644,7 +644,7 @@ mod formats {
     //! kestrike-inspect formats compatible <printed file> <printed file>
     //! ```
     //!
-    //! A file of prints holds one print or several, each a build line and the family rows under it, as
+    //! A file of prints holds prints, none, one or several, each a build line and the family rows under it, as
     //! `kestrike::failover::rollout::print` states the lines. `listed` and `compare` read a file through that
     //! module's `entries`, which refuses three lines alone: one that is neither a build line nor a family row
     //! under one, a row with a range that runs high to low, and a row that names a family a second time in its

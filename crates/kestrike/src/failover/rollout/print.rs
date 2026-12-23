@@ -12,15 +12,21 @@
 //! A family's name is its variant's name, and each bound is a decimal number with no sign and no leading zero.
 //!
 //! EXACT-LINES: both readers take a line only in the bytes [`build_line`] or [`row`] writes for the value they
-//! read from it, so a line that differs from those bytes in a space, a sign, a leading zero or a letter's case
-//! is no line of a print. The last line's line feed may be absent.
+//! read from it, so a line that differs from those bytes in a space, a sign, a leading zero or the case of a
+//! letter of a keyword or of the digest is no line of a print. The last line's line feed may be absent.
+//! [`read`] takes a row only under the name of a family of [`Family::ALL`], letter for letter. [`entries`]
+//! takes a row under any name of one or more ASCII letters and digits, and a name in another case is another
+//! family to it.
 //!
 //! [`read`] takes one build's own print back into the [`FormatSet`] it states, through [`FormatSet::new`], and
 //! refuses every other text than [`text`] writes, the absent last line feed apart. [`entries`] takes a file of
-//! one print or of several, for a comparison row by row: it knows no family and judges no set, so an entry may
-//! lack a family or hold one beyond [`Family::ALL`].
+//! prints, none, one or several, for a comparison row by row: it knows no family and judges no set, so an entry
+//! may lack a family or hold one beyond [`Family::ALL`].
 //!
 //! [`report`] writes the running build's print, and [`word`] is the word `build` of each program that has it.
+//! The digest of that print is the SHA-256 of the file the kernel names as the process's executable, the link
+//! `/proc/self/exe`: on a host whose `/proc` does not show the kernel's process files, the print states the
+//! digest of whatever file stands at that path, or `build=unread`.
 
 use std::fmt;
 use std::fs::File;
@@ -48,7 +54,8 @@ pub fn build_line(digest: Option<&[u8; 32]>) -> String {
     line
 }
 
-/// The family row of `family` with `versions`, with no line feed.
+/// The family row of `family` with `versions`, with no line feed. The caller gives the family's name, which is
+/// written as given and not checked.
 pub fn row(family: &str, versions: Versions) -> String {
     let Versions { reads, writes } = versions;
     format!(
@@ -201,12 +208,14 @@ pub enum RowRefusal {
 
 /// The entries of a file of prints, in the file's order (EXACT-LINES). A build line opens an entry, and each
 /// family row belongs to the entry opened last. An entry may hold any families: fewer than [`Family::ALL`],
-/// or one beyond them. Two entries may state one build, and one family may stand in two entries.
+/// or one beyond them. Two entries may state one build, and one family may stand in two entries. A text that
+/// holds no line gives no entry.
 ///
 /// # Errors
 ///
-/// [`RowRefusal`] for the first line that is refused; a row with a range that runs high to low is refused for
-/// the range, also where its family stands in its entry already.
+/// [`RowRefusal`] for the first line that is refused; a row under a build line with a range that runs high to
+/// low is refused for the range, also where its family stands in its entry already, and a row ahead of every
+/// build line is refused as [`RowRefusal::Line`], whatever its ranges.
 pub fn entries(text: &str) -> Result<Vec<Entry>, RowRefusal> {
     let mut entries: Vec<Entry> = Vec::new();
     for (at, line) in text.split_terminator('\n').enumerate() {
@@ -235,7 +244,7 @@ pub fn entries(text: &str) -> Result<Vec<Entry>, RowRefusal> {
 /// Writes the print of the running build to `out`: the digest of this process's executable, as
 /// [`BuildIdentity::running`] reads it, and [`FormatSet::current`]. Returns the status of a program's word
 /// `build`: 0, or 1 where the executable could not be read, so that the print states `build=unread`, or where
-/// `out` refused a byte of the print.
+/// `out` refused a byte of the print or its flush.
 pub fn report(out: &mut dyn Write) -> u8 {
     let build = BuildIdentity::running();
     let print = text(build.digest.as_ref(), &FormatSet::current());
@@ -247,7 +256,10 @@ pub fn report(out: &mut dyn Write) -> u8 {
 /// through a duplicate of the descriptor, whose write returns the error that the process's own handle hides
 /// for a descriptor open for reading alone, and behind [`limits_as_errors`](crate::soak::limits_as_errors), so
 /// a write at the process's file size limit is that write's error and no signal ends the run. A descriptor
-/// that cannot be duplicated and a limit that cannot be taken as an error end 1.
+/// that cannot be duplicated and a limit that cannot be taken as an error end 1. The word is a program's entry
+/// point: where the limit's signal was taken as an error it stays ignored in the whole process behind the
+/// call, behind a status 1 as well, and a caller that goes on running calls [`report`] with a writer of its
+/// own.
 pub fn word() -> u8 {
     let out =
         crate::soak::limits_as_errors().and_then(|()| io::stdout().as_fd().try_clone_to_owned());

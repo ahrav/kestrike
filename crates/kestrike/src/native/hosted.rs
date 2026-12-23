@@ -30,11 +30,12 @@
 //!   directory to, so no other user can plant a lock, a mappings file or a
 //!   record. An owner that reads as the kernel's overflow user ID is one
 //!   an unmapped user may be, and is trusted for no directory and no file,
-//!   root and the step's user included: a step reads that ID once,
+//!   root and the step's user included: a step that takes `--state` reads that ID once,
 //!   holds its directories, its records and the mappings file to the one
-//!   rule, and is refused where it cannot read it. Each step opens the
+//!   rule, and is refused where it cannot read it. Each such step opens the
 //!   state directory once and reaches its
-//!   records through that descriptor.
+//!   records through that descriptor. The word `build` takes no `--state`:
+//!   it reads no such ID and opens no directory.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its

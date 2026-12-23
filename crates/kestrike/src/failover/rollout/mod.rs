@@ -1,5 +1,5 @@
-//! [`gate`] admits planned restarts and transfers. [`print`] states a build's declared [`FormatSet`] as text and
-//! reads that text back.
+//! [`gate`] admits planned restarts and transfers. [`mod@print`] states a build's declared [`FormatSet`] as text
+//! and reads that text back.
 
 pub mod formats;
 pub mod gate;

@@ -47,7 +47,7 @@
 //! A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 //!
-//! Beside the two subcommands the module holds [`pair`], the text of a patch set's two digests, which ends
+//! Beside the three words the module holds [`pair`], the text of a patch set's two digests, which ends
 //! the binary's lab line.
 
 use std::ffi::OsString;
@@ -103,7 +103,7 @@ pub(crate) struct Lab<'a> {
 }
 
 /// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
-/// is neither, which the binary refuses.
+/// is neither, which the binary refuses. The binary answers `build` through [`build`], ahead of this call.
 pub(crate) fn invoked() -> Option<ExitCode> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
