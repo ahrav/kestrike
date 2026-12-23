@@ -789,6 +789,9 @@ const _: () = assert!(size_of::<VolumeRecord>() <= 112);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoveragePage {
     pub fence: u64,
+    /// Whether the page excludes every version of every key on it. A saturated page that a coverage write produces
+    /// holds no entries. The page's codec does not check that; the coverage fence refuses a stored page that reads
+    /// saturated beside entries.
     pub saturated: bool,
     pub entries: Vec<u8>,
 }
