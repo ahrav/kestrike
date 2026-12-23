@@ -782,12 +782,8 @@ fn recorded() -> Document {
 
 /// `git` returns the standard output of `git -C <top> <words>`, which must exit 0.
 fn git(words: &[&str]) -> String {
-    git_in(top(), words)
-}
-
-fn git_in(directory: &Path, words: &[&str]) -> String {
     let mut command = Command::new("git");
-    command.arg("-C").arg(directory).args(words);
+    command.arg("-C").arg(top()).args(words);
     let ended = bounded(command, Duration::from_secs(120));
     assert!(ended.status.success(), "git {words:?}: {ended:?}");
     String::from_utf8(ended.stdout).expect("git writes UTF-8")
@@ -5534,18 +5530,80 @@ fn each_entered_difference_applies_to_its_base_and_gives_the_blob_the_command_na
         let added = lines.iter().position(added);
         let mut altered = lines.clone();
         altered[added.expect("a difference adds a line")].push('x');
-        for (lines, rebuilt) in [(lines, true), (&altered, false)] {
-            let made = Scratch::within(scratch_root(), "judge-quint-entered");
-            git_in(&made.0, &["init", "--quiet"]);
-            let (directory, _) = path.rsplit_once('/').expect("the path names a directory");
-            make(&made.0.join(directory));
-            put(&made.0.join(path), &text);
-            let mut diff = lines.join("\n");
-            diff.push('\n');
-            put(&made.0.join("entered.diff"), &diff);
-            git_in(&made.0, &["apply", "--whitespace=nowarn", "entered.diff"]);
-            let given = git_in(&made.0, &["hash-object", "--no-filters", path]);
-            assert_eq!(given.trim() == blob, rebuilt, "{path}: {given}");
+        for (lines, same) in [(lines, true), (&altered, false)] {
+            let given = rebuilt(&text, path, lines);
+            assert_eq!(given == *blob, same, "{path}: {given}");
         }
     }
+}
+
+fn scratch_git(directory: &Path, words: &[&str]) -> String {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(directory)
+        .args(words)
+        .env_clear()
+        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1");
+    let ended = bounded(command, Duration::from_secs(120));
+    assert!(ended.status.success(), "git {words:?}: {ended:?}");
+    String::from_utf8(ended.stdout).expect("git writes UTF-8")
+}
+
+fn rebuilt(text: &str, path: &str, lines: &[String]) -> String {
+    let made = Scratch::within(scratch_root(), "judge-quint-entered");
+    let init = ["init", "--quiet", "--object-format=sha1", "--template="];
+    scratch_git(&made.0, &init);
+    let (directory, _) = path.rsplit_once('/').expect("the path names a directory");
+    make(&made.0.join(directory));
+    put(&made.0.join(path), text);
+    let mut diff = lines.join("\n");
+    diff.push('\n');
+    put(&made.0.join("entered.diff"), &diff);
+    scratch_git(&made.0, &["apply", "--whitespace=nowarn", "entered.diff"]);
+    let given = scratch_git(&made.0, &["hash-object", "--no-filters", path]);
+    given.trim().to_owned()
+}
+
+#[test]
+fn the_rebuild_of_an_entered_file_takes_nothing_of_the_caller_s_git_environment() {
+    let role = format!("{START}REBUILD");
+    let lines = [
+        "--- a/held/file",
+        "+++ b/held/file",
+        "@@ -1 +1 @@",
+        "-a",
+        "+b",
+    ];
+    if std::env::var_os(&role).is_some() {
+        let given = rebuilt("a\n", "held/file", &lines.map(str::to_owned));
+        println!("rebuilt {given}");
+        return;
+    }
+    let other = Scratch::within(scratch_root(), "judge-quint-other-git");
+    scratch_git(&other.0, &["init", "--quiet", "--bare"]);
+    let before = snapshot(&other.0);
+    let case =
+        stringify!(the_rebuild_of_an_entered_file_takes_nothing_of_the_caller_s_git_environment);
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
+    command
+        .arg("--exact")
+        .arg(crate::case_id(module_path!(), case))
+        .arg("--nocapture")
+        .env(&role, "1")
+        .env("GIT_DIR", &other.0)
+        .env("GIT_DEFAULT_HASH", "sha256")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.autocrlf")
+        .env("GIT_CONFIG_VALUE_0", "true");
+    let output = bounded(command, Duration::from_secs(120));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    let blob = "rebuilt 61780798228d17af2d34fce4cfbdf35556832472\n";
+    assert!(stdout.contains(blob), "{stdout}{stderr}");
+    assert_eq!(snapshot(&other.0), before);
 }
