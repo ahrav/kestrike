@@ -271,8 +271,19 @@ fn listed_spans(code: &str) -> Vec<Range<usize>> {
     header_spans(code, &LISTED_INLINE)
 }
 
+/// Whether masked `code` holds `mod` with a character of [`spaces`] behind it, the keyword
+/// and the blank that every match of a module header's pattern holds. A code without them
+/// holds no header, so no pattern is run over it.
+fn names_module(code: &str) -> bool {
+    code.match_indices("mod")
+        .any(|(at, _)| code[at + 3..].starts_with(spaces))
+}
+
 fn header_spans(code: &str, inline: &Regex) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
+    if !names_module(code) {
+        return spans;
+    }
     let mut headers = inline.find_iter(code).peekable();
     if headers.peek().is_none() {
         return spans;
@@ -459,15 +470,24 @@ impl<'c> Depths<'c> {
     }
 }
 
-/// The masked code of one scope text with the spans of its closed inline modules and its
-/// outermost delimiter groups, which every name's lookup in that text shares. The first lookup
-/// that needs the groups computes them, and the first strict lookup the spans a strict walk
-/// reads.
+/// The masked code of one scope text with the spans of its closed inline modules, its
+/// outermost delimiter groups and its module headers, which every name's lookup in that text
+/// shares. The first lookup that needs the groups computes them, the first strict lookup the
+/// spans a strict walk reads, and the first lookup of a name the headers.
 pub(super) struct Scan {
     code: String,
     spans: Vec<Range<usize>>,
     listed: OnceCell<Vec<Range<usize>>>,
     groups: OnceCell<Vec<Range<usize>>>,
+    headers: OnceCell<Vec<Header>>,
+}
+
+/// One match of [`HEADER`] in a masked code: the offsets it starts and ends at, and the span
+/// of the attributes it captures.
+struct Header {
+    start: usize,
+    end: usize,
+    attrs: Range<usize>,
 }
 
 /// `spans` without each span that ends at or ahead of the end of one before it: an enclosing
@@ -493,11 +513,38 @@ impl Scan {
             spans,
             listed: OnceCell::new(),
             groups: OnceCell::new(),
+            headers: OnceCell::new(),
         }
     }
 
     fn groups(&self) -> &[Range<usize>] {
         self.groups.get_or_init(|| nested(&self.code))
+    }
+
+    /// The match of [`HEADER`] at each line of the code where one starts, in the code's
+    /// order: what a search from the line behind each match's start finds, so a header that
+    /// starts on a later line of an earlier header's attributes stands in the list as well.
+    /// The matches depend on the code alone, so one pass serves every name's lookup.
+    fn headers(&self) -> &[Header] {
+        self.headers.get_or_init(|| {
+            let code = &self.code;
+            let mut headers = Vec::new();
+            let mut at = 0;
+            while let Some(found) = HEADER.captures_at(code, at) {
+                let header = found.get_match();
+                let attrs = found.get(1).expect("the header captures its attributes");
+                headers.push(Header {
+                    start: header.start(),
+                    end: header.end(),
+                    attrs: attrs.range(),
+                });
+                let Some(line) = code[header.start()..].find('\n') else {
+                    break;
+                };
+                at = header.start() + line + 1;
+            }
+            headers
+        })
     }
 
     /// The spans of the text's closed inline modules as `walk` reads them: for a strict walk
@@ -603,71 +650,67 @@ pub(super) fn declarations<'a>(
             .filter(|s| s.contains(&offset))
     };
     let mut result = Vec::new();
+    // Behind a declaration of `name` the lookup goes on at the offset after its delimiter: it
+    // passes over each kept header that starts ahead of that offset, as the match at a later
+    // line of the declaration's own attributes does.
     let mut at = 0;
-    while let Some(c) = HEADER.captures_at(code, at) {
-        let header = c.get_match();
-        let tail = &code[header.end()..];
+    for header in scan.headers() {
+        if header.start < at {
+            continue;
+        }
+        let tail = &code[header.end..];
         let rest = if walk.strict() {
             after_listed(tail, name)
         } else {
-            after_name(tail, &source[header.end()..], name)
+            after_name(tail, &source[header.end..], name)
         };
         let Some(rest) = rest else {
-            let Some(line) = code[header.start()..].find('\n') else {
-                break;
-            };
-            at = header.start() + line + 1;
             continue;
         };
         let delimiter = code.len() - rest.len();
         at = delimiter + 1;
-        let attrs = c.get(1).expect("the header captures its attributes");
+        let attrs = &code[header.attrs.clone()];
         let placed = walk == Walk::Placed;
-        if enclosing(header.start()).is_some_and(|r| r.start < header.start())
-            || !placed && NEVER.is_match(attrs.as_str())
-            || placed && !outermost(scan.groups(), header.start())
+        if enclosing(header.start).is_some_and(|r| r.start < header.start)
+            || !placed && NEVER.is_match(attrs)
+            || placed && !outermost(scan.groups(), header.start)
         {
             continue;
         }
-        let run = &source[attrs.range()];
+        let run = &source[header.attrs.clone()];
         let path = if walk.strict() {
-            match owned_path(source, code, attrs.range(), header.start()) {
+            match owned_path(source, code, header.attrs.clone(), header.start) {
                 Override::Default => None,
                 Override::File(path) => Some(path),
                 Override::Unread => {
-                    result.push((run, header.start(), Declaration::Unknown));
+                    result.push((run, header.start, Declaration::Unknown));
                     continue;
                 }
             }
         } else {
-            PATH.captures_iter(&source[attrs.range()])
-                .find(|p| code.as_bytes()[attrs.start() + p.get_match().start()] == b'#')
+            PATH.captures_iter(run)
+                .find(|p| code.as_bytes()[header.attrs.start + p.get_match().start()] == b'#')
                 .and_then(|p| p.get(1))
                 .map(|m| m.as_str())
         };
         if path.is_none()
             && attrs
-                .as_str()
                 .match_indices("path")
-                .any(|(i, _)| word_edges(attrs.as_str(), i, i + 4))
+                .any(|(i, _)| word_edges(attrs, i, i + 4))
         {
-            result.push((run, header.start(), Declaration::Unknown));
+            result.push((run, header.start, Declaration::Unknown));
         } else if rest.starts_with(';') {
-            result.push((run, header.start(), Declaration::File(path)));
+            result.push((run, header.start, Declaration::File(path)));
         } else if walk == Walk::Placed {
             // The pattern of an inline module's span takes no decomposed name, so a placed
             // walk takes the module's text from the group its brace opens.
             if let Some(body) = scan.braced(delimiter) {
-                result.push((
-                    run,
-                    header.start(),
-                    Declaration::Inline(&source[body], path),
-                ));
+                result.push((run, header.start, Declaration::Inline(&source[body], path)));
             }
         } else if let Some(r) = enclosing(delimiter) {
             result.push((
                 run,
-                header.start(),
+                header.start,
                 Declaration::Inline(&source[at..r.end - 1], path),
             ));
         }
@@ -679,7 +722,60 @@ pub(super) fn declarations<'a>(
 mod tests {
     use crate::rust_text::code;
 
-    use super::{COMMENT_READ, Depths, Scan, Walk, declarations, opens_inner};
+    use super::{
+        COMMENT_READ, Declaration, Depths, Scan, Walk, declarations, inline_spans, opens_inner,
+    };
+
+    /// The headers kept for one scan answer each name as a search of the code for that name
+    /// does. The header of `outer` owns two lines of attributes, so the pattern also matches
+    /// at its second and at its third line: a read that took each kept match with no regard
+    /// for where the search behind a found declaration starts would declare `outer` three
+    /// times, once with one attribute and once with none. The attribute of `after` holds a
+    /// line that reads as a header of its own, `mod inside;`, which the search for `inside`
+    /// reaches from the line behind the attribute's first: a list of one match for each
+    /// `mod` a match ends at would hold the match of `after` alone there and declare no
+    /// `inside`.
+    #[test]
+    fn the_headers_of_one_scan_answer_each_name_as_its_own_search_does() {
+        let source =
+            "#[cfg(test)]\n#[allow(dead_code)]\nmod outer;\n#[doc(\nmod inside;\n)]\nmod after;\n";
+        let scan = Scan::new(source);
+        let found = |name: &str| -> Vec<(&str, usize)> {
+            declarations(source, &scan, name, Walk::Roots)
+                .into_iter()
+                .map(|(run, at, declaration)| {
+                    assert!(matches!(declaration, Declaration::File(None)), "{name}");
+                    (run, at)
+                })
+                .collect()
+        };
+        // Each name is asked again behind the others and reads the one kept list.
+        for _ in 0..2 {
+            assert_eq!(found("outer"), [("#[cfg(test)]\n#[allow(dead_code)]\n", 0)]);
+            assert_eq!(found("inside"), [("", 51)]);
+            assert_eq!(found("after"), [("#[doc(\nmod inside;\n)]\n", 44)]);
+            assert!(found("absent").is_empty());
+            assert_eq!(found("inside"), [("", 51)]);
+        }
+    }
+
+    /// A header's `mod` stands ahead of any character of the pattern's blank class, a line
+    /// feed, a tab and U+001C among them, so a code is passed over only where no `mod` has
+    /// such a character behind it: a check for `mod` and a space would find no module in the
+    /// first three texts.
+    #[test]
+    fn an_inline_module_is_found_behind_any_blank_after_its_keyword() {
+        for (text, span) in [
+            ("mod\nheld {\n}\n", Some(0..12)),
+            ("mod\theld {}\n", Some(0..11)),
+            ("mod\u{1c}held {}\n", Some(0..11)),
+            ("mod held {}\n", Some(0..11)),
+            ("model! {}\nfn remodel() {}\n", None),
+        ] {
+            let spans: Vec<_> = span.into_iter().collect();
+            assert_eq!(inline_spans(text), spans, "{text:?}");
+        }
+    }
 
     /// The read of a scope's head steps from each comment mark to the next of either kind,
     /// so the bytes it looks at for a head of nested block comments stay within twice the
