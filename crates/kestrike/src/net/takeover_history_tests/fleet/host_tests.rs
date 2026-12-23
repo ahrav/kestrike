@@ -75,11 +75,38 @@ fn played(config: &Config, script: Vec<Episode>, rerun_first: bool) -> Result<Re
     played_over(config, script, |fleet| fleet.rerun_first = rerun_first)
 }
 
+/// The rounds the cases of the fleet's rerun arm state ([`Fleet::held_rerun_rounds`]): eight to the ten of a report
+/// period ([`hosts::REPORT_ROUNDS`]), as the cap of the production backoff, 8 s, stands to a report period of
+/// 10 s. The figure states rounds of the harness and no seconds.
+pub(super) const HELD_RERUN_ROUNDS: u64 = 8;
+
+/// [`played`] with the fleet's rerun arm set to `rounds`: `Some` queues the next incarnation of each process that
+/// ends `Exit::Held` that many rounds behind its end, and `None` is the switch off, as a seeded fleet holds it.
+pub(super) fn played_rerunning(
+    config: &Config,
+    script: Vec<Episode>,
+    rounds: Option<u64>,
+) -> Result<Report, Stopped> {
+    played_over(config, script, |fleet| fleet.held_rerun_rounds = rounds)
+}
+
 /// [`played`] over the seeded fleet as `arm` leaves it.
 fn played_over(
     config: &Config,
     script: Vec<Episode>,
     arm: impl FnOnce(&mut Fleet<'_>),
+) -> Result<Report, Stopped> {
+    played_with(config, script, arm, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)
+    })
+}
+
+/// [`played_over`] with `run` in place of the host loop (`Fleet::play_script_with`).
+pub(super) fn played_with<'c>(
+    config: &'c Config,
+    script: Vec<Episode>,
+    arm: impl FnOnce(&mut Fleet<'c>),
+    run: impl for<'w> FnOnce(&mut Fleet<'c>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
 ) -> Result<Report, Stopped> {
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
@@ -88,7 +115,7 @@ fn played_over(
     fleet.alarms.scripted = true;
     arm(&mut fleet);
     let _guards = super::guards(config);
-    fleet.play_script(draws)
+    fleet.play_script_with(draws, run)
 }
 
 /// [`scripted`] with the duties of every tenure of cell `at` built with no capture policy and no roll cap
@@ -5979,6 +6006,135 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// Each start of `shard`'s supervision log that stands behind an end under the label `Held`, as its host, the
+/// round of the start ahead of it on that host and its own round, in log order. A supervisor's clock reads the
+/// round's time (`supervised`), so an incarnation over `ROUND_US` is the round its start was given in. A restart
+/// and a fresh activation end in the round they start in, so the earlier round is the round the held run ended;
+/// a takeover's period that held started in an earlier round than it ended in.
+pub(super) fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    let mut started = std::collections::BTreeMap::new();
+    let mut behind = Vec::new();
+    for entry in &shard.supervised {
+        let Supervised::Start {
+            host,
+            incarnation,
+            ended,
+        } = *entry
+        else {
+            continue;
+        };
+        let round = incarnation.get() / super::super::ROUND_US;
+        if let Some(held) = started.insert(host.get(), round)
+            && ended == Some(Ended::Held)
+        {
+            behind.push((host.get(), held, round));
+        }
+    }
+    behind
+}
+
+/// Under the fleet's rerun arm the held processes of the lost-alone script rerun with no event of the script. The
+/// script is that of the case above less its `Action::Rerun`: H3's restart over the lost volume holds, H0's
+/// takeover of it is refused and its next incarnation holds, and behind the replacement H0's fresh activation
+/// holds at a kept command. The arm queues the next incarnation of each, so the activation's retry serves s3 cold
+/// at `E = 2`, as the scripted rerun's does, and the lone loss earns its credit. Each start behind a `Held` end
+/// stands [`HELD_RERUN_ROUNDS`] rounds or more behind the round the held run ended: the queue holds the entry to
+/// that round and the host loop runs it at its first pass at or behind it. The host log's count of reruns reads
+/// those starts less one, the activation's retry, which the activation's own turn runs outside the queue of
+/// refused processes. The case prints the shard's attempts beside the count and holds the two to no equality: a
+/// hold ahead of the bump consumes no attempt.
+#[test]
+fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_activation_s_retry_serves_cold()
+ {
+    let mut script = Scenario::LostAlone.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
+        scope: Vec::new(),
+        action: Action::KeepCommand(hosts::FAULTED),
+        heal: None,
+    });
+    let ran = played_rerunning(&Config::lost_alone(1), script, Some(HELD_RERUN_ROUNDS));
+    let report = ran.expect("a run inside the limits");
+    let shard = hosts::FAULTED as u32 + 1;
+    let volumes = &report.volumes;
+    assert_eq!(
+        (&volumes.cold, &volumes.fresh_refused),
+        (&vec![shard], &vec![])
+    );
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    let s3 = &report.shards[hosts::FAULTED];
+    let served = s3.recoveries.last().expect("the replacement's recovery");
+    assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let behind = starts_behind_a_hold(s3);
+    let early = |&&(_, held, next): &&(u64, u64, u64)| next < held + HELD_RERUN_ROUNDS;
+    assert_eq!(behind.iter().find(early), None, "{behind:?}");
+    let hosts: BTreeSet<u64> = behind.iter().map(|&(host, ..)| host).collect();
+    assert_eq!(hosts, BTreeSet::from([H0, H3]), "{behind:?}");
+    // H0's incarnation behind its refused takeover held and reran, beside the activation's one retry.
+    let successor = behind.iter().filter(|&&(host, ..)| host == H0).count();
+    assert!(successor >= 2, "{behind:?}");
+    let reruns = report.hosts.refused_reruns;
+    assert_eq!(behind.len(), reruns as usize + 1, "{behind:?}");
+    println!(
+        "fleet: rerun arm: {reruns} reruns of held processes behind {} starts; shard {shard} reports attempts {}",
+        behind.len(),
+        s3.attempts
+    );
+}
+
+/// The rerun arm queues a held restart's next incarnation for the round [`HELD_RERUN_ROUNDS`] behind the round
+/// it ended in, and the switch off queues none. On a seeded fleet H3's restart of s3 at its host's return holds
+/// over the stalled device. With the arm on the queue holds the process's entry with the return's marker
+/// ([`Fleet::returning`]), gives it no turn in the rounds short of the stated one and its turn in that round.
+/// With the switch off the queue holds no entry of the process, the return stays open with the hold
+/// ([`Fleet::held_returns`]) and no round gives the process a turn. Under either the hold stands and the device
+/// stays stalled: the arm queues the incarnation and clears nothing.
+#[test]
+fn the_rerun_arm_queues_a_held_restart_s_next_incarnation_the_stated_rounds_behind_its_end() {
+    use super::volumes::Device;
+    let config = Config::stall(1);
+    for rounds in [Some(HELD_RERUN_ROUNDS), None] {
+        let (mut fleet, _draws) = hosted(&config);
+        let at = hosts::FAULTED;
+        let member = fleet.cells[at].holder;
+        fleet.hosts[member].up = hosts::Up::Running;
+        fleet.held_rerun_rounds = rounds;
+        // The restart ends in a round above zero, so an entry that left the round out would be due at once.
+        fleet.round += 3 * HELD_RERUN_ROUNDS;
+        on_one_slot(&mut fleet, member, |fleet, live, slots| {
+            fleet.cells[at].device = Device::Stalled;
+            let (ended, process) = (fleet.round, (at, member));
+            let restarted = fleet.restart_returned(live, slots, process);
+            assert_eq!(restarted, Ok(()), "{rounds:?}");
+            let held = |fleet: &Fleet<'_>| fleet.cells[at].held.iter().any(|(of, _)| *of == member);
+            assert!(held(fleet), "{rounds:?}: the restart holds");
+            assert_eq!(fleet.cells[at].device, Device::Stalled, "{rounds:?}");
+            let queued = rounds.is_some();
+            assert_eq!(fleet.refused.contains_key(&process), queued, "{rounds:?}");
+            let markers = (
+                fleet.returning.contains(&process),
+                fleet.held_returns.contains(&process),
+            );
+            assert_eq!(markers, (queued, !queued), "{rounds:?}");
+            for behind in 1..HELD_RERUN_ROUNDS {
+                fleet.round = ended + behind;
+                assert_eq!(fleet.refused_due(), None, "{rounds:?}: round {behind}");
+            }
+            fleet.round = ended + HELD_RERUN_ROUNDS;
+            let due = rounds.map(|_| (at, member, true));
+            assert_eq!(fleet.refused_due(), due, "{rounds:?}");
+            assert!(
+                held(fleet),
+                "{rounds:?}: the hold stands until the next incarnation starts"
+            );
+        });
+    }
 }
 
 /// The lost-alone script in which H0's fresh activation of s3 holds at a kept command and H0 crashes once its report

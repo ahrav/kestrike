@@ -47,7 +47,8 @@
 //! wait the shard record, an unnamed host's wait the volume record's unenrolled attach, a park's wait the parking exit
 //! that ended its restart or its tenure, a queued takeover an agent's nomination, a restart its host's return, its
 //! volume's cleared stall or its volume's failure (`Fleet::fail_volume`), a rerun the exit that named it or, for a
-//! process that holds, the script's rerun of the hold (`Fleet::rerun_held`), and a fresh activation the flip that made
+//! process that holds, the script's rerun of the hold (`Fleet::rerun_held`) or, under the fleet's rerun arm, the
+//! hold itself (`Fleet::held_rerun_rounds`), and a fresh activation the flip that made
 //! its replacement volume active and, while it stays due, each retry (`Fleet::fresh_dues`). None of them is a
 //! candidate, so the decision by itself refuses no difference in them. A replay that differs in one is refused where
 //! the difference reaches a recorded decision: a returning host's restart is a choice among the queued ones at
@@ -4032,7 +4033,7 @@ struct Fleet<'c> {
     /// completes the return in the zone log.
     returning: std::collections::BTreeSet<(usize, usize)>,
     /// The processes that hold (`Exit::Held`) from a returned host's restart ([`Fleet::restart_returned`]), by cell
-    /// and member. When the hold's rerun is queued ([`Fleet::rerun_held`]) the entry moves to `returning`, so
+    /// and member. When the hold's rerun is queued ([`Fleet::queue_held`]) the entry moves to `returning`, so
     /// `returning` holds an entry only while a next incarnation is queued. The restart a stall's end queues for the
     /// record's owner ([`Fleet::restart_named`]) takes the entry and runs as the return's restart. A new hold of the
     /// same process replaces the entry ([`Fleet::held`]).
@@ -4055,7 +4056,9 @@ struct Fleet<'c> {
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
     /// (`Exit::Held`) whose next incarnation is a restart joins them once the device of the cell's volume completes
-    /// commands again, with the round before that one ([`Fleet::rerun_held`]), and stays while its rerun finds no
+    /// commands again, with the round before that one ([`Fleet::rerun_held`]), or, under the fleet's rerun arm
+    /// ([`Fleet::held_rerun_rounds`]), where its hold is recorded, with the round before the one its next
+    /// incarnation is due in ([`Fleet::held_as_marked`]), and stays while its rerun finds no
     /// free tenure slot ([`Fleet::rerun_refused`]). The host loop runs the next incarnation from the round after
     /// that, as the process's supervisor starts it.
     ///
@@ -4080,6 +4083,21 @@ struct Fleet<'c> {
     /// Whether the host loop runs a due rerun of [`Fleet::refused`] ahead of a queued takeover in the same pass: the
     /// order of a held process's rerun and a standby's takeover that both became due in one round.
     rerun_first: bool,
+    /// The fleet's rerun arm: the rounds behind the round a process ended `Exit::Held` after which its next
+    /// incarnation is due, with no event of the script. `None`, which every standing history keeps, queues nothing
+    /// for a hold, and a script's event reruns one ([`faults::Action::Rerun`]). With `Some(rounds)`, each place
+    /// that records the hold of an incarnation the production composition ran ([`Fleet::held_as_marked`]) queues
+    /// the process's next incarnation as [`Fleet::rerun_held`] does, with its entry due `rounds` rounds behind the
+    /// round the incarnation ended, and leaves the device of the cell's volume as it is; the host loop runs the
+    /// entry at its first pass at or behind the due round, which comes later where a recovery sweep or a takeover
+    /// ahead of it in the pass takes rounds. A hold recorded inside such a rerun is queued as a refusal that
+    /// recurred ([`Fleet::recurred`]), so a process's first hold alone keeps the host loop open. A stated zero
+    /// reads as one: an entry is due no earlier than the round behind the one its incarnation ended in. The
+    /// queueing reads no state of the volume, so the arm reruns every process whose hold those places record,
+    /// whatever held it. The rounds are the harness's own scale and state no seconds: one backoff of the
+    /// production policy (`host::supervise`), 1 s to 8 s, is 10,000 to 80,000 rounds against a horizon of
+    /// [`hosts::HORIZON_ROUNDS`].
+    held_rerun_rounds: Option<u64>,
     cycles: cycles::CycleLog,
     /// Each zone double's create, attach and detach requests the zone loop sent, in double order.
     zone_requests: Vec<[u32; 3]>,
@@ -4343,6 +4361,7 @@ impl<'c> Fleet<'c> {
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
+            held_rerun_rounds: None,
             capturing: Vec::new(),
             draining: Vec::new(),
             plain,

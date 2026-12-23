@@ -5497,7 +5497,9 @@ impl<'c> Fleet<'c> {
     /// after another, and in the drawn cycles, whose zones hold eight shards each, the settle phase starts only once
     /// this holds, so its bound measures the repair after the returns and not the length of the harness's queue. A
     /// return that a device step held ends at the hold; its shard's next restart is a rerun of a held restart
-    /// ([`Fleet::rerun_held`]), which this gate leaves to the settle phase. In a scenario other than the cycles the
+    /// ([`Fleet::rerun_held`]), which this gate leaves to the settle phase. Under the fleet's rerun arm that rerun
+    /// is queued at the hold with its return marker ([`Fleet::returning`]), and the gate waits for it as for a
+    /// refused return. In a scenario other than the cycles the
     /// returns do not gate the settle phase.
     pub(super) fn returns_done(&self) -> bool {
         use super::owners::Then;
@@ -5645,7 +5647,9 @@ impl<'c> Fleet<'c> {
     /// Queues the next incarnation of `member`'s process for cell `at` when `exit` names a rerun
     /// (`host::Exit::Rerun`); `after_loss` tells whether the incarnation that ended followed a loss. The entry keeps
     /// the round a serving tenure's rerun counts from (`Cell::rerun_from`) in [`Fleet::rerun_starts`]. Every other
-    /// exit queues nothing: a hold holds, a parking exit parks, and `Deposed` and `Fault` end the process. The
+    /// exit queues nothing here: a parking exit parks, and `Deposed` and `Fault` end the process. A hold queues
+    /// nothing here either: its rerun is queued by a script's event ([`Fleet::rerun_held`]) or, under the fleet's
+    /// rerun arm, where the hold is recorded ([`Fleet::held_as_marked`]). The
     /// exit is the incarnation's own, so the supervisor of the process reads its end under that exit's label
     /// ([`Fleet::note_exit`]), whether or not a rerun is queued. A rerun exit ended the process where it was
     /// read, at a role read, a refusal or a wait's period, and the queued incarnation is its next run: the child
@@ -5706,44 +5710,52 @@ impl<'c> Fleet<'c> {
     }
 
     /// The device of cell `at`'s volume completes commands again, and each process that holds the shard
-    /// (`Exit::Held`) is due its next incarnation from this round, ahead of the queue's later work, as a first
-    /// refusal ([`Fleet::recurred`]) with no start round of an earlier entry ([`Fleet::rerun_starts`]); the next
-    /// incarnation of an activation's hold (`Held::activation`), whichever kind it reports, is the activation's
-    /// retry ([`Fleet::fresh_due`]) while the record names the installed replacement active and the member's host
-    /// owner, as every version committed since the hold's boundary did ([`Fleet::fresh_unbroken`]), and a restart
-    /// otherwise. The process and device holds belong to the incarnation that returned
-    /// `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and [`Fleet::activate_fresh`] for a
-    /// retry).
+    /// (`Exit::Held`) is due its next incarnation from this round, ahead of the queue's later work
+    /// ([`Fleet::queue_held`]).
     pub(super) fn rerun_held(&mut self, at: usize) {
         self.cells[at].device = super::volumes::Device::Up;
         let ended = self.round.saturating_sub(1);
-        let held: Vec<(usize, bool)> = (self.cells[at].held.iter())
-            .map(|(member, held)| (*member, held.activation))
+        let held: Vec<usize> = (self.cells[at].held.iter())
+            .map(|(member, _)| *member)
             .collect();
+        for member in held {
+            self.queue_held(at, member, ended);
+        }
+    }
+
+    /// Queues the next incarnation of `member`'s process for cell `at`, which holds the shard (`Exit::Held`), due
+    /// from the round after `ended`, as a first refusal ([`Fleet::recurred`]) with no start round of an earlier
+    /// entry ([`Fleet::rerun_starts`]); the next incarnation of an activation's hold (`Held::activation`),
+    /// whichever kind it reports, is the activation's retry ([`Fleet::fresh_due`]) while the record names the
+    /// installed replacement active and the member's host owner, as every version committed since the hold's
+    /// boundary did ([`Fleet::fresh_unbroken`]), and a restart otherwise. The process and device holds belong to
+    /// the incarnation that returned `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and
+    /// [`Fleet::activate_fresh`] for a retry).
+    pub(super) fn queue_held(&mut self, at: usize, member: usize, ended: u64) {
+        let held = &self.cells[at].held;
+        let activation = (held.iter()).any(|(of, held)| *of == member && held.activation);
         let record = self.record_now(at);
-        for (member, activation) in held {
-            // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
-            // record names that replacement active and the member's host owner and no version since the hold's
-            // boundary named another owner: a marker behind such a version stands for no retry
-            // (`Fleet::fresh_stands`), so that hold reruns as a restart. An activation's hold stands only over the
-            // replacement its activation installed: a replacement's first activation sets the placement's volume
-            // and clears the cell's holds.
-            let volume = self.cells[at].placement.volume;
-            let fresh = activation
-                && record.active == volume
-                && self.member_of(record.owner) == Some(member)
-                && self.fresh_unbroken(at, member);
-            if fresh {
-                self.mark_fresh(at, (ended, volume, member));
-                continue;
-            }
-            // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
-            // left behind.
-            self.refuse_first((at, member), (ended, true));
-            // A returned host's held restart completes its return at this rerun.
-            if self.held_returns.remove(&(at, member)) {
-                self.returning.insert((at, member));
-            }
+        // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
+        // record names that replacement active and the member's host owner and no version since the hold's
+        // boundary named another owner: a marker behind such a version stands for no retry
+        // (`Fleet::fresh_stands`), so that hold reruns as a restart. An activation's hold stands only over the
+        // replacement its activation installed: a replacement's first activation sets the placement's volume
+        // and clears the cell's holds.
+        let volume = self.cells[at].placement.volume;
+        let fresh = activation
+            && record.active == volume
+            && self.member_of(record.owner) == Some(member)
+            && self.fresh_unbroken(at, member);
+        if fresh {
+            self.mark_fresh(at, (ended, volume, member));
+            return;
+        }
+        // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
+        // left behind.
+        self.refuse_first((at, member), (ended, true));
+        // A returned host's held restart completes its return at this rerun.
+        if self.held_returns.remove(&(at, member)) {
+            self.returning.insert((at, member));
         }
     }
 

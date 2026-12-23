@@ -2571,3 +2571,337 @@ fn a_witness_on_the_displaced_volume_fails_the_standby_across_flip_by_its_rule()
     none.recon.across = None;
     assert_eq!(hosts::expected(&none), Verdict::Unrun(hosts::SPARE_SERVED));
 }
+
+/// The standing stall history leaves the fleet's rerun arm off: the report of its script played with the switch
+/// set off by hand equals the standing history's, but for the mark a played script leaves on its alarm log
+/// (`AlarmLog::scripted`). A seeded fleet whose switch stood on would read another report on the standing side
+/// of the comparison, and a played script that differed from the scenario's on the other.
+#[test]
+fn the_standing_stall_history_reads_the_report_of_its_script_with_the_rerun_arm_off() {
+    let config = Config::stall(1);
+    let standing = passing(&config);
+    let script = Scenario::Stall.episodes(false);
+    let off = super::host_tests::played_rerunning(&config, script, None);
+    let mut off = off.expect("a run inside the limits");
+    assert!(off.alarm_log.scripted && !standing.alarm_log.scripted);
+    off.alarm_log.scripted = false;
+    assert_eq!(off, standing);
+    assert_eq!(off.digest(), standing.digest());
+}
+
+/// The stall of cell `at`'s volume at `trigger` with no heal: the volume completes no command to the end of the
+/// run.
+fn stalled_for_good(at: usize, trigger: super::faults::Trigger) -> super::faults::Episode {
+    super::faults::Episode {
+        trigger,
+        scope: Vec::new(),
+        action: super::faults::Action::Stall(at),
+        heal: None,
+    }
+}
+
+/// The rows of the shipped alarm catalog that fired over `report`'s sealed reports and statuses, each with the
+/// count of its firings, by the fleet's alarm evaluation ([`super::alarms::fired`]). A played script's alarm set
+/// is not judged ([`super::alarms::verdict`]); the readers accept every record of the log.
+fn fired_rows(report: &Report) -> std::collections::BTreeMap<String, usize> {
+    let (inputs, refused) = super::alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "a reader refused a sealed record");
+    let catalog = crate::failover::report::alarm_tests::catalog();
+    let mut rows = std::collections::BTreeMap::new();
+    for fired in super::alarms::fired(&catalog, &inputs) {
+        *rows.entry(fired.row).or_insert(0) += 1;
+    }
+    rows
+}
+
+/// The figure lines of a stall history, under the rerun arm or with it off, over `report`, for the shard of cell
+/// `at`: how the run ended, the report's own summary line with each verdict and the credit, the shard's owner
+/// changes, the attempts its record consumed from its first stall on and the attempts the shard reports, the
+/// host log's count of reruns, the starts behind a `Held` end with those that stand more than the arm's rounds
+/// behind the start ahead of them, the verdict on the retained set with the shard's activations, and the fired
+/// alarm rows.
+fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
+    let shard = &report.shards[at];
+    let number = shard.placement.shard.get();
+    let versions = history(report, number);
+    let stalls = report.volumes.stall_versions.iter();
+    let stalled = stalls
+        .filter(|(of, ..)| *of == number)
+        .map(|(_, from, _)| *from);
+    let at_stall = stalled
+        .min()
+        .and_then(|from| versions.get(from.saturating_sub(1)));
+    let consumed = at_stall.map(|then| shard.attempts - then.attempts);
+    let behind = super::host_tests::starts_behind_a_hold(shard);
+    let due = super::host_tests::HELD_RERUN_ROUNDS;
+    let late = behind.iter().filter(|(_, held, next)| *next > held + due);
+    vec![
+        format!(
+            "fleet: {name}: ended by the fleet's own end after {} rounds: credit {}; outcome {:?}",
+            report.rounds,
+            report.credit().word(),
+            hosts::expected(report)
+        ),
+        format!("fleet: {name}: summary: {}", report.summary()),
+        format!(
+            "fleet: {name}: shard {number} changed hands {} times, consumed {consumed:?} attempts from its stall \
+             and reports attempts {}; the host log counts {} reruns",
+            moves(report, number),
+            shard.attempts,
+            report.hosts.refused_reruns
+        ),
+        format!(
+            "fleet: {name}: shard {number} holds {} starts behind a held end, {} of them more than {due} rounds \
+             behind the start ahead of them",
+            behind.len(),
+            late.count()
+        ),
+        format!(
+            "fleet: {name}: retained set {}; shard {number} activated {} tenures and served {} recoveries",
+            report.verdicts.retained.word(),
+            shard.activated.len(),
+            shard.recoveries.len()
+        ),
+        format!("fleet: {name}: fired alarm rows {:?}", fired_rows(report)),
+    ]
+}
+
+/// The script of the first history of a hold under reruns: the stall scenario's stall of s3's volume with no
+/// heal.
+fn stall_with_no_heal() -> Vec<super::faults::Episode> {
+    let booted = super::faults::Trigger::When(hosts::booted);
+    vec![stalled_for_good(FAULTED, booted)]
+}
+
+/// The history of a hold under reruns beside a reconciler: on `small` with one reconciler and the rerun arm on,
+/// s3's volume stalls and no heal clears it. H3's restart holds and reruns, H0 takes the shard over and its next
+/// incarnation holds and reruns, and each next incarnation ends the hold of the one before it as it starts, so a
+/// former owner's report stops carrying its held entry once its rerun reads another owner. The agreed property
+/// the run is judged against is DEVICE-FAILURE-HOLD's rule of one takeover on a stalled volume, which the
+/// obligation record `fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once` holds through
+/// the fleet's standing rule [`hosts::MOVED_TWICE`]: the rule judges this run, since the stall's window stays
+/// open. The case asserts that the run ends by the fleet's own end condition, with a report, and asserts nothing
+/// on the report: it prints how the run ended with each verdict and the credit, the shard's owner changes, the
+/// attempts consumed, the reruns and the fired alarm rows. Three limits bound what the figures say: the held
+/// entry a report carries is the harness's own, the status the fleet's driver publishes for an incarnation that
+/// ended `Exit::Held`, and does not pass through the production agent's latch; the arm states rounds and no
+/// seconds; and a bring-up whose warm load is refused records no hold in the fleet.
+#[test]
+fn a_hold_on_a_stalled_volume_under_reruns_beside_a_reconciler_reports_its_figures() {
+    use super::host_tests::{HELD_RERUN_ROUNDS, played_rerunning};
+    let rounds = Some(HELD_RERUN_ROUNDS);
+    let ran = played_rerunning(&Config::stall(1), stall_with_no_heal(), rounds);
+    let report = ran.expect("a run that ends by the fleet's own end condition");
+    for line in rerun_figures("hold under reruns", &report, FAULTED) {
+        println!("{line}");
+    }
+}
+
+/// The first history's script, the stall of s3's volume with no heal, played with the rerun arm off: the case
+/// asserts that the run ends by the fleet's own end condition, with a report, and prints the figures the first
+/// history prints, beside which that history's figures are read. It asserts nothing on the report.
+#[test]
+fn a_stall_with_no_heal_and_the_rerun_arm_off_reports_its_figures() {
+    let ran = super::host_tests::played_rerunning(&Config::stall(1), stall_with_no_heal(), None);
+    let report = ran.expect("a run that ends by the fleet's own end condition");
+    for line in rerun_figures("hold with the rerun arm off", &report, FAULTED) {
+        println!("{line}");
+    }
+}
+
+/// What the reads of a fleet at the stops of its host loop keep of a cascade of holds. A case that runs the loop
+/// a round at a time reads at the stop behind each round; a recovery sweep and a takeover's drain run several
+/// rounds inside one pass of the loop, so the round kept for a state is the round of the first stop that read
+/// it.
+#[derive(Default)]
+struct Cascade {
+    /// Each host whose agent read its own host unhealthy, its health bit, with the round of the first stop that
+    /// read it so.
+    declared: std::collections::BTreeMap<u64, u64>,
+    /// The most hosts whose agents read their own host unhealthy at one stop, and the round of the first such
+    /// stop.
+    together: (usize, u64),
+    /// Each process's first hold a stop read: the round, the host, the shard, and the shards whose serving
+    /// tenure the host held at that stop.
+    holds: Vec<(u64, u64, u32, Vec<u32>)>,
+    /// The shards that held a serving tenure at the last read.
+    served: BTreeSet<u32>,
+}
+
+/// Whether `member`'s agent reads its own host unhealthy now, its health bit, which each of its reports seals.
+fn declares(fleet: &Fleet<'_>, member: usize) -> bool {
+    let now = fleet.detector_now() + fleet.agent_phase(member);
+    let agent = fleet.hosts[member].agent.as_ref();
+    agent.is_some_and(|agent| !agent.healthy(now))
+}
+
+impl Cascade {
+    /// Reads `fleet` and its live tenures at one stop of the host loop. Rounds count from the hosts' start.
+    fn read(&mut self, fleet: &Fleet<'_>, live: &Live<'_>) {
+        let round = fleet.round - fleet.host_start;
+        let shard = |at: usize| fleet.cells[at].placement.shard.get();
+        let cells = 0..fleet.cells.len();
+        let members = 0..fleet.hosts.len();
+        let unhealthy = members.filter(|&member| declares(fleet, member));
+        let unhealthy: Vec<u64> = unhealthy
+            .map(|member| fleet.hosts[member].host.get())
+            .collect();
+        for &host in &unhealthy {
+            self.declared.entry(host).or_insert(round);
+        }
+        if unhealthy.len() > self.together.0 {
+            self.together = (unhealthy.len(), round);
+        }
+        for at in cells.clone() {
+            for &(member, _) in &fleet.cells[at].held {
+                let host = fleet.topology.members[member].host.get();
+                let listed =
+                    |&(_, of, on, _): &(u64, u64, u32, Vec<u32>)| (of, on) == (host, shard(at));
+                if self.holds.iter().any(listed) {
+                    continue;
+                }
+                let serves =
+                    |&other: &usize| live[other].is_some() && fleet.cells[other].holder == member;
+                let served = cells.clone().filter(serves).map(shard).collect();
+                self.holds.push((round, host, shard(at), served));
+            }
+        }
+        self.served = cells.filter(|&at| live[at].is_some()).map(shard).collect();
+    }
+}
+
+/// Plays `script` on `config`'s seeded fleet under the rerun arm with the host loop run a round at a time, at a
+/// horizon of the round it stands in, and hands `read` the fleet and its live tenures at each stop of the loop
+/// and where it ended. The run ends as the whole loop ends it: by the fleet's own end condition, or as stalled
+/// at the fleet's horizon. A wait that spends its turns inside the loop stops it as stalled too and reads as one
+/// more stop; the run then differs from the script played whole, which a case that steps a run compares it with.
+fn played_round_by_round(
+    config: &Config,
+    script: Vec<super::faults::Episode>,
+    mut read: impl FnMut(&Fleet<'_>, &Live<'_>),
+) -> Result<Report, Stopped> {
+    let rounds = Some(super::host_tests::HELD_RERUN_ROUNDS);
+    let arm = |fleet: &mut Fleet<'_>| fleet.held_rerun_rounds = rounds;
+    super::host_tests::played_with(config, script, arm, |fleet, live, slots| {
+        let horizon = fleet.horizon;
+        loop {
+            let since = fleet.round - fleet.host_start;
+            fleet.horizon = since.min(horizon);
+            let ran = fleet.run_hosts(live, slots);
+            read(fleet, live);
+            if !matches!(ran, Err(Stopped::Stalled(_))) || since >= horizon {
+                fleet.horizon = horizon;
+                return ran;
+            }
+        }
+    })
+}
+
+/// The waves of takeovers of `report`, a wave being the takeover periods the fleet logged in one round, as figure
+/// lines: for each of the first `shown` waves behind the first, its round, its periods as shard, host and
+/// blocker, and the latest designation of each period's shard to its host at or ahead of that round, with the
+/// verdict the reconciler log holds for that step. The designation is the write that names the taker standby,
+/// ahead of which its takeover has no nomination to act on.
+fn wave_lines(name: &str, report: &Report, shown: usize) -> Vec<String> {
+    use crate::failover::zone_loop::plan::Step;
+    let mut waves: Vec<(u64, Vec<&hosts::Attempt>)> = Vec::new();
+    for attempt in &report.hosts.takeovers {
+        match waves.last_mut() {
+            Some((round, periods)) if *round == attempt.round => periods.push(attempt),
+            _ => waves.push((attempt.round, vec![attempt])),
+        }
+    }
+    let designated = |attempt: &hosts::Attempt, by: u64| {
+        let named = |d: &&reconcile::Designation| {
+            (d.shard, d.host) == (attempt.shard, attempt.host) && d.round <= by
+        };
+        let write = report.recon.designations.iter().rfind(named)?;
+        let stepped = report.recon.outcomes.iter().rfind(|row| {
+            row.round == write.round
+                && matches!(row.step, Step::Designate { shard, host, .. }
+                    if (shard.get(), host.get()) == (write.shard, write.host))
+        });
+        Some((write.round, write.repair, stepped.map(|row| row.verdict)))
+    };
+    let mut lines = vec![format!(
+        "fleet: {name}: {} takeover periods in {} waves",
+        report.hosts.takeovers.len(),
+        waves.len()
+    )];
+    for (round, periods) in waves.iter().skip(1).take(shown) {
+        let periods: Vec<_> = (periods.iter())
+            .map(|of| {
+                (
+                    of.shard,
+                    of.host,
+                    of.refused.as_deref(),
+                    designated(of, *round),
+                )
+            })
+            .collect();
+        lines.push(format!("fleet: {name}: wave at round {round}: {periods:?}"));
+    }
+    lines
+}
+
+/// The second history of a hold under reruns: on `small` with one reconciler and the rerun arm on, s0's volume
+/// stalls with no heal, so the held load sits on H0, which serves s1 and s2 with standbys on other hosts, and the
+/// volumes of s1 and s2 stall with no heal once H0's agent reads its host unhealthy, so the successors' loads are
+/// refused for the same cause. It runs against the same agreed property as the first, DEVICE-FAILURE-HOLD's
+/// rule of one takeover on a stalled volume ([`hosts::MOVED_TWICE`]), beside the planner's DEVICE-HOLD-GUARD,
+/// under the same three limits. The case asserts that the run ends by the fleet's own end condition, with a
+/// report, and asserts nothing on the report. It prints the first history's figures and four more: each shard's
+/// owner changes and attempts, for each process's first hold the shards its host served then and those of them
+/// with no serving tenure at the end, the designation behind each later wave of takeovers, and the hosts whose
+/// agents read their own host unhealthy over the run with the most that stood so at one stop. The holds and the
+/// health bits are read at the stops of the host loop, which the case runs a round at a time. Its premise is
+/// asserted: the stepped run returns the report of the script played whole, so the stepping and the reads
+/// changed no outcome.
+#[test]
+fn a_hold_on_a_host_that_serves_other_shards_under_reruns_reports_its_cascade() {
+    use super::faults::Trigger;
+    let h0_declared = |fleet: &Fleet<'_>| declares(fleet, 0);
+    let script = vec![
+        stalled_for_good(hosts::SHARED, Trigger::When(hosts::booted)),
+        stalled_for_good(hosts::SHARED + 1, Trigger::When(h0_declared)),
+        stalled_for_good(hosts::SHARED + 2, Trigger::When(h0_declared)),
+    ];
+    let config = Config::shared_stall(1);
+    let mut cascade = Cascade::default();
+    let played = played_round_by_round(&config, script.clone(), |fleet, live| {
+        cascade.read(fleet, live)
+    });
+    let rounds = Some(super::host_tests::HELD_RERUN_ROUNDS);
+    let whole = super::host_tests::played_rerunning(&config, script, rounds);
+    assert_eq!(
+        played, whole,
+        "the run stepped a round at a time differs from the script played whole"
+    );
+    let report = played.expect("a run that ends by the fleet's own end condition");
+    let name = "cascade under reruns";
+    for line in rerun_figures(name, &report, hosts::SHARED) {
+        println!("{line}");
+    }
+    let moved: Vec<(u32, usize, u32)> = (report.shards.iter())
+        .map(|shard| (shard.placement.shard.get(), shard.attempts))
+        .map(|(shard, attempts)| (shard, moves(&report, shard), attempts))
+        .collect();
+    println!("fleet: {name}: each shard's owner changes and attempts {moved:?}");
+    for line in wave_lines(name, &report, 6) {
+        println!("{line}");
+    }
+    for (round, host, shard, served) in &cascade.holds {
+        let unserved: Vec<u32> = (served.iter().copied())
+            .filter(|shard| !cascade.served.contains(shard))
+            .collect();
+        println!(
+            "fleet: {name}: host {host} first held shard {shard} at the stop of round {round}: it served \
+             {served:?} then, and {unserved:?} of them hold no serving tenure at the end"
+        );
+    }
+    println!(
+        "fleet: {name}: hosts whose agents read their host unhealthy, each with the round of the first stop \
+         that read it so: {:?}; the most at one stop: {} (first at the stop of round {})",
+        cascade.declared, cascade.together.0, cascade.together.1
+    );
+}
