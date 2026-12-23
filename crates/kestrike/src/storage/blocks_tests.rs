@@ -497,6 +497,17 @@ fn negative_control_joining_an_allocated_buddy_aliases_a_live_block() {
 /// object's 2,115, is the smallest order whose block holds the header and
 /// its locators, found by doubling from the smallest block.
 #[test]
+fn every_count_takes_the_smallest_order_that_holds_it() {
+    for count in 2..=2115 {
+        assert_eq!(
+            block_order(u64::from(count)),
+            u64::from(order_for(count)),
+            "count {count}"
+        );
+    }
+}
+
+#[test]
 fn an_arena_with_no_free_takes_each_block_while_its_bytes_remain() {
     let mut refused = 0;
     for seed in 0..16u64 {
@@ -520,17 +531,6 @@ fn an_arena_with_no_free_takes_each_block_while_its_bytes_remain() {
         }
     }
     assert!(refused > 0, "the draws reach a full arena");
-}
-
-#[test]
-fn every_count_takes_the_smallest_order_that_holds_it() {
-    for count in 2..=2115 {
-        assert_eq!(
-            block_order(u64::from(count)),
-            u64::from(order_for(count)),
-            "count {count}"
-        );
-    }
 }
 
 /// The largest object's sequence takes one whole root, and a full arena
