@@ -2619,9 +2619,9 @@ fn fired_rows(report: &Report) -> std::collections::BTreeMap<String, usize> {
 /// changes, the attempts its record consumed from its first stall on and the attempts the shard reports, the
 /// host log's count of reruns, the starts behind a `Held` end with those that stand more than the arm's rounds
 /// behind the start ahead of them, the verdict on the retained set with the shard's activations, and the fired
-/// alarm rows. The attempts consumed are the attempts the shard reports less those of its record at the stall,
-/// and read `None` where no stall is logged for the shard or the shard reports fewer, as it can behind a
-/// replacement, whose record counts its attempts anew.
+/// alarm rows. The attempts consumed are the rises of the count along the record's versions from the one at the
+/// stall, a version of a new generation counting from zero as a replacement's record does, and read `None`
+/// where no stall is logged for the shard or the count falls inside one generation.
 fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
     let shard = &report.shards[at];
     let number = shard.placement.shard.get();
@@ -2630,10 +2630,16 @@ fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
     let stalled = stalls
         .filter(|(of, ..)| *of == number)
         .map(|(_, from, _)| *from);
-    let at_stall = stalled
-        .min()
-        .and_then(|from| versions.get(from.saturating_sub(1)));
-    let consumed = at_stall.and_then(|then| shard.attempts.checked_sub(then.attempts));
+    let consumed = stalled.min().and_then(|from| {
+        let since = versions.get(from.saturating_sub(1)..)?;
+        since.windows(2).try_fold(0u32, |sum, pair| {
+            let base = match pair[0].generation == pair[1].generation {
+                true => pair[0].attempts,
+                false => 0,
+            };
+            Some(sum + pair[1].attempts.checked_sub(base)?)
+        })
+    });
     let behind = super::host_tests::starts_behind_a_hold(shard);
     let due = super::host_tests::HELD_RERUN_ROUNDS;
     let late = behind.iter().filter(|(_, held, next)| *next > held + due);
