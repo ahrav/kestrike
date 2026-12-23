@@ -850,7 +850,12 @@ fn main() -> ExitCode {
             match args.next() {
                 None => ExitCode::from(kestrike::failover::rollout::print::word()),
                 Some(_) => {
-                    eprintln!("kestrike-inspect: build takes no argument");
+                    // The refusal's line goes out behind the file size limit's signal taken as a write's error and
+                    // through the writer that does not panic, so a standard error that takes no byte changes no
+                    // status.
+                    if kestrike::soak::limits_as_errors().is_ok() {
+                        kestrike::soak::complain("kestrike-inspect: build takes no argument");
+                    }
                     ExitCode::from(2)
                 }
             }

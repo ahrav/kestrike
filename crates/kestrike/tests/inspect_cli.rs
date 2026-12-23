@@ -28,6 +28,9 @@ mod local_fs;
 #[path = "support/build_word.rs"]
 mod build_word;
 
+#[path = "support/build_refusal.rs"]
+mod build_refusal;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
@@ -1330,7 +1333,9 @@ mod build {
 
     use sha2::{Digest, Sha256};
 
-    use super::{build_word, inspect, scratch, status, the_limit_s_signal_ends_a_write_to};
+    use super::{
+        build_refusal, build_word, inspect, scratch, status, the_limit_s_signal_ends_a_write_to,
+    };
 
     const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
 
@@ -1349,9 +1354,12 @@ mod build {
     }
 
     /// `build` is the word alone: a word behind it is refused with status 2, one line on standard error and
-    /// no print, and `build` behind an option of the image scan is that scan's unknown argument.
+    /// no print, and `build` behind an option of the image scan is that scan's unknown argument. The refusal
+    /// ends 2 where its line cannot be written as well, on a device that takes no byte and at the process's
+    /// file size limit, where no signal ends the run.
     #[test]
     fn a_word_behind_build_is_refused_with_status_2_and_no_print() {
+        build_refusal::ends_2_where_standard_error_takes_no_byte(Path::new(PROGRAM));
         for words in [["build", "build"], ["build", "--image"]] {
             let output = inspect(&words.map(OsStr::new));
             assert_eq!(status(&output), Some(2), "{words:?}");

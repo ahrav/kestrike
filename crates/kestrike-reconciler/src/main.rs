@@ -37,7 +37,12 @@ fn main() -> ExitCode {
     let command = match parsed {
         Ok(command) => command,
         Err(error) => {
-            cli::report(format_args!("{error}\n{}", cli::USAGE.trim_end()));
+            // The report of a refused command line goes out behind the file size limit's signal taken as a write's
+            // error, so a standard error at that limit changes no exit code, as one that takes no byte changes
+            // none.
+            if kestrike::soak::limits_as_errors().is_ok() {
+                cli::report(format_args!("{error}\n{}", cli::USAGE.trim_end()));
+            }
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };

@@ -28,6 +28,9 @@ mod local_fs;
 #[path = "../../kestrike/tests/support/build_word.rs"]
 mod build_word;
 
+#[path = "../../kestrike/tests/support/build_refusal.rs"]
+mod build_refusal;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -548,9 +551,14 @@ mod build {
 
     /// `build` takes no argument: with a configuration named behind it the command line is refused with exit
     /// 2, the refusal and the usage on standard error and no print, and the named file is not read, so the
-    /// refusal is the same for a file that does not exist.
+    /// refusal is the same for a file that does not exist. A word behind `build` ends 2 where the refusal
+    /// cannot be written as well, on a device that takes no byte and at the process's file size limit, where
+    /// no signal ends the run.
     #[test]
     fn build_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_print() {
+        build_refusal::ends_2_where_standard_error_takes_no_byte(
+            env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref(),
+        );
         let output = command("build", Path::new("/nonexistent/config.json"));
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
