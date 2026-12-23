@@ -2169,54 +2169,55 @@ fn a_record_stands_in_the_directory_that_was_opened_for_it() {
     assert_eq!(other.count(), 0, "the other directory holds nothing");
 }
 
-/// The link names the record's file through the descriptors of the calling thread: a thread
-/// that holds a descriptor table of its own, apart from the one its process's first thread
-/// holds, publishes the bytes it wrote.
+/// The publication names the held directory and the record's file through the descriptors of
+/// the calling thread: a thread that holds a descriptor table of its own, apart from the one
+/// its process's first thread holds, publishes the bytes it wrote.
 ///
-/// The test's thread, in the process's shared table, holds the record's directory at one
-/// number and a decoy file of that directory at a greater one. The thread apart takes a copy
-/// of the table, fills every free number below the decoy's and gives up its copies of the
-/// two, so the publication's directory and file take exactly those two numbers in its own
-/// table, where the shared table holds the directory and the decoy.
+/// The test's thread, in the process's shared table, holds two decoy files of the record's
+/// directory. The thread apart takes a copy of the table, gives up its copy of the decoy at
+/// the greater number, fills every free number below that one and then gives up its copy of
+/// the other, so the publication's directory and file take exactly those two numbers in its
+/// own table, where the shared table holds the two decoys. The fill ends at the open that
+/// returns the greater number itself, so it asks for no number above it and for no order of
+/// the two opens.
 ///
 /// The case rejects a link through the descriptors of the process's first thread, which
-/// links the decoy at the record's path: the record then holds the decoy's bytes, and the
-/// decoy two names.
+/// links a decoy at the record's path: the record then holds the decoy's bytes, and the
+/// decoy two names. It rejects as well an open of the file with no name through those
+/// descriptors, which names a decoy as the directory and is refused.
 #[test]
 fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     let desk = Desk::new();
     let path = desk.path("record.json");
-    let decoy = desk.put("decoy.json", "decoy");
-    // Other cases open and close files in the shared table meanwhile, so the order of two
-    // numbers is tried again where it comes out reversed.
-    let held = (0..64).find_map(|_| {
-        let directory = File::open(desk.path("")).expect("the directory opens");
-        let other = File::open(&decoy).expect("the decoy opens");
-        (directory.as_raw_fd() < other.as_raw_fd()).then_some((directory, other))
-    });
-    let (directory, other) = held.expect("the directory stands at the lesser number");
-    let numbers = [directory.as_raw_fd(), other.as_raw_fd()];
+    let decoys = ["decoy.json", "other.json"].map(|name| desk.put(name, "decoy"));
+    let held = decoys
+        .each_ref()
+        .map(|decoy| File::open(decoy).expect("a decoy opens"));
+    let numbers = held.each_ref().map(AsRawFd::as_raw_fd);
+    let (lesser, greater) = (numbers[0].min(numbers[1]), numbers[0].max(numbers[1]));
     let to = path.clone();
     let apart = std::thread::spawn(move || {
         // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
         // copy of the descriptor table, which ends with the thread.
         let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
         assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
-        let mut filled = Vec::new();
-        loop {
-            let null = File::open("/dev/null").expect("the null device opens");
-            if null.as_raw_fd() > numbers[1] {
-                break;
-            }
-            filled.push(null);
-        }
-        for number in numbers {
+        let given_up = |number| {
             // SAFETY: `close` takes a descriptor's number. This thread's table holds at
             // `number` its copy of a descriptor of the test's thread, which no value of this
             // thread owns, and the close leaves the shared table's descriptor open.
             let closed = unsafe { libc::close(number) };
             assert_eq!(closed, 0, "{}", io::Error::last_os_error());
+        };
+        given_up(greater);
+        let mut filled = Vec::new();
+        loop {
+            let null = File::open("/dev/null").expect("the null device opens");
+            if null.as_raw_fd() == greater {
+                break;
+            }
+            filled.push(null);
         }
+        given_up(lesser);
         let whole = |file: &mut dyn Write| file.write_all(b"{\"form\": 2}\n");
         let linked = created(&to, whole, File::sync_all, linked);
         drop(filled);
@@ -2226,14 +2227,15 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     assert_eq!(linked, Ok(()));
     let record = fs::read_to_string(&path).expect("the record stands");
     assert_eq!(record, "{\"form\": 2}\n");
-    let names = other.metadata().expect("the decoy's status reads").nlink();
-    let bytes = fs::read_to_string(&decoy).expect("the decoy reads");
-    assert_eq!(
-        (names, bytes.as_str()),
-        (1, "decoy"),
-        "the decoy is as it was"
-    );
-    drop(directory);
+    for (decoy, held) in decoys.iter().zip(&held) {
+        let names = held.metadata().expect("a decoy's status reads").nlink();
+        let bytes = fs::read_to_string(decoy).expect("a decoy reads");
+        assert_eq!(
+            (names, bytes.as_str()),
+            (1, "decoy"),
+            "the decoy is as it was"
+        );
+    }
 }
 
 /// A record's path whose directory does not exist is refused with the system's text of the
