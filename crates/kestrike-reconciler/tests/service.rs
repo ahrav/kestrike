@@ -588,6 +588,21 @@ mod runs {
             "{}",
             stderr(&empty)
         );
+        // The exit-4 line names the state directory by its configured path, as `init`'s does, and a watermark
+        // that does not decode by its file and the condition.
+        let state = scratch.path().join("state");
+        let named = format!("kestrike-reconciler: state directory {}: ", state.display());
+        assert!(stderr(&empty).starts_with(&named), "{}", stderr(&empty));
+        assert!(stderr(&missing).starts_with(&named), "{}", stderr(&missing));
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        fs::write(state.join("watermark"), b"no watermark\n").unwrap();
+        let undecoded = command("run", &config);
+        assert_eq!(undecoded.status.code(), Some(4));
+        assert_eq!(
+            stderr(&undecoded),
+            format!("{named}the file `watermark` does not decode as a watermark\n")
+        );
     }
 
     /// The child process: runs the scenario [`SCENARIO`] names over the scratch directory [`CHILD`] names and

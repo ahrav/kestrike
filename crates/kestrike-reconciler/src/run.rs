@@ -54,7 +54,8 @@ pub enum Exit {
     /// The store client withdrew under this alarm.
     Withdrawn(StoreAlarm),
     /// The state directory failed a check, the store client failed to load or reload its watermark, or a status
-    /// failed to publish into the state directory.
+    /// failed to publish into the state directory. It displays the error alone: the binary names the state
+    /// directory's path ahead of it, as it does for `init`.
     State(StateError),
     /// The stop handlers failed to install, the store table failed to open, the boot clock failed to read, or the
     /// status writer's boot nonce draw failed; the text names which.
@@ -84,7 +85,7 @@ impl fmt::Display for Exit {
                     "ClientWithdrawn: the store client's alarm reads {alarm:?}"
                 )
             }
-            Self::State(error) => write!(f, "state directory: {error}"),
+            Self::State(error) => write!(f, "{error}"),
             Self::Open(error) => f.write_str(error),
         }
     }

@@ -145,6 +145,9 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     }
 }
 
+/// A watermark that its load or its reload refuses names the file and the condition the read met: bytes that do
+/// not decode, a mode other than 0600, a file longer than the longest log file and an entry that is no regular
+/// file. Each condition is made by hand on the file under its one name.
 #[test]
 fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     let scratch = Scratch::new("linked");
@@ -153,11 +156,12 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     state.init().unwrap();
     let mut log = state.log().unwrap();
     let text = |error| crate::run::Exit::State(StateError::Io(error)).to_string();
+    let file = |met: &str| format!("the file `watermark` {met}");
     let second = scratch.path().join("second");
     fs::hard_link(path.join(WATERMARK), &second).unwrap();
     assert_eq!(
         text(log.reload().unwrap_err()),
-        "state directory: the watermark file has more than one hard link"
+        "the watermark file has more than one hard link"
     );
     fs::remove_file(&second).unwrap();
     assert_eq!(
@@ -168,9 +172,28 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     fs::write(path.join(WATERMARK), b"no watermark\n").unwrap();
     assert_eq!(
         text(log.reload().unwrap_err()),
-        "state directory: invalid data",
+        file("does not decode as a watermark"),
         "control: a watermark under one name that does not decode"
     );
+    assert_eq!(
+        text(log.load().unwrap_err()),
+        file("does not decode as a watermark")
+    );
+    fs::write(path.join(WATERMARK), Watermark::default().encode().unwrap()).unwrap();
+    fs::set_permissions(path.join(WATERMARK), fs::Permissions::from_mode(0o640)).unwrap();
+    let shared = file("must belong to this process's user with mode 0600");
+    assert_eq!(text(log.load().unwrap_err()), shared);
+    assert_eq!(text(log.reload().unwrap_err()), shared);
+    fs::set_permissions(path.join(WATERMARK), fs::Permissions::from_mode(0o600)).unwrap();
+    // One byte more than the longest watermark file, 128 MiB, as a hole.
+    let longer = fs::File::create(path.join(WATERMARK)).unwrap();
+    longer.set_len((128 << 20) + 1).unwrap();
+    let long =
+        file("is longer than a watermark file can be, or its read ended short of its length");
+    assert_eq!(text(log.load().unwrap_err()), long);
+    fs::remove_file(path.join(WATERMARK)).unwrap();
+    fs::create_dir(path.join(WATERMARK)).unwrap();
+    assert_eq!(text(log.load().unwrap_err()), file("is no regular file"));
 }
 
 #[test]
@@ -183,7 +206,7 @@ fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_
     let log = State::open(&path).unwrap().log().unwrap();
     assert_eq!(
         (log.unshared().err()).map(|error| crate::run::Exit::State(error).to_string()),
-        Some("state directory: the watermark file has more than one hard link".to_owned())
+        Some("the watermark file has more than one hard link".to_owned())
     );
     fs::remove_file(&second).unwrap();
     assert!(

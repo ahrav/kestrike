@@ -20,7 +20,7 @@ use kestrike_reconciler::config::{self, Service};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
-use kestrike_reconciler::state::State;
+use kestrike_reconciler::state::{State, StateError};
 
 fn main() -> ExitCode {
     let args: Result<Vec<String>, _> = std::env::args_os()
@@ -68,13 +68,19 @@ fn init(service: &Service) -> u8 {
             cli::EXIT_OK
         }
         Err(error) => {
-            cli::report(format_args!(
-                "state directory {}: {error}",
-                service.state().display()
-            ));
+            refused_state(service, &error);
             cli::EXIT_STATE
         }
     }
+}
+
+/// Names a refused state directory on standard error by its configured path and the error, for `init` and for
+/// `run` alike.
+fn refused_state(service: &Service, error: &StateError) {
+    cli::report(format_args!(
+        "state directory {}: {error}",
+        service.state().display()
+    ));
 }
 
 fn run(service: &Service) -> u8 {
@@ -87,8 +93,10 @@ fn run(service: &Service) -> u8 {
         volumes,
         signal::boot_us,
     );
-    if !matches!(exit, Exit::Stopped) {
-        cli::report(format_args!("{exit}"));
+    match &exit {
+        Exit::Stopped => {}
+        Exit::State(error) => refused_state(service, error),
+        exit => cli::report(format_args!("{exit}")),
     }
     exit.code()
 }
