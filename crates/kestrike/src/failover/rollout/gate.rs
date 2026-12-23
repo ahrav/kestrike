@@ -1975,10 +1975,9 @@ impl Gate {
             return self.refuse(observation, commands);
         }
         let mut admitted = Vec::new();
-        let moved = self.unexplained(observation);
         self.grade_all(observation);
         let mut raised = self.latch(observation);
-        self.note(moved);
+        self.note(observation);
         let commanded = !commands.is_empty();
         let (decisions, details) = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
@@ -2411,13 +2410,19 @@ impl Gate {
             let released = admitted.progress == Progress::Unverified
                 && matches!(read.progress, Progress::Verified { .. });
             if released && target(&read.action).is_some() {
-                verified.push(read.action.shard.0);
+                verified.push(read.action);
             }
             *admitted = read;
         }
-        for shard in verified {
-            let record = observation.shard(shard).and_then(|fact| fact.record);
-            if let Some(record) = record {
+        for action in verified {
+            let (shard, generation, attempts) = action.shard;
+            let Some(record) = observation.shard(shard).and_then(|fact| fact.record) else {
+                continue;
+            };
+            let source = (action.host, generation, attempts);
+            let known = (self.owners.get(&shard))
+                .is_none_or(|&before| before.0 == record.owner || before == source);
+            if known {
                 self.consume(shard);
                 let tenure = (record.owner, record.generation, record.attempts);
                 self.owners.insert(shard, tenure);
@@ -2470,14 +2475,13 @@ impl Gate {
     /// while a halt stands and stops at the halt it latches, and [`Gate::remember`] records the listed owner. A
     /// kept baseline stands until a latch compares it, and a `Takeover` halt already states that owners changed,
     /// so neither is noted.
-    fn note(&mut self, moved: bool) {
-        let under = (self.halt).is_some_and(|reason| reason != Reason::Takeover);
-        self.changed |= under && moved;
-    }
-
-    fn unexplained(&self, observation: &Observation<'_>) -> bool {
+    fn note(&mut self, observation: &Observation<'_>) {
+        if self.changed {
+            return;
+        }
+        let under = (self.halt).is_some_and(|reason| reason != Reason::Takeover) && self.engaged();
         let moved = |fact: &ShardFact<'_>| !self.kept.contains(&fact.shard) && self.taken(fact);
-        self.engaged() && observation.shards.iter().any(moved)
+        self.changed = under && observation.shards.iter().any(moved);
     }
 
     fn returned(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {

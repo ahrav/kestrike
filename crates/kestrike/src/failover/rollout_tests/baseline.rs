@@ -2470,3 +2470,56 @@ fn a_refused_rollback_leaves_the_noted_change_for_the_resume() {
         "the refused rollback left the note, and the resume's tick latches the takeover"
     );
 }
+
+#[test]
+fn a_retake_on_the_tick_that_verifies_a_handoff_reads_as_a_takeover() {
+    for stored in [true, false] {
+        let name = match stored {
+            true => "under a store halt",
+            false => "with no halt",
+        };
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let moved = gate.tick(&world.observation(), vec![command]).admitted;
+        assert_eq!(pairs(&moved), [(1, 1)], "{name}");
+        world.later(1);
+        take(&mut world, 1);
+        let taken = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&taken), TAKEOVER, "{name}: host 4 takes shard 1");
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (resumed.decisions, gate.halt(), gate.unreleased().count()),
+            (vec![Decision::Accepted], None, 1),
+            "{name}: the resume ends the takeover halt, and the handoff stands unverified"
+        );
+        if stored {
+            world.later(1);
+            world.inputs.store_alarm = true;
+            tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(gate.halt(), Some(Reason::StoreRegression), "{name}");
+            world.inputs.store_alarm = false;
+        }
+        world.later(20);
+        world.complete(&moved[0]);
+        let retaken = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            gate.unreleased().count(),
+            0,
+            "{name}: the handoff verifies on the tick that reads its target as owner again"
+        );
+        let halted = match stored {
+            true => {
+                world.later(1);
+                tick(&mut gate, &mut world, vec![Command::Resume])
+            }
+            false => retaken,
+        };
+        assert_eq!(
+            (read(&halted), halted.admitted.len()),
+            (TAKEOVER, 0),
+            "{name}: the owner the gate recorded is host 4, so host 3's retake reads as a takeover"
+        );
+    }
+}
