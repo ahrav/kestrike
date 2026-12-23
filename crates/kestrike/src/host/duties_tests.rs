@@ -379,7 +379,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
 #[test]
 fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_its_open_ends() {
     use super::capture::nanos;
-    use crate::net::{SessionState, Status, UploadOutcome};
+    use crate::net::{Invalidated, SessionState, Status, UploadOutcome};
     use crate::storage::owner_fixture::set_clock;
     const HELD: u64 = 200;
     const PURGED: u8 = 1;
@@ -394,7 +394,7 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
         let mut hit: Option<(u64, Fetched)> = None;
         // Each INVALIDATE the transport took, as its round and its request field.
         let mut purges: Vec<(u64, u64)> = Vec::new();
-        let mut answers: Vec<u64> = Vec::new();
+        let mut answers: Vec<Invalidated> = Vec::new();
         let mut puts: Vec<(RequestId, bool)> = Vec::new();
         let mut outcomes: [Option<(u64, UploadOutcome)>; 2] = [None; 2];
         let (served, _) = stage.serve_until(
@@ -426,7 +426,7 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                     purges.push((since, request));
                 }
                 while let Some(invalidated) = client.take_invalidated() {
-                    answers.push(invalidated.request);
+                    answers.push(invalidated);
                 }
                 // One PUT with the open held, and one behind the open and the first one's end.
                 let next = match puts.len() {
@@ -453,8 +453,8 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                 if since >= HELD {
                     running.set(true);
                 }
-                let acknowledged =
-                    (purges.get(2)).is_some_and(|third| answers.contains(&third.1));
+                let acknowledged = (purges.get(2))
+                    .is_some_and(|third| answers.iter().any(|answer| answer.request == third.1));
                 if (acknowledged && outcomes[1].is_some()) || since >= 40 * HELD {
                     stop.store(true, Ordering::Release);
                 }
@@ -489,10 +489,16 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
             purges[..2].iter().all(|&(since, _)| since < HELD),
             "the transport took the first two INVALIDATEs inside the held rounds: {purges:?}"
         );
+        let third = Invalidated {
+            request: purges[2].1,
+            key: object_key(PURGED),
+            low: interval.0,
+            high: interval.1,
+        };
         assert_eq!(
             answers,
-            [purges[2].1],
-            "only the INVALIDATE behind the open drew an INVALIDATED, of {purges:?}"
+            [third],
+            "only the INVALIDATE behind the open drew an INVALIDATED, of its key and interval, of {purges:?}"
         );
         let [refused, published] = outcomes;
         assert!(
