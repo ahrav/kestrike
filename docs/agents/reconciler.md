@@ -354,14 +354,10 @@ in the zone double the loop names the next standby and the shard reads
 `Protected` again within twenty ticks with no change of the directory. An
 independent source of each host's instance is separate work.
 
-The two writers read different rows. The end reads every row of the
-directory: the entry's host can be one that the directory places in another
-zone, and the end takes that host's instance from its row. The first standby
-record reads the rows of the loop's own zone, the hosts whose reports and
-instances the loop surveys. A row of another zone can therefore account for a
-listed instance at the end and not at the first record, and an unbound entry
-of a host in another zone refuses the first record under the second case
-while its own end stays admitted.
+Both writers read every row of the directory. An entry's host can be one
+that the directory places in another zone: the end takes that host's
+instance from its row, and the first standby record fills such an entry and
+accounts for its listed instance from the same row.
 
 Where the function refuses an end, the plan holds no `End` step for the
 entry and names its host instead: on every tick outside warm-up the outcomes
