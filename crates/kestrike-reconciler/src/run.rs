@@ -13,7 +13,8 @@
 //! READ-FAULT: behind each tick's reads the loop names on standard error each source whose reads failed in the
 //! tick, one line a source: the store with the key and the fault of its first failed read, a zone listing with
 //! the first failure it names, and the count where more than one read of the source failed
-//! ([`sources::Failures`](crate::sources::Failures)).
+//! ([`sources::Failures`](crate::sources::Failures)). Where every failed store read of the tick returned one
+//! fault, the tick's `status.json` names it in each row that reads `Unavailable` ([`status::Context::fault`]).
 //!
 //! WATERMARK: a tick after which the store client reads withdrawn ends the run with [`Exit::Withdrawn`], after the
 //! tick's status names the client `ClientWithdrawn`; a publish failure on that tick, or a failed read of the
@@ -41,7 +42,7 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
 
 use crate::config::Service;
-use crate::sources::{Failures, NoReports, Noted, Refused, Sources};
+use crate::sources::{Failures, NoReports, Noted, Refused, STORE, Sources};
 use crate::state::{State, StateError, Watermarks};
 use crate::{cli, directory, signal, status};
 
@@ -242,9 +243,12 @@ where
         previous = Some(now_us);
         let wall_us = wall_us();
         let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
-        for failed in sources.failures.take() {
+        let failed = sources.failures.take();
+        for failed in &failed {
             cli::report(format_args!("tick {}: {failed}", tick.survey.status().tick));
         }
+        let fault = (failed.iter().find(|failed| failed.source == STORE))
+            .and_then(|failed| failed.fault.as_deref());
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
         if let Err(error) = &sealed {
             cli::report(format_args!("the tick's status did not seal: {error:?}"));
@@ -257,7 +261,10 @@ where
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
         };
-        let context = status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us);
+        let context = status::Context {
+            fault,
+            ..status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us)
+        };
         let status = tick.survey.status();
         let document = status::document(status, &context);
         let alarm = context.alarm;

@@ -676,6 +676,11 @@ mod runs {
                 table.faults.push(("shard#", Fault::Unsent));
                 None
             }
+            "mixed-shards" => {
+                table.faults.push(("shard#1", Fault::Unsent));
+                table.faults.push(("shard#", Fault::Transport));
+                None
+            }
             "unopened" | "stopped" | "relisted" | "unlisted" => None,
             other => panic!("unknown scenario {other}"),
         };
@@ -734,25 +739,27 @@ mod runs {
     /// the first shard's key, the fault and the count of both shards' reads; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
     /// census read, then one record read a shard.
+    ///
+    /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
+    /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed
+    /// listings leave no such row.
     #[test]
     fn a_tick_names_each_source_whose_reads_failed_on_one_line_with_its_first_failure() {
         let instances = format!("instances: {}", UNLISTED[0]);
         let volumes = format!("volumes: {}", UNLISTED[1]);
-        let cases: [(&str, &[&str]); 3] = [
+        let both =
+            "store: GetItem of shard#1 returned Unsent; 2 reads of this source failed in the tick";
+        let cases: [(&str, &[&str], &[&str]); 4] = [
             (
                 "denied",
                 &["store: GetItem of standbys#1 returned AccessDeniedException"],
+                &["Unavailable(AccessDeniedException)"],
             ),
-            (
-                "unsent-shards",
-                &[
-                    "store: GetItem of shard#1 returned Unsent; 2 reads of this source failed in the \
-                     tick",
-                ],
-            ),
-            ("unlisted", &[&instances, &volumes]),
+            ("unsent-shards", &[both], &["Unavailable(Unsent)"]),
+            ("mixed-shards", &[both], &["Unavailable"]),
+            ("unlisted", &[&instances, &volumes], &[]),
         ];
-        for (scenario, named) in cases {
+        for (scenario, named, errors) in cases {
             let scratch = Scratch::new(scenario);
             let mut child = spawn(&scratch, scenario);
             await_line(&scratch, 1, |_| true);
@@ -771,6 +778,13 @@ mod runs {
                 .filter(|line| line.starts_with("kestrike-reconciler: tick "))
                 .collect();
             assert_eq!(printed, expected, "{scenario}");
+            let document = read_json(&scratch.path().join("state").join("status.json"));
+            let mut unavailable: Vec<&str> = (document["shards"].as_array().unwrap().iter())
+                .filter_map(|row| row["error"].as_str())
+                .filter(|error| error.starts_with("Unavailable"))
+                .collect();
+            unavailable.dedup();
+            assert_eq!(unavailable, errors, "{scenario}: {document}");
         }
     }
 

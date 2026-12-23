@@ -410,7 +410,11 @@ The files:
   `status.sealed` holds for that class under `zones.classes`, whose labels
   are the same names in lower case; the service computes no class of its
   own. A document carries `class` from format 4 on. An `Unobserved` shard's
-  `error` is the store error for source `Store`, the succession refusal
+  `error` is the store error for source `Store` (`Unavailable`, the error
+  of a read that failed, reads `Unavailable(<fault>)` where every failed
+  store read of the tick returned one fault, the word of that tick's
+  `store:` line under [Failed reads](#failed-reads), and `Unavailable`
+  alone where two of them returned different faults), the succession refusal
   for source `Succession` (`Zone`, `Version`, or `Departed`, `Unretired`,
   `Reassigned` or `Rezoned` with the host, as `Departed(Host(13))`), and
   `null` for source `Directory`. A tick that overran is published and
@@ -611,7 +615,10 @@ in it. A tick whose reads all answered prints no such line.
 
 A line holds a key, an action and a fault, and no record value and no
 reply body. The loop's decisions read a failed store read as `Unavailable`
-and a failed listing as `Unlisted`, with or without the line.
+and a failed listing as `Unlisted`, with or without the line. `status.json`
+carries the store's fault in the `error` of each row that reads
+`Unavailable` ([Status output](#status-output)); the sealed status carries
+no fault.
 
 ## Verdict output
 

@@ -26,6 +26,7 @@ use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
+use kestrike::storage::store::StoreError;
 use serde_json::{Map, Value, json};
 
 use crate::state::within;
@@ -68,8 +69,10 @@ pub fn name(state: &ShardState) -> &'static str {
 
 /// Writes the fields `state`'s variant carries into `row`: `need`, `phase` and `host` for `Enrolling`, `phase` and
 /// `volume` for `Replacing`, `source` and `error` for `Unobserved`. The `error` of an `Unobserved` shard names the
-/// store error of source `Store` or the refusal of source `Succession`, and is `null` for source `Directory`.
-fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
+/// store error of source `Store` or the refusal of source `Succession`, and is `null` for source `Directory`. The
+/// store error `Unavailable` reads `Unavailable(<fault>)` where `fault` holds the fault that every failed store
+/// read of the tick returned.
+fn write_fields(state: &ShardState, fault: Option<&str>, row: &mut Map<String, Value>) {
     match *state {
         ShardState::Enrolling { need, phase, host } => {
             row.insert("need".into(), json!(format!("{need:?}")));
@@ -89,6 +92,10 @@ fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
             let (label, error) = match source {
                 Source::Directory => ("Directory", None),
                 Source::Succession(refusal) => ("Succession", Some(format!("{refusal:?}"))),
+                Source::Store(StoreError::Unavailable) => {
+                    let fault = fault.map(|fault| format!("({fault})")).unwrap_or_default();
+                    ("Store", Some(format!("Unavailable{fault}")))
+                }
                 Source::Store(error) => ("Store", Some(format!("{error:?}"))),
             };
             row.insert("source".into(), json!(label));
@@ -108,12 +115,13 @@ fn write_fields(state: &ShardState, row: &mut Map<String, Value>) {
     }
 }
 
-/// The keys of a row that `status` gives. [`document`] adds the row's `class` from its context.
-fn shard(status: &ShardStatus) -> Value {
+/// The keys of a row that `status` gives, with `fault` as [`Context::fault`] holds it. [`document`] adds the row's
+/// `class` from its context.
+fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     let mut row = Map::new();
     row.insert("shard".into(), json!(status.shard.get()));
     row.insert("state".into(), json!(name(&status.state)));
-    write_fields(&status.state, &mut row);
+    write_fields(&status.state, fault, &mut row);
     let blocker = status.blocker.map(|blocker| format!("{blocker:?}"));
     row.insert("blocker".into(), json!(blocker));
     let closed = status.closed.map(|closed| format!("{closed:?}"));
@@ -150,11 +158,16 @@ pub struct Context<'a> {
     /// One class for each row of the tick's `ZoneStatus`, in the rows' order: the class the status builder counted
     /// for the row's shard on the tick ([`Tick::classes`]).
     pub classes: &'a [Class],
+    /// The fault that every failed store read of the tick returned, in the word `sources::Failed::fault` holds:
+    /// `None` for a tick with no failed store read and for one whose failed reads returned two faults. A row
+    /// reads `Unavailable` only behind a store read that failed in its tick, so the fault is that read's.
+    pub fault: Option<&'a str>,
 }
 
 impl<'a> Context<'a> {
     /// The context of `tick` in `zone`, which started at `now_us` and ended at `ended_us` on the loop's clock, under
-    /// the tick period `tick_us`, and started at `wall_us` on the wall clock.
+    /// the tick period `tick_us`, and started at `wall_us` on the wall clock. Its `fault` is `None`; the run sets
+    /// it from the tick's failed reads.
     pub fn of(
         tick: &'a Tick,
         zone: u16,
@@ -172,6 +185,7 @@ impl<'a> Context<'a> {
             tick_us,
             wall_us,
             classes: &tick.classes,
+            fault: None,
         }
     }
 
@@ -204,7 +218,7 @@ pub fn document(status: &ZoneStatus, context: &Context) -> Value {
         "the context holds one class for each row of the status"
     );
     let rows = (status.shards.iter().zip(context.classes)).map(|(status, class)| {
-        let mut row = shard(status);
+        let mut row = shard(status, context.fault);
         row["class"] = json!(format!("{class:?}"));
         row
     });
