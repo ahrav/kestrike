@@ -363,6 +363,28 @@ fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_r
     fs::create_dir(&unborn).unwrap();
     git(&["init", "-q"], &unborn);
     assert_eq!(built(&unborn), with(""), "a repository with no commit");
+    let replaced = dir.join("replaced");
+    fs::create_dir(&replaced).unwrap();
+    git(&["init", "-q"], &replaced);
+    let committed = |text: &str| {
+        fs::write(replaced.join("tracked"), text).unwrap();
+        git(&["add", "tracked"], &replaced);
+        git(&[&author[..], &commit[..]].concat(), &replaced);
+        git(&["rev-parse", "HEAD"], &replaced)
+    };
+    let (stored, other) = (committed("a\n"), committed("b\n"));
+    git(&["replace", &stored, &other], &replaced);
+    git(&["checkout", "-q", "--detach", &stored], &replaced);
+    assert_eq!(
+        fs::read_to_string(replaced.join("tracked")).unwrap(),
+        "b\n",
+        "premise: the checkout of the replaced commit holds the other commit's file"
+    );
+    assert_eq!(
+        built(&replaced),
+        with(&format!("{stored}-dirty")),
+        "a replacement ref for the checked-out commit"
+    );
     fs::write(repo.join("tracked"), "b\n").unwrap();
     assert_eq!(
         built(&repo),

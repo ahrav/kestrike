@@ -48,7 +48,7 @@ checkout's root:
 ```sh
 revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)" || revision=
 if [ -n "$revision" ]; then
-    changed="$(GIT_DIR=.git git --no-optional-locks status --porcelain --untracked-files=no)" || exit
+    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks status --porcelain --untracked-files=no)" || exit
     [ -z "$changed" ] || revision="$revision-dirty"
 fi
 KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike --bin kestrike-bind
@@ -56,7 +56,9 @@ KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike 
 
 The build checks the value's form alone, and the tool prints it as given:
 the revision is the builder's statement of the source. The command reads
-the checkout once, ahead of the build, through the index: its status read
+the checkout once, ahead of the build, through the index, and compares it
+with the commit as the repository stores it, whatever a replacement ref
+names in that commit's place. Its status read
 passes over a file that changes while Cargo runs, an entry marked
 assume-unchanged or skip-worktree, and an edit that a clean filter maps
 back to the committed bytes. Where the builder's environment holds
