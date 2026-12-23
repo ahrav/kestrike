@@ -11,7 +11,7 @@
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -29,6 +29,7 @@ use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
 use crate::tools::measure_drive::{Plan, printed};
+use crate::tools::measure_raw_pair::behind::Behind;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -142,11 +143,14 @@ build, standard error also holds an observation of the steady phase, each line o
 words measure-pair: observed: and none of them a note. For each body size among the steady hits one
 line gives the count of hits that arrived beside a request in flight, behind a gap shorter than
 250 microseconds with none in flight, idle behind 250 microseconds or more with none in flight,
-and first or with an unknown predecessor; the idle share of the arrivals whose form is known,
-rounded down to a thousandth; the median of end less start for each form; and the median, the
+and first or with an unknown predecessor; the idle share of the successful reads whose form is
+known, a successful read being a GET that hit and no miss, as a decimal of three places rounded
+down, ahead of the count of those reads, or the words that no form is known; the median of end
+less start for each form; and the median, the
 99th percentile and the greatest of a start less its intended send. The rows are read in the
 order of their starts, and a request in flight is a GET that hit or a fill that was acknowledged
-or failed, from its start to its end: beside is read from requests and not from commands, so a
+or failed, from its start to its end, so a row that starts at the microsecond of that end
+starts behind a gap of 0: beside is read from requests and not from commands, so a
 large hit counts as holding between two of its commands, and one line says so. For each body
 size among the steady fills one line gives their count and the median, the 99th percentile and
 the greatest of a fill's first attempt less its miss's end, an interval that includes the work
@@ -346,39 +350,8 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     let (ended, observed) = observed(args);
     // The lines go to a duplicate of the descriptor, as the driver's command prints its text.
     let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
-    let mut err = Behind(err, one());
+    let mut err = Behind::new(err);
     written(&ended, &observed, &mut err, out, File::sync_data, close)
-}
-
-/// Standard error for [`written`], behind what standard output holds where the two are one
-/// regular file under an offset each, as a caller that opens one file for each stream gives
-/// them: ahead of each write, an offset of standard error that is short of standard output's
-/// is moved up to it, so no byte of standard error overwrites a line. Streams of one open
-/// file description share one offset, and nothing moves.
-struct Behind(io::Stderr, Option<(File, File)>);
-
-/// The descriptors of standard error and standard output, where the two are one regular file.
-fn one() -> Option<(File, File)> {
-    let held = |stream: &dyn AsFd| stream.as_fd().try_clone_to_owned().map(File::from).ok();
-    let (err, out) = (held(&io::stderr())?, held(&io::stdout())?);
-    let (on, of) = (err.metadata().ok()?, out.metadata().ok()?);
-    (on.is_file() && (on.dev(), on.ino()) == (of.dev(), of.ino())).then_some((err, out))
-}
-
-impl Write for Behind {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Some((err, out)) = &mut self.1
-            && let (Ok(at), Ok(end)) = (err.stream_position(), out.stream_position())
-            && at < end
-        {
-            let _ = err.seek(SeekFrom::Start(end));
-        }
-        self.0.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
 }
 
 /// Writes an ending and the observation beside it, and returns the run's exit status: the

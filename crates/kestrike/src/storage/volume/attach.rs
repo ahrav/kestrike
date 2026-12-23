@@ -852,8 +852,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(AttachError::AuthorityBounds);
         }
         let read_windows = read.windows();
-        // The warm read length and layout unit size determine `bulk_max` for the recovery I/O share. The resulting
-        // bulk room bounds each checkpoint run's charge.
         let bulk_max = warm
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
@@ -1209,6 +1207,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// `is_lost` returns `true` if the table's admission is `Lost` or the volume previously observed that admission. An unwind during a tick, `close`, or a loss query also leaves the volume lost.
+    /// While the table's admission is `Open`, `CommandTable::lost` queries the driver, and a device loss the driver latched makes `is_lost` return `true`.
     ///
     /// Observing the loss through `is_lost` withdraws the storage's readiness attempt.
     /// `is_lost` arms the volume while the table queries its driver. A query that unwinds leaves the volume lost and its readiness withdrawn.
