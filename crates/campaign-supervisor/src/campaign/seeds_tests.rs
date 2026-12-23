@@ -3072,6 +3072,19 @@ fn suspects_name_the_supervised_jobs_of_the_lines_after_from() {
     crate::store::append_host(&file, format!("{rootless}\n").as_bytes()).unwrap();
     assert!(matches!(suspects(&case.root, 0), Err(Error::Held(_))));
     assert!(suspects(&case.root, 4).is_ok());
+    let fewer = |held: Result<(Vec<Suspect>, usize), Error>| match held {
+        Err(Error::Held(reason)) => reason.contains("fewer than the"),
+        _ => false,
+    };
+    assert!(fewer(suspects(&case.root, 5)));
+    std::fs::remove_file(&file).unwrap();
+    assert!(fewer(suspects(&case.root, 1)));
+    std::os::unix::fs::symlink(case.root.join("gone"), &file).unwrap();
+    let dangling = suspects(&case.root, 0).map(drop);
+    assert!(
+        matches!(dangling, Err(Error::Unreadable(_))),
+        "{dangling:?}"
+    );
 }
 
 #[test]
@@ -3198,9 +3211,10 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
     let file = case.root.join("suspects.jsonl");
     let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
     crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
-    let order = [Step::Sync, Step::Sync, Step::Stat, Step::Read];
+    let order = [Step::Sync, Step::Sync, Step::Read];
     let (probed, probes) = std::sync::mpsc::channel();
     let (list, mut next) = (file.clone(), 0);
+    let late = format!("{line}\n");
     let observe = move |step| {
         if order.get(next) != Some(&step) {
             return;
@@ -3212,18 +3226,22 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
             Err(std::fs::TryLockError::WouldBlock) => false,
             Err(std::fs::TryLockError::Error(error)) => panic!("the lock attempt: {error}"),
         };
+        if next == 1 {
+            let mut writer = std::fs::OpenOptions::new();
+            let mut writer = writer.append(true).open(&list).expect("the list opens");
+            std::io::Write::write_all(&mut writer, late.as_bytes()).expect("the line is written");
+        }
         probed.send((step, free)).unwrap();
     };
     let (listed, lines) =
         crate::store::fixture::observed(observe, || suspects(&case.root, 0)).unwrap();
-    assert_eq!((listed.len(), lines), (1, 1));
+    assert_eq!(
+        (listed.len(), lines),
+        (1, 1),
+        "a line written behind the measure is outside the end"
+    );
     let probes: Vec<_> = probes.try_iter().collect();
-    let expected = [
-        (Step::Sync, false),
-        (Step::Sync, false),
-        (Step::Stat, false),
-        (Step::Read, true),
-    ];
+    let expected = [(Step::Sync, false), (Step::Sync, false), (Step::Read, true)];
     assert_eq!(probes, expected);
 }
 
@@ -3351,18 +3369,18 @@ fn suspects_take_the_open_s_enoent_alone_as_no_list() {
             reached,
         )
     };
-    let (opened, reached) = listed(Some(0));
+    let (opened, reached) = listed(Some(1));
     assert!(
         matches!(opened, Ok((0, 0))),
         "the open's ENOENT reads as no list: {opened:?}"
     );
-    assert_eq!(reached, [Step::Open]);
-    let (status, reached) = listed(Some(1));
+    assert_eq!(reached, [Step::Open, Step::Open]);
+    let (status, reached) = listed(Some(2));
     assert!(
         matches!(&status, Err(Error::Unreadable(error)) if crate::store::fixture::vanished(error)),
         "the status query's ENOENT is a host fault: {status:?}"
     );
-    assert_eq!(reached, [Step::Open, Step::Stat]);
+    assert_eq!(reached, [Step::Open, Step::Open, Step::Stat]);
     let (read, _) = listed(None);
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
