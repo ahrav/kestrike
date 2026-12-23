@@ -96,6 +96,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             publication_due: Some(true),
             roll_due: Some(true),
             roll_active: Some(false),
+            spent: true,
         };
         let full = entry(&scene, now, &observed);
         let parts = |entry: &VolumeEntry| {
@@ -109,6 +110,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 entry.publication_due,
                 entry.roll_due,
                 entry.roll_active,
+                entry.spent,
             )
         };
         assert_eq!(
@@ -128,6 +130,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 Some(true),
                 Some(true),
                 Some(false),
+                true,
             )
         );
         let empty = entry(&scene, now, &Observed::UNAVAILABLE);
@@ -147,10 +150,11 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 None,
                 None,
                 None,
+                false,
             )
         );
         // Each row removes one part and names the one field that then reads unavailable; the rest stay at `full`.
-        let rows: [(&str, Observed, VolumeEntry); 9] = [
+        let rows: [(&str, Observed, VolumeEntry); 10] = [
             (
                 "enumeration",
                 Observed {
@@ -250,6 +254,17 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 },
                 VolumeEntry {
                     roll_active: empty.roll_active,
+                    ..full
+                },
+            ),
+            (
+                "spent",
+                Observed {
+                    spent: false,
+                    ..observed
+                },
+                VolumeEntry {
+                    spent: empty.spent,
                     ..full
                 },
             ),

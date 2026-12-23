@@ -166,7 +166,12 @@ impl HeldDirectory {
     /// The descriptor ties the file system check to the held directory even if its path changes. A failed read
     /// answers `false`.
     pub(crate) fn is_local(&self) -> bool {
-        super::binder::file_system_type(self.0.as_fd()).is_ok_and(super::local_fs::local)
+        self.file_system_type().is_ok_and(super::local_fs::local)
+    }
+
+    /// The held descriptor keeps the lookup tied to the same directory even if its path changes.
+    pub(crate) fn file_system_type(&self) -> io::Result<super::local_fs::Magic> {
+        super::binder::file_system_type(self.0.as_fd())
     }
 
     /// The path names the held directory while `self` lives when the resolving thread can follow the link under
@@ -251,6 +256,39 @@ impl HeldDirectory {
     /// `unnamed_with` propagates `openat` errors, including `EOPNOTSUPP` when the file system rejects `O_TMPFILE`.
     pub(crate) fn unnamed_with(&self, mode: libc::mode_t) -> io::Result<File> {
         self.openat(c".", libc::O_TMPFILE | libc::O_WRONLY, mode)
+    }
+
+    /// `inherits_acl` answers whether the held directory carries a default ACL, the attribute
+    /// `system.posix_acl_default`. A file system applies a directory's default ACL to a file created there in
+    /// the umask's place. The read names the directory by the descriptor's `/proc/thread-self/fd` path, since
+    /// `fgetxattr` refuses an `O_PATH` descriptor.
+    ///
+    /// # Errors
+    ///
+    /// `inherits_acl` returns `Ok(false)` when `getxattr` sets `errno` to `ENODATA` or `EOPNOTSUPP` and for an
+    /// attribute of no bytes, and propagates every other `getxattr` error.
+    pub(crate) fn inherits_acl(&self) -> io::Result<bool> {
+        let at = CString::new(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd()))
+            .expect("a decimal descriptor path holds no NUL byte");
+        // SAFETY: the path and the attribute's name are NUL-terminated and outlive the call, the borrow of
+        // `self` keeps the descriptor the path names open through it, and a null buffer of size 0 asks for the
+        // attribute's size alone.
+        let size = unsafe {
+            libc::getxattr(
+                at.as_ptr(),
+                c"system.posix_acl_default".as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if size >= 0 {
+            return Ok(size > 0);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(false),
+            _ => Err(error),
+        }
     }
 
     /// `link` creates a hard link named `name` to `file` in the held directory. It calls `linkat` on the

@@ -3,6 +3,8 @@
 //! - RECEIPT-NOT-A-RECORD: the soak refuses a receipt that aliases the mappings, an authority file, a retained
 //!   refusal record, a single-reach hold file, their staging files or a soak-store entry before it truncates or
 //!   writes the receipt.
+//!   `open_receipt` preserves the contents of an existing regular file.
+//!   A run refused before its first receipt write therefore keeps the receipt of an earlier run.
 //! - STATE-PATH-AT-THE-OPEN: the soak refuses a receipt, ahead of its create or truncation, where the state
 //!   directory's path names another directory than the one the owner lock holds, so a receipt addressed through
 //!   the path is compared with the records it can reach.
@@ -34,55 +36,100 @@ use crate::bind::{
 
 impl Locked<'_> {
     /// `open_receipt` resolves every state-record lookup through the directory the owner lock holds. After those lookups and
-    /// before it creates or truncates the receipt, it verifies that the state directory's path still names the held
+    /// before creating the receipt, `open_receipt` verifies that the state directory's path still names the held
     /// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
+    /// The returned [`Receipt`] truncates an existing regular file at its first nonempty write.
     ///
     /// # Errors
     ///
-    /// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
-    /// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, if the state directory's path names
-    /// a different directory, if the final lookup of [`STORE_DIR`] differs from the alias scan in directory identity or
-    /// presence, and if the receipt's opened parent is the store directory the alias scan listed, the one [`STORE_DIR`]
-    /// names at that check, the store directory this run holds, or the locked directory with the receipt at a
-    /// reserved name.
-    /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
-    /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
-    /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
-    /// state-directory read errors.
-    ///
-    /// `open_receipt` reports these errors when checking the store directory or publishing the receipt:
-    ///
+    /// - `KESTRIKE_SOAK_RECEIPT names a block device` when `path` or the opened entry is a block device.
+    /// - `KESTRIKE_SOAK_RECEIPT names the <record> record` when [`placed`], [`alias`] or [`resolved`] matches the
+    ///   receipt to a state record or a soak-store entry.
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
     ///   when the scanned and held store directories differ in device, inode, or mount, or only one exists.
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
-    /// - `<path> cannot be created` when `path` is at least `PATH_MAX` bytes long or the receipt name already
-    ///   exists at publication.
+    /// - `KESTRIKE_SOAK_RECEIPT names no path` when `path` is empty.
+    /// - `receipt: the path holds <n> bytes, and a path holds at most <limit> bytes` when `path` is at least
+    ///   `PATH_MAX` bytes long; `<limit>` is `PATH_MAX - 1`.
+    /// - `<path> cannot be created: <cause>` when [`Entry::of`] fails, when creating the unnamed file fails with
+    ///   an error other than `EOPNOTSUPP` or `EISDIR`, or when the link at the receipt name fails with `EEXIST`.
+    /// - `KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: <path> is <kind>` when the first open of an
+    ///   existing entry fails with `ENXIO` at a FIFO or a socket; `<kind>` is `a FIFO with no reader` or `a socket`.
+    /// - `receipt: <path>: <error>` when the first open of an existing entry fails with any other error, as with
+    ///   `EWOULDBLOCK` under a conflicting lease.
     /// - `receipt: /proc/thread-self/status: <error>` when the receipt name is absent and reading the calling
     ///   thread's umask fails.
+    /// - `receipt: <path>: the default ACL of the receipt's directory: <error>` when the receipt name is absent and
+    ///   [`HeldDirectory::inherits_acl`] fails.
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
-    ///   no name (O_TMPFILE): <error>` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
+    ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens and empties, or name a
+    ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
-    pub fn open_receipt(&self, path: &Path) -> Result<File, String> {
+    pub fn open_receipt(&self, path: &Path) -> Result<Receipt, String> {
         opened(path, self, self.store())
     }
 }
 
+/// A `Receipt` opened on an existing regular file preserves its contents until truncation succeeds.
+#[derive(Debug)]
+pub struct Receipt {
+    file: File,
+    /// `standing` marks an existing regular file awaiting truncation.
+    standing: bool,
+}
+
+impl io::Write for Receipt {
+    /// # Errors
+    ///
+    /// If truncation fails, `write` returns that error before writing any bytes. The next `write` with a nonempty
+    /// buffer retries truncation.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.standing && !bytes.is_empty() {
+            self.file.set_len(0)?;
+            self.standing = false;
+        }
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 #[cfg(test)]
-fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
+impl std::ops::Deref for Receipt {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
+#[cfg(test)]
+fn open_receipt(path: &Path, state: &OwnerLock) -> Result<Receipt, String> {
     Locked::under(state).open_receipt(path)
 }
 
-fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> {
+fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<Receipt, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
     }
-    let cannot = || format!("{} cannot be created", path.to_string_lossy());
-    if path.as_os_str().len() >= libc::PATH_MAX as usize {
-        return Err(cannot());
+    let cannot = |cause: &dyn std::fmt::Display| {
+        format!("{} cannot be created: {cause}", path.to_string_lossy())
+    };
+    let length = path.as_os_str().len();
+    if length == 0 {
+        return Err("KESTRIKE_SOAK_RECEIPT names no path".to_owned());
     }
-    let entry = Entry::of(path).map_err(|_| cannot())?;
+    if length >= libc::PATH_MAX as usize {
+        return Err(format!(
+            "receipt: the path holds {length} bytes, and a path holds at most {} bytes",
+            libc::PATH_MAX - 1
+        ));
+    }
+    let entry = Entry::of(path).map_err(|unplaced| cannot(&unplaced))?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_PARENT.take() {
         pause();
@@ -100,16 +147,24 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             if let Some(change) = BEHIND_UMASK.take() {
                 change();
             }
-            let file = entry.stage(mask).map_err(|error| unstaged(path, &error))?;
+            let mode = entry.mode(mask).map_err(|error| {
+                format!(
+                    "receipt: {}: the default ACL of the receipt's directory: {error}",
+                    path.display()
+                )
+            })?;
+            let file = entry.stage(mode).map_err(|error| unstaged(path, &error))?;
             (file, true)
         }
-        Err(error) if error.raw_os_error() == Some(libc::ENXIO) && entry.fifo_or_socket() => {
-            return Err(NO_READER.to_owned());
+        Err(error) => {
+            let stream = (error.raw_os_error() == Some(libc::ENXIO))
+                .then(|| entry.stream())
+                .flatten();
+            return Err(match stream {
+                Some(kind) => format!("{NO_READER}: {} is {kind}", path.display()),
+                None => format!("receipt: {}: {error}", path.display()),
+            });
         }
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            return Err(format!("receipt: {}: {error}", path.display()));
-        }
-        Err(_) => return Err(cannot()),
     };
     let own = file
         .metadata()
@@ -143,7 +198,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         entry.still_parent()?;
         if let Err(error) = entry.publish(&file) {
             let failed = || match error.kind() {
-                io::ErrorKind::AlreadyExists => cannot(),
+                io::ErrorKind::AlreadyExists => cannot(&error),
                 _ => format!("receipt: publishing {}: {error}", path.display()),
             };
             let may_stand = |seen: &dyn std::fmt::Display| {
@@ -169,10 +224,15 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         if let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
             return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
         }
-        file.set_len(0)
-            .map_err(|error| format!("receipt: {error}"))?;
+        return Ok(Receipt {
+            file,
+            standing: true,
+        });
     }
-    Ok(file)
+    Ok(Receipt {
+        file,
+        standing: false,
+    })
 }
 
 struct Entry<'p> {
@@ -182,10 +242,11 @@ struct Entry<'p> {
 }
 
 impl<'p> Entry<'p> {
-    fn of(path: &'p Path) -> io::Result<Self> {
-        let (directory, name) = HeldDirectory::containing(path)?;
+    fn of(path: &'p Path) -> Result<Self, Unplaced> {
+        let (parent, name) = HeldDirectory::split(path).map_err(|_| Unplaced::Name)?;
+        let directory = HeldDirectory::open(parent).map_err(Unplaced::Directory)?;
         // `of` requires read permission on the receipt's directory.
-        directory.readable()?;
+        directory.readable().map_err(Unplaced::Unread)?;
         Ok(Self {
             directory,
             name,
@@ -206,16 +267,19 @@ impl<'p> Entry<'p> {
         self.directory.entry(self.name, flags, 0o666)
     }
 
-    /// `fifo_or_socket` follows a final symbolic link and answers `true` for a FIFO or a socket. The lookup follows
-    /// the failed open, so replacing the entry between open and lookup can change the refusal text; the caller
-    /// refuses the open either way. A failed lookup answers `false`.
-    fn fifo_or_socket(&self) -> bool {
-        self.directory
-            .target_metadata(self.name)
-            .is_ok_and(|named| {
-                let kind = named.file_type();
-                kind.is_fifo() || kind.is_socket()
-            })
+    /// `stream` follows a final symbolic link and names the kind of stream there, [`FIFO`] or [`SOCKET`], and
+    /// answers `None` for every other kind and for a failed lookup. The lookup follows the failed open, so
+    /// replacing the entry between open and lookup can change the refusal text; the caller refuses the open
+    /// either way.
+    fn stream(&self) -> Option<&'static str> {
+        let kind = self.directory.target_metadata(self.name).ok()?.file_type();
+        if kind.is_fifo() {
+            Some(FIFO)
+        } else if kind.is_socket() {
+            Some(SOCKET)
+        } else {
+            None
+        }
     }
 
     fn still_parent(&self) -> Result<(), String> {
@@ -231,11 +295,26 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
-    /// `mask` records the calling thread's umask before staging.
-    fn stage(&self, mask: u32) -> io::Result<File> {
+    /// `mode` returns the mode the receipt's create requests: `0o666` where the receipt's directory carries a
+    /// default ACL, which the file system applies in the umask's place, and `0o666 & !mask` elsewhere, so the
+    /// staged file takes the mode of a file created at the name with `O_CREAT` and `0o666`. `mask` is the
+    /// calling thread's umask.
+    fn mode(&self, mask: u32) -> io::Result<u32> {
+        #[cfg(test)]
+        if let Some(code) = UNREAD_ACL.take() {
+            return Err(io::Error::from_raw_os_error(code));
+        }
+        Ok(if self.directory.inherits_acl()? {
+            0o666
+        } else {
+            0o666 & !mask
+        })
+    }
+
+    fn stage(&self, mode: u32) -> io::Result<File> {
         #[cfg(test)]
         STAGE_CALLS.set(STAGE_CALLS.get() + 1);
-        self.directory.unnamed_with(0o666 & !mask)
+        self.directory.unnamed_with(mode)
     }
 
     /// `published` opens the receipt's name as the link itself and compares the opened entry with `file` by
@@ -270,20 +349,42 @@ impl<'p> Entry<'p> {
     }
 }
 
+/// [`Entry::of`] returns `Unplaced` on failure. Its `Display` text supplies `<cause>` in
+/// `<path> cannot be created: <cause>`.
+#[derive(Debug)]
+enum Unplaced {
+    Name,
+    Directory(io::Error),
+    Unread(io::Error),
+}
+
+impl std::fmt::Display for Unplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name => f.write_str("the path ends in no file name"),
+            Self::Directory(error) => write!(f, "its directory: {error}"),
+            Self::Unread(error) => write!(f, "its directory cannot be read: {error}"),
+        }
+    }
+}
+
 fn unstaged(path: &Path, error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(libc::EOPNOTSUPP | libc::EISDIR) => format!(
             "receipt: {}: a receipt that does not exist yet needs a directory whose file system makes a file with \
-             no name (O_TMPFILE): {error}",
+             no name (O_TMPFILE): {error}; create the file first, which the run then opens and empties, or name a \
+             directory of another file system",
             path.display()
         ),
-        _ => format!("{} cannot be created", path.to_string_lossy()),
+        _ => format!("{} cannot be created: {error}", path.to_string_lossy()),
     }
 }
 
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
 const LINKED: &str = "the staged file holds a link";
 const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
+const FIFO: &str = "a FIFO with no reader";
+const SOCKET: &str = "a socket";
 const UMASK_SOURCE: &str = "/proc/thread-self/status";
 
 const UMASK_BYTES: usize = 64 * 1024;
@@ -826,6 +927,9 @@ thread_local! {
     /// `Entry::published` returns this error number in place of its metadata reads on the calling thread's next
     /// call that opens the receipt's name.
     static UNREAD_NAME: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// When set, `UNREAD_ACL` makes the calling thread's next `Entry::mode` call return an `io::Error` with the
+    /// stored OS error code before reading the default ACL.
+    static UNREAD_ACL: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// `umask` reads this path in place of [`UMASK_SOURCE`] on the calling thread's next call.
     static UMASK_AT: std::cell::Cell<Option<std::path::PathBuf>> = const { std::cell::Cell::new(None) };
     /// `read_once` simulates `EINTR` for the calling thread's next `INTERRUPTED_READS` attempts, ahead of the

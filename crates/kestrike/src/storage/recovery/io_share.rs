@@ -216,8 +216,7 @@ impl IoShare {
         self.part.saturating_add(capacity as u64)
     }
 
-    /// An empty bucket admits `capacity - RESERVE` as one bulk charge. Attach bounds a checkpoint run's charge by
-    /// the bucket's bulk room.
+    /// An empty bucket admits `capacity - RESERVE` as one bulk charge.
     pub(crate) fn bulk_room(&self) -> u64 {
         (self.bulk / u128::from(self.interval)) as u64
     }
