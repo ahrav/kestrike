@@ -319,7 +319,15 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
                  form, the current directory or a link's target could not be read, or it passes \
                  more links than the kernel follows"
             ),
-            "name the --state-dir by an absolute path whose links all resolve",
+            match release {
+                true => {
+                    "name the directory that holds this binding's record by an absolute path \
+                         whose links all resolve; where no such path reaches it, escalate with \
+                         this output to the owner of the host's bindings, and change no entry on \
+                         the way to it"
+                }
+                false => "name the --state-dir by an absolute path whose links all resolve",
+            },
         ),
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::AlreadyExists => {
             Slip::of(format!("{at} exists and is no directory"), named)
@@ -765,7 +773,8 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
          record {record} in place"
     );
     let unconfirmed = "where what wrote a record, its binding or its dataplane's stop cannot be \
-                       confirmed, escalate with this output to the owner of the host's bindings";
+                       confirmed, or where that build refuses a record of another owner's \
+                       directory, escalate with this output to the owner of the host's bindings";
     let others_too = "--other-state-dir for each other owner's state directory";
     match error {
         MappingsError::Version => match (release, arguments.others.is_empty()) {
@@ -1757,6 +1766,23 @@ mod tests {
             );
             assert_eq!(bound.cause, released.cause, "{fault:?}");
         }
+        let error = refused_at("/run", StateDirFault::Untrusted(PathFault::Unresolved));
+        let released = state_dir_slip(Path::new(STATE), true, &error);
+        let released = released.expect("premise: a slip at a release");
+        for word in [
+            "name the directory that holds this binding's record by an absolute path whose links all resolve",
+            "where no such path reaches it, escalate with this output",
+            "change no entry on the way to it",
+        ] {
+            assert!(released.remedy.contains(word), "{word}: {released:?}");
+        }
+        let bound = state_dir_slip(Path::new(STATE), false, &error);
+        let bound = bound.expect("premise: a slip at a bind");
+        assert_eq!(
+            bound.remedy,
+            "name the --state-dir by an absolute path whose links all resolve"
+        );
+        assert_eq!(bound.cause, released.cause);
     }
 
     fn manifest_lines(error: &WcError) -> Vec<String> {
@@ -2425,7 +2451,7 @@ mod tests {
             &[
                 "leave the record /run/kb/mappings in place and have the binding's owner state what wrote it",
                 "a binding that another kestrike-bind build made is released with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir /run/kb and --other-state-dir for each other owner's state directory",
-                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
+                "cannot be confirmed, or where that build refuses a record of another owner's directory, escalate with this output to the owner of the host's bindings",
             ],
         );
         let either = bind_lines(&version(), &release_request(&others), None);
@@ -2439,7 +2465,7 @@ mod tests {
             &[
                 "leave each record in place and have each binding's owner state what wrote it",
                 "as that build's kestrike-bind --release --state-dir for the binding's directory and --other-state-dir for each other owner's state directory",
-                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
+                "cannot be confirmed, or where that build refuses a record of another owner's directory, escalate with this output to the owner of the host's bindings",
             ],
         );
         let bound = bind_lines(&version(), &bind_request(&others), None);
@@ -2453,7 +2479,7 @@ mod tests {
             &[
                 "leave the record in place and have the owner of that --other-state-dir state what wrote it",
                 "is that owner's to release with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir <that directory> and --other-state-dir for each other owner's state directory",
-                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
+                "cannot be confirmed, or where that build refuses a record of another owner's directory, escalate with this output to the owner of the host's bindings",
             ],
         );
         assert!(!bound[1].contains("/run/kb/mappings"), "{bound:#?}");
