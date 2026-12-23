@@ -250,10 +250,18 @@ fn named_at_the_role_read() -> World {
     }
 }
 
+type Customize = fn(&World, Drive<'static>) -> Drive<'static>;
+type ParkRow = (
+    &'static str,
+    fn() -> World,
+    Customize,
+    &'static str,
+    Publishes,
+);
+
 #[test]
 fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_its_refusal() {
     use Publishes::{EntrylessParked, StartingAlone, UnheldParked};
-    type Customize = fn(&World, Drive<'static>) -> Drive<'static>;
     let plain: Customize = |_, drive| drive;
     let refused_connect: Customize = |_, drive| Drive {
         refused: Some(SpdkAttachError::Connect),
@@ -275,7 +283,7 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             ..drive
         }
     };
-    let rows: [(&str, fn() -> World, Customize, &str, Publishes); 10] = [
+    let rows: [ParkRow; 10] = [
         ("nobody holding", unheld, plain, "Unheld", UnheldParked),
         (
             "nobody holding, and another shard's name behind the Report",
