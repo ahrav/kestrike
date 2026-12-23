@@ -4096,6 +4096,11 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             panic!("a status row")
         };
         parts[0].flags.store = false;
+        assert_eq!(
+            fired(row, &gap).len(),
+            0,
+            "{signal}: a clean tick whose store flag reads false leaves a quiet row silent"
+        );
         let ended = [control.clone(), whole, control.clone()].concat();
         assert_eq!(
             fired(row, &ended).len(),
