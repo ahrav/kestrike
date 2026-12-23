@@ -93,7 +93,7 @@ the row's `probe.identity` and `probe.command` as written, with the campaign's
 credentials, and removes the earlier receipt first. It writes a receipt only for a
 probe that was refused with the row's expected text, so a probe that was not refused
 leaves the fence with no receipt, which the contract check reports as `probe-missing`;
-the check's message for it still names `scripts/probe_fence.py`, the script this tool
+the check's message for it still names "scripts/probe_fence.py", the script this tool
 replaces, since the message stands in `crates/kestrike-tools/src/chaos_contract/receipts.rs`,
 a path the contract freezes, and waits for its own change.
 For the four credential fences
