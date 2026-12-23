@@ -1501,7 +1501,10 @@ A run goes through these steps:
    `corpus/`, or restores the one at `corpus.old/` where `corpus/` is
    vacant, and removes a directory beside it at `corpus.old/` or
    `corpus.new/`, an original that another party's renames left there
-   included. Behind that party's move of `corpus.new/` to `corpus.old/`
+   included. A file or a symlink at `corpus`, `corpus.old` or
+   `corpus.new` ends that start with exit 4 ahead of any removal, as
+   stated above for an entry at one of those names that is no
+   directory. Behind that party's move of `corpus.new/` to `corpus.old/`
    and of `corpus/` to `corpus.new/` at the swap's first read, the
    first exit reads a vacant `corpus/` and writes no record, and the
    next start restores the merged directory and removes the original. A
