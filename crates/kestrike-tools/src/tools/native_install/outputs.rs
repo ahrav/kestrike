@@ -104,11 +104,24 @@ fn unlisted(directory: &Path, stays: &str) -> impl Fn(io::Error) -> String {
     move |error| format!("{} cannot be listed{stays}: {error}", directory.display())
 }
 
-fn placed(path: &Path, kind: &Metadata) -> io::Result<(u64, Option<u64>)> {
-    Ok((kind.dev(), entry(path)?.mount))
+type Mounted<'a> = &'a dyn Fn(&Path) -> io::Result<Option<u64>>;
+
+fn mounted(path: &Path) -> io::Result<Option<u64>> {
+    Ok(entry(path)?.mount)
+}
+
+fn placed(path: &Path, kind: &Metadata, mounted: Mounted) -> io::Result<(u64, u64)> {
+    match mounted(path)? {
+        Some(mount) => Ok((kind.dev(), mount)),
+        None => Err(io::Error::other("the kernel's statx reports no mount ID")),
+    }
 }
 
 pub(super) fn tree(generated: &Path, stays: &str) -> Result<(), String> {
+    tree_by(generated, stays, &mounted)
+}
+
+fn tree_by(generated: &Path, stays: &str, mounted: Mounted) -> Result<(), String> {
     let mut root = None;
     for directory in [
         generated.to_path_buf(),
@@ -120,7 +133,7 @@ pub(super) fn tree(generated: &Path, stays: &str) -> Result<(), String> {
         if !kind.is_dir() {
             return Err(format!("{} is no directory{stays}", directory.display()));
         }
-        let place = placed(&directory, &kind).map_err(&unlisted)?;
+        let place = placed(&directory, &kind, mounted).map_err(&unlisted)?;
         if *root.get_or_insert(place) != place {
             return Err(format!(
                 "{} stands on another mount than {}{stays}",
@@ -196,8 +209,12 @@ fn other_entries(output: &Path) -> String {
 /// `standing` returns a sentence naming the first entry of `outputs` that breaks the module's
 /// form, or the directory whose listing fails.
 pub(super) fn standing(outputs: &Path) -> Result<BTreeMap<String, bool>, String> {
+    standing_by(outputs, &mounted)
+}
+
+fn standing_by(outputs: &Path, mounted: Mounted) -> Result<BTreeMap<String, bool>, String> {
     let place = fs::symlink_metadata(outputs)
-        .and_then(|kind| placed(outputs, &kind))
+        .and_then(|kind| placed(outputs, &kind, mounted))
         .map_err(unlisted(outputs, STAYS))?;
     let mut names = BTreeMap::new();
     for entry in entries(outputs).map_err(unlisted(outputs, STAYS))? {
@@ -207,7 +224,8 @@ pub(super) fn standing(outputs: &Path) -> Result<BTreeMap<String, bool>, String>
             |error: io::Error| format!("reading the output {shown} failed{STAYS}: {error}");
         let name = entry.file_name().unwrap_or_default().as_bytes();
         let kind = fs::symlink_metadata(&entry).map_err(unread)?;
-        if !digits(name) || !kind.is_dir() || placed(&entry, &kind).map_err(unread)? != place {
+        let placed = placed(&entry, &kind, mounted).map_err(unread)?;
+        if !digits(name) || !kind.is_dir() || placed != place {
             return Err(format!(
                 "the entry {shown} is no output{STAYS}: an output is a directory of the mount \
                  of {}, named by 16 lowercase hexadecimal digits",

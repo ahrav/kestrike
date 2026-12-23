@@ -4139,8 +4139,11 @@ every other refusal.
 The rule reads the tree by its names behind the records' open, so an entry of `outputs`
 exchanged between the word's read and the script's removal is outside it; the lock orders the
 programs that take it. The word reads the mount of an entry from the kernel's `statx`, as the
-word `prefix` does, and compares devices alone where the kernel reports no mount: a bind mount
-of the tree's own file system at `outputs` or at an entry of it is a refusal.
+word `prefix` does, and a bind mount of the tree's own file system at `outputs` or at an entry
+of it is a refusal. Where the kernel reports no mount for one of the three directories or for
+an entry of `outputs`, which Linux before 5.8 does, `tree` and `unnamed-outputs` refuse the tree
+with `the kernel's statx reports no mount ID` behind the entry's name, so a writer writes
+nothing and the sweep removes nothing there; the word `prefix` keeps its own rule.
 
 `tree GENERATED` prints nothing and exits 0 where GENERATED, `GENERATED/installs` and
 `GENERATED/outputs` are directories and no links, on one device and one mount. Otherwise it

@@ -5,8 +5,8 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use super::{
-    FILES, RULE, Refused, named, named_output, read, recorded_in, tree_word, unnamed,
-    unnamed_outputs,
+    FILES, RULE, Refused, named, named_output, read, recorded_in, standing_by, tree_by, tree_word,
+    unnamed, unnamed_outputs,
 };
 use crate::paths::tests::Scratch;
 use crate::red_green::evidence::tests::mkfifo;
@@ -264,6 +264,55 @@ fn a_listing_of_the_records_that_fails_behind_its_first_entries_is_refused() {
     let unopened = Err::<std::iter::Empty<_>, _>(std::io::Error::other("no open"));
     let refused = recorded_in(&installs, &own, unopened);
     assert_eq!(refused, Err(format!("{unlisted}no open")));
+}
+
+#[test]
+fn a_mount_that_differs_or_that_the_kernel_does_not_report_is_refused_on_one_device() {
+    let made = tree("outputs-mounts");
+    let generated = &made.generated;
+    let outputs = generated.join("outputs");
+    let one = |_: &Path| Ok(Some(1));
+    assert_eq!(tree_by(generated, "", &one), Ok(()));
+    let standing = standing_by(&outputs, &one).map(|names| names.len());
+    assert_eq!(standing, Ok(3));
+    let unreported = |_: &Path| Ok(None);
+    let no_mount = "the kernel's statx reports no mount ID";
+    assert_eq!(
+        tree_by(generated, "", &unreported),
+        Err(format!(
+            "{} cannot be listed: {no_mount}",
+            generated.display()
+        ))
+    );
+    assert_eq!(
+        standing_by(&outputs, &unreported),
+        Err(format!(
+            "{} cannot be listed, so every output stays: {no_mount}",
+            outputs.display()
+        ))
+    );
+    let entry_unreported = |path: &Path| Ok((!path.ends_with(UNNAMED)).then_some(1));
+    assert_eq!(
+        standing_by(&outputs, &entry_unreported),
+        Err(format!(
+            "reading the output {} failed, so every output stays: {no_mount}",
+            outputs.join(UNNAMED).display()
+        ))
+    );
+    let outputs_elsewhere = |path: &Path| Ok(Some(if path.ends_with("outputs") { 2 } else { 1 }));
+    assert_eq!(
+        tree_by(generated, "", &outputs_elsewhere),
+        Err(format!(
+            "{} stands on another mount than {}",
+            outputs.display(),
+            generated.display()
+        ))
+    );
+    let entry_elsewhere = |path: &Path| Ok(Some(if path.ends_with(UNNAMED) { 2 } else { 1 }));
+    assert_eq!(
+        standing_by(&outputs, &entry_elsewhere),
+        Err(no_output(&made, UNNAMED))
+    );
 }
 
 #[test]
