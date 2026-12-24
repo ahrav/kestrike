@@ -373,6 +373,8 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
     /// `read_volume` returns `Unlisted` if the exchange fails, the reply does
     /// not identify the last page, or `volumeSet` does not contain exactly
     /// one item with `volumeId` equal to `volume`.
+    /// `read_volume` also returns `Unlisted` when `capacity` rejects the
+    /// row's `size` or `stated_layout` rejects the row's `tagSet`.
     fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
         one_volume(&mut self.client, &volume, listed_layout)
     }

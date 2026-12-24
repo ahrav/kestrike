@@ -390,6 +390,8 @@ pub struct ZoneStatus {
     pub unnamed: Option<u32>,
     /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
     pub gate: Option<(State, Option<Reason>)>,
+    /// `owed` counts the entries in the zone loop's `replace::Owed` at survey time.
+    pub owed: usize,
     /// The survey's sequence number in this loop, 1 for the first survey.
     pub tick: u64,
     /// The caller's elapsed time at the loop's first survey.
@@ -399,6 +401,9 @@ pub struct ZoneStatus {
 #[derive(Debug, Clone, Default)]
 pub struct Exposure {
     since: BTreeMap<Shard, u64>,
+    // Each entry pairs the shard's last observed target with the time of the first consecutive observation of
+    // that target.
+    owners: BTreeMap<Shard, (Target, u64)>,
 }
 
 impl Exposure {
@@ -416,7 +421,20 @@ impl Exposure {
         Some(now_us.saturating_sub(*since))
     }
 
+    pub fn owned_us(&self, shard: Shard, target: Target, now_us: u64) -> u64 {
+        match self.owners.get(&shard) {
+            Some(&(kept, since_us)) if kept == target => since_us,
+            _ => now_us,
+        }
+    }
+
+    pub fn own(&mut self, shard: Shard, target: Target, now_us: u64) {
+        let since_us = self.owned_us(shard, target, now_us);
+        self.owners.insert(shard, (target, since_us));
+    }
+
     pub fn retain(&mut self, listed: impl Fn(Shard) -> bool) {
         self.since.retain(|&shard, _| listed(shard));
+        self.owners.retain(|&shard, _| listed(shard));
     }
 }

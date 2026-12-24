@@ -377,6 +377,15 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 4)));
     assert_eq!(
         (
+            records::WIDE_SHARD_VERSION,
+            records::WIDE_STANDBY_VERSION,
+            records::WIDE_SINGLE_REACH_VERSION,
+        ),
+        (5, 6, 7),
+        "one wide version for each record length, each above the declared ranges"
+    );
+    assert_eq!(
+        (
             records::SHARD_VERSION,
             records::STANDBY_VERSION,
             records::SINGLE_REACH_VERSION,
@@ -509,6 +518,109 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
     }
 }
 
+#[test]
+fn a_writer_of_a_wide_shard_version_is_refused_beside_this_build_and_admitted_beside_a_reader_of_them()
+ {
+    let current = FormatSet::current();
+    let with_shard = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
+    };
+    let landed = with_shard((2, 4), (2, 4));
+    let reader = with_shard((2, 7), (2, 4));
+    let writer = with_shard((2, 7), (2, 7));
+    assert_eq!(
+        current, landed,
+        "this build declares the landed build's row: reads and writes of 2 to 4"
+    );
+    let unread = Family::ShardRecord;
+    for top in [5, 6, 7] {
+        let writes = with_shard((2, top), (2, top));
+        assert_eq!(
+            compatible(&current, &writes),
+            Err(FormatRefusal::PresentReads(unread)),
+            "a writer of versions up to {top} over this build"
+        );
+        assert_eq!(
+            compatible(&writes, &current),
+            Err(FormatRefusal::TargetReads(unread)),
+            "a writer of versions up to {top} rolled back to this build"
+        );
+    }
+    assert_eq!(
+        (compatible(&landed, &current), compatible(&current, &landed)),
+        (Ok(()), Ok(())),
+        "this build beside the landed build, in both orders"
+    );
+    let cases = [
+        (
+            "this build beside the landed build",
+            landed,
+            current,
+            Ok(()),
+        ),
+        (
+            "a reader of the wide versions over this build",
+            current,
+            reader,
+            Ok(()),
+        ),
+        (
+            "a writer of the wide versions over this build",
+            current,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the reader rolled back to this build",
+            reader,
+            current,
+            Ok(()),
+        ),
+        ("the reader beside itself", reader, reader, Ok(())),
+        ("the writer over the reader", reader, writer, Ok(())),
+        (
+            "the writer rolled back to this build",
+            writer,
+            current,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        (
+            "the writer rolled back to the reader",
+            writer,
+            reader,
+            Ok(()),
+        ),
+        ("the writer beside itself", writer, writer, Ok(())),
+    ];
+    for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let decision = match expected {
+            Ok(()) => Decision::Accepted,
+            Err(_) => Decision::Refused(Reason::Incompatible),
+        };
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected.is_err(), "{what}");
+    }
+}
+
 /// This build's volume writers name a shard, which format 4 holds, so its table declares writes of volume formats
 /// 2 to 4: the gate refuses it beside a build that reads formats 2 to 3, as the target and as the present build,
 /// and admits it beside a build that reads format 4 and writes none, in both directions.
@@ -566,25 +678,32 @@ fn the_format_table_s_source_names_no_status_schema() {
     assert_eq!(status_schema_lines(comment), [""; 0]);
 }
 
-fn sent(back: bool, present: FormatSet, target: FormatSet) -> TickOutcome {
+type Make = fn(Release) -> Command;
+
+/// The decision on a `Start` or a `Rollback` of color A for a release that lists `sets[0]` for the build the hosts
+/// report and `sets[1]` for the build sent. Where `third` is given, host 4, of color B and last in zone order,
+/// reports a third build that the release lists with that set. With `halt` the gate holds a latched halt and no
+/// unreleased action when it takes the command.
+fn sent(command: Make, sets: [FormatSet; 2], third: Option<FormatSet>, halt: bool) -> TickOutcome {
+    const THIRD: [u8; 32] = [0x3C; 32];
+    let (mut gate, mut world) = (gate(), solo());
+    if halt {
+        tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        world.later(10_001);
+        let stopped = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(stopped.state, State::Halted);
+        let id = gate.unreleased().next().unwrap().id;
+        world.later(1);
+        tick(&mut gate, &mut world, vec![Command::Abandon { id }]);
+        world.later(1);
+    }
     let mut release = release(2, NEW);
-    release.formats = vec![(OLD, present), (NEW, target)];
-    let command = if !back {
-        start(A, release)
-    } else {
-        Command::Rollback {
-            authorization: Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
-                },
-                target: NEW,
-                until_us: u64::MAX,
-            },
-            release,
-        }
-    };
-    tick(&mut gate(), &mut solo(), vec![command])
+    release.formats = vec![(OLD, sets[0]), (NEW, sets[1])];
+    if let Some(third) = third {
+        release.formats.push((THIRD, third));
+        world.hosts.get_mut(&host(4)).unwrap().digest = Some(THIRD);
+    }
+    tick(&mut gate, &mut world, vec![command(release)])
 }
 
 /// `set` with `versions` as the row of `family`.
@@ -603,14 +722,21 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
     let writer = with_row(current, block, Versions::both(atomic, sealed));
     let peer = with_row(current, block, Versions::one(atomic));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
-    for (what, back, present, target, expected) in [
-        ("onto a writer", false, current, writer, ok),
-        ("back from a writer", true, writer, current, ok),
-        ("onto a writer over a peer", false, peer, writer, no),
-        ("back from a writer to a peer", true, writer, peer, no),
-        ("back from an atomic peer", true, peer, current, ok),
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    let [c, w, p] = [current, writer, peer];
+    let stop = Decision::Refused(Reason::Halted);
+    for (what, command, sets, third, expected) in [
+        ("onto a writer", onto, [c, w], None, ok),
+        ("back from a writer", back, [w, c], None, ok),
+        ("onto a writer over a peer", onto, [p, w], None, no),
+        ("back from a writer to a peer", back, [w, p], None, no),
+        ("back from an atomic peer", back, [p, c], None, ok),
+        ("onto a writer, third reader", onto, [c, w], Some(c), ok),
+        ("onto a writer, third peer", onto, [c, w], Some(p), no),
+        ("back to a peer, third reader", back, [c, p], Some(c), ok),
+        ("back to a peer, third writer", back, [c, p], Some(w), no),
     ] {
-        let outcome = sent(back, present, target);
+        let outcome = sent(command, sets, third, false);
         assert_eq!(outcome.decisions, [expected], "{what}");
         assert_eq!(
             outcome.admitted.is_empty(),
@@ -618,6 +744,11 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
             "{what}: {:?}",
             outcome.admitted
         );
+        // A latched halt refuses a `Start` ahead of the format check and passes a `Rollback` to it.
+        let started = matches!(command(release(2, NEW)), Command::Start { .. });
+        let under_halt = if started { stop } else { expected };
+        let halted = sent(command, sets, third, true);
+        assert_eq!(halted.decisions, [under_halt], "{what}, halted");
     }
 }
 
@@ -812,33 +943,34 @@ fn a_rollout_onto_the_writer_of_the_dated_forms_and_its_rollback_are_admitted_be
     let writer = FormatSet::current();
     let (landed, reader) = dated_builds(writer);
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
-    for (what, back, present, target, expected) in [
-        ("onto the reader", false, landed, reader, ok),
-        ("back from the reader", true, reader, landed, ok),
-        ("onto the writer over the reader", false, reader, writer, ok),
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    for (what, command, present, target, expected) in [
+        ("onto the reader", onto, landed, reader, ok),
+        ("back from the reader", back, reader, landed, ok),
+        ("onto the writer over the reader", onto, reader, writer, ok),
         (
             "back from the writer to the reader",
-            true,
+            back,
             writer,
             reader,
             ok,
         ),
         (
             "onto the writer over the landed build",
-            false,
+            onto,
             landed,
             writer,
             no,
         ),
         (
             "back from the writer to the landed build",
-            true,
+            back,
             writer,
             landed,
             no,
         ),
     ] {
-        let outcome = sent(back, present, target);
+        let outcome = sent(command, [present, target], None, false);
         assert_eq!(outcome.decisions, [expected], "{what}");
         assert_eq!(
             outcome.admitted.is_empty(),
@@ -907,33 +1039,34 @@ fn a_rollout_onto_this_build_and_its_rollback_are_refused_beside_a_form_0_build_
     let current = FormatSet::current();
     let (form_0, writer) = checkpoint_builds(current);
     let no = Decision::Refused(Reason::Incompatible);
-    for (what, back, present, target) in [
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    for (what, command, present, target) in [
         (
             "onto this build over a build of form 0",
-            false,
+            onto,
             form_0,
             current,
         ),
         (
             "back from this build to a build of form 0",
-            true,
+            back,
             current,
             form_0,
         ),
         (
             "onto a writer past the reads over this build",
-            false,
+            onto,
             current,
             writer,
         ),
         (
             "back from a writer past the reads to this build",
-            true,
+            back,
             writer,
             current,
         ),
     ] {
-        let outcome = sent(back, present, target);
+        let outcome = sent(command, [present, target], None, false);
         assert_eq!(outcome.decisions, [no], "{what}");
         assert!(
             outcome.admitted.is_empty(),
@@ -2371,6 +2504,29 @@ fn a_fresh_ended_reading_taken_while_the_old_report_is_out_of_the_view_stays_in_
         assert!(sixth_reported(&mut world));
         let transfer = transfer_of_the_third(&gate, &mut world);
         assert_eq!(admitted_pairs(&transfer), [(3, 3)], "{retired}");
+    }
+}
+
+/// The fresh reading supersedes one volume named by host 2's stale report for shard 6.
+/// Host 2's report keeps `SIXTH_SPARE` named. The gate refuses shard 3's transfer with `Reason::Inventory` when
+/// the listing omits `SIXTH_SPARE` and admits the transfer when the listing shows `SIXTH_SPARE` as detached.
+#[test]
+fn a_superseded_volume_of_an_omitted_shard_leaves_the_shard_s_other_volume_named() {
+    use crate::failover::records::VolumeState::Fresh;
+    let (gate, mut world) = superseded_by_a_fresh_reading(false);
+    let mut spare = standby_entry(&world.records[&shard(6)]);
+    (spare.volume, spare.volume_state) = (volume(SIXTH_SPARE), Some(Fresh));
+    world.departed.push((host(2), spare));
+    for reading in ["held", "left"] {
+        world.later(1);
+        world.relist = rowless;
+        let unlisted = transfer_of_the_third(&gate, &mut world);
+        let refused = [Decision::Refused(Reason::Inventory)];
+        assert_eq!(unlisted.decisions, refused, "the fresh reading {reading}");
+        world.relist = |rows| rowless(rows).and_then(spare_detached);
+        let detached = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(admitted_pairs(&detached), [(3, 3)], "{reading}");
+        world.departed.retain(|(at, _)| *at == host(2));
     }
 }
 

@@ -469,7 +469,7 @@ fn replay_through(
         certified: 9,
         end,
     };
-    let (live, report, _) = patch(
+    let (live, report, _, _) = patch(
         write,
         (Crc32c::detect(), super::delta_tests::shard(), SESSION),
         (&prefix, &super::delta_replay_tests::limits()),

@@ -2108,7 +2108,7 @@ fn a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record()
             &holder_of(c_host()),
             target,
             c_pair(),
-            Err(NotSole::Unreadable),
+            Err(crate::storage::PolledRefusal::UNREADABLE),
             &reads,
             sent_at
         ),
@@ -3393,6 +3393,50 @@ fn a_page_cap_at_the_empty_page_passes_step_one() {
     assert_eq!(card.log, FULL);
 }
 
+#[test]
+fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap() {
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = restart_tests::store(shard_record(), with_c());
+    let past = ending_at(shard_record(), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = restart_tests::writes(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (local, reads) = counting(stored_c());
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &local, &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            Check::PastLimit(PastLimit {
+                version: 6,
+                ..restart_tests::past_limit(4)
+            }),
+            None
+        )
+    );
+    assert!(matches!(path.next(&refused), Next::Stop));
+    assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        restart_tests::writes(&store),
+        unwritten,
+        "no compare-and-swap and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    plant_chain(&store, &ending_at(shard_record(), LSN_LIMIT + 1));
+    let (local, reads) = counting(stored_c());
+    let taken = takeover_of(&store, c_host())
+        .run(&mut client(&store), &local, &mut card)
+        .expect("a chain that ends at the last LSN's successor passes step 1");
+    assert_eq!(taken.session().target(), own_target());
+    assert_eq!(reads.get(), 1, "step 2 read the host-local record");
+    assert_eq!(card.log, FULL);
+}
+
 /// A takeover over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
 /// does not hold, refuses `Named` at step 1: no read of the host-local record, no compare-and-swap, no device command
 /// and no page write, with no recovery hint, so the takeover's next step is a stop and the predecessor keeps its
@@ -4645,7 +4689,7 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
         writer.replace(&read, dropped).unwrap();
         if gone {
             let witness = reconciler
-                .detachable(&shard_now(&store), volume_id(), b_host())
+                .detachable(&shard_now(&store), volume_id(), b_host(), &[])
                 .unwrap();
             let others: Vec<String> = [owner_host(), c_host()]
                 .map(|host| instance_of(host).as_str().to_owned())
@@ -4665,7 +4709,7 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                 settle: 300,
             };
             reconciler
-                .release_attach(&gate, &shard_now(&store), &witness, &listings, settle)
+                .release_attach(&gate, &shard_now(&store), &witness, &listings, settle, &[])
                 .unwrap();
         }
         let record = volume_now(&store);

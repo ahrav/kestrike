@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-sessions-with-every-owner-waiting-request-revisit",
+  "kind": "contract-change",
+  "changed": "The invariant of b-sessions-with-every-owner gains a clause on a request that waits. Before, the place of a waiting operation in its slot's list only rose: a get or a put that waited for the engine's room at a later endpoint ended OwnerUnavailable when that endpoint refused it, also where an earlier-listed endpoint had taken the slot at a higher tenure meanwhile and no engine had ever admitted it. Now only a get or a put that no engine admitted, refused or passed over for a fault at the place where it waited for the engine's room, revisits an earlier endpoint of its slot that holds the slot's route, by one offer at that endpoint in the turn of the refusal (THE WAITING REQUEST'S REVISIT in net/driver/router.rs): admitted there it stops, without room there it waits at that endpoint, and refused there the walk goes on behind the place it had waited at. An operation that waits at the earlier endpoint and is later refused there walks on from that place, so an endpoint it passed before can be offered it again; none of them admitted it. No admitted operation is walked again and no invalidate is moved back.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-sessions-with-every-owner",
+    "reason": "Its invariant states the revisit and four cases hold it: a waiting get ends Missing by the earlier endpoint with no GET of its key toward the later one, a waiting put leaves under one BEGIN request field toward the earlier endpoint alone, and a get that finds no room at the earlier endpoint waits there and is refused no more at the later one, each of which fails on the code ahead of the revisit; and an invalidate that waits unsent at the later endpoint ends OwnerUnavailable with no INVALIDATE toward the earlier one, ahead of the revisit and behind it."
+  }
+}

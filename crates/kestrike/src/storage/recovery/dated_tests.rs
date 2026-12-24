@@ -1,7 +1,8 @@
 use super::GuardedLoad;
 use super::capture::CaptureEntry;
 use super::checkpoint::{
-    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, encode_counted, encode_stamped,
+    Checkpoint, Counted, Reread, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, encode_counted,
+    encode_stamped,
 };
 use super::checkpoint_tests::{
     Fed, SESSION, canonical, checkpoint, damaged, limits, no_suffix, routing, settle, whole,
@@ -523,12 +524,7 @@ fn replayed(
     .unwrap();
     let bytes = blocks.iter().flat_map(|unit| unit.iter().copied());
     decode.blocks(0, count, bytes.collect());
-    for (at, unit) in units.iter().enumerate() {
-        let job = decode.window(at as u32, 1, unit.to_vec());
-        settle(&mut decode, Some(job));
-    }
-    settle(&mut decode, None);
-    decode.finish().expect("no helper failed")
+    finished(decode, units, 0, Some(&blocks))
 }
 
 fn suffix_entries() -> [CaptureEntry; 3] {
@@ -746,7 +742,7 @@ fn the_estimates_of_a_full_slot_and_a_full_suffix_are_those_of_the_undated_forms
         crate::storage::checkpoint::READ_LEN as usize,
     );
     let slot = |destinations| SlotDecode::bytes((26, 26), &limits(), destinations, windows);
-    assert_eq!((slot(1), slot(4)), (Some(13_187_921), Some(13_261_353)));
+    assert_eq!((slot(1), slot(4)), (Some(13_190_433), Some(13_263_865)));
     let suffix = super::delta_replay::bytes;
     assert_eq!(
         (suffix(1), suffix(64), suffix(4096)),
@@ -784,12 +780,35 @@ fn feed(decode: &mut SlotDecode, lsn: u64, blocks: &Blocks) {
     decode.blocks(lsn, blocks.len() as u64, bytes.collect());
 }
 
-fn finished(mut decode: SlotDecode, units: &Units, from: usize) -> SlotLoad {
+fn bytes_of(units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
+    units.iter().flat_map(|unit| unit.iter().copied()).collect()
+}
+
+fn confirm(decode: &mut SlotDecode, units: &Units, fed: Option<&Blocks>) {
+    while let Some(reread) = decode.take_reread(|_, _| true) {
+        let job = match reread {
+            Reread::Units { first, count } => {
+                let (from, to) = (first as usize, (first + count) as usize);
+                Some(decode.window(first, count, bytes_of(&units[from..to])))
+            }
+            Reread::Blocks { lsn, count } => {
+                let blocks = fed.expect("a suffix reread follows a fed suffix");
+                let (from, to) = (lsn as usize, (lsn + count) as usize);
+                decode.blocks(lsn, count, bytes_of(&blocks[from..to]));
+                None
+            }
+        };
+        settle(decode, job);
+    }
+}
+
+fn finished(mut decode: SlotDecode, units: &Units, from: usize, fed: Option<&Blocks>) -> SlotLoad {
     for (at, unit) in units.iter().enumerate().skip(from) {
         let job = decode.window(at as u32, 1, unit.to_vec());
         settle(&mut decode, Some(job));
     }
     settle(&mut decode, None);
+    confirm(&mut decode, units, fed);
     decode.finish().expect("no helper failed")
 }
 
@@ -805,7 +824,7 @@ fn a_dated_row_of_a_session_above_its_checkpoint_s_loads_without_its_live_second
         let stamp = stamped(SESSION - 2);
         let units = dated_slot(write, below, &rows, Some(&stamp));
         let decode = decoding(write, (below, units.len()), READER, &[]);
-        let slot = finished(decode, &units, 0);
+        let slot = finished(decode, &units, 0, None);
         let cleared = rows.iter().cloned().map(|mut entry| {
             if entry.deadline_ns == 0 {
                 entry.lifetime_ms = 0;
@@ -859,7 +878,7 @@ fn a_replayed_suffix_of_a_session_below_its_checkpoint_s_leaves_the_load_no_rule
         };
         let mut decode = decoding(write, (checkpoint(CAPTURE), units.len()), READER, &[suffix]);
         feed(&mut decode, 0, &blocks);
-        let slot = finished(decode, &units, 0);
+        let slot = finished(decode, &units, 0, Some(&blocks));
         assert!(slot.suffix.installable(), "{what}: {:?}", slot.suffix);
         assert_eq!(restores(&slot, session), restored, "{what}");
         assert_eq!(restores(&slot, SESSION), restored, "{what}");
@@ -886,7 +905,7 @@ fn a_suffix_of_the_checkpoint_s_session_with_no_block_written_leaves_the_checkpo
             &[reserved],
         );
         feed(&mut decode, 0, &blank);
-        let slot = finished(decode, &units, 0);
+        let slot = finished(decode, &units, 0, Some(&blank));
         assert!(slot.suffix.installable(), "{write:?}: {:?}", slot.suffix);
         let tails: Vec<u64> = slot.suffix.tails.iter().map(|hole| hole.lsn).collect();
         assert_eq!(tails, [0], "{write:?}");
@@ -902,7 +921,7 @@ fn a_suffix_of_the_checkpoint_s_session_with_no_block_written_leaves_the_checkpo
             &[later],
         );
         feed(&mut decode, 0, &blank);
-        let slot = finished(decode, &units, 0);
+        let slot = finished(decode, &units, 0, Some(&blank));
         let rule = BootRule::of(READER + 2, Some(&here()), &slot.writers);
         assert!(
             !rule.restores(SESSION),
@@ -949,7 +968,7 @@ fn a_second_read_of_unit_0_or_of_a_suffix_s_first_block_that_gives_another_stamp
         let late = decode.window(0, 1, dropped.to_vec());
         settle(&mut decode, Some(lands));
         settle(&mut decode, Some(late));
-        let slot = finished(decode, &first, 1);
+        let slot = finished(decode, &first, 1, None);
         assert_eq!(restores(&slot, SESSION), restored, "{what}");
         assert_eq!(
             whole(slot),
@@ -979,7 +998,7 @@ fn a_second_read_of_unit_0_or_of_a_suffix_s_first_block_that_gives_another_stamp
         feed(&mut decode, 0, &blocks);
         settle(&mut decode, None);
         feed(&mut decode, 0, &record(late));
-        let slot = finished(decode, &first, 0);
+        let slot = finished(decode, &first, 0, Some(&blocks));
         assert!(slot.suffix.installable(), "{what}: {:?}", slot.suffix);
         assert_eq!(restores(&slot, SESSION), restored, "{what}");
     }
@@ -1116,7 +1135,7 @@ fn a_suffix_block_whose_write_is_cut_at_a_boundary_of_its_stamp_or_of_a_dated_re
             };
             let mut decode = decoding(write, (below, units.len()), READER, &[suffix]);
             feed(&mut decode, 0, blocks);
-            let slot = finished(decode, &units, 0);
+            let slot = finished(decode, &units, 0, Some(blocks));
             assert!(slot.suffix.installable(), "{write:?}: {:?}", slot.suffix);
             let admitted = restores(&slot, SESSION) && restores(&slot, SESSION - 2);
             let mut slots: Vec<usize> = super::checkpoint_tests::loaded(whole(slot))
@@ -1261,7 +1280,7 @@ fn a_log_takes_its_stamp_once_as_the_one_record_of_its_suffix_s_first_block() {
         assert!(!log.stamp((5, 8), &stamp), "{write:?}: a second stamp");
         let position = log.append(8, &insert).unwrap();
         assert_eq!(
-            position >> 32,
+            position >> super::durable::LSN_SHIFT,
             6,
             "{write:?}: the insert opens the next block"
         );
@@ -1384,7 +1403,9 @@ fn a_stamp_takes_a_block_only_where_the_tenure_s_bound_leaves_one_behind_it() {
             let case = format!("{write:?}, a region of {j} blocks");
             assert_eq!(log.stamps(5, 5 + j), stamps.then_some(true), "{case}");
             assert_eq!(log.stamp((5, 7), &stamp), stamps, "{case}");
-            let position = log.append(8, &insert).map(|at| at >> 32);
+            let position = log
+                .append(8, &insert)
+                .map(|at| at >> super::durable::LSN_SHIFT);
             assert_eq!(position, Ok(5 + u64::from(stamps)), "{case}");
         }
     }

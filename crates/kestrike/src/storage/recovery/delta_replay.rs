@@ -70,6 +70,7 @@ pub struct SuffixReport {
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
+    pub disputed: Vec<u64>,
     /// The LSNs at or above their suffix's certified end whose block passes the other block-write encoding's checks
     /// of its length, record header and chunk checksum and, for the sealed encoding, its sector stamps
     /// (`delta::verifies`); the check parses no part.
@@ -95,6 +96,20 @@ impl SuffixReport {
         self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
     }
 
+    pub(super) fn withhold(&mut self, lsn: u64, disputed: bool) {
+        self.disputed.extend(disputed.then_some(lsn));
+        self.other.retain(|&held| held != lsn);
+        if !self.unread.contains(&lsn) {
+            self.unread.push(lsn);
+            self.unread.sort_unstable();
+            self.missed += 1;
+        }
+        let holes = self.damage.iter_mut().chain(&mut self.tails);
+        for hole in holes.filter(|hole| hole.lsn == lsn) {
+            hole.cause = BlockHole::Unread;
+        }
+    }
+
     /// The class of the damage holes whose block was read: `Limit` when `limited` counts each of them, `Saved` when
     /// it counts fewer, and `None` when the report has no such hole.
     pub fn damage_cause(&self) -> Option<LoadCause> {
@@ -115,6 +130,9 @@ struct FirstHole {
     damaged: bool,
     limited: bool,
 }
+
+/// `Checked` stores an inclusive LSN range for each suffix whose first hole results from a failed record check.
+pub type Checked = Vec<(u64, u64)>;
 
 #[cfg(test)]
 thread_local! {
@@ -446,10 +464,16 @@ fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
+/// The end of the delta region of `layout` for `suffix`: its start plus the region's `J` blocks. A replay reads the
+/// suffix's blocks below it, and a suffix that ends above it is overlong.
+pub fn region_end(suffix: &Suffix, layout: &Layout) -> u64 {
+    suffix.start.saturating_add(blocks(layout))
+}
+
 /// The LSNs of `suffix` a replay from `cut` reads over the delta region of `layout`: from the later of its start and
-/// the cut to the earlier of its end and the region's end, `start + J`.
+/// the cut to the earlier of its end and [`region_end`].
 pub fn lsns(suffix: &Suffix, cut: u64, layout: &Layout) -> std::ops::Range<u64> {
-    suffix.start.max(cut)..suffix.end.min(suffix.start.saturating_add(blocks(layout)))
+    suffix.start.max(cut)..suffix.end.min(region_end(suffix, layout))
 }
 
 /// Replays `ancestry` over `entries`, the named checkpoint's, from `cut`, as [`records`] reads it; the batch form of
@@ -468,7 +492,7 @@ pub fn replay(
         !(super::delta::shaped(entry) && ranged(entry).is_ok())
     });
     let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
-    let (entries, levels, mut report) = records(
+    let (entries, levels, mut report, _) = records(
         BlockWrite::Atomic,
         reader,
         (layout, limits),
@@ -496,8 +520,8 @@ pub fn patch(
     cut: u64,
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch), LoadRefusal> {
-    let (entries, levels, mut report) = records(
+) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Checked), LoadRefusal> {
+    let (entries, levels, mut report, checked) = records(
         write,
         reader,
         (layout, limits),
@@ -512,7 +536,8 @@ pub fn patch(
         .zip(&fate)
         .filter(|(_, fate)| **fate != EXCLUDED);
     let patch = Patch::new(&report, unexcluded.map(|(entry, _)| entry));
-    Ok((resolve(entries, fate, &levels, &mut report), report, patch))
+    let live = resolve(entries, fate, &levels, &mut report);
+    Ok((live, report, patch, checked))
 }
 
 /// The bytes a replay of `blocks` blocks holds at most: each block's unit and parts, and per payload byte its share of
@@ -548,15 +573,6 @@ pub fn bytes(blocks: u64) -> Option<usize> {
         .checked_mul(UNIT_LEN + room() * (per_byte + parts))
 }
 
-/// Replays the records of `ancestry` from `cut` after `entries`, for the reader of session `reader` over the delta
-/// region of `layout`: `entries` followed by the inserts each record applies, in replay order, the end of each level,
-/// `entries` first, and the report without supersession. An insert that does not fit `limits` for the reader is a
-/// hole at its record, and a REPLACE whose insert is such a hole still excludes its old identity (FRONTIER). `read`
-/// fills the buffer with LSN `lsn`'s unit and returns whether it did, once per LSN of each suffix's
-/// [`lsns`], oldest suffix first, LSNs ascending: blocks after a hole are still read for their exclusions; a failed
-/// read is `Unread`. A suffix longer than the region is read to the region's end, which is then unread, and a record
-/// still open at a suffix's end is damage.
-///
 /// # Errors
 ///
 /// `Limits` when `limits` are invalid.
@@ -568,14 +584,16 @@ fn records(
     cut: u64,
     ancestry: &[Suffix],
     mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport), LoadRefusal> {
+) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport, Checked), LoadRefusal> {
     let ranged = ranged(limits, reader)?;
     let mut load = SuffixReport::default();
+    let mut checked = Checked::new();
     let mut levels = vec![entries.len()];
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for suffix in ancestry {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
-        let (session, region) = (suffix.session, suffix.start.saturating_add(blocks(layout)));
+        let (mut began, mut range) = (None::<u64>, None::<(u64, u64)>);
+        let (session, region) = (suffix.session, region_end(suffix, layout));
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
         for lsn in lsns(suffix, cut, layout) {
@@ -603,8 +621,11 @@ fn records(
             };
             load.other.extend((crossed && !below).then_some(lsn));
             let passed = matches!(decoded, Ok(_) | Err(BlockHole::Content));
+            let opened = decoded.is_ok();
             let decoded = decoded.and_then(|decoded| assembler.admit(&decoded).map(|()| decoded));
             let mut failed = decoded.as_ref().err().map(|&hole| (hole, crossed));
+            let ahead = lsn.saturating_sub(1).max(suffix.start.max(cut));
+            let mut from = (opened && failed.is_some()).then(|| began.unwrap_or(ahead));
             let missed = matches!(failed, Some((BlockHole::Unread, _)));
             load.missed += u64::from(missed);
             load.unread.extend(missed.then_some(lsn));
@@ -612,6 +633,7 @@ fn records(
                 first.damaged = true;
             }
             for (at, &part) in decoded.iter().flatten().enumerate() {
+                let start = began.filter(|_| at == 0).unwrap_or(lsn);
                 let record = match assembler.feed(part) {
                     Ok(Some(body)) => Record::decode(part.0.kind, &body),
                     Ok(None) => continue,
@@ -626,6 +648,7 @@ fn records(
                     _ => true,
                 });
                 let Some(record) = record else {
+                    from = from.or(failed.is_none().then_some(start));
                     failed.get_or_insert((BlockHole::Content, false));
                     assembler.reset();
                     continue;
@@ -652,6 +675,7 @@ fn records(
                 #[cfg(test)]
                 let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
                 if let Some(cause) = (inserted.as_ref()).and_then(|entry| ranged(entry).err()) {
+                    from = from.or(failed.is_none().then_some(start));
                     failed.get_or_insert((BlockHole::Content, cause == LoadCause::Limit));
                     continue;
                 }
@@ -671,6 +695,9 @@ fn records(
             }
             if let Some((cause, limited)) = failed {
                 let (hole, damaged) = (Hole { lsn, cause }, below || passed);
+                if first.is_none() {
+                    range = from.map(|from| (from, lsn));
+                }
                 first.get_or_insert(FirstHole {
                     hole,
                     damaged,
@@ -685,6 +712,11 @@ fn records(
                     assembler.reset();
                 }
             }
+            let single = decoded.as_ref().is_ok_and(|parts| parts.len() == 1);
+            began = match assembler.open {
+                Some(_) => began.filter(|_| single).or(Some(lsn)),
+                None => None,
+            };
             // Collecting in place keeps a decoded block's vector for the next; `decode` clears it, a hole frees it.
             let parts = decoded.unwrap_or_default().into_iter();
             spare = parts.map(|(head, _)| (head, &[][..])).collect();
@@ -700,12 +732,16 @@ fn records(
                 load.limited += u64::from(limited);
             }
             Some(FirstHole { hole, .. }) => load.tails.push(hole),
-            None if assembler.open.is_some() => load.damage.push(Hole { lsn, cause }),
+            None if assembler.open.is_some() => {
+                load.damage.push(Hole { lsn, cause });
+                range = began.map(|from| (from, lsn));
+            }
             None => {}
         }
+        checked.extend(range);
         levels.push(entries.len());
     }
-    Ok((entries, levels, load))
+    Ok((entries, levels, load, checked))
 }
 
 /// The fate [`keys`] gives an entry a record excluded.
