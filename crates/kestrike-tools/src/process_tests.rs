@@ -7255,36 +7255,51 @@ fn a_hooked_start_runs_its_settings_hook_and_searches_from_the_childs_directory(
         OsString::from(format!("{long}:bin")),
     )];
     let mut settings = 0;
-    let child = super::spawned_hooked(
-        OsStr::new("tool"),
-        &environ,
-        super::Overlong::Skipped,
-        &mut |command| {
-            settings += 1;
-            command
-                .current_dir(&scratch.0)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            // SAFETY: the hook runs in the forked child before `exec` and calls `umask` alone,
-            // which takes one integer, touches no memory of the caller and is async-signal-safe.
-            unsafe {
-                command.pre_exec(|| {
-                    libc::umask(0o027);
-                    Ok(())
-                });
-            }
-            Ok(())
-        },
-    )
-    .expect("the hooked start finds the program");
-    let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
-        .expect("the case records no signal")
-        .expect("the child's output reads")
-        .expect("the child exits within its minute");
-    assert!(done.status.success(), "{:?}", done.status);
-    assert_eq!(String::from_utf8_lossy(&done.stdout), "bin/tool 0027");
-    assert_eq!(settings, 1, "the hooked start settles one command");
+    let mut printed = |mask: Option<libc::mode_t>| {
+        let child = super::spawned_hooked(
+            OsStr::new("tool"),
+            &environ,
+            super::Overlong::Skipped,
+            &mut |command| {
+                settings += 1;
+                command
+                    .current_dir(&scratch.0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let Some(mask) = mask else {
+                    return Ok(());
+                };
+                // SAFETY: the hook runs in the forked child before `exec` and calls `umask` alone,
+                // which takes one integer, touches no memory of the caller and is async-signal-safe.
+                unsafe {
+                    command.pre_exec(move || {
+                        libc::umask(mask);
+                        Ok(())
+                    });
+                }
+                Ok(())
+            },
+        )
+        .expect("the hooked start finds the program");
+        let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
+            .expect("the case records no signal")
+            .expect("the child's output reads")
+            .expect("the child exits within its minute");
+        assert!(done.status.success(), "{:?}", done.status);
+        String::from_utf8_lossy(&done.stdout).into_owned()
+    };
+    let inherited = printed(None);
+    let mask = if inherited == "bin/tool 0027" {
+        0o077
+    } else {
+        0o027
+    };
+    let hooked = printed(Some(mask));
+    assert!(inherited.starts_with("bin/tool 0"), "{inherited}");
+    assert_ne!(inherited, hooked, "the hook's mask is the inherited one");
+    assert_eq!(hooked, format!("bin/tool {mask:04o}"));
+    assert_eq!(settings, 2, "each hooked start settles one command");
     let refused = super::spawned_hooked(
         OsStr::new("tool"),
         &environ,
@@ -7345,6 +7360,20 @@ fn a_hooked_start_refuses_a_sigchld_action_that_reaps_children() {
             FORKS.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "the refused start forked a child"
+        );
+        let cleared = crate::restart::sigchld_set(libc::SIG_DFL, 0);
+        let cleared = cleared.map_err(|error| error.raw_os_error());
+        assert_eq!(
+            cleared,
+            Ok((libc::SIG_DFL, false)),
+            "the role clears SA_NOCLDWAIT"
+        );
+        let (missing, _) = started();
+        let missing = missing.expect_err("the program is missing");
+        assert_eq!(missing.raw_os_error(), Some(libc::ENOENT), "{missing}");
+        assert!(
+            FORKS.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the counter missed the fork of an admitted start"
         );
         return;
     }
