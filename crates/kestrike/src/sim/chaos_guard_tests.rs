@@ -1064,17 +1064,21 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
     // A file under `src` that the walk does not reach is compiled by a test
     // build alone, where any build compiles it, so the whole of it is read
     // as a skipped range is. It is taken as one that owns its directory,
-    // the shallowest directory its declarations can resolve against. A
-    // source is read where its text holds the letters `path` or `include`.
+    // the shallowest directory its declarations can resolve against. Its
+    // first line is asked of every such file, since behind a dropped line
+    // the tokens can read the file's code as a comment; its declarations are
+    // read where its text holds the letters `path` or `include`.
     for (&file, &source) in &sources {
-        let named = source.contains("path") || source.contains("include");
-        if outside(file) || units.contains_key(file) || !named {
+        if outside(file) || units.contains_key(file) {
             continue;
         }
-        let tokens = tokens(source);
         if dropped_line(source) {
             found.push(format!("{file}: {DROPPED_LINE}"));
         }
+        if !source.contains("path") && !source.contains("include") {
+            continue;
+        }
+        let tokens = tokens(source);
         let unit = Compiled {
             file,
             source,
@@ -2308,7 +2312,11 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // it would leave `src` from the file's directory and stays under it from
     // the inline module that holds it. An `include!` there with no string
     // literal is a finding, and so is a first line that the compiler drops
-    // in a file only a test build compiles. A file that only a test build
+    // in a file only a test build compiles, whether or not that file's text
+    // holds the letters `path` or `include`: behind such a line the tokens
+    // read a qualified call of the macro as part of a comment, and a walk
+    // that asked the line of the files it reads for their paths alone
+    // passes the last tree. A file that only a test build
     // compiles is read where it holds an `include!` and no `path`, and it
     // owns its directory: a `path` below its inline module leaves `src`
     // from there, where it would stay under `src` from a directory of the
@@ -2318,7 +2326,7 @@ fn each_attempt_fixture_fails_its_own_rule() {
     let dropped = format!("#!/*\n{tests_file}");
     let below_inline =
         "mod inner {\n    #[path = \"../../benches/probe/entry.rs\"]\n    mod probe;\n}";
-    let gated: [Gated<'_>; 10] = [
+    let gated: [Gated<'_>; 11] = [
         (
             "#[cfg(test)]\n#[path = \"../../benches/probe/entry.rs\"]\nmod probe;",
             &[],
@@ -2373,6 +2381,16 @@ fn each_attempt_fixture_fails_its_own_rule() {
             "#[cfg(test)]\n#[path = \"../gate_tests.rs\"]\nmod tests;",
             &[("gate_tests.rs", below_inline)],
             &["gate_tests.rs: module `probe` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[(
+                "storage/tests.rs",
+                "#!/*\nfn act() -> bool { crate::sim::chaos::chaos!(GateBusy) }",
+            )],
+            &[
+                "storage/tests.rs: a first line `#!` that opens no inner attribute, which the compiler drops",
+            ],
         ),
     ];
     assert_eq!(
