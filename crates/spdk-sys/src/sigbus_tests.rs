@@ -400,19 +400,8 @@ fn probed(case: &str, mode: Option<&str>) -> Ended {
         "mapped",
     ]
     .map(|name| dir.join(name));
-    let [source, object, binary, _, mapped] = &files;
-    std::fs::write(source, PROBE).unwrap();
-    let compiled = Command::new("cc")
-        .args(["-c", "-fPIC", "-o"])
-        .args([object, source])
-        .output()
-        .unwrap();
-    assert!(
-        compiled.status.success(),
-        "compiling the probe: {}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
-    crate::registry_tests::link(&dir, "sigbus_probe.o", binary, None, &[]);
+    let [.., mapped] = &files;
+    let binary = crate::registry_tests::compiled_probe(&dir, "sigbus_probe", PROBE, &[], &[]);
     File::create_new(mapped).unwrap();
     let mut command = Command::new(binary);
     command.arg(mapped).env_remove(PROBE_MODE);

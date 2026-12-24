@@ -384,23 +384,11 @@ fn an_attach_requests_the_same_of_a_controller_for_each_value_of_oacs_bit_8() {
         "stub.rs",
     ]
     .map(|name| dir.join(name));
-    let [source, object, binary, _] = &files;
-    std::fs::write(source, PROBE).unwrap();
-    let compiled = Command::new("cc")
-        .args(["-c", "-fPIC"])
-        .args(crate::generated_tests::install_answers().cflags)
-        .arg("-o")
-        .args([object, source])
-        .output()
-        .unwrap();
-    assert!(
-        compiled.status.success(),
-        "compiling the probe: {}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
-    crate::registry_tests::link(&dir, "doorbell_probe.o", binary, None, &WRAPPED);
+    let flags = crate::generated_tests::install_answers().cflags;
+    let binary =
+        crate::registry_tests::compiled_probe(&dir, "doorbell_probe", PROBE, &flags, &WRAPPED);
     let [plain, offered, requested] =
-        [None, Some("offered"), Some("requested")].map(|mode| ran(binary, mode));
+        [None, Some("offered"), Some("requested")].map(|mode| ran(&binary, mode));
     for file in &files {
         std::fs::remove_file(file).unwrap();
     }

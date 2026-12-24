@@ -11,7 +11,7 @@
 use std::env;
 use std::format;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::String;
 use std::sync::OnceLock;
@@ -194,6 +194,39 @@ pub(crate) fn link(
     );
     let linked = rustc.arg("-lstatic=spdk_sys_shim").status().unwrap();
     assert!(linked.success(), "linking {object} failed");
+}
+
+/// The probe compiler inherits only `PATH`, `HOME`, and `TMPDIR` when set, isolating header
+/// lookup from the caller's `CPATH`.
+pub(crate) fn compiled_probe(
+    dir: &Path,
+    stem: &str,
+    source: &str,
+    flags: &[String],
+    wrapped: &[&str],
+) -> PathBuf {
+    let file = |extension: &str| dir.join(stem).with_extension(extension);
+    fs::write(file("c"), source).unwrap();
+    let kept = ["PATH", "HOME", "TMPDIR"]
+        .into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)));
+    let compiled = Command::new("cc")
+        .env_clear()
+        .envs(kept)
+        .args(["-c", "-fPIC"])
+        .args(flags)
+        .arg("-o")
+        .args([file("o"), file("c")])
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "compiling {stem}.c: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let binary = dir.join(stem);
+    link(dir, &format!("{stem}.o"), &binary, None, wrapped);
+    binary
 }
 
 #[test]
