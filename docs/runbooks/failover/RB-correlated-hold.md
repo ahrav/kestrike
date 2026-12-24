@@ -44,7 +44,7 @@ ends that wait, by the flip or by the abandon of the attempt behind it. So does 
 running loop holds a fence of that attempt that sent no detach and the receipt holds no fence mark
 (`ZoneLoop::lapse`). Until then `replacement-held` stands, and `fence-overdue`
 pages for the owner's held end from three settle times behind the first survey that held the nomination
-([RB-retirement step F1](RB-retirement.md#step-f1-find-the-attachment-that-stops-the-fence)).
+([RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence)).
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is retained by the decision for
 every evidence, given no standby need, and refused by the flip and by `Reconciler::replacement` with

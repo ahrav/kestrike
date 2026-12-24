@@ -809,6 +809,16 @@ pub(super) fn displaced(
     (other && tenure && named()).then_some(slot.host)
 }
 
+fn owner_serves(view: &ZoneView, records: &ShardRecords) -> bool {
+    let owner = records.record.owner;
+    let live = |view: &HostView| view.entry.host == owner && view.verdict == HostEvidence::Live;
+    Zone::owner_entry(records).is_some_and(serving) && view.hosts.iter().any(live)
+}
+
+fn end_deferred(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
+    records.active.enrolled(host).is_some() && !owner_serves(view, records)
+}
+
 /// Whether the directory lists `host` draining or retired.
 fn retiring(view: &ZoneView, host: Host) -> bool {
     let entry = view.directory.host(host);
@@ -826,8 +836,11 @@ fn retiring(view: &ZoneView, host: Host) -> bool {
 /// failed.
 pub(super) fn drained(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
     let (record, volume) = (&records.record, &records.active);
-    let unended = reclaimable(record, host) && end_ready(volume, host).is_none();
-    retiring(view, host) && (volume.live(host).is_none() || unended)
+    let unended = || {
+        reclaimable(record, host)
+            && (end_ready(volume, host).is_none() || end_deferred(view, records, host))
+    };
+    retiring(view, host) && (volume.live(host).is_none() || unended())
 }
 
 /// `items` as a list that takes one allocation, of `bound` entries, at its first item, and none for no item.
@@ -1948,7 +1961,9 @@ impl<'a> Zone<'a> {
     /// so its end is none the plan refuses.
     fn ended(&mut self, records: &ShardRecords, host: Host) -> bool {
         let failed = self.lost(host) || retiring(self.view, host);
-        (failed && end_ready(&records.active, host).is_some())
+        (failed
+            && end_ready(&records.active, host).is_some()
+            && !end_deferred(self.view, records, host))
             || (self.stuck(records, host) && self.ends_stuck(records, host))
     }
 
@@ -2055,7 +2070,7 @@ impl<'a> Zone<'a> {
             .iter_mut()
             .find(|event| event.seq == seq)?;
         entry.kind = EventKind::Ended;
-        if need == Need::Standby && self.verdict(record.owner) == HostEvidence::Live {
+        if need == Need::Standby && owner_serves(self.view, records) {
             let pinned = |held: &RecordedPair| held.host == host && held.attach == seq;
             freed.active.pairs.retain(|held| !pinned(held));
         }
