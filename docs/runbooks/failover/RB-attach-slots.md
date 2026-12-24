@@ -70,7 +70,15 @@ a contradiction with the rows and does not prove which host an instance belongs 
 instances of two hosts pass while the listing shows both, and so do two wrong rows that name only listed
 or unattached instances. The end's write asks the same function of the
 record it reads (`Reconciler::end_attach_bound`), so an end step that meets that state over a record that
-moved behind its survey alarms `Binding` as well and writes nothing. On a tick with no listing of the
+moved behind its survey alarms `Binding` as well and writes nothing. The takeover fence's end of an owner's
+entry that binds no instance asks the second case of the instance the directory lists for the owner
+(`Zone::fences` in `failover/zone_loop/plan.rs`, `Reconciler::end_deposed`): where the rows give that
+instance to another such host, or a gone entry of another host binds it and the listing shows it, the plan
+names the owner's `End` in `Plan::refused`, the outcomes read `Alarm(Binding)` on it and nothing is written,
+so the owner's entry stays live and no detach goes to the listed instance. A fenced end step that meets
+that state over a record that moved behind its survey alarms `Binding` the same way. The fence waits
+behind that alarm, and with it the takeover of the nominated standby, until the listed instance detaches
+or the directory's row for the owner is corrected. On a tick with no listing of the
 volume the end step of an entry that binds no instance waits `Unlisted` and writes nothing. That wait
 follows the volume's own row of the listing: `complete.volumes` reads false in `status.json` where the
 zone's listing failed, and true where that one row is absent or holds an unreadable attachment. Under warm-up the plan withholds every line, this one included, and

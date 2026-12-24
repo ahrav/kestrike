@@ -18,6 +18,7 @@ pub mod pass;
 pub(crate) mod probe;
 pub mod publish;
 pub mod report;
+pub mod retire;
 pub mod runner;
 pub(crate) mod services;
 pub mod signal;

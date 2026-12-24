@@ -405,7 +405,7 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   owner's poll admits a registration under an ended key, as the restart does, and where its read of the volume
   record returned nothing it admits every listed pair, since an unread record is no observation of the
   registrants (`poll` in `failover/poll.rs`). A registrant the poll admitted unread is not yet judged: a later
-  poll that reads the record judges it.
+  poll that reads the record judges it while that poll still reads the withdrawing Report.
 - **Timeout:** none.
 - **Deviation:** a holder, or a registrant outside those pairs; for a withdrawn tenure whose store reads fail
   (`entries.store.unavailable` rises), a registrant outside them is the unread case of the invariant and no
@@ -417,9 +417,12 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   retired one, a role read that unwinds, and a role read that fails on a store client that has withdrawn, which
   ends the process as a rerun (`wait` and `wait_with` in `host/serve.rs`). That rerun runs the restart again, its Report #1 judges the holder, and the entry then
   reads that rerun's check, which step 3 routes. A tenure withdrawn `unheld` keeps its poll's cadence, with a
-  Report and a listing read for each poll, until one retires or deposes (POST-WITHDRAWAL-POLL in
-  `failover/poll.rs`), so a later poll judges a holder that appears; the rest of this Deviation reads its
-  outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to
+  listing read for each poll, until a poll retires or deposes (POST-WITHDRAWAL-POLL in `failover/poll.rs`). Its
+  authority submits no further Report unless a deposing command status owes one (the `pending` case below), so
+  its polls read the withdrawing Report for less than one serving window from that Report's submission and no
+  Report after it. No later poll of that tenure judges a holder that appears on the device, which the read of
+  this step's Action alone shows; the
+  rest of this Deviation reads its outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to
   `{escalation_owner}` with the read. For the parked restart, read the shard record again while the entry stands
   as well as behind a report that lacks it: the park stays through a role read that returns a retired role, so a
   standing entry does not show what the record names. A later report with no such entry has one of three
@@ -1576,7 +1579,8 @@ While the remedy is open, the operator does not:
   `recovery block` family, which differs in both directions between a build of root version `0x8003` and this one,
   so a rollback to such a build ends at that step (the rule "Honor a format refusal" of
   [the rules every runbook follows](README.md#rules-every-runbook-follows)). This build's format set declares
-  reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone (the read and write ranges of
+  reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone, and the crate's `measure` build
+  declares writes of both (the read and write ranges of
   `Family::RecoveryBlock` in `failover/rollout/formats.rs`): its sealed encoder writes `0x8005` on an area admitted
   as sealed blocks, and outside the crate's test build and its `measure` build no attach of an `nvme` or `hdd` device reaches a root read.
   A mapped kind this build attaches no device of refuses where the build of the single-reach fencer reaches its
@@ -1590,9 +1594,10 @@ While the remedy is open, the operator does not:
   alone, the comparison passes a rollback to this build from a build that reads `0x8004` to `0x8005` and writes
   within that range, and refuses one from a build that declares writes of `0x8005` to a build whose declared read
   range leaves `0x8005` out; and step 1 ends a rollback, with the current artifact in place, to an earlier
-  artifact whose declared read range leaves `0x8005` out once a build that declares writes of `0x8005` has
+  artifact whose declared read range leaves `0x8005` out once a possible writer of `0x8005`, as
+  [RB-rollback](RB-rollback.md#a-possible-writer-of-the-sealed-root) defines one, has
   attached a device of the zone. A rollback that passes to this build restarts no host that owns a shard of
-  `Instance` or `Attached` reach ([RB-wave](RB-wave.md) step 1's deviation): that host keeps running the other
+  `Instance` or `Attached` reach among the shards the gate's observation holds ([RB-wave](RB-wave.md) step 1's deviation; [RB-rollback](RB-rollback.md#what-the-code-does) states the rest, a shard the directory omits among it): that host keeps running the other
   build with its `nvme` or `hdd` device attached, and a host that comes to run this build with such a device
   refuses it as above, retained and unwritten by this build, until a build that attaches its kind runs. A volume
   that a newer build formatted ends this build's bootstrap `ForeignFormat` as an earlier build's does, and the
@@ -2643,8 +2648,8 @@ record since.
 - **Timeout:** `{stale_wait}`.
 - **Deviation:** the host withdraws on its next report: the condition ended; record it. No pair is found while the
   next status still counts one: escalate to `{escalation_owner}` with the status and the reports read. A
-  document of a format below 5 prints no `part`: read the next tick's document, and where none of format 5
-  arrives inside the timeout, record the pairs found and that the count was not read, escalate to
+  document of a format below 5 prints no `part`: read the next tick's document, and where none of format 5 or
+  above arrives inside the timeout, record the pairs found and that the count was not read, escalate to
   `{escalation_owner}` with the page and the reports read, and stop; a pair found still
   goes on to step V2 on its own record and entry, which that step reads again.
 - **Retry or reconcile:** none.
