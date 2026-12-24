@@ -4,11 +4,12 @@
 //! ledger, one whose `intent.ref` names a record, names it there, and a held status carries the
 //! evidence form the credit job writes. [`judgment`] reads the set of ledgers as one value,
 //! judges each at the head and, with a base, against the merge base. The rule reads a row's link
-//! to a `workspace` or a `quint` record, a row's selection of exact tests for the `workspace`
-//! lane, a row's link to each record its `assumptions` name and a property's link to a `quint`
-//! record, and refuses every other link until its reading is added: [`row_gap`] holds the jobs
-//! a row links, [`property_gap`] the lane whose target and evidence form a property is held to,
-//! and the items module the items that lane's credit is compared by.
+//! to a record of the `workspace`, the `quint`, the `loom` or the `tlc` lane, a row's selection
+//! of exact tests for the `workspace` lane and, of the library that holds its module, for the
+//! `loom` lane, a row's link to each record its `assumptions` name and a property's link to a
+//! `quint` record, and refuses every other link until its reading is added: [`row_gap`] holds
+//! the jobs a row links, [`property_gap`] the lane whose target and evidence form a property
+//! is held to, and the items module the items that lane's credit is compared by.
 
 use std::ffi::OsString;
 use std::path::Path;

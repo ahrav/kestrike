@@ -57,7 +57,7 @@ fn word(word: &str) -> bool {
 }
 
 /// What a judge selects: one record of the obligation catalog, or exact tests of one cargo
-/// target, which the `workspace` lane alone reads.
+/// target, which the `workspace` and the `loom` lanes alone read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Selection<'a> {
     Record(&'a str),
