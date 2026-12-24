@@ -255,7 +255,7 @@ pub enum OwnerError {
     GetReserve,
     /// Joins are on and a follower cap or the wake allowance is zero.
     Followers,
-    /// Joins are on and `serve.replies` lies below `follow.peer_followers`: a peer's reply ring has fewer entries than the GETs that cap lets one peer hold parked, so the PARKED answers of that many GETs alone can fill it, and the answers that come last in each resend round then drop. The check compares the two values alone. It reads the cap as configured, also where `follow.followers` or the peer's request share holds a peer's parked GETs below it, and it leaves the room for the other replies the ring holds, and the ring's drain, unchecked.
+    /// Joins are on and `serve.replies` lies below `follow.peer_followers`: a peer's reply ring has fewer entries than the GETs that cap lets one peer hold parked, so the PARKED answers of that many GETs alone can fill it, and an answer that finds it full drops. The check compares the two values alone. It reads the cap as configured, also where `follow.followers` or the peer's request share holds a peer's parked GETs below it, and it leaves unchecked the room for the other replies the ring holds, the entries that emptied answers keep until the ring's head passes them, and the ring's drain.
     ParkedAnswers {
         replies: u32,
         peer_followers: u32,

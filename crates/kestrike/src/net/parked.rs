@@ -88,26 +88,36 @@
 //!   PUT replies that peer's frames in one receive step can draw
 //!   (`ServeConfig::replies` against `peer_followers`). With joins on,
 //!   start refuses a ring below `peer_followers`
-//!   ([`OwnerError::ParkedAnswers`](super::OwnerError::ParkedAnswers)): the
-//!   ring queues one answer at most for a request, so a ring that starts
-//!   has an entry for the answer of each GET one peer holds parked at once.
-//!   Start leaves the wider relation, the room for the other replies
-//!   beside those answers. A peer's parked
+//!   ([`OwnerError::ParkedAnswers`](super::OwnerError::ParkedAnswers)). That
+//!   refusal holds the ring's width against the peer's cap and promises no
+//!   more: the ring queues one answer at most for a request, so a ring that
+//!   starts empty has an entry for the answer of each GET of a fixed set
+//!   that one peer holds parked. An entry that a wake, an end or a CANCEL
+//!   emptied keeps its place until the ring's head passes it, so a GET
+//!   parked while it stands can find the ring full. Start leaves that
+//!   unchecked, and with it the wider relation, the room for the other
+//!   replies beside those answers. A peer's parked
 //!   GETs that were admitted in one turn resend in one turn. While the
 //!   reader's poll and the owner's receive step cover them and the reader
 //!   sends no other request's frame from a slot between theirs, they
 //!   resend in the same order and the owner takes their frames in one
-//!   receive step. With a ring narrower than that step's replies the
-//!   entries that come last in the step then drop in every round. Where
-//!   those are the same requests' answers, those GETs end
+//!   receive step. With a ring narrower than a step's replies the
+//!   entries that come last in that step drop. Where the ring is full in
+//!   that way at each retry of the same GETs, those GETs draw no answer and
+//!   end
 //!   `OwnerUnavailable` by their reader's wait on a healthy owner, at their
 //!   ladder's end or `attempts` retries and one wait behind the last answer
 //!   they drew; [`ParkedReport::answers_dropped`] counts each such drop. A
 //!   refusal, a replay or a PUT reply that comes behind the answers drops
 //!   in their place and counts among the serve core's dropped replies
 //!   alone. The drain:
-//!   answers leave under the peer's pacer, ahead of its request frames and
-//!   behind the replies queued ahead of them. With `p` GETs of one peer
+//!   answers leave under the peer's pacer, behind the replies queued ahead
+//!   of them in its ring, and ahead of the peer's request frames in a poll
+//!   that stages replies first. A poll that the one before it left with
+//!   requests waiting stages requests first
+//!   ([`ServeCore::poll`](super::ServeCore::poll)), and a ready START or
+//!   ERROR of the peer then takes the peer's pacing token ahead of a queued
+//!   answer. With `p` GETs of one peer
 //!   parked and a pacer that frees `d` of the peer's replies in a resend
 //!   round, an answer with no other reply ahead of it leaves within
 //!   `ceil(p / d)` rounds of the frame that queued it, and the answers a
@@ -116,8 +126,9 @@
 //!   that frees no more of the peer's frames in a capped retry wait than
 //!   its parked GETs draw answers there, by its rate or by a burst that
 //!   caps what one poll can spend, leaves no token for the peer's other
-//!   frames, and a START or an ERROR of the same peer then waits behind
-//!   the answers; the retries ahead of the capped wait draw answers faster
+//!   frames in the polls that stage replies first, and a START or an ERROR
+//!   of the same peer then waits behind the answers there; the retries
+//!   ahead of the capped wait draw answers faster
 //!   than one in each capped wait.
 //!
 //! What a parked GET holds, and how it ends:
@@ -202,12 +213,15 @@ pub struct FollowConfig {
     /// Parked GETs one peer holds at once; its request share bounds them too.
     /// A peer's reply ring (`ServeConfig::replies`) holds at least the
     /// answers of the GETs one peer may park, one PARKED answer each in a
-    /// receive step, beside the refusals, replays and PUT replies that
-    /// peer's frames in the step can draw. With joins on, start refuses a
-    /// ring below this cap (`OwnerError::ParkedAnswers`), which the answers
-    /// of that many parked GETs alone overfill. It reads the cap as
-    /// configured, and it checks neither the room for those other replies
-    /// nor the ring's drain.
+    /// receive step that starts with the ring empty, beside the refusals,
+    /// replays and PUT replies that peer's frames in the step can draw. With
+    /// joins on, start refuses a ring below this cap
+    /// (`OwnerError::ParkedAnswers`), which the answers of that many parked
+    /// GETs alone overfill. The refusal holds also where another bound, the
+    /// owner's `followers` or the peer's request share, keeps a peer's
+    /// parked GETs below this cap. Start checks neither the room for those
+    /// other replies, nor the entries that emptied answers keep until the
+    /// ring's head passes them, nor the ring's drain.
     pub peer_followers: u32,
     /// Visits to parked entries and observations of checked fills one
     /// turn's wake and detach pass makes.
