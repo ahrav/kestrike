@@ -690,6 +690,68 @@ fn a_log_s_sweep_writes_back_every_byte_it_read_of_the_live_log() {
 }
 
 #[test]
+fn a_log_s_sweep_keeps_a_marked_stage_whose_log_loses_its_name_behind_the_pin_of_the_look_behind_the_write_back()
+ {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use super::watermark::DECODED;
+
+    let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 3)
+        .encode()
+        .unwrap();
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-unnamed", 0o700);
+    let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut seen = Vec::new();
+    for unlinked in [true, false] {
+        for path in [&log_path, &staging] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
+                .unwrap();
+        }
+        let name = log_path.clone();
+        DECODED.set(Some(Box::new(move || {
+            crate::bind::PINNED.set(Some(Box::new(move || {
+                if unlinked {
+                    std::fs::remove_file(&name).unwrap();
+                }
+            })));
+        })));
+        let log = FileLog::new(log_path.clone()).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let ran = (
+            DECODED.take().is_none(),
+            crate::bind::PINNED.take().is_none(),
+        );
+        seen.push((ran, kept, staging.exists(), log_path.exists()));
+        for path in [&log_path, &staging] {
+            std::fs::remove_file(path).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let named = "kept the staging entry \"watermark.tmp\": its read failed: it holds marks and the log \
+                 \"watermark\" beside it names another file behind the write-back: entity not found";
+    assert_eq!(
+        seen,
+        [
+            ((true, true), vec![named.to_owned()], true, false),
+            ((true, true), vec![], false, true),
+        ],
+        "((the write-back ran, the look behind it pinned the log's name), the reports, the stage stands, the \
+         log's name stands): with the name unlinked behind that pin, then with no unlink"
+    );
+}
+
+#[test]
 fn a_log_s_sweep_keeps_a_marked_stage_beside_a_log_with_a_second_hard_link_and_writes_nothing() {
     use std::os::fd::AsFd;
     use std::os::unix::fs::OpenOptionsExt;
