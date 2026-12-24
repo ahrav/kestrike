@@ -5,19 +5,23 @@
 //! to its group or to others. The checks read the opened file, the inode whose bytes `read` returns; the
 //! directories above it are the deployment's to protect.
 //!
-//! ONE-WALK: one resolution of the path gives the file that is checked and read and the directories that
-//! [`read_passed`] and [`passed`] return. The walk holds an `O_PATH` descriptor of the process's root and looks
-//! each name up in the directory it holds, a link unfollowed. It reads a link's text from the held link, takes
-//! `.` and `..` through the held directory, and follows at most [`LINKS_MAX`] links. The last descriptor is the
-//! pin of the checks and of the read, so the file read is the one the walk ended at. Each [`Passed`] holds its
-//! directory open, so the numbers it gives name that directory while it lives. A link of procfs that names an
-//! object and no path, as an entry of `/proc/<pid>/fd` does, is followed by its text like any other link.
+//! [`read`] opens the path as the kernel resolves it. `check`, `verdict` and each tick's reread of the directory
+//! file read so: they compare no directory with a state directory.
+//!
+//! ONE-WALK: for `init` and `run`, one resolution of the path gives the file that is checked and read and the
+//! directories that [`read_passed`] and [`passed`] return. The walk holds an `O_PATH` descriptor of the process's
+//! root and looks each name up in the directory it holds, a link unfollowed. It reads a link's text from the held
+//! link, takes `.` and `..` through the held directory, and follows at most [`LINKS_MAX`] links. The last
+//! descriptor is the pin of the checks and of the read, so the file read is the one the walk ended at. Each
+//! [`Passed`] holds its directory open, so the numbers it gives name that directory while it lives. A symbolic
+//! link that stands on procfs can name an object and no path, as an entry of `/proc/<pid>/fd` does, so the walk
+//! refuses each one with [`FileError::Procfs`].
 
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -34,6 +38,8 @@ pub enum FileError {
     Writable,
     /// A key file belongs to another user or grants a permission to its group or to others.
     Shared,
+    /// The walk met a symbolic link that stands on procfs.
+    Procfs,
     /// The file holds more bytes than this limit.
     TooLarge(u64),
 }
@@ -48,6 +54,9 @@ impl fmt::Display for FileError {
             Self::Writable => f.write_str("its group or others may write it"),
             Self::Shared => f.write_str(
                 "a key file must belong to this process's user and grant no group or other permission",
+            ),
+            Self::Procfs => f.write_str(
+                "the path passes a symbolic link of procfs, which can name an object and no path",
             ),
             Self::TooLarge(limit) => write!(f, "larger than {limit} bytes"),
         }
@@ -199,54 +208,55 @@ pub(crate) fn passed(path: &Path) -> Result<Vec<Passed>, FileError> {
     walked(path).map(|(passed, _)| passed)
 }
 
-/// `walked` resolves the absolute `path` as the kernel does (ONE-WALK) and returns [`passed`]'s directories with
-/// an `O_PATH` descriptor of the entry the path names.
+/// `walked` resolves the absolute `path` a name at a time (ONE-WALK) and returns [`passed`]'s directories with an
+/// `O_PATH` descriptor of the entry the path names.
 ///
 /// # Errors
 ///
-/// [`FileError::Relative`], or [`FileError::Io`] with the error of the lookup that failed: `ELOOP` at a
-/// symbolic link behind [`LINKS_MAX`] followed ones, `ENOTDIR` where a name is looked up in an entry that is no
-/// directory, and `EMFILE` where the walk passes more directories than the process may hold descriptors.
+/// [`FileError::Relative`]; [`FileError::Procfs`] at a symbolic link that stands on procfs; or [`FileError::Io`]
+/// with the error of the lookup that failed: `ELOOP` at a symbolic link behind [`LINKS_MAX`] followed ones,
+/// `ENOTDIR` where a name is looked up in an entry that is no directory, and `EMFILE` where the walk passes more
+/// directories than the process may hold descriptors.
 fn walked(path: &Path) -> Result<(Vec<Passed>, File), FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
-    resolved(path.as_os_str().as_bytes()).map_err(FileError::Io)
-}
-
-fn resolved(path: &[u8]) -> io::Result<(Vec<Passed>, File)> {
-    let mut rest = steps(path)?;
-    let mut at = root()?;
+    let failed = FileError::Io;
+    let mut rest = steps(path.as_os_str().as_bytes()).map_err(failed)?;
+    let mut at = root().map_err(failed)?;
     let mut passed: Vec<Passed> = Vec::new();
     let mut links = 0;
     while let Some(step) = rest.pop() {
         let name = match step {
             Step::Dots(dots) => {
-                at = opened(&at, dots, libc::O_DIRECTORY)?;
+                at = opened(&at, dots, libc::O_DIRECTORY).map_err(failed)?;
                 continue;
             }
             Step::Name(name) => name,
         };
-        let held = at.metadata()?;
+        let held = at.metadata().map_err(failed)?;
         let place = (held.dev(), held.ino());
         if !passed.iter().any(|seen| seen.place == place) {
-            let _held = at.try_clone()?;
+            let _held = at.try_clone().map_err(failed)?;
             passed.push(Passed { place, _held });
         }
-        let found = entry(&at, &name)?;
-        if !found.metadata()?.is_symlink() {
+        let found = entry(&at, &name).map_err(failed)?;
+        if !found.metadata().map_err(failed)?.is_symlink() {
             at = found;
             continue;
         }
+        if crate::local_fs::type_of(found.as_fd()).map_err(failed)? == libc::PROC_SUPER_MAGIC {
+            return Err(FileError::Procfs);
+        }
         links += 1;
         if links > LINKS_MAX {
-            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            return Err(failed(io::Error::from_raw_os_error(libc::ELOOP)));
         }
-        let text = target(&found)?;
+        let text = target(&found).map_err(failed)?;
         if text.starts_with(b"/") {
-            at = root()?;
+            at = root().map_err(failed)?;
         }
-        rest.extend(steps(&text)?);
+        rest.extend(steps(&text).map_err(failed)?);
     }
     Ok((passed, at))
 }
@@ -277,19 +287,29 @@ fn reopened(pin: &File) -> io::Result<File> {
 ///
 /// # Errors
 ///
-/// `read` checks the path, walks it (ONE-WALK), checks the file's type, its owner, its group and other write bits
-/// and, for a key file, that it is private, then reads, and returns the first failure: [`FileError::Relative`],
+/// `read` checks the path, opens it, checks the file's type, its owner, its group and other write bits and, for a
+/// key file, that it is private, then reads, and returns the first failure: [`FileError::Relative`],
 /// [`FileError::NotRegular`], [`FileError::Owner`], [`FileError::Writable`], [`FileError::Shared`],
-/// [`FileError::TooLarge`], or [`FileError::Io`] for a failed lookup, metadata read or read.
+/// [`FileError::TooLarge`], or [`FileError::Io`] for a failed open, metadata read or read.
 pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileError> {
-    read_passed(path, limit, access).map(|(bytes, _)| bytes)
+    if !path.is_absolute() {
+        return Err(FileError::Relative);
+    }
+    let pin = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(path)
+        .map_err(FileError::Io)?;
+    checked(&pin, access)?;
+    bytes(&pin, limit)
 }
 
-/// `read_passed` returns [`read`]'s bytes and [`passed`]'s directories, from the one walk that opened the file.
+/// `read_passed` returns [`read`]'s bytes and [`passed`]'s directories, from the one walk that opened the file
+/// (ONE-WALK).
 ///
 /// # Errors
 ///
-/// [`read`]'s errors.
+/// [`walked`]'s errors, then [`read`]'s for the file the walk ended at.
 pub(crate) fn read_passed(
     path: &Path,
     limit: u64,

@@ -56,8 +56,8 @@ pub(crate) struct Input {
     path: PathBuf,
     /// `unread` maps a path-walk failure to the `ConfigError` for this input.
     unread: fn(FileError) -> ConfigError,
-    /// The directories `file::read_passed` returned for `path` in `load`, each held open so that its numbers name
-    /// it until [`Service::outside`] takes them.
+    /// The directories the loader's read of `path` returned, each held open so that its numbers name it until
+    /// [`Service::outside`] takes them.
     loaded: Mutex<Vec<file::Passed>>,
 }
 
@@ -73,26 +73,32 @@ impl Service {
     }
 
     /// `outside` rejects an input whose path passed an entry of the directory held by `state` in `load`, or
-    /// passes one in this call. It takes the directories that `load` held open for the input and closes them
-    /// behind the comparison, so the service keeps none of them open, and a later call compares its own walk
-    /// alone.
+    /// passes one in this call. It compares the walks of `load` ahead of its own, so an input that `load` found
+    /// in the state directory is refused as such where a walk of this call fails. It takes the directories that
+    /// `load` held open and closes them behind their comparison, so the service keeps none of them open, and a
+    /// later call compares its own walks alone, as every call does for a service of [`load_unguarded`].
     ///
     /// # Errors
     ///
     /// [`ConfigError::InState`] for such an input, and [`ConfigError::Lookup`] where this call's walk of an
     /// input's path fails.
     pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
+        let outside = |input: &Input, passed: &[file::Passed]| match passed
+            .iter()
+            .any(|directory| state.holds(directory.place()))
+        {
+            true => Err(ConfigError::InState(input.field, self.state.clone())),
+            false => Ok(()),
+        };
+        for input in &self.inputs {
+            let mut held = input.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+            outside(input, &std::mem::take(&mut *held))?;
+        }
         let [config, ..] = &self.inputs;
         for input in &self.inputs {
             let unread =
                 |error| ConfigError::Lookup(config.path.clone(), Box::new((input.unread)(error)));
-            let locked = file::passed(&input.path).map_err(unread)?;
-            let mut held = input.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-            let loaded = std::mem::take(&mut *held);
-            let mut passed = loaded.iter().chain(&locked);
-            if passed.any(|directory| state.holds(directory.place())) {
-                return Err(ConfigError::InState(input.field, self.state.clone()));
-            }
+            outside(input, &file::passed(&input.path).map_err(unread)?)?;
         }
         Ok(())
     }
@@ -356,11 +362,13 @@ fn table_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
+/// How a loader reads an input file: the bytes, and the directories the read's walk passed.
+type Reader = fn(&Path, u64, Access) -> Result<(Vec<u8>, Vec<file::Passed>), FileError>;
+
 /// `status_key` returns the key derived from the reconciler key the file at `path` spells, with the
-/// directories `file::read_passed` returned for that read.
-fn status_key(path: &Path) -> Result<(StatusKey, Vec<file::Passed>), ConfigError> {
-    let (bytes, passed) =
-        file::read_passed(path, 65, Access::Private).map_err(ConfigError::StatusKey)?;
+/// directories `read` returned for that read.
+fn status_key(path: &Path, read: Reader) -> Result<(StatusKey, Vec<file::Passed>), ConfigError> {
+    let (bytes, passed) = read(path, 65, Access::Private).map_err(ConfigError::StatusKey)?;
     let digits = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     let key = std::str::from_utf8(digits)
         .ok()
@@ -389,7 +397,8 @@ pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
     Ok((Zone(parsed.zone), parsed.directory))
 }
 
-/// The service the configuration file at `path` describes.
+/// The service the configuration file at `path` describes, for `init` and `run`: each input is opened by one
+/// walk of its path (`file::read_passed`), whose directories the service holds for [`Service::outside`].
 ///
 /// # Errors
 ///
@@ -401,8 +410,23 @@ pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
 pub fn load(path: &Path) -> Result<Service, ConfigError> {
-    let (bytes, config_passed) =
-        file::read_passed(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
+    loaded(path, file::read_passed)
+}
+
+/// [`load`] for a command that opens no state directory, as `verdict` is: each input is opened as the kernel
+/// resolves its path (`file::read`), and the service holds no directory.
+///
+/// # Errors
+///
+/// [`load`]'s errors.
+pub fn load_unguarded(path: &Path) -> Result<Service, ConfigError> {
+    loaded(path, |path, limit, access| {
+        file::read(path, limit, access).map(|bytes| (bytes, Vec::new()))
+    })
+}
+
+fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
+    let (bytes, config_passed) = read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
     let parsed = parse(&bytes)?;
     let config = |service| kestrike_aws::Config::new(service, &parsed.region);
     let (Some(dynamodb), Some(ec2)) = (config(kestrike_aws::DYNAMODB), config(kestrike_aws::EC2))
@@ -419,8 +443,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     let directory_file: fn(FileError) -> ConfigError =
         |error| ConfigError::Directory(DirectoryError::File(error));
     let (bytes, directory_passed) =
-        file::read_passed(&parsed.directory, directory::LIMIT, Access::Private)
-            .map_err(directory_file)?;
+        read(&parsed.directory, directory::LIMIT, Access::Private).map_err(directory_file)?;
     let (directory, _) = directory::checked(&bytes).map_err(ConfigError::Directory)?;
     let zone = Zone(parsed.zone);
     if directory.zone() != zone {
@@ -455,7 +478,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         config.debt_max_us = debt_max_default(config.detach_settle_us);
     }
     let bounds = config.validate().map_err(ConfigError::Zone)?;
-    let (status_key, key_passed) = status_key(&parsed.status_key)?;
+    let (status_key, key_passed) = status_key(&parsed.status_key, read)?;
     let input = |field, path: &Path, unread, loaded| Input {
         field,
         path: path.to_owned(),

@@ -1,10 +1,11 @@
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::config::load;
+use crate::config::{load, load_unguarded};
 use crate::fixture::Scratch;
 use crate::state::LockedState;
 use crate::status::{JSON, SEALED};
@@ -93,23 +94,91 @@ fn an_input_whose_path_reaches_the_state_directory_s_link_through_a_link_outside
     assert_eq!(refused.to_string(), refusal("status_key", &state));
 }
 
+/// Each of the three inputs is reached through a link that names a file in the state directory at the load
+/// and a file outside it behind the load. The guard refuses it by the load's walk.
 #[test]
 fn a_link_that_named_a_file_in_the_state_directory_at_the_load_is_refused_behind_its_new_target() {
-    let scratch = Scratch::new("aliased-load");
-    let link = scratch.path().join("key.link");
-    let path = configured(&scratch, |config, _| {
-        config["status_key"] = json!(link);
+    for (field, name) in [
+        (None, "config.json"),
+        (Some("directory"), "directory.json"),
+        (Some("status_key"), "status.key"),
+    ] {
+        let scratch = Scratch::new("aliased-load");
+        let link = scratch.path().join("moved.link");
+        let written = configured(&scratch, |config, _| {
+            if let Some(field) = field {
+                config[field] = json!(link);
+            }
+        });
+        let state = scratch.path().join("state");
+        let outside = scratch.path().join(name);
+        fs::copy(&outside, state.join(SEALED)).unwrap();
+        symlink(state.join(SEALED), &link).unwrap();
+        let path = if field.is_some() { &written } else { &link };
+        let service = load(path).expect("the link resolves to the input");
+        fs::remove_file(&link).unwrap();
+        symlink(&outside, &link).unwrap();
+        let locked = LockedState::open(&state).unwrap();
+        let refused = service.outside(&locked).unwrap_err();
+        let line = match field {
+            Some(field) => refusal(field, &state),
+            None => format!(
+                "configuration file: it stands in the state directory {}, which the service writes",
+                state.display()
+            ),
+        };
+        assert_eq!(refused.to_string(), line, "{name}");
+    }
+}
+
+/// The load found the status key file in the state directory, and the directory file is removed behind the
+/// load, so the guard's own walk of that path fails. The guard compares the load's walks first and refuses
+/// the key file as an input in the state directory.
+#[test]
+fn an_input_the_load_found_in_the_state_directory_is_refused_as_such_where_a_later_walk_fails() {
+    let scratch = Scratch::new("aliased-first");
+    let path = configured(&scratch, |config, state| {
+        config["status_key"] = json!(state.join(SEALED));
     });
     let state = scratch.path().join("state");
-    let outside = scratch.path().join("status.key");
-    fs::copy(&outside, state.join(SEALED)).unwrap();
-    symlink(state.join(SEALED), &link).unwrap();
-    let service = load(&path).expect("the link resolves to a key file");
-    fs::remove_file(&link).unwrap();
-    symlink(&outside, &link).unwrap();
+    fs::rename(scratch.path().join("status.key"), state.join(SEALED)).unwrap();
+    let service = load(&path).unwrap();
+    fs::remove_file(scratch.path().join("directory.json")).unwrap();
     let locked = LockedState::open(&state).unwrap();
     let refused = service.outside(&locked).unwrap_err();
     assert_eq!(refused.to_string(), refusal("status_key", &state));
+}
+
+/// `/proc/self/root` names the process's root, so the path reaches the configuration file through two links
+/// of procfs. Such a link can name an object and no path, which no walk can compare with the state directory,
+/// so the load of `init` and `run` refuses the path by name.
+#[test]
+fn the_load_of_init_and_run_refuses_a_path_that_passes_a_link_of_procfs() {
+    let scratch = Scratch::new("aliased-procfs");
+    let path = configured(&scratch, |_, _| {});
+    let through = Path::new("/proc/self/root").join(path.strip_prefix("/").unwrap());
+    assert_eq!(fs::read(&through).unwrap(), fs::read(&path).unwrap());
+    let refused = load(&through).err().expect("the load refuses the path");
+    assert_eq!(
+        refused.to_string(),
+        "configuration file: the path passes a symbolic link of procfs, which can name an object and no path"
+    );
+}
+
+/// `verdict` opens no state directory, so its load opens each input as the kernel resolves the path: a path
+/// through `/proc/self/root`, and an unlinked configuration file that only a descriptor's link under
+/// `/proc/self/fd` still names.
+#[test]
+fn the_load_of_verdict_opens_an_input_behind_a_link_of_procfs_as_the_kernel_does() {
+    let scratch = Scratch::new("aliased-unguarded");
+    let path = configured(&scratch, |_, _| {});
+    let through = Path::new("/proc/self/root").join(path.strip_prefix("/").unwrap());
+    assert!(load_unguarded(&through).is_ok());
+    let held = fs::File::open(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let named = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    assert!(load_unguarded(&named).is_ok());
+    assert!(load_unguarded(&path).is_err());
 }
 
 /// A file system can give a removed directory's inode number to the state directory that `init` makes behind
