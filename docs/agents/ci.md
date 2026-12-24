@@ -4483,7 +4483,10 @@ require:
   receipt whose detail lacks the rule text its row expects of a control, a
   receipt or a `chaos/runs/*/run.json` whose `system_build` is not 64
   lowercase hexadecimal digits, and a `chaos/project.yaml` with no
-  `out_of_scope` item, one line on standard output for each refusal. The judges
+  `out_of_scope` item, one line on standard output for each refusal. The tool
+  reads no word behind its name: a path or an option there selects no other
+  tree and no part of one, and the replay is of the working directory's
+  `chaos/` whatever the word names, with no line where that tree passes. The judges
   run in a scratch copy of `chaos/` without its receipts under `TMPDIR`, or
   `/tmp` where it is unset or empty. The tool trusts the working directory
   its starter names: it reads under the root as given, with the starter's

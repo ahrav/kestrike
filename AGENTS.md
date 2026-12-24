@@ -208,7 +208,9 @@ Beside the section, three rules hold:
   `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
   For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
-  receipt it writes with the stored one and must exit 0. It runs on Linux
+  receipt it writes with the stored one and must exit 0. Start it at the top
+  of the tree to replay: it reads the working directory's `chaos/` and no
+  word behind its name. It runs on Linux
   alone; from another host, run it on a Linux host on the same tree.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
