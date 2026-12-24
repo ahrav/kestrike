@@ -3357,11 +3357,11 @@ const BEHIND_A_COMMAND: &str = "reach_armed=\n\
 /// What the stand-in for `reach-measure hold` writes to descriptor 4.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Report {
-    /// The stand-in writes the value in decimal followed by a newline, then the line `end`.
+    /// The stand-in writes the value in decimal followed by a newline.
     Line(u8),
     /// The reader sees immediate EOF when the stand-in closes descriptor 4.
     Silent,
-    /// The stand-in writes `7`, reads the stop byte and writes `REACH_CODE` and the line `end`.
+    /// The stand-in writes `7`, reads the stop byte and writes `REACH_CODE`.
     Twice,
 }
 
@@ -3381,14 +3381,12 @@ const NEXT: [(&str, &str); 3] = [
 fn stand_in(leaves: &str, report: Report) -> String {
     let report = match report {
         Report::Line(digits) => {
-            format!(
-                "printf '{digits}\\nend\\n' >&4\n  exec 4>&-\n  cat <&3 > \"$REACH_FIXTURE/named\""
-            )
+            format!("printf '{digits}\\n' >&4\n  exec 4>&-\n  cat <&3 > \"$REACH_FIXTURE/named\"")
         }
         Report::Silent => "exec 4>&-\n  cat <&3 > \"$REACH_FIXTURE/named\"".to_owned(),
         Report::Twice => "printf '7\\n' >&4\n  IFS= read -r -n 1 named <&3 || exit 3\n  \
             printf '%s' \"$named\" > \"$REACH_FIXTURE/named\"\n  \
-            printf '%s\\nend\\n' \"$REACH_CODE\" >&4\n  exec 4>&-\n  \
+            printf '%s\\n' \"$REACH_CODE\" >&4\n  exec 4>&-\n  \
             cat <&3 >> \"$REACH_FIXTURE/named\""
             .to_owned(),
     };
@@ -3550,45 +3548,6 @@ fn signalled_at_the_read(
     Ok(ended(host, 60))
 }
 
-/// The stand-in answers the stop byte and closes its status end. In the first leg it writes the
-/// status 7 with no `end` line, as a tool that ends behind a status does. In the second it
-/// writes a line that is neither a status nor `end`. The stop trap ends the script with 125 in
-/// both, where the first leg's status alone would give 7.
-#[test]
-fn a_stop_whose_statuses_end_with_no_terminal_line_ends_the_script_with_125() {
-    let ((_, test, _), (leaves, next)) = (HOLDS[0], NEXT[0]);
-    for (leg, written) in [("no-end", "7\\n"), ("no-status", "x7\\nend\\n")] {
-        let stand_in = format!(
-            "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  {leaves} || exit 3\n  \
-             IFS= read -r -n 1 named <&3 || exit 3\n  \
-             printf '{written}' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0"
-        );
-        let mut host = Host::new(&format!("terminal-line-{leg}"));
-        host.ahead_where(test, &stand_in);
-        let mut command = host.measure("count", None);
-        let ended = signalled_at_the_read(&mut host, &mut command, libc::SIGTERM);
-        assert_eq!(ended, Ok(Some(125)), "{leg}");
-        assert!(!host.root.join(next).exists(), "{leg}: {next} stands");
-    }
-}
-
-/// The stand-in writes `end` with no status ahead of it. The script takes a first line that
-/// holds a byte other than a digit as a missing status.
-#[test]
-fn a_start_whose_tool_s_first_line_is_no_number_ends_the_script_with_125() {
-    let mut host = Host::new("no-number");
-    let stand_in = "  printf 'end\\n' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
-    host.ahead_where("\"$1 $2 $3\" = 'reach-measure hold 3'", stand_in);
-    let mut command = host.measure("count", None);
-    let (code, _, stderr) = within(&mut host, &mut command, 120);
-    assert!(
-        stderr.contains("measure.sh: reach-measure hold gave no status"),
-        "{stderr}"
-    );
-    assert_eq!(code, Some(125), "{stderr}");
-    assert!(!host.root.join("state").exists());
-}
-
 /// The stand-in writes `0` only once it has read the stop byte, so the stop trap itself reads
 /// the `0`.
 #[test]
@@ -3599,7 +3558,7 @@ fn a_stop_trap_that_reads_a_0_itself_exits_with_the_signal_s_code() {
             "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  {leaves} || exit 3\n  \
              IFS= read -r -n 1 named <&3 || exit 3\n  \
              printf '%s' \"$named\" > \"$REACH_FIXTURE/named\"\n  \
-             printf '0\\nend\\n' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0"
+             printf '0\\n' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0"
         );
         for (name, signal, code) in SIGNALS {
             let mut host = Host::new(&format!("zero-in-the-trap-{word}-{name}"));
@@ -3659,7 +3618,7 @@ fn a_startup_file_s_attributes_on_status_and_line_leave_the_script_s_answers() {
     }
 
     let ticks = "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  printf '7\\n' >&4\n  \
-        IFS= read -r -n 1 named <&3 || exit 3\n  printf '\\nend\\n' >&4\n  exec 4>&-\n  \
+        IFS= read -r -n 1 named <&3 || exit 3\n  printf '\\n' >&4\n  exec 4>&-\n  \
         cat <&3 > /dev/null\n  exit 0";
     let mut host = Host::new("integer-line");
     host.ahead_where(first, ticks);

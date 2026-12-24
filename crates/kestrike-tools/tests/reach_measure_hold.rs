@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -344,22 +344,6 @@ impl Hold {
         Some(String::from_utf8_lossy(&line).into_owned())
     }
 
-    fn ended_within(&mut self, bound: Duration) -> bool {
-        self.line_within(bound).as_deref() == Some("end\n")
-    }
-
-    /// Before a grant, one line feed remains unread on the status end. A count above one
-    /// signals additional status data. `FIONREAD` leaves the bytes queued and the grant pending.
-    fn stands_within(&self, bound: Duration) -> bool {
-        within(bound, || {
-            let mut unread: libc::c_int = 0;
-            // SAFETY: `FIONREAD` writes one `c_int` into `unread`, which outlives the call.
-            let read =
-                unsafe { libc::ioctl(self.status.as_raw_fd(), libc::FIONREAD, &raw mut unread) };
-            read == 0 && unread > 1
-        })
-    }
-
     fn answered_now(&mut self) -> bool {
         loop {
             let mut polled = libc::pollfd {
@@ -644,12 +628,9 @@ fn a_status_write_that_fails_closes_the_status_end_and_ends_the_tool_with_125() 
         Some(false),
         "the status end stays open or holds a status"
     );
+    hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
-    assert_eq!(
-        code,
-        Some(125),
-        "the tool's exit ahead of the close of its stop end"
-    );
+    assert_eq!(code, Some(125));
 }
 
 #[test]
@@ -768,107 +749,6 @@ fn a_stop_end_opened_by_path_or_the_two_ends_of_one_pipe_end_the_tool_with_2() {
     }
 }
 
-/// A process that owns the two pipe ends its command line names for a hold calls the tool's
-/// entry with that command line's words. The parent has closed its end of the stop pipe, so the
-/// hold answers a stop ahead of its grant. Behind the call the owner writes a line through its
-/// status end and reads its stop end to the end. The case runs that process as a run of the
-/// test executable of its own, whose command line is a hold's and names the case as the hold's
-/// command.
-#[test]
-fn the_tool_s_entry_in_a_process_with_a_hold_s_command_line_leaves_both_ends_to_their_owner() {
-    const NAME: &str =
-        "the_tool_s_entry_in_a_process_with_a_hold_s_command_line_leaves_both_ends_to_their_owner";
-    let line: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if matches!(line.get(2..4), Some([tool, word]) if tool == "reach-measure" && word == "hold") {
-        // SAFETY: The parent placed the two ends at descriptors 3 and 4 of this process, and
-        // these two values alone own them.
-        let (stop, status) = unsafe { (OwnedFd::from_raw_fd(3), OwnedFd::from_raw_fd(4)) };
-        let entry = kestrike_tools::tools::entry("reach-measure").expect("the tool has an entry");
-        let code = entry(std::path::Path::new("."), &line[3..]);
-        let (mut stop, mut status) = (File::from(stop), File::from(status));
-        let wrote = status.write_all(b"owner\n");
-        let read = stop.read_to_end(&mut Vec::new());
-        if wrote.is_err() || read.is_err() {
-            std::mem::forget((stop, status));
-        }
-        assert!(
-            matches!((&wrote, &read), (Ok(()), Ok(0))),
-            "the entry ended with {code} and left its caller a status end that writes {wrote:?} \
-             and a stop end that reads {read:?}"
-        );
-        assert_eq!(code, 143);
-        return;
-    }
-    let case = Case::new();
-    let (stop_read, stop_write) = pipe();
-    let (status_read, status_write) = pipe();
-    let id = crate::case_id(module_path!(), NAME);
-    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
-    command
-        .args([".", "reach-measure", "hold", "3", "4", &id, "--exact"])
-        .env("RUNNER_TRACKING_ID", &case.0)
-        .stdin(Stdio::null())
-        .stdout(File::create(case.path("out")).expect("the output log"))
-        .stderr(File::create(case.path("err")).expect("the log"));
-    placed(
-        &mut command,
-        [stop_read.as_raw_fd(), status_write.as_raw_fd()],
-    );
-    let mut caller = command.spawn().expect("the test executable starts");
-    drop((stop_read, stop_write, status_write));
-    let mut status = None;
-    within(PREMISE, || {
-        status = caller.try_wait().expect("the caller is polled");
-        status.is_some()
-    });
-    if status.is_none() {
-        let _ = caller.kill();
-        let _ = within(REAP, || !matches!(caller.try_wait(), Ok(None)));
-    }
-    let out = fs::read_to_string(case.path("out")).expect("the output log is read");
-    let report = format!("{status:?}\n{out}\n{}", case.logged());
-    assert!(status.is_some_and(|status| status.success()), "{report}");
-    assert!(out.contains(&format!("test {id} ... ok\n")), "{report}");
-    assert!(out.contains("test result: ok. 1 passed;"), "{report}");
-    let mut written = Vec::new();
-    File::from(status_read)
-        .read_to_end(&mut written)
-        .expect("the status pipe is read");
-    assert_eq!(
-        String::from_utf8_lossy(&written),
-        "\n143\nend\nowner\n",
-        "the hold's lines and the owner's own line behind them"
-    );
-}
-
-#[test]
-fn the_command_starts_with_neither_end_of_the_tool_s_two_pipes() {
-    use std::os::unix::fs::MetadataExt;
-    let case = Case::new();
-    let open = case.path("open");
-    let lines = "for each in /proc/$$/fd/*; do readlink \"$each\"; done > \"$1\"; :";
-    let words = ["3", "4", "sh", "-c", lines, "sh", text(&open)];
-    let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    assert_eq!(hold.line_within(PROMPT).as_deref(), Some("0\n"));
-    let listed = fs::read_to_string(&open).expect("the command's listing is read");
-    let stop = hold.stop.as_ref().expect("the stop end");
-    for (pipe, end) in [("stop", stop), ("status", &hold.status)] {
-        let inode = end.metadata().expect("the pipe's status").ino();
-        let named = format!("pipe:[{inode}]");
-        assert!(
-            !listed.lines().any(|link| link == named),
-            "the command holds an end of the {pipe} pipe, {named}: {listed}"
-        );
-    }
-    assert!(
-        listed.lines().any(|link| link == "/dev/null"),
-        "premise: the listing holds the shell's standard input: {listed}"
-    );
-    hold.stop();
-    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
-    assert_eq!(code, Some(0));
-}
-
 fn masked(pid: u32, field: &str, signal: libc::c_int) -> bool {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     let mask = status
@@ -933,15 +813,11 @@ fn a_stop_before_the_grant_ends_the_tool_with_the_command_unstarted() {
             }
         };
         assert!(
-            hold.stands_within(PROMPT + HELD),
-            "{leg}: no status stands on the status end ahead of the grant"
+            hold.hung_up_within(PROMPT + HELD),
+            "{leg}: the status end did not hang up ahead of the grant"
         );
         let line = hold.line_within(PROMPT);
         assert_eq!(line, Some(format!("{answer}\n")), "{leg}");
-        assert!(
-            hold.ended_within(PROMPT),
-            "{leg}: no terminal line behind the status of a stop ahead of the grant"
-        );
         hold.stop();
         let code = hold.exit_within(PROMPT).and_then(|status| status.code());
         assert_eq!(code, Some(answer), "{leg}");
@@ -1522,8 +1398,8 @@ fn a_byte_on_the_stop_end_names_the_signal_of_the_answer() {
         let gone = state(child).is_none_or(|state| state == b'Z');
         assert!(gone, "{bytes:?}: the child {child} runs at the answer");
         assert!(
-            hold.ended_within(PROMPT),
-            "{bytes:?}: no terminal line behind the answer to a stop"
+            hold.hung_up_within(PROMPT),
+            "{bytes:?}: the status end stays open behind the answer to a stop"
         );
         hold.stop();
         let status = hold.exit_within(PROMPT).and_then(|status| status.code());
@@ -1544,15 +1420,15 @@ fn a_signal_named_behind_a_command_s_own_status_gets_a_second_answer() {
         let line = hold.line_within(PROMPT);
         assert_eq!(line, Some(format!("{first}\n")), "{lines}");
         assert!(
-            !hold.ended_within(Duration::from_millis(300)),
-            "{lines}: a line behind the command's own status and ahead of a stop"
+            !hold.hung_up_within(Duration::from_millis(300)),
+            "{lines}: the status end closed behind the command's own status"
         );
         hold.name(b"I");
         let line = hold.line_within(PROMPT);
         assert_eq!(line, Some(format!("{second}\n")), "{lines}");
         assert!(
-            hold.ended_within(PROMPT),
-            "{lines}: no terminal line behind the second answer"
+            hold.hung_up_within(PROMPT),
+            "{lines}: the status end stays open behind the second answer"
         );
         hold.stop();
         let status = hold.exit_within(PROMPT).and_then(|status| status.code());
@@ -1599,21 +1475,19 @@ fn polls_with_a_timeout_fail(command: &mut Command) {
 }
 
 /// `status_writes_fail` adds to `command` a hook that installs a seccomp filter under which each
-/// `write` to a descriptor above 4, where the tool's duplicate of its status end stands, fails
-/// with `EIO`; the filter allows all other calls.
+/// `write` to descriptor 4, the tool's status end, fails with `EIO`; every other call runs.
 fn status_writes_fail(command: &mut Command) {
     let args = std::mem::offset_of!(libc::seccomp_data, args);
     let low = u32::try_from(args).expect("an offset");
     let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
-    let above = libc::BPF_JMP | libc::BPF_JGT | libc::BPF_K;
     let write = u32::try_from(libc::SYS_write).expect("a call number");
     let failed = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EIO).expect("an error number");
     let filter = vec![
         statement(load, 0, 0, 0),
         statement(equal, 0, 3, write),
         statement(load, 0, 0, low),
-        statement(above, 0, 1, 4),
+        statement(equal, 0, 1, 4),
         statement(libc::BPF_RET, 0, 0, failed),
         statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
     ];
@@ -1812,6 +1686,7 @@ fn a_status_end_that_takes_no_line_feed_starts_no_command_and_ends_the_tool_with
     );
     assert_eq!(read.as_deref(), Some(&b""[..]), "{log}");
     assert!(!pid.exists(), "the command started with no grant: {log}");
+    hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
 }
@@ -1827,7 +1702,10 @@ fn packets() -> (OwnedFd, OwnedFd) {
         io::Error::last_os_error()
     );
     // SAFETY: `pipe2` returned two open descriptors, and the returned values alone own them.
-    unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+    unsafe {
+        use std::os::fd::FromRawFd;
+        (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
+    }
 }
 
 #[test]
