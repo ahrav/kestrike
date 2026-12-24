@@ -156,7 +156,7 @@ fn status() -> ZoneStatus {
         },
         unnamed: None,
         gate: None,
-        owed: 9,
+        owed: 0,
         tick: 5,
         started_us: 10,
     }
@@ -193,7 +193,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 6, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 5, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
@@ -201,23 +201,12 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
             "complete": { "reports": false, "instances": true, "volumes": false, "store": true },
             "unnamed_volumes": null,
-            "owed": 9,
             "gate": null,
             "shards": [no_candidate, enrolling, replacing, directory, store, succession],
             "part": view(&part()),
         })
     );
     assert_eq!(rendered["part"]["stale_serving"], json!(3));
-    let settled = ZoneStatus {
-        owed: 0,
-        ..status.clone()
-    };
-    let mut expected = rendered.clone();
-    expected["owed"] = json!(0);
-    assert_eq!(
-        document(&settled, &part(), &context(StoreAlarm::Clear)),
-        expected
-    );
     let withdrawn = document(&status, &part(), &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));

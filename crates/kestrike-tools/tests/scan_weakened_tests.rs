@@ -338,7 +338,8 @@ impl Repo {
     fn tool(&self, args: &[&str], env: &[(&str, &str)], cwd: Option<&Path>) -> Command {
         let mut command = self.command(TOOL);
         command
-            .args([".", "scan-weakened-tests"])
+            .arg(&self.repo)
+            .arg("scan-weakened-tests")
             .args(args)
             .envs(env.iter().copied())
             .current_dir(cwd.unwrap_or(&self.repo));

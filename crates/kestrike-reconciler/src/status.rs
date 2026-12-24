@@ -3,8 +3,7 @@
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
 //!   cause, census target, exposure, overdue flag and class, and per zone the census length and cap, the cap below the
-//!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, count of
-//!   owed abandons, deploy gate
+//!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
 //!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
 //!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds
 //!   `None` for them, and a shard's closed
@@ -33,7 +32,7 @@ use serde_json::{Map, Value, json};
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 5;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -311,7 +310,6 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
             "store": complete.store,
         },
         "unnamed_volumes": status.unnamed,
-        "owed": status.owed,
         "gate": status.gate.map(|(state, reason)| {
             json!({
                 "state": format!("{state:?}"),
@@ -395,10 +393,15 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
     )
 }
 
+/// The name in the state directory at which [`publish`] stages the status file `name`.
+pub(crate) fn staged(name: &str) -> String {
+    format!(".{name}.staged")
+}
+
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link
 /// at the staged path cannot redirect the write.
 fn stage(directory: &File, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let staged = within(directory, &format!(".{name}.staged"));
+    let staged = within(directory, &staged(name));
     match fs::remove_file(&staged) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
