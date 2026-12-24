@@ -30,10 +30,9 @@ use crate::text::{Text, text};
 /// digit, as `1`, `G2`, `P-2` and the `4` of `4 (exit A)` are.
 static STEP: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A {0,3}###[ \t]+Step[ \t]+[A-Za-z-]*[0-9]"));
-/// A line that looks like a step heading, wherever it stands on a page: a run of three or more
-/// `#` and then the word `step` in any case, with no letter and no digit between them.
-static STEPLIKE: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r"#{3,}[^\p{L}\p{N}]*(?i:step)(?:\P{L}|\z)"));
+static STEPLIKE: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(r"(?:#{3,}[^\p{L}\p{N}]*|#[^\p{L}\p{N}]+)(?i:step)(?:\P{L}|\z)")
+});
 static GUIDE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md)\z"));
 
@@ -603,17 +602,19 @@ fn unexercised(
 fn steps(content: &str) -> Result<Vec<String>, (usize, &str)> {
     let page = lines(content);
     let mut counted = BTreeSet::new();
+    let mut named = BTreeSet::new();
     let mut anchors = Vec::new();
     for (line, anchor, level) in marks(content) {
         if level == 3 && STEP.is_match(page[line]) {
             counted.insert(line);
             anchors.push(anchor);
+        } else if level > 0 && anchor.starts_with("step-") {
+            named.insert(line);
         }
     }
-    let stray = page
-        .iter()
-        .enumerate()
-        .find(|(at, line)| STEPLIKE.is_match(line) && !counted.contains(at));
+    let stray = page.iter().enumerate().find(|(at, line)| {
+        !counted.contains(at) && (STEPLIKE.is_match(line) || named.contains(at))
+    });
     match stray {
         Some((at, line)) => Err((at + 1, line)),
         None => Ok(anchors),
