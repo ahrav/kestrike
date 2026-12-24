@@ -6,7 +6,7 @@
 //! directories above it are the deployment's to protect.
 
 use std::fmt;
-use std::fs::{Metadata, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -79,6 +79,28 @@ pub(crate) fn holder(path: &Path) -> Result<[(u64, u64); 2], FileError> {
     Ok([parent(path)?, parent(&real)?])
 }
 
+/// `pin` must be an `O_PATH` descriptor of the calling thread. `/proc/thread-self/fd` names that thread's
+/// descriptor table; `/proc/self/fd` names the thread group leader's.
+fn reopened(pin: &File) -> io::Result<File> {
+    let reopen = |error: io::Error| {
+        let named = format!("the reopen of the checked file through /proc/thread-self/fd: {error}");
+        io::Error::new(error.kind(), named)
+    };
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(format!("/proc/thread-self/fd/{}", pin.as_raw_fd()))
+        .map_err(reopen)?;
+    let opened = file.metadata().map_err(reopen)?;
+    let pinned = pin.metadata().map_err(reopen)?;
+    if (opened.dev(), opened.ino()) != (pinned.dev(), pinned.ino()) {
+        return Err(io::Error::other(
+            "the reopen through /proc/thread-self/fd reached another file than the checked one",
+        ));
+    }
+    Ok(file)
+}
+
 /// The bytes of the regular file at the absolute `path`, at most `limit` of them, under the rule `access` names.
 ///
 /// # Errors
@@ -109,11 +131,7 @@ pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileErro
     if access == Access::Private && !private(&meta).map_err(FileError::Io)? {
         return Err(FileError::Shared);
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(format!("/proc/self/fd/{}", pin.as_raw_fd()))
-        .map_err(FileError::Io)?;
+    let file = reopened(&pin).map_err(FileError::Io)?;
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
