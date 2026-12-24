@@ -7727,6 +7727,143 @@ fn a_report_the_poll_cannot_read_still_requests_the_flip_its_retirement_trigger_
 }
 
 #[test]
+fn a_hold_report_the_poll_cannot_read_withdraws_with_no_flip_and_ends_the_reports_of_an_unheld_or_recorded_holder_tenure()
+ {
+    use super::gate_fixture::{arena, attach_reserving, bounds_with, foreign, limits, own, ticks};
+    use crate::failover::evidence::{Pair, Registrant};
+    use crate::failover::serving::Machine;
+    use crate::storage::PolledRefusal;
+    const WINDOW: u64 = 10_000;
+    const LISTED: u64 = 1_000;
+    let second = Pair {
+        exhid: crate::failover::identity::Exhid::new([3; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((2 << 32) | 9).unwrap(),
+    };
+    let arms = [
+        (Cause::Unheld, false, 5_000),
+        (Cause::RecordedHolder, true, 5_000),
+        (Cause::Unverified, false, LISTED + WINDOW),
+    ];
+    let mut observed = Vec::new();
+    for (cause, foreign_holds, due) in arms {
+        let arm = format!("{cause:?}");
+        let bounds = bounds_with(limits(), WINDOW, 0);
+        let period = bounds.report_period();
+        let session = crate::storage::next_session();
+        let time = Rc::new(Cell::new(Some(0)));
+        let mut authority = super::ServingAuthority::new(
+            bounds,
+            Machine::issued(bounds, &session, own()),
+            Box::new(Faulty(Rc::clone(&time))),
+            session,
+        );
+        authority.recorded = Some(Box::new([own(), foreign()]));
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        ticks(&mut volume, &control, 64);
+        registry.borrow_mut().entries.push(Registrant {
+            cntlid: 20,
+            holder: false,
+            pair: second,
+        });
+        time.set(Some(LISTED));
+        ticks(&mut volume, &control, 8);
+        let report = volume.authority_report();
+        assert_eq!(
+            (report.withdrawal, report.flip, report.pending),
+            (None, None, true),
+            "{arm}: premise: the own pair holds and the unrecorded pair is deferred from the reading {LISTED}"
+        );
+        registry.borrow_mut().budget = Some(0);
+        time.set(Some(due));
+        let mut rounds = 0;
+        while volume.authority.report.is_none() {
+            ticks(&mut volume, &control, 1);
+            rounds += 1;
+            assert!(rounds < 8, "{arm}: premise: a periodic Report is submitted");
+        }
+        let (_, _, submitted) = volume.authority.report.expect("the periodic Report");
+        {
+            let mut registry = registry.borrow_mut();
+            registry.entries[0].holder = false;
+            registry.entries.push(Registrant {
+                cntlid: 21,
+                holder: foreign_holds,
+                pair: foreign(),
+            });
+        }
+        time.set(None);
+        ticks(&mut volume, &control, 1);
+        assert_eq!(
+            (submitted, volume.authority.faulted_at),
+            (due, Some(due)),
+            "{arm}: premise: a clock fault at the Report's submission reading"
+        );
+        time.set(Some(submitted));
+        registry.borrow_mut().budget = None;
+        ticks(&mut volume, &control, 8);
+        let report = volume.authority_report();
+        let reports = registry.borrow().reports();
+        let landed = (
+            report.state,
+            report.withdrawal,
+            report.flip,
+            volume.poll_report().err(),
+        );
+        let mut later = Vec::new();
+        for round in 1..=3 {
+            time.set(Some(submitted + round * period));
+            ticks(&mut volume, &control, 8);
+            later.push((
+                registry.borrow().reports() - reports,
+                volume
+                    .poll_report()
+                    .map(|polled| polled.report().submitted_at - submitted)
+                    .map_err(|refused| refused == PolledRefusal::UNREADABLE),
+            ));
+        }
+        let report = volume.authority_report();
+        observed.push((
+            landed,
+            later,
+            (report.state, report.withdrawal, report.flip),
+        ));
+    }
+    let held = |cause: Cause| {
+        (
+            State::Withdrawn,
+            Some(cause),
+            None,
+            Some(PolledRefusal::UNREADABLE),
+        )
+    };
+    let stays = |cause: Cause| (State::Withdrawn, Some(cause), None);
+    let silent = vec![(0, Err(true)); 3];
+    assert_eq!(
+        observed,
+        [
+            (held(Cause::Unheld), silent.clone(), stays(Cause::Unheld)),
+            (
+                held(Cause::RecordedHolder),
+                silent,
+                stays(Cause::RecordedHolder)
+            ),
+            (
+                held(Cause::Unverified),
+                vec![(1, Ok(100)), (2, Ok(200)), (3, Ok(300))],
+                stays(Cause::Unverified)
+            ),
+        ],
+        "a Report submitted at a clock fault's sample that shows nobody holding, the recorded pair holding, or \
+         either past the deferral's window is no evidence for the poll and still withdraws the tenure with its \
+         hold cause and no flip request; over the next three Report periods the tenure withdrawn Unheld or \
+         RecordedHolder submits no Report, so the poll reads none, and the tenure withdrawn Unverified \
+         submits one each period, which the poll reads"
+    );
+}
+
+#[test]
 fn a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end()
 {
     use super::gate_fixture::{arena, attach_reserving, ticks};
