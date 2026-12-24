@@ -231,3 +231,20 @@ fn a_refused_pause_ends_a_capture_and_its_interruption_stop_goes_on_to_the_group
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn a_capture_whose_reap_stays_interrupted_ends_at_its_deadline() {
+    const ID: &str =
+        "archive::run_tests::a_capture_whose_reap_stays_interrupted_ends_at_its_deadline";
+    let _processes = processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    let limit = Instant::now() + Duration::from_secs(4);
+    crate::sys::tests::answered(libc::SYS_wait4, move |_| {
+        (Instant::now() < limit).then_some(-i64::from(libc::EINTR))
+    });
+    let deadline = Some(Duration::from_secs(1));
+    let failed = super::run::execute(shell("exit 0"), Stderr::Capture, deadline, None);
+    assert!(matches!(failed, Err(Failure::Deadline)), "{failed:?}");
+}

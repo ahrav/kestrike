@@ -1102,7 +1102,10 @@ pub(crate) fn exited(pid: u32) -> io::Result<bool> {
     let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
     let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     // SAFETY: `info` is a writable `siginfo_t` that outlives the call.
-    result(unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), flags) })?;
+    match result(unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), flags) }) {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(false),
+        probed => probed?,
+    }
     // SAFETY: a zeroed `siginfo_t` is a valid value, `waitid` filled it, and
     // with `WNOHANG` a child that has not changed state leaves `si_pid` 0.
     Ok(unsafe { info.assume_init().si_pid() } != 0)
@@ -2042,7 +2045,7 @@ pub(crate) fn reap_within(
 }
 
 /// `polled` treats `EINTR` as a running child.
-fn polled(child: &mut Child) -> io::Result<Option<std::process::ExitStatus>> {
+pub(crate) fn polled(child: &mut Child) -> io::Result<Option<std::process::ExitStatus>> {
     match child.try_wait() {
         Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(None),
         polled => polled,
@@ -5261,6 +5264,27 @@ pub(crate) mod tests {
         proc_root_open_is_refused();
         let refused = super::group_members(own, 0).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+    }
+
+    #[test]
+    fn an_interrupted_exit_probe_reads_as_a_running_child_and_the_stop_sends_its_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        const ID: &str = "sys::tests::\
+            an_interrupted_exit_probe_reads_as_a_running_child_and_the_stop_sends_its_signal";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let mut child = quiet("/bin/sleep").arg("30").spawn().unwrap();
+        answered(libc::SYS_waitid, |_| Some(-i64::from(libc::EINTR)));
+        let probed = super::exited(child.id());
+        let sent = super::terminate_child(&mut child);
+        assert_eq!(
+            child.wait().unwrap().signal(),
+            Some(libc::SIGTERM),
+            "{sent:?}"
+        );
+        assert!(matches!((probed, sent), (Ok(false), Ok(true))));
     }
 
     #[test]

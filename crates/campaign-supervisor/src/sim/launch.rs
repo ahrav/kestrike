@@ -224,7 +224,6 @@ fn watch(
         match sys::exited(child.id()) {
             Ok(true) => return None,
             Ok(false) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Some(End::Failed(error)),
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -257,7 +256,6 @@ fn drain(child: &mut Child, group: u32, streams: &mut Streams) -> (io::Result<Ex
         match sys::exited(child.id()) {
             Ok(true) => break,
             Ok(false) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return (Err(error), false),
         }
         let left = deadline.saturating_duration_since(Instant::now());

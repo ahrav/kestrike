@@ -204,7 +204,6 @@ fn capture(
     }
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let mut status = None;
     let mut pause = FIRST_POLL;
     loop {
         check(context)?;
@@ -214,16 +213,9 @@ fn capture(
         }
         // The child is reaped once both streams have ended, so until then
         // its ID names it, and the group it may lead, for a kill.
-        if status.is_none()
-            && out.is_none()
+        if out.is_none()
             && err.is_none()
-            && sys::exited(child.id()).map_err(Failure::Io)?
-        {
-            status = Some(child.wait().map_err(Failure::Io)?);
-        }
-        if let Some(status) = status
-            && out.is_none()
-            && err.is_none()
+            && let Some(status) = sys::polled(child).map_err(Failure::Io)?
         {
             return Ok(Ran {
                 status,
