@@ -3097,7 +3097,10 @@ impl Gate {
     /// record that [`Gate::scan`] compared, for a shard whose owner the gate holds.
     fn passing(&mut self, observation: &Observation<'_>) -> Option<Reason> {
         let engaged = self.engaged();
-        let (compared, reason) = self.scan(observation);
+        let (compared, reason) = match self.displaced() {
+            Some(reason) => (0, Some(reason)),
+            None => self.scan(observation),
+        };
         for fact in &observation.shards[..compared] {
             let Some(record) = fact.record else { continue };
             let read = engaged || self.kept.contains(&fact.shard);

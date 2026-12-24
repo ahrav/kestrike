@@ -648,3 +648,33 @@ fn a_refused_tick_advances_the_baseline_of_a_record_it_compared_under_the_same_o
         assert_eq!(gate.unreleased().count(), 1);
     }
 }
+
+#[test]
+fn a_refused_tick_that_reads_a_displacement_halts_takeover_on_that_tick_and_once() {
+    let mut world = World::new();
+    for hosted in world.hosts.values_mut() {
+        hosted.schema = 7;
+    }
+    let extra = crowd(&mut world);
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(1);
+    world.omitted.clone_from(&extra);
+    world.entry(1).exit = exit(action.id, ExitStatus::Overtaken);
+    let over = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&over), TAKEOVER);
+    assert_eq!(gate.unreleased().count(), 1);
+    world.omitted.clear();
+    world.later(1);
+    let fitting = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&fitting), TAKEOVER);
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    for _ in 0..3 {
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((gate.halt(), gate.unreleased().count()), (None, 1));
+    }
+}
