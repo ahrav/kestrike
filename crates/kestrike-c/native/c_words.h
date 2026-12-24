@@ -379,9 +379,9 @@ static const char *refused(int entry, uid_t overflow, mode_t kind, mode_t closed
  * closed to the writes of its group and of others, and the entry to `closed`,
  * judged on the descriptor this returns. A caller that cannot read the
  * overflow user ID, or that reads as it, is refused. The last name's kind is
- * read ahead of its open, so no special file is opened, and a separator behind
- * a regular file's name refuses it. Returns -1 with the refusal's reason in
- * `why`.
+ * read ahead of its open, so no special file is opened but one that root or
+ * this user puts at the name between the two, and a separator behind a regular
+ * file's name refuses it. Returns -1 with the refusal's reason in `why`.
  */
 static int private_open(const char *path, mode_t kind, mode_t closed, const char **why)
 {
