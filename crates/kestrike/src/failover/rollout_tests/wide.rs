@@ -192,3 +192,105 @@ fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_store
         "the standby's build writes formats 2 to 7"
     );
 }
+
+#[test]
+fn a_restart_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format() {
+    let writer = with_shard((2, 7), (2, 7));
+    for (standby_build, end, released) in [
+        (THIRD, NARROW_END, true),
+        (THIRD, NARROW_END + 1, false),
+        (OLD, NARROW_END + 1, true),
+    ] {
+        let case = format!("standby build {:#x}, end {end:#x}", standby_build[0]);
+        let forward = Release {
+            formats: vec![(OLD, writer), (NEW, writer), (THIRD, FormatSet::current())],
+            ..release(1, NEW)
+        };
+        let mut world = solo();
+        let mut gate = gate();
+        world.hosts.get_mut(&host(3)).unwrap().digest = Some(standby_build);
+        let first = tick(&mut gate, &mut world, vec![start(A, forward)]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)], "{case}");
+        let action = first.admitted[0];
+        world.later(20);
+        world.complete(&action);
+        end_at(&mut world, 1, end);
+        tick(&mut gate, &mut world, Vec::new());
+        let unreleased = gate.unreleased().any(|held| held.id == action.id);
+        assert_eq!(!unreleased, released, "{case}");
+    }
+}
+
+#[test]
+fn a_restart_toward_a_target_that_writes_shard_formats_2_to_4_is_refused_over_a_format_6_record_its_host_stands_by_for()
+ {
+    let refused = (State::Held, Some(Reason::Incompatible), 0);
+    let mut world = solo();
+    let mut gate = gate();
+    let guarded = world.records[&shard(3)];
+    assert_eq!(guarded.standby, Some(host(1)));
+    assert_ne!(guarded.owner, host(1));
+    end_at(&mut world, 3, NARROW_END + 1);
+    let first = tick(
+        &mut gate,
+        &mut world,
+        vec![start(A, rollback_to_this_build(1))],
+    );
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    assert_eq!(held(&first), refused, "the admission");
+
+    end_at(&mut world, 3, NARROW_END);
+    world.later(1);
+    let admitted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&admitted), [(1, 1)]);
+    let action = admitted.admitted[0];
+    assert_eq!(gate.unwritten(&action, &world.observation()), None);
+
+    end_at(&mut world, 3, NARROW_END + 1);
+    assert_eq!(
+        gate.unwritten(&action, &world.observation()),
+        Some(shard(3)),
+        "the refusal names the shard the host stands by for"
+    );
+    assert_eq!(
+        gate.deliverable(action.id, &world.observation()),
+        Err(Reason::Incompatible),
+        "the delivery"
+    );
+    world.hosts.get_mut(&host(1)).unwrap().digest = Some(NEW);
+    assert_eq!(
+        gate.unwritten(&action, &world.observation()),
+        None,
+        "a standby whose own build writes formats 2 to 4 gives the shard nothing a restart takes"
+    );
+}
+
+#[test]
+fn the_gate_holds_the_stored_format_to_both_ends_of_a_standby_build_s_write_range() {
+    let writer = with_shard((2, 7), (2, 7));
+    for (writes, ready) in [((2, 5), false), ((6, 6), true), ((7, 7), false)] {
+        let forward = Release {
+            formats: vec![
+                (OLD, writer),
+                (NEW, writer),
+                (THIRD, with_shard((2, 7), writes)),
+            ],
+            ..release(1, NEW)
+        };
+        let mut world = solo();
+        let mut gate = gate();
+        end_at(&mut world, 1, NARROW_END + 1);
+        assert_eq!(world.records[&shard(1)].version(), 6);
+        world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+        let first = tick(&mut gate, &mut world, vec![start(A, forward)]);
+        assert_eq!(first.decisions, [Decision::Accepted], "{writes:?}");
+        match ready {
+            true => assert_eq!(admitted_pairs(&first), [(1, 1)], "{writes:?}"),
+            false => assert_eq!(
+                held(&first),
+                (State::Held, Some(Reason::Incompatible), 0),
+                "{writes:?}"
+            ),
+        }
+    }
+}

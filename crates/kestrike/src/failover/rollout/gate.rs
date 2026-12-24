@@ -1084,7 +1084,7 @@ impl Admitted {
     /// which it then keeps. Verification ends grading for a transfer, even when `full` is false. A row that stays
     /// unverified takes `observation.now_us` as its resume time when it holds none and the observation shows it
     /// resumed in place.
-    fn read(&self, observation: &Observation<'_>, bounds: &Bounds) -> Self {
+    fn read(&self, observation: &Observation<'_>, bounds: &Bounds, backed: bool) -> Self {
         let mut row = self.clone();
         let restart = target(&row.action).is_none();
         let settled = match row.progress {
@@ -1101,6 +1101,7 @@ impl Admitted {
         };
         if let Grade::Healthy { full } = graded
             && (restart || row.latched == Latched::Both)
+            && backed
         {
             let kept = row.progress == Progress::Verified { full: true };
             row.progress = Progress::Verified { full: full || kept };
@@ -1892,8 +1893,17 @@ impl Gate {
             return None;
         };
         let held = self.bound().filter(|held| held.id == release);
-        let mut owned = observation.owned(action.host);
-        let parked = owned.find(|record| !writes(held, Some(digest), record))?;
+        let host = action.host;
+        let running = (observation.report(host)).and_then(|report| report.host.build.digest);
+        let parked = |record: &&ShardRecord| match record.owner == host {
+            true => !writes(held, Some(digest), record),
+            false => {
+                record.standby == Some(host)
+                    && writes(held, running, record)
+                    && !writes(held, Some(digest), record)
+            }
+        };
+        let parked = observation.records().find(parked)?;
         Some(parked.shard)
     }
 
@@ -2394,9 +2404,13 @@ impl Gate {
     /// evidence of restarts alone. A transfer verifies on a healthy grade only once both of its latched facts hold
     /// ([`Latched`]), whichever ticks read them.
     fn grade_all(&mut self, observation: &Observation<'_>) {
+        let held = self.bound();
+        let backed: Vec<bool> = (self.actions.iter())
+            .map(|admitted| standby_writes(&admitted.action, observation, held))
+            .collect();
         let mut verified = Vec::new();
-        for admitted in &mut self.actions {
-            let read = admitted.read(observation, &self.bounds);
+        for (admitted, backed) in self.actions.iter_mut().zip(backed) {
+            let read = admitted.read(observation, &self.bounds, backed);
             let released = admitted.progress == Progress::Unverified
                 && matches!(read.progress, Progress::Verified { .. });
             if released && target(&read.action).is_some() {
@@ -3324,7 +3338,10 @@ impl Gate {
     }
 
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
-        let read = |row: &Admitted| row.read(observation, &self.bounds) == *row;
+        let read = |row: &Admitted| {
+            let backed = standby_writes(&row.action, observation, self.bound());
+            row.read(observation, &self.bounds, backed) == *row
+        };
         if self.actions.iter().all(read) {
             return Cow::Borrowed(self);
         }
@@ -4168,6 +4185,19 @@ fn writes(release: Option<&Release>, digest: Option<[u8; 32]>, record: &ShardRec
     let narrow = (SHARD_VERSION.into(), SINGLE_REACH_VERSION.into());
     let (low, high) = listed.map_or(narrow, |set| set.versions(Family::ShardRecord).writes);
     (low..=high).contains(&u32::from(record.version()))
+}
+
+fn standby_writes(
+    action: &Action,
+    observation: &Observation<'_>,
+    release: Option<&Release>,
+) -> bool {
+    let fact = observation.shard(action.shard.0);
+    let record = fact.and_then(|fact| fact.record);
+    fact.zip(record).is_some_and(|(fact, record)| {
+        standby_of(fact, record, observation)
+            .is_ok_and(|(_, report)| writes(release, report.host.build.digest, record))
+    })
 }
 
 fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<(), Reason> {
