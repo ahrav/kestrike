@@ -2755,6 +2755,49 @@ fn a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_back_to_the_
 }
 
 #[test]
+fn a_loss_fence_past_its_bound_over_a_receipt_that_holds_a_fence_mark_keeps_the_owner_s_end_deferred()
+ {
+    use super::replace::{flipped, lost_zone, named, peer};
+    use crate::failover::loss::FenceMark;
+    use crate::failover::reconcile::StandbyGate;
+    for marked in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let owner = cell.shard(1).owner;
+        named(&mut cell);
+        cell.fixture
+            .world
+            .volume(lost.active, super::observe::in_use());
+        if marked {
+            let record = cell.shard(1);
+            let gate = StandbyGate::qualified();
+            let mut other = peer(&cell);
+            let (target, spare) = (Target::of(&record), record.spare.unwrap());
+            let witness = other.displacement(&gate, record.shard, target, spare, &[]);
+            let mark = FenceMark {
+                volume: lost.active,
+                streak: 1,
+                origin_us: cell.now_us,
+            };
+            (other.bar_marked(&gate, &witness.unwrap(), Some(mark))).unwrap();
+        }
+        let mut ended = false;
+        for _ in 0..TICKS {
+            let (steps, awaits, _) = nominated_step(&mut cell, owner);
+            assert!(awaits, "{marked}: the replacement awaits its flip");
+            ended = steps.0;
+            if ended {
+                break;
+            }
+        }
+        assert_eq!(
+            ended, !marked,
+            "the owner's End is planned behind the bound of a loss fence with no mark alone"
+        );
+        assert!(!flipped(&cell, &lost), "{marked}");
+    }
+}
+
+#[test]
 fn a_takeover_the_loss_stage_defers_with_no_fence_alarms_fence_from_the_stage_s_bound_with_no_replace_step()
  {
     use super::replace::{flipped, lost_zone, named};
