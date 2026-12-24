@@ -1082,6 +1082,47 @@ fn periods_past_their_sum() -> (u64, Periods) {
     (sum, periods)
 }
 
+fn refused_ahead_of_starting(window: Option<u64>, serving: Serving, text: &str) {
+    let other = Holder {
+        volume: VolumeId::new("vol-0c").expect("a volume"),
+        ..*inputs().holder()
+    };
+    let (world, link) = (World::warm(false), Link::default());
+    let connected = Rc::new(Cell::new(false));
+    let connecting = Rc::clone(&connected);
+    let drive = Drive {
+        window,
+        holder: other,
+        serving,
+        connecting: Box::new(move || connecting.set(true)),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+    let ending = ran.ending.expect("an owner role ends its incarnation");
+    let fault = Exit::Fault(text.to_owned());
+    assert_eq!(
+        lines,
+        [format!(
+            "open volume=vol-0c incarnation=3 refused Exit::Fault {text}"
+        )]
+    );
+    assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
+    assert_eq!(ran.opened, Some(ending.open));
+    assert_eq!(
+        (ending.exit, ending.stopped, ending.left),
+        (fault, Stopped::Nothing(()), None)
+    );
+    assert_eq!(ran.events, ["told"], "no stop, no lane and no turn");
+    assert!(ran.opening.is_empty(), "the lane did not start");
+    assert_eq!(link.status.take(), None, "no Starting status");
+    let requests = ran.recorder.take();
+    assert!(requests.is_empty(), "no store request: {requests:?}");
+    assert!(!connected.get(), "no connect");
+    assert!(ending.client.is_some(), "the client returns");
+    assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
+}
+
 /// Serving periods are checked against the bounds the tenure serves under, the bounds of the incarnation's
 /// inputs, ahead of its `Starting` status. Periods validated under a window one microsecond above their sum,
 /// composed with inputs whose window equals the sum, start no incarnation: the caller is told of a refused open,
@@ -1092,56 +1133,28 @@ fn periods_past_their_sum() -> (u64, Periods) {
 #[test]
 fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation() {
     let (sum, periods) = periods_past_their_sum();
-    let fixture = *inputs().holder();
-    let other = Holder {
-        volume: VolumeId::new("vol-0c").expect("a volume"),
-        ..fixture
+    let serving = || Serving {
+        periods,
+        ..linked()
     };
-    for (window, holder) in [(Some(sum), other), (None, fixture)] {
-        let (world, link) = (World::warm(false), Link::default());
-        let connected = Rc::new(Cell::new(false));
-        let connecting = Rc::clone(&connected);
-        let drive = Drive {
-            window,
-            holder,
-            serving: Serving {
-                periods,
-                ..linked()
-            },
-            connecting: Box::new(move || connecting.set(true)),
-            ..Drive::plain()
-        };
-        let ran = incarnation(&world, &link, drive);
-        let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
-        let ending = ran.ending.expect("an owner role ends its incarnation");
-        if window.is_none() {
-            assert_eq!(ending.exit, Exit::Stopped, "bounds that hold the periods");
-            assert!(connected.get());
-            continue;
-        }
-        let fault = Exit::Fault(UNWINDOWED.to_owned());
-        assert_eq!(
-            lines,
-            [
-                "open volume=vol-0c incarnation=3 refused Exit::Fault incarnation: the serving periods pass \
-              the window of the inputs' bounds"
-            ]
-        );
-        assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
-        assert_eq!(ran.opened, Some(ending.open));
-        assert_eq!(
-            (ending.exit, ending.stopped, ending.left),
-            (fault, Stopped::Nothing(()), None)
-        );
-        assert_eq!(ran.events, ["told"], "no stop, no lane and no turn");
-        assert!(ran.opening.is_empty(), "the lane did not start");
-        assert_eq!(link.status.take(), None, "no Starting status");
-        let requests = ran.recorder.take();
-        assert!(requests.is_empty(), "no store request: {requests:?}");
-        assert!(!connected.get(), "no connect");
-        assert!(ending.client.is_some(), "the client returns");
-        assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
-    }
+    refused_ahead_of_starting(Some(sum), serving(), UNWINDOWED);
+    let (world, link) = (World::warm(false), Link::default());
+    let connected = Rc::new(Cell::new(false));
+    let connecting = Rc::clone(&connected);
+    let drive = Drive {
+        serving: serving(),
+        connecting: Box::new(move || connecting.set(true)),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("an owner role ends its incarnation");
+    assert_eq!(ending.exit, Exit::Stopped, "bounds that hold the periods");
+    assert!(connected.get());
+}
+
+#[test]
+fn a_capture_side_list_under_its_floor_starts_no_incarnation() {
+    refused_ahead_of_starting(None, undersized(), "capture SideList");
 }
 
 /// The restart arm: an incarnation over a record that names its host owner at `E = 4` publishes `Starting`,
@@ -2651,7 +2664,16 @@ fn build_at<R>(
     now_us: u64,
     read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
 ) -> Result<R, Exit> {
-    let (store, link, volume) = (Shared::new(), Link::default(), storage(1));
+    build_on(storage(1), serving, (budget, now_us), read)
+}
+
+fn build_on<R>(
+    volume: crate::storage::Storage<TestPlatform>,
+    serving: Serving,
+    (budget, now_us): (&mut EngineBudget, u64),
+    read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
+) -> Result<R, Exit> {
+    let (store, link) = (Shared::new(), Link::default());
     let client = Client::open(store, MemLog::default()).unwrap();
     let records = Records {
         holder: *inputs().holder(),
@@ -2689,6 +2711,37 @@ fn the_capture_policy_s_side_list_is_charged_to_the_engine_budget() {
         matches!(&refused, Err(Exit::Fault(text)) if text.starts_with("capture ")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
+    use crate::storage::warm_sim::sequence_storage;
+    const HELD: usize = 4096;
+    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let under_floor = CaptureConfig {
+        q_cap: config.q_cap - 1,
+        ..config
+    };
+    let cases = [
+        ("SideList", storage(1), (under_floor, headroom)),
+        ("SequenceArena", sequence_storage(), (config, headroom)),
+        ("Budget", storage(1), (config, EngineBudget::new(0))),
+    ];
+    for (cause, volume, capture) in cases {
+        let mut engine = EngineBudget::new(1 << 26);
+        engine.charge(HELD).expect("the budget holds the charge");
+        let serving = Serving {
+            capture: Some(capture),
+            ..linked()
+        };
+        let refused = build_on(volume, serving, (&mut engine, 0), |_| ());
+        assert_eq!(refused, Err(Exit::Fault(format!("capture {cause}"))));
+        assert_eq!(engine.used(), HELD, "{cause}");
+    }
+    let mut engine = EngineBudget::new(1 << 26);
+    engine.charge(HELD).expect("the budget holds the charge");
+    assert!(build(capturing(), &mut engine).is_ok());
+    assert!(engine.used() > HELD, "an accepted policy's side list");
 }
 
 /// The capture policy's time ceiling starts at the turn-clock reading the duties were built at, converted from
@@ -3704,13 +3757,6 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             fault("capture Budget"),
             started,
             "Exit::Fault capture Budget",
-        ),
-        (
-            Start::Starts,
-            undersized(),
-            fault("capture SideList"),
-            started,
-            "Exit::Fault capture SideList",
         ),
         (Start::Unwinds, linked(), unwound.clone(), unstarted, rerun),
         (Start::Loses, linked(), unwound.clone(), unstarted, rerun),

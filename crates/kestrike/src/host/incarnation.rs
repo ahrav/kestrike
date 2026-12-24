@@ -123,7 +123,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
-use super::duties::{Duties, Linked, Periods, Records, STATUS_US};
+use super::duties::{CaptureRefusal, Duties, Linked, Periods, Records, STATUS_US};
 use super::exit::{Exit, Refusal, Rerun};
 use super::fallback::{Fallback, fall_back};
 use super::fencer::{Connect, Fencer, Release};
@@ -1054,11 +1054,14 @@ where
         gates, started, records, plane, bounds, periods,
     ));
     if let Some((config, headroom)) = capture {
-        let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), budget)
+        // The engine budget retains its original value if policy creation or installation fails.
+        let mut charged = *budget;
+        let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
             .map_err(|error| Exit::Fault(format!("capture {error:?}")))?;
         duties
             .set_capturing(policy, headroom)
             .map_err(|cause| Exit::Fault(format!("capture {cause:?}")))?;
+        *budget = charged;
     }
     if let Some(deadline) = roll {
         duties.set_rolling(deadline);
@@ -1476,6 +1479,10 @@ pub enum Incarnated<S, L, Z, T> {
 /// hand over as [`begin`] states, a bring-up that ended short hands over as [`settle`] states, and a
 /// serving tenure hands over the status its last turn left unpublished; each that fails on every try comes back
 /// in [`Ending::unpublished`].
+///
+/// If the capture side list holds fewer than `min(n_max, slot_bound)` entries
+/// ([`CaptureConfig::covers_snapshot`]), `incarnate` refuses the open before [`begin`] with fault
+/// `capture SideList` and returns the client and transport as it does for refused periods.
 pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     (gate, standby): (&HostGate, StandbyGate),
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
@@ -1554,8 +1561,14 @@ where
         // bounds of its inputs, so periods that pass that window start no incarnation: no status is published,
         // no store request is issued and nothing connects; the refused open's line is offered and its caller
         // told at the common end, and the client and the transport return.
-        if serving.periods.within(&inputs.bounds()).is_err() {
-            let fault = Exit::Fault(UNWINDOWED.to_owned());
+        let floored = (serving.capture.as_ref()).is_none_or(|(config, _)| config.covers_snapshot());
+        let unserved = match serving.periods.within(&inputs.bounds()) {
+            Err(_) => Some(UNWINDOWED.to_owned()),
+            Ok(()) if !floored => Some(format!("capture {:?}", CaptureRefusal::SideList)),
+            Ok(()) => None,
+        };
+        if let Some(text) = unserved {
+            let fault = Exit::Fault(text);
             // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
             // device's connect: the clock and then the connect, never called, drop here through `discarded`,
             // each inside an unwind boundary of its own, beside the uncalled step, and an unwind of any of the
