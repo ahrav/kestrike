@@ -248,6 +248,26 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             BOM,
         ),
         (
+            "geojson.md",
+            "```geojson\n{\"note\": \"The gate holds.\"}\n```\n",
+            1,
+            DIAGRAM,
+        ),
+        (
+            "topojson.md",
+            "~~~TopoJSON\nThe gate holds.\n~~~\n",
+            1,
+            DIAGRAM,
+        ),
+        ("stl.md", "```stl x\nThe gate holds.\n```\n", 1, DIAGRAM),
+        ("math.md", "``` math\nThe gate holds.\n```\n", 1, DIAGRAM),
+        (
+            "behind-fence.md",
+            "```text\ncode\n```\n<span title=\"The gate holds.\"></span>\n",
+            4,
+            HTML,
+        ),
+        (
             "fed-row.md",
             "| a | b |\n| - | - |\n\x0c| x | The gate holds. |\n",
             3,
@@ -626,7 +646,10 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
             "fed-cell.md",
             "| a | b |\n| - | - |\n\x0cx | The gate holds.\n",
         ),
-        ("underline.md", "Outcome\n-\nThe gate opens. | The gate holds.\n"),
+        (
+            "underline.md",
+            "Outcome\n-\nThe gate opens. | The gate holds.\n",
+        ),
     ] {
         read(&tree, name, text, MARK);
     }
@@ -675,6 +698,18 @@ fn a_span_or_a_fence_that_a_page_pairs_otherwise_than_the_reader_refuses_its_doc
         (
             "behind.md",
             format!("`a`ftp://a.example/` {hidden} `\n"),
+            1,
+            ADDRESS,
+        ),
+        (
+            "mailto.md",
+            format!("mailto:a@b.example` {hidden} `\n"),
+            1,
+            ADDRESS,
+        ),
+        (
+            "xmpp.md",
+            format!("xmpp:a@b.example/c` {hidden} `\n"),
             1,
             ADDRESS,
         ),
@@ -1050,6 +1085,7 @@ const DECISIONS: &str = "| Id | A | B | C | D |
 | `one` | a \\| b | c | The gate holds. | e |
 | `two` | `a \\| b` | c | d | |
 | `short` | a \\| b | c | d |
+| `even` | a \\\\| b | c | d | e |
 ";
 
 /// A `cells` cut splits a decision row where the Markdown reader splits it: a `|` behind a
@@ -1067,6 +1103,8 @@ fn a_cells_cut_keeps_an_escaped_pipe_inside_its_cell() {
         (cell("one", 1), r"a \\| b"),
         (cell("two", 1), r"`a \\| b`"),
         (cell("two", 3), "d"),
+        (cell("even", 1), r"a \\\\| b"),
+        (cell("even", 4), "e"),
     ] {
         let keys = format!(r#", "equals": "{equal}""#);
         assert_eq!(
@@ -1171,4 +1209,39 @@ fn an_equals_key_fails_on_a_text_region_that_stands_veiled_whole() {
         let read = tree.row(&row_on(name, region, &equals(equal)));
         assert_eq!(read, NONE, "{name} {region}");
     }
+}
+
+#[test]
+fn a_mark_veiled_then_held_then_veiled_holds_at_its_middle_place_alone() {
+    let tree = Tree::new();
+    tree.write("thrice.md", b"See [a](k-z) w k-z y [b](k-z)\n");
+    for (region, keys) in [
+        ("[]", r#", "count": {"k-z": 1}"#),
+        ("[]", r#", "order": ["w", "k-z", "y"]"#),
+        (r#"[{"after_last": "k-z"}]"#, r#", "starts": " y""#),
+        (r#"[{"after": "k-z"}]"#, r#", "starts": " y""#),
+        (r#"[{"before": "k-z"}]"#, r#", "ends": " w ""#),
+        (r#"[{"before": " y"}]"#, r#", "ends": "k-z""#),
+    ] {
+        let read = tree.row(&row_on("thrice.md", region, keys));
+        assert_eq!(read, NONE, "{region} {keys}");
+    }
+    failed_on(
+        "thrice.md",
+        tree.row(&row_on(
+            "thrice.md",
+            r#"[{"before": ")\n"}]"#,
+            r#", "ends": "k-z""#,
+        )),
+        &["key ends \"k-z\": the region is \"See [a](k-z) w k-z y [b](k-z\""],
+    );
+    failed_on(
+        "thrice.md",
+        tree.row(&row_on(
+            "thrice.md",
+            r#"[{"after": "See [a]("}]"#,
+            r#", "starts": "k-z""#,
+        )),
+        &["key starts \"k-z\": the region is \"k-z) w k-z y [b](k-z)\\n\""],
+    );
 }

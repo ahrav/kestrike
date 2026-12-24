@@ -234,7 +234,10 @@ fn a_rust_file_with_a_lifetime_the_compiler_refuses_is_refused_with_the_lifetime
             "closed.rs",
             "fn f() { let a = '\u{1f600}'; let gate = The_gate_holds; }\n",
         ),
-        ("number.rs", "fn f() { let a = '0'; let gate = The_gate_holds; }\n"),
+        (
+            "number.rs",
+            "fn f() { let a = '0'; let gate = The_gate_holds; }\n",
+        ),
     ] {
         tree.write(name, text.as_bytes());
         let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
