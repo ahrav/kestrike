@@ -2635,7 +2635,10 @@ controls from `verification/obligations.json`.
   day cannot be read and the registry holds such a row, the one gap line is
   `select-tests: policy gap: the local day is unknown`. A fault of a row's gap is a problem,
   `select-tests: unexpected <words>`. Where every rule holds and no row has a gap, as with a registry
-  that holds no `flaky-quarantine` row, it writes nothing. The pre-push hook's first
+  that holds no `flaky-quarantine` row, it writes nothing. A gap line of `check`, `listing` or `run` is
+  reported and blocks no pull request, as
+  [the lane evidence rules](ci.md#lane-evidence-and-flaky-tests) state; a problem line is repaired.
+  The pre-push hook's first
   row and the workflow's step run it. It runs no case of the selector library: after a change under
   `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`.

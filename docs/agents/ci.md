@@ -5783,9 +5783,16 @@ pull request that cites a mutation report, follow
   `--include-ignored` behind the case for an ignored one. Such a run is an
   attempt only where its summary counts one case passed or failed, since a
   filter that selects no case exits 0 too; cite its command, the count of
-  runs and each run's summary line. Rebuild with the
-  failing lane's compiler and
-  environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
+  runs and each run's summary line, with the revision, whether the tree was
+  clean, the `release:` line of `rustc -vV` under the run's toolchain and the
+  lane's variables that were set, under the same bar on a host's values. The
+  command is a reproduction by hand and no recipe of a quarantine row: the
+  quarantine lane runs a `reproduce-test` recipe alone, and one that names a
+  binary's target ends in that build failure, so either turns the lane red,
+  and such a case takes no `flaky-quarantine` row until the tool builds a
+  binary's target. Set the failing lane's compiler and environment ahead of
+  either command:
+  `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
