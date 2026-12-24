@@ -72,7 +72,7 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
-use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
+use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
 pub use super::recovery::suffix::SuffixLimits;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
@@ -1460,8 +1460,7 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         read_len: u64,
     ) -> Result<usize, ReaderRefusal> {
-        let blocks = (ancestry.iter())
-            .map(|suffix| lsns(suffix, cut, layout))
+        let blocks = replayed(ancestry, cut, layout)
             .try_fold(0u64, |sum, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
             })
@@ -1563,9 +1562,7 @@ impl SlotReader {
             .and_then(|end| end.checked_mul(unit))
             .filter(|end| end.checked_add(READ_LEN).is_some())
             .ok_or(ReaderRefusal::Slot)?;
-        let runs: Vec<(u64, u64)> = ancestry
-            .iter()
-            .map(|suffix| lsns(suffix, cut, layout))
+        let runs: Vec<(u64, u64)> = replayed(ancestry, cut, layout)
             .filter(|lsns| lsns.start < lsns.end)
             .map(|lsns| (lsns.start, lsns.end))
             .rev()
