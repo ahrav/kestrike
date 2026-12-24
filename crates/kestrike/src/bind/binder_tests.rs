@@ -3807,14 +3807,30 @@ fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
         fs::read_to_string(&page).unwrap_or_else(|error| panic!("{}: {error}", page.display()));
     let listed = |row: &str| {
         let hex = row.split('`').find_map(|cell| cell.strip_prefix("0x"))?;
-        Some(super::local_fs::Magic::from_str_radix(hex, 16).expect("a row's `f_type`"))
+        let kind = super::local_fs::Magic::from_str_radix(hex, 16).expect("a row's `f_type`");
+        let name = row.split('|').nth(1).expect("a row's file system");
+        Some((name.trim().to_owned(), kind))
     };
     let rows = page.lines().filter(|line| line.starts_with('|'));
     let mut listed: Vec<_> = rows.filter_map(listed).collect();
+    let named: [(&str, super::local_fs::Magic); 7] = [
+        ("tmpfs", libc::TMPFS_MAGIC),
+        ("ext2, ext3, ext4", libc::EXT4_SUPER_MAGIC),
+        ("XFS", libc::XFS_SUPER_MAGIC),
+        ("Btrfs", libc::BTRFS_SUPER_MAGIC),
+        ("F2FS", libc::F2FS_SUPER_MAGIC),
+        ("bcachefs", libc::BCACHEFS_SUPER_MAGIC),
+        ("overlayfs", libc::OVERLAYFS_SUPER_MAGIC),
+    ];
+    let mut named: Vec<_> = named.map(|(name, kind)| (name.to_owned(), kind)).to_vec();
     let mut local = super::local_fs::LOCAL.to_vec();
+    let mut numbers: Vec<_> = listed.iter().map(|(_, kind)| *kind).collect();
     listed.sort_unstable();
+    named.sort_unstable();
+    numbers.sort_unstable();
     local.sort_unstable();
-    assert_eq!(listed, local, "the page's table against the walk's list");
+    assert_eq!(numbers, local, "the page's table against the walk's list");
+    assert_eq!(listed, named, "each row's name beside its number");
 }
 
 #[test]

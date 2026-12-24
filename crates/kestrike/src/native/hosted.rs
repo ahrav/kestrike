@@ -1754,7 +1754,9 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
             "the file holds no line of the format this build reads and writes".to_owned()
         }
         MappingsError::Instance => "the file was written on another instance".to_owned(),
-        MappingsError::Boot => "the file was written during another boot".to_owned(),
+        MappingsError::Boot => {
+            "the boot identity the file names differs from the one this host reads now".to_owned()
+        }
     }
 }
 
@@ -1773,7 +1775,7 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     }
     told("boot").then(|| {
         format!(
-            "the mappings: {file:?}: the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
+            "the mappings: {file:?}: the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
         )
     })
 }

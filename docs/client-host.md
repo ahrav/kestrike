@@ -76,7 +76,9 @@ end. The parked process is that custody and does not exit by itself. The
 service manager ends it with no operator act where the park stands inside a
 stop that the service manager started, at the stop timeout, and where it
 stands ahead of `READY=1`, at the unit's start timeout and then its stop
-timeout. A served client also stops by itself, behind the word `loaded-stop`
+timeout. The unit above states no start timeout and takes the service
+manager's default; under a start timeout of `infinity` the service manager
+ends no park ahead of `READY=1`. A served client also stops by itself, behind the word `loaded-stop`
 and behind a listener that failed: the service manager runs no stop job for
 that stop, so no stop timeout ends a park inside it. A stop or a restart of
 the unit ends a park while serving, and one inside the client's own stop, the
@@ -163,6 +165,6 @@ ran.
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
-| `the start failed: the mappings: <file>: the record names another boot of this host than the present one ...` | The file records another boot than the present one, as a reboot behind the bind leaves it. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
-| Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Words the program refuses are the exception: that `stop` ends at 2 with the usage and attempted no stop. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
+| `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
+| Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status, 0 where the build recorded its revision. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither of its two lines shows that the device failed to prove its stop. See "The stop timeout". |
