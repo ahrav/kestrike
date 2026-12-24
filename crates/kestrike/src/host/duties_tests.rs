@@ -487,9 +487,13 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
             "the restored object is a hit while the open is held: {hit:?}"
         );
         assert_eq!(purges.len(), 3, "the transport took three INVALIDATEs");
+        assert_eq!(
+            purges[0].0, 0,
+            "the first INVALIDATE leaves in the round the session reads active"
+        );
         assert!(
-            purges[..2].iter().all(|&(since, _)| since < HELD),
-            "the transport took the first two INVALIDATEs inside the held rounds: {purges:?}"
+            (HELD / 2..HELD).contains(&purges[1].0),
+            "the second INVALIDATE leaves inside the held rounds: {purges:?}"
         );
         let third = Invalidated {
             request: purges[2].1,
