@@ -876,7 +876,10 @@ mod runs {
             let beside = format!(
                 "the log \"watermark\" beside it does not load: {cause}; with the service stopped"
             );
-            let step = "keep a `watermark` whose format version a line names and run the binary that wrote it";
+            let writer_first = "keep the `watermark` and each kept staging entry in place and run the binary \
+                                that wrote the `watermark`";
+            let aside_first = "move each kept staging entry aside by hand";
+            let unread = cause.starts_with("format version");
             let stand = (
                 fs::read(&watermark).unwrap() == file,
                 fs::read(state.join("watermark.tmp")).unwrap() == MARKED,
@@ -885,12 +888,13 @@ mod runs {
                 (
                     staged.status.code(),
                     said.contains(&beside),
-                    said.contains(step),
+                    (said.contains(writer_first), said.contains(aside_first)),
                     stand
                 ),
-                (Some(4), true, true, (true, true)),
-                "(the exit, the kept line names the cause, its step keeps such a watermark, both files hold \
-                 their bytes): {case}: {said}"
+                (Some(4), true, (unread, !unread), (true, true)),
+                "(the exit, the kept line names the cause, (its step sends an unread version to its writer \
+                 with the stage in place, its step moves the stage aside), both files hold their bytes): \
+                 {case}: {said}"
             );
         }
     }

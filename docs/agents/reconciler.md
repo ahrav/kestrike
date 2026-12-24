@@ -54,7 +54,10 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   line whose cause is the `watermark`'s mount gives no such step
   ([State directory](#state-directory)). A line that names a format version
   of the `watermark` names a file whose header another build wrote: run that
-  build and restore nothing ([State directory](#state-directory)).
+  build and restore nothing ([State directory](#state-directory)). A kept
+  staging entry beside such a `watermark` stays in place for that build, which
+  opens the directory with it, and only an entry that build keeps as well is
+  moved aside.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -913,7 +916,9 @@ of the file and rules none out. Keep the file, restore no copy over it and
 run the build that wrote it, which reads the file or names its damage. A
 marked `watermark.tmp` beside such a file is kept; where it is kept for the
 log beside it, its line names the same version and its step says to keep
-such a `watermark`.
+both files in place and to run the build that wrote the `watermark`, which
+opens the directory with the stage in place: only a stage that build keeps
+as well is moved aside.
 
 The `watermark` stands on the state directory's own mount. Each open of
 the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s

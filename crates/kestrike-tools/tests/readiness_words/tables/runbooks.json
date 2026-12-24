@@ -1604,7 +1604,7 @@
           "The line names a version only where the first 64 bytes of the file pass their digest and hold the format's magic",
           "a file that fails either check reads as a damaged one does, as the file `watermark` with the condition `does not decode as a watermark`",
           "The line rests on that header alone, so it shows no damage in the rest of the file and rules none out. Keep the file, restore no copy over it and run the build that wrote it, which reads the file or names its damage.",
-          "where it is kept for the log beside it, its line names the same version and its step says to keep such a `watermark`"]},
+          "where it is kept for the log beside it, its line names the same version and its step says to keep both files in place and to run the build that wrote the `watermark`, which opens the directory with the stage in place: only a stage that build keeps as well is moved aside."]},
   {"case": "a_committed_text_sends_a_watermark_of_an_unread_format_version_to_its_writer_and_to_no_restore",
    "document": "docs/agents/reconciler.md",
    "region": [{"section": "## Commands"}],
