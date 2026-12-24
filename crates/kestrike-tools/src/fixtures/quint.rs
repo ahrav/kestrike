@@ -175,17 +175,6 @@ pub(super) fn recorded() -> Option<i32> {
 /// searches `PATH` for a bare `program` by the rule of [`run`], and the child starts with
 /// descriptors 0, 1 and 2 alone.
 ///
-/// On Linux, a job with a `limit` leads a process group of its own and passes through three
-/// bounded phases, each of which also ends when [`recorded`] returns a signal:
-///
-/// - The start, on a thread of its own, has `limit` to return. [`launched`] cuts a start that is
-///   still out then: it sends SIGKILL to the child the start forked and returns
-///   [`Failure::Group`] with [`Cause::Start`] or [`Cause::Signal`].
-/// - The run has `limit` from the start's return. [`led`] returns the leader's own status for a
-///   leader that ended with no signal recorded, and stops the job's group otherwise.
-/// - The stop, [`stopped`], sends SIGTERM and then SIGKILL to the group, reaps the leader for up
-///   to [`REAP_LIMIT`] and is the `end` of the [`Failure::Group`] that `run_with_limit` returns.
-///
 /// A job without a `limit` runs in the writer's process group, and `run_with_limit` waits for
 /// its exit.
 ///
@@ -198,18 +187,6 @@ pub(super) fn run_with_limit(
     stdout_factory: impl Fn() -> Stdio + Send + 'static,
     limit: Option<Duration>,
 ) -> Result<(), Failure> {
-    #[cfg(target_os = "linux")]
-    if let Some(limit) = limit {
-        let (args, directory) = (args.to_vec(), directory.to_path_buf());
-        let set = move |command: &mut Command| {
-            command
-                .args(&args)
-                .current_dir(&directory)
-                .stdout(stdout_factory());
-        };
-        let mut job = launched(program, set, limit, &recorded)?;
-        return led(&mut job.child, limit, &recorded, &mut crate::process::pidfd);
-    }
     start(program, args, directory, stdout_factory, limit, true)
 }
 
