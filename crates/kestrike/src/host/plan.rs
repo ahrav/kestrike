@@ -50,7 +50,7 @@
 //!
 //! The plan refuses a reservation report above the storage driver's largest command, by the driver's own
 //! constant: such a report can be issued on no device. A device that grants less than that command refuses,
-//! at its attach, a report the plan admits; that ceiling is the device's.
+//! at its attach, a report above its grant; that ceiling is the device's.
 //!
 //! The plan sets no maintenance watermarks and the owner's caps fund no maintenance work, so nothing services
 //! a fill's record behind its fill. An owner started from these caps takes four PUT BEGINs a tenure, one for
