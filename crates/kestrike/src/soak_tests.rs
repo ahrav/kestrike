@@ -621,6 +621,60 @@ fn a_withdrawal_the_close_reads_behind_a_failed_receipt_line_joins_it_and_keeps_
 }
 
 #[test]
+fn a_key_with_no_read_at_the_read_back_s_expiry_poll_ends_the_run_inconclusive_behind_a_credited_key()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (storage, arena) = fixture();
+    let patience = Duration::from_millis(200);
+    let config = SoakConfig {
+        patience,
+        body_cap: 1,
+        capacity: 1,
+        pressure: 0,
+        ..CONFIG
+    };
+    let (mut soak, control) = soak(&storage, &arena, config);
+    filled_alone(&mut soak, 0);
+    filled_alone(&mut soak, 1);
+    assert!(soak.witnesses().served, "premise: the volume served");
+    let before = read_tokens(&control).len();
+    let held = Rc::new(Cell::new(None));
+    let (holds, device) = (Rc::clone(&held), control.clone());
+    crate::soak::AT_READ_BACK.set(Some(Box::new(move || {
+        if holds.get().is_none() {
+            let token = last_read(&device).expect("premise: the read-back submitted its read");
+            device
+                .try_hold(token)
+                .expect("premise: the read is at the device");
+            holds.set(Some(token));
+        }
+    })));
+    let released = Rc::new(Cell::new(false));
+    let (holds, frees, device) = (Rc::clone(&held), Rc::clone(&released), control.clone());
+    crate::soak::AT_EXPIRY.set(Some(Box::new(move |head| {
+        if let (true, Some(token), false) = (head, holds.get(), frees.get()) {
+            device.release(token);
+            std::thread::sleep(patience);
+            frees.set(true);
+        }
+    })));
+    let ended = soak.close();
+    crate::soak::AT_READ_BACK.take();
+    crate::soak::AT_EXPIRY.take();
+    let line = lifecycle(&ended);
+    assert!(
+        released.get(),
+        "premise: the device released the first key's read at a pass's head and the patience passed there: {line}"
+    );
+    assert_eq!(
+        (read_tokens(&control).len() - before, ended.failure),
+        (1, Some(SoakFailure::Inconclusive)),
+        "(the reads the close submitted with a ledger of one entry, its failure): {line}"
+    );
+}
+
+#[test]
 fn a_read_back_read_the_device_queue_refuses_at_every_submit_ends_stalled_and_the_close_drains() {
     use crate::storage::Operation;
     let (storage, arena) = fixture();
