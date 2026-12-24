@@ -1682,10 +1682,7 @@ where
                     Release::Unconnected => Err(transport),
                 };
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
-                let parks_on = match retiring || foreign {
-                    true => Some(starting),
-                    false => unheld,
-                };
+                let parks_on = unheld.or((retiring || foreign).then_some(starting));
                 break 'ended Unstopped {
                     exit,
                     open: Opening::Refused(cause),
