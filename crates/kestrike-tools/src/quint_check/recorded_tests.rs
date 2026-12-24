@@ -1538,7 +1538,7 @@ fn copied(file: &str, quint: &Path) {
 }
 
 /// `modelled` makes `quint/` under `dir` with each witness model and each file of `own`.
-fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
+pub(super) fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
     let quint = dir.join("quint");
     fs::create_dir(&quint).unwrap();
     let witnessed = DISPATCH
@@ -1804,15 +1804,7 @@ fn a_row_recorded_with_null_texts_rejects_inputs_and_a_different_refusal() {
         "creation-typecheck: the dispatch gives inputs the recording has none of"
     );
     let dir = Scratch::new("null-texts");
-    let quint = dir.0.join("quint");
-    fs::create_dir(&quint).unwrap();
-    let models = DISPATCH
-        .0
-        .iter()
-        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
-    for file in models {
-        copied(file, &quint);
-    }
+    let quint = modelled(&dir.0, &[]);
     let model = quint.join("creation.qnt");
     fs::write(&model, b"module creation {}\n\xff\n").unwrap();
     let typecheck = forms::typecheck("creation").unwrap();

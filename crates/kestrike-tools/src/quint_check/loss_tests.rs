@@ -104,18 +104,7 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
     ];
     recorded_tests::held(RECORDING, "loss", 159, &planted);
     let bare = Scratch::new("loss-bare-top");
-    let quint = bare.0.join("quint");
-    std::fs::create_dir(&quint).unwrap();
-    let witnessed = DISPATCH
-        .0
-        .iter()
-        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
-    let mut models: Vec<&str> = witnessed.chain(["loss.qnt"]).collect();
-    models.sort_unstable();
-    models.dedup();
-    for file in models {
-        crate::quint_check::sweep_tests::staged(&source(), file, &quint).unwrap();
-    }
+    recorded_tests::modelled(&bare.0, &["loss.qnt".to_owned()]);
     let error = recorded_tests::compare(RECORDING, "loss", &bare.0).unwrap_err();
     assert!(
         error.starts_with("loss-replay: the dispatch refuses the bound replay: ")
