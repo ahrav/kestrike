@@ -2143,7 +2143,12 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
 /// of a keyed job. Ahead of them all stands the refusal of a judge that holds an absolute
 /// path, which reads the judge's words and so the module's: a module that opens with `/` is
 /// no link, whatever its job and its record. The rule asks the module of a row whatever its
-/// status: each row is refused by the same line where it reads `credited`.
+/// status: each row is refused by the same line where it reads `credited`. So is a row over a
+/// record of the job `quint`, which no module keys: under both statuses its module is the
+/// misfit of its job, in the words the row `spare` holds for the job `workspace`. A rule
+/// whose arm for a credited Quint record stood ahead of the module's would read that row's
+/// record for its withheld and unpinned cases, and refuse the credited row otherwise or
+/// pass it.
 #[test]
 fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s_job() {
     const CATALOG: &str = r#"{"records": [
@@ -2153,14 +2158,15 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         {"id": "proof", "job": "kani", "module": "pr", "tests": [], "controls": []},
         {"id": "weak", "job": "genmc", "module": "pr", "tests": [], "controls": []},
         {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
+        {"id": "paused", "job": "quint", "tests": [], "controls": []},
         {"id": "unit", "job": "workspace", "tests": [], "controls": []}]}"#;
     const EXACT: &str = "--package p --target lib --test a";
     let lacked = |job: &str| {
         format!(
-            "the job {job} takes --module with a value, the module that keys its records, and its judge names none"
+            "the job {job:?} takes --module with a value, the module that keys its records, and its judge names none"
         )
     };
-    let spare = "the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
+    let spare = "the job \"workspace\" takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
     let unread = "the rule reads no link of a row to a record of the job loom";
     let tests = |job: &str| format!("--job {job} {EXACT}");
     let linked = |id: &'static str, words: &str, reason: &str| {
@@ -2213,6 +2219,11 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
             "spare-of-tests",
             &tests("workspace --module credit_model"),
             spare,
+        ),
+        linked(
+            "spare-of-quint",
+            "--job quint --module credit_model --record paused",
+            &spare.replace("workspace", "quint"),
         ),
         linked(
             "own",
@@ -2276,4 +2287,79 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
         assert_eq!(said, expected, "rows that read {status}");
     }
+}
+
+/// A judge's value names an absolute path where it, or a part of it directly behind a `:`,
+/// opens with `/`, whatever follows the `/`: the rule refuses a row by name whose judge holds
+/// such a value as its record's id or as its own, and a row that assumes a record by such an
+/// id. `/:x`, `/`, `a:/` and `/a` are each refused in the three places, and `crates/a` and
+/// `a/b:c`, which hold a `/` behind no `:` and at no start, pass in each. A rule that read a
+/// value as a detail line is read, cut at each `:` with a `/` that stands alone passed,
+/// would pass the first three values in each place.
+#[test]
+fn a_judge_s_value_that_opens_with_a_slash_or_holds_one_behind_a_colon_is_refused_by_name() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "unit", "job": "workspace", "tests": [], "controls": []},
+        {"id": "crates/a", "job": "workspace", "tests": [], "controls": []},
+        {"id": "a/b:c", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const FORM: &str =
+        "word of [A-Za-z0-9_./:-] that holds no absolute path, at its start or behind a :";
+    let rooted = ["/:x", "/", "a:/", "/a"];
+    let judge = |row: &str, record: &str| {
+        format!(
+            "scripts/tool.sh verify-receipts row --ledger {LINE} --row {row} --job workspace --record {record}"
+        )
+    };
+    let (mut rows, mut expected) = (Vec::new(), Vec::new());
+    for (at, value) in rooted.into_iter().chain(["crates/a", "a/b:c"]).enumerate() {
+        let path = format!(
+            "its judge holds an absolute path, {value}, which no receipt's key holds, so the command row gives no verdict on the row"
+        );
+        let assumed = format!(
+            "its assumptions name a record by the id {value:?}, which is no {FORM}, so the rule reads no record of it"
+        );
+        let (record, assumes) = (format!("record-{at}"), format!("assumes-{at}"));
+        let places = [
+            (record.as_str(), judge(&record, value), String::new(), &path),
+            (value, judge(value, "unit"), String::new(), &path),
+            (
+                assumes.as_str(),
+                judge(&assumes, "unit"),
+                format!(
+                    r#", "strength": "sampled", "assumptions": ["verification/obligations.json, record {value}"]"#
+                ),
+                &assumed,
+            ),
+        ];
+        for (id, judge, members, reason) in places {
+            rows.push(format!(
+                r#"{{"id": "{id}", "status": "open", "judge": "{judge}"{members}}}"#
+            ));
+            if rooted.contains(&value) {
+                expected.push(format!("ledger-no-link: {LINE}: row {id}: {reason}"));
+            }
+        }
+    }
+    let scratch = Scratch::new("pointer-rooted");
+    let top = scratch.0.as_path();
+    let place = top.join(LINE);
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    fs::write(place, format!(r#"{{"rows": [{}]}}"#, rows.join(", "))).unwrap();
+    let project = "frozen_paths:\n  - verification/e/statements/\n";
+    fs::write(top.join("verification/e/project.yaml"), project).unwrap();
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &Value::Null,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    assert_eq!(said, expected);
 }

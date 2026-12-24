@@ -21,14 +21,13 @@ use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
     HELD_BOUNDED, JUDGE_FORM, Judge, KEPT, REF_FORM, Selection, UNCHECKED, VALUED, assumed, check,
-    judge, linked, names_catalog, reference, sampled, text, texts, valued,
+    judge, linked, names_catalog, reference, rooted, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
 use super::quint_cases::{Listed, Runner};
 use super::report::{Refusal, TOOL};
 use super::row::{reported, unexpected};
-use super::row_receipt::absolute;
 use super::shared::nonblank;
 use crate::environ::Environ;
 use crate::json::{Object, Text, Value};
@@ -226,9 +225,9 @@ fn module_gap(named: &Judge, record: Option<&Object>) -> Option<String> {
 }
 
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog:
-/// its judge holds a word that the command `row` refuses as an absolute path, by that
-/// command's reading of its own words ([`absolute`]), as a record's or a row's id that opens
-/// with `/` or holds a `/` behind a `:`; its
+/// its judge holds a value that names an absolute path, by the one reading of a judge's value
+/// that the command `row` holds its own words to ([`rooted`]), as a record's or a row's id that opens
+/// with `/` or holds a `/` directly behind a `:`, whatever follows the `/`; its
 /// judge names another ledger or row than its own or a project file that is no file of the
 /// tree, its record is none of the catalog under the named job, its module misfits its job or
 /// is another than its record's own, by [`module_gap`], behind that refusal of its record and
@@ -257,7 +256,7 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
         let reason = format!("its judge is not {JUDGE_FORM}");
         return Ok(Some(Gap::Refused(NO_LINK, reason)));
     };
-    if let Some(word) = named.words().into_iter().find(|word| absolute(word)) {
+    if let Some(word) = named.words().into_iter().find(|word| rooted(word)) {
         let reason = format!(
             "its judge holds an absolute path, {word}, which no receipt's key holds, so the command row gives no verdict on the row"
         );
