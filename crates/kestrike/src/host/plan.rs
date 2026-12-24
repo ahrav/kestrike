@@ -305,8 +305,8 @@ pub struct Plan {
     layout: Layout,
     storage: ValidatedConfig,
     /// The index's validated configuration: [`SHARDS`] shards of one visible entry a key, the configuration's
-    /// key count, which the layout's entry cap is laid out for, with a fill record for each request slot. The
-    /// storage holds one object slot more than the keys.
+    /// key count, with a fill record for each request slot. The storage holds an object slot for each entry
+    /// of the layout's entry cap, which is no fewer than the keys.
     index: ValidatedIndex,
     pools: Vec<PoolSpec>,
     /// The owner's base port, which the wire's constructor judged with the clients' addresses.
@@ -333,9 +333,11 @@ impl Plan {
         let largest = (body.ok()).and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
         let (body, largest) = largest.ok_or_else(|| words("the largest object passes its type"))?;
         let layout = layout(config.keys_max, largest as u64).map_err(&sizing)?;
-        let keys = usize::try_from(config.keys_max).ok();
-        let slots = keys.and_then(|keys| Some((keys, keys.checked_add(1)?)));
-        let (keys, slots) = slots.ok_or_else(|| words("the slot count passes its type"))?;
+        let keys =
+            usize::try_from(config.keys_max).map_err(|_| words("the key count passes its type"))?;
+        // The storage's object slots are the layout's entry cap, so every plan that a volume record's layout
+        // fits holds the slot count the volume was seeded with.
+        let slots = layout.entries as usize;
         let bytes = usize::try_from(config.volume_bytes)
             .map_err(|_| words("the volume's bytes pass their type"))?;
         let prefix = usize::try_from(layout.units).ok();
@@ -507,6 +509,12 @@ impl Plan {
     /// Whether the records a role read returned fit this plan: the volume record holds the plan's layout, and
     /// each coverage page of the shard, read through `client`, reads unsaturated and within the shard's page
     /// cap (VET-READS-ONCE).
+    ///
+    /// A matching layout shows an equal entry cap and, since the plan's storage takes its object slots from
+    /// that cap, an equal slot count. It does not show an equal payload range or an equal body cap: no record
+    /// holds `volume_bytes` or `object_bytes`, so both stay fixed for a volume once it is seeded. A start over a
+    /// changed value can refuse the warm load for a limit and drop an intact checkpoint, which loses the warm
+    /// cache and serves no wrong byte.
     ///
     /// # Errors
     ///

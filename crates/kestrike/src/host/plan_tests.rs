@@ -165,6 +165,27 @@ fn the_recovery_cpus_are_the_permitted_cpus_less_the_threads_own() {
     }
 }
 
+/// Two sizings whose layouts are equal hold equal slot counts. 120 keys of 1 KiB objects take two entries a
+/// key, and 80 keys of 300 KiB objects, which span two extents, take three: both lay out 240 entries, and the
+/// storage of each holds 240 object slots. A volume record of that layout therefore names one slot count for
+/// every plan it is vetted against.
+#[test]
+fn two_sizings_of_an_equal_layout_hold_an_equal_slot_count() {
+    let sized = |keys_max, object_bytes| {
+        let config = Config {
+            keys_max,
+            object_bytes,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the sizing plans");
+        (plan.layout(), plan.storage.volume().slot_count)
+    };
+    let (small, large) = (sized(120, 1 << 10), sized(80, 300 << 10));
+    assert_eq!(small.0.entries, 240);
+    assert_eq!(small.0, large.0);
+    assert_eq!((small.1, large.1), (240, 240));
+}
+
 /// The refusal of `config`'s plan: its keys and its words.
 #[track_caller]
 fn refusal(config: &Config) -> (Vec<&'static str>, String) {
