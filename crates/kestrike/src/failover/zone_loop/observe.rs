@@ -524,11 +524,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let (unanswered, dropped) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
+        if InstanceSource::late(sources) {
+            let cleared = (self.instances).observe(&directory, Err(Unlisted), tick, now_us);
+            debug_assert!(cleared.is_err());
+        }
         let listed = instances.as_deref().map_err(|&unlisted| unlisted);
         let instances = (self.instances)
             .observe(&directory, listed, tick, now_us)
             .is_ok();
         let volumes = sources.volumes(zone);
+        if VolumeSource::late(sources) {
+            let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
+            debug_assert!(cleared.is_err());
+        }
         match &volumes {
             Ok(listed) => self.forget_sighted(listed),
             Err(Unlisted) => {
@@ -604,6 +612,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             zone,
             dropped,
         }
+    }
+
+    pub fn ended(&mut self, tick: u64, ended_us: u64) {
+        self.instances.ended(tick, ended_us);
+        self.volumes.ended(tick, ended_us);
     }
 
     fn admit(
