@@ -729,52 +729,73 @@ fn the_overflow_user_id_read_refuses_a_text_one_byte_over_its_bound_and_a_text_t
 
 #[test]
 fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_directory() {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::FileTypeExt;
+    use std::rc::Rc;
 
-    use super::fixture::opens;
+    use super::fixture::{OpenWatch, data_opened};
+    use super::held_directory::PINNED;
     let base = scratch("lock-directory-overflow-opens");
     let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
     fs::write(&file, "65534\n").unwrap();
     super::fixture::make_fifo(&fifo);
     fs::create_dir(&directory).unwrap();
-    let control = opens(&fifo, || {
+    let control = data_opened(&fifo, || {
         drop(super::host::Host::regular(&fifo));
     });
     let seen = [&file, &fifo, &directory].map(|path| {
-        let pin = opens(path, || {
-            let flags = libc::O_PATH | libc::O_NOFOLLOW;
-            drop(
-                fs::File::options()
-                    .read(true)
-                    .custom_flags(flags)
-                    .open(path),
-            );
-        });
-        let mut read = None;
-        let opened = opens(path, || {
-            read = Some(overflow_uid_at(path).map_err(|error| error.kind()));
-        });
-        (read.unwrap(), opened.checked_sub(pin))
+        let watch = Rc::new(OpenWatch::on(path));
+        let at_pin = Rc::clone(&watch);
+        PINNED.set(Some(Box::new(move || drop(at_pin.opened()))));
+        let read = overflow_uid_at(path).map_err(|error| error.kind());
+        let emptied = PINNED.take().is_none();
+        (read, emptied, watch.opened())
     });
-    let device = overflow_uid_at(Path::new("/dev/null"))
+    let null = Path::new("/dev/null");
+    let device = fs::symlink_metadata(null).map(|found| found.file_type().is_char_device());
+    let from_device = overflow_uid_at(null)
         .map_err(|error| super::OverflowUserRefusal::of(&error).map(|refusal| refusal.to_string()));
     fs::remove_dir_all(&base).unwrap();
-    assert_eq!(
-        control, 1,
-        "the premise: an open of the FIFO for reading raises one event"
+    assert!(
+        control,
+        "the premise: an open of the FIFO for reading raises an event"
     );
     let refused = Err(io::ErrorKind::InvalidData);
     assert_eq!(
         seen,
-        [(Ok(65534), Some(1)), (refused, Some(0)), (refused, Some(0))],
-        "(the read, the events of its opens beyond those the kernel raises for an `O_PATH` open of the same \
-         path) for [a regular file, a FIFO, a directory]"
+        [
+            (Ok(65534), true, true),
+            (refused, true, false),
+            (refused, true, false)
+        ],
+        "(the read, its pin ran the action that empties the watch, an open of the path behind the pin raised an \
+         event) for [a regular file, a FIFO, a directory]"
+    );
+    assert!(
+        matches!(device, Ok(true)),
+        "the premise: `/dev/null` is a character device: {device:?}"
     );
     assert_eq!(
-        device,
+        from_device,
         Err(Some("path=/dev/null unread error=InvalidData".to_owned())),
         "the read of a character device: a read that opened it for data would answer its empty text as \
          malformed"
+    );
+}
+
+#[test]
+fn a_watch_answers_for_an_open_of_its_file_and_not_for_the_file_s_removal() {
+    use super::fixture::data_opened;
+    let base = scratch("lock-directory-watch");
+    let file = base.join("file");
+    fs::write(&file, "kept").unwrap();
+    let opened = data_opened(&file, || drop(fs::File::open(&file)));
+    let removed = data_opened(&file, || fs::remove_file(&file).unwrap());
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (opened, removed),
+        (true, false),
+        "(a watch behind an open of its file for reading, a watch behind the removal of its file, which the \
+         kernel reports with a record that is no open)"
     );
 }
 

@@ -1164,39 +1164,65 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 /// read returns an error other than `WouldBlock`.
 #[cfg(test)]
 pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
-    opens(path, act) > 0
+    let watch = OpenWatch::on(path);
+    act();
+    watch.opened()
 }
 
-/// After `act` returns, `opens` counts the `IN_OPEN` events in one read of up to 4096 bytes from the inotify
-/// watch on `path`.
 #[cfg(test)]
-pub(crate) fn opens(path: &Path, act: impl FnOnce()) -> usize {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    // SAFETY: `inotify_init1` takes flags alone.
-    let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-    assert!(watch >= 0, "{}", io::Error::last_os_error());
-    // SAFETY: a nonnegative result is a descriptor this call now owns.
-    let watch = unsafe { OwnedFd::from_raw_fd(watch) };
-    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `watch` is an open inotify descriptor.
-    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
-    assert!(added >= 0, "{}", io::Error::last_os_error());
-    act();
-    let mut buffer = [0u8; 4096];
-    let read = match io::Read::read(&mut File::from(watch), &mut buffer) {
-        Ok(read) => read,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
-        Err(error) => panic!("the watch's read: {error}"),
-    };
-    // Each inotify event starts with a 16-byte header. Its final four bytes encode the padded byte length of the
-    // name field.
-    let (mut events, mut at) = (0, 0);
-    while let Some(length) = buffer[..read].get(at + 12..at + 16) {
-        let name = u32::from_ne_bytes(length.try_into().expect("a slice of four bytes"));
-        at += 16 + name as usize;
-        events += 1;
+pub(crate) struct OpenWatch(File);
+
+#[cfg(test)]
+impl OpenWatch {
+    pub(crate) fn on(path: &Path) -> Self {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: `inotify_init1` takes flags alone.
+        let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(watch >= 0, "{}", io::Error::last_os_error());
+        // SAFETY: a nonnegative result is a descriptor this call now owns.
+        let watch = unsafe { OwnedFd::from_raw_fd(watch) };
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated string that outlives the call, and `watch` is an open inotify descriptor.
+        let added =
+            unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        assert!(added >= 0, "{}", io::Error::last_os_error());
+        Self(File::from(watch))
     }
-    events
+
+    /// `opened` reads the watch's queue until it is empty and returns whether a record carried `IN_OPEN`.
+    /// The kernel coalesces successive identical unread events, so one `IN_OPEN` record can represent multiple opens.
+    ///
+    /// # Panics
+    ///
+    /// `opened` panics if a record carries `IN_Q_OVERFLOW` or a read returns an error other than `WouldBlock`.
+    pub(crate) fn opened(&self) -> bool {
+        let mut opened = false;
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = match io::Read::read(&mut &self.0, &mut buffer) {
+                Ok(0) => return opened,
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return opened,
+                Err(error) => panic!("the watch's read: {error}"),
+            };
+            let mut at = 0;
+            // Each inotify event starts with a 16-byte header: the mask stands at bytes 4 to 8, and the final
+            // four bytes encode the padded byte length of the name field.
+            while let Some(header) = buffer[..read].get(at..at + 16) {
+                let word = |from: usize| {
+                    let bytes = header[from..from + 4].try_into();
+                    u32::from_ne_bytes(bytes.expect("a slice of four bytes"))
+                };
+                assert_eq!(
+                    word(4) & libc::IN_Q_OVERFLOW,
+                    0,
+                    "the watch's queue overflowed"
+                );
+                opened |= word(4) & libc::IN_OPEN != 0;
+                at += 16 + word(12) as usize;
+            }
+        }
+    }
 }
 
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
