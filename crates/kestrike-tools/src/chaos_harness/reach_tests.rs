@@ -786,6 +786,50 @@ impl Drop for Ends<'_> {
     }
 }
 
+type Turn<'a, T> = Box<dyn FnOnce() -> T + Send + 'a>;
+
+fn beside<'a, T: Send + 'a, W>(
+    over: &'a std::sync::atomic::AtomicBool,
+    turns: impl IntoIterator<Item = Turn<'a, T>>,
+    work: impl FnOnce() -> W,
+) -> (W, Vec<T>) {
+    std::thread::scope(|scope| {
+        let ends = Ends(over);
+        let started: Vec<_> = turns.into_iter().map(|turn| scope.spawn(turn)).collect();
+        let worked = work();
+        drop(ends);
+        let returned = started
+            .into_iter()
+            .map(|thread| thread.join().expect("a thread beside the work"));
+        (worked, returned.collect())
+    })
+}
+
+#[test]
+fn a_thread_beside_the_work_is_told_to_end_where_a_later_start_panics() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (over, told) = (AtomicBool::new(false), AtomicBool::new(false));
+    let waits = || {
+        let cutoff = std::time::Instant::now() + Duration::from_secs(5);
+        while !over.load(Ordering::SeqCst) && std::time::Instant::now() < cutoff {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        told.store(over.load(Ordering::SeqCst), Ordering::SeqCst);
+    };
+    let first: Turn<'_, ()> = Box::new(waits);
+    let failing =
+        std::iter::from_fn(|| -> Option<Turn<'_, ()>> { panic!("the second start fails") });
+    let turns = std::iter::once(first).chain(failing);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        beside(&over, turns, || ());
+    }));
+    assert!(unwound.is_err(), "the failed start unwinds");
+    assert!(
+        told.load(Ordering::SeqCst),
+        "the first thread ran to its own cutoff of 5 s"
+    );
+}
+
 #[test]
 fn the_probe_and_the_stopper_keep_their_descriptors_and_children_beside_concurrent_forks() {
     use std::os::unix::process::CommandExt as _;
@@ -821,9 +865,7 @@ fn the_probe_and_the_stopper_keep_their_descriptors_and_children_beside_concurre
         }
         listings
     };
-    let listings: Vec<String> = std::thread::scope(|scope| {
-        let forkers = [scope.spawn(forks), scope.spawn(forks)];
-        let ends = Ends(&over);
+    let rounds = || {
         for round in 0..ROUNDS {
             let answer = "unix user tsw; aws role <role>; github login octo-cat\n";
             assert_eq!(
@@ -840,10 +882,10 @@ fn the_probe_and_the_stopper_keep_their_descriptors_and_children_beside_concurre
             let exit = stopper.run(&argv, &Vec::new(), &bench.0, &out, &err);
             assert_eq!(exit, Ok(Some(7)), "round {round}");
         }
-        drop(ends);
-        let listed = forkers.map(|forker| forker.join().expect("a forking thread"));
-        listed.into_iter().flatten().collect()
-    });
+    };
+    let turns: [Turn<'_, Vec<String>>; 2] = [Box::new(forks), Box::new(forks)];
+    let ((), listed) = beside(&over, turns, rounds);
+    let listings: Vec<String> = listed.into_iter().flatten().collect();
     assert!(
         childless(),
         "the probe or the stopper left a command unreaped"
