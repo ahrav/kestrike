@@ -36,8 +36,8 @@ use crate::failover::retire::Target;
 use crate::failover::serving::Machine;
 use crate::failover::single_reach::tests::{Script, instance, restart_for, single};
 use crate::failover::takeover::tests::{
-    Card, Reservation, a_holds_c_registered, c_host, c_pair, d_host, designate_fresh_host, rewrite,
-    stored_c, takeover_of,
+    Card, Reservation, a_holds_c_registered, c_host, c_pair, d_host, designate_fresh_host,
+    fence_owner, rewrite, stored_c, takeover_of,
 };
 use crate::host::renewal::Renewal;
 use crate::storage::checkpoint::{
@@ -364,6 +364,7 @@ impl Stage {
                     (d_host(), fresh.pair(), Stored(Ok(fresh)))
                 };
                 let mut card = Card::new(pair, &self.reservation);
+                fence_owner(&self.records);
                 takeover_of(&self.records, host)
                     .run(records, &local, &mut card)
                     .unwrap_or_else(|refused| panic!("premise: the takeover: {refused:?}"))
