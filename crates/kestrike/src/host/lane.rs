@@ -418,7 +418,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
     contain(run).unwrap_or(Done::Panicked)
 }
 
-/// A [`Job::Publish`]'s inputs: every value [`checkpoint::publish`] takes, moved to the lane thread.
+/// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.
 #[derive(Debug)]
 pub struct Publish {
     pub possible: PossiblyNamed,
@@ -427,6 +427,7 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
     pub loss: Option<crate::storage::LossWord>,
 }
 
