@@ -461,7 +461,7 @@ and prints one status line, as
 [the reconciler guide](../../agents/reconciler.md#status-output) states. The
 document holds the zone's fields, among them `tick`, `observed_us`,
 `observed_at_us`, `directory_version`, `client`,
-`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `holds`, `verdicts`,
+`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
 `exposure_us`, `overdue`, `class`). The state and blocker names are those of
@@ -472,7 +472,11 @@ serving class its tick counted for the shard: `Served`, `Recovering`,
 number what the same tick's sealed status holds for that class under
 `zones.classes`, the count the alarm `shard-blocked` reads for `blocked`. A
 document carries `class` from `"format": 4` on; a document of a lower format
-prints none. `status.json` prints variant names
+prints none. `owed` is the number of abandons the zone loop owes when the
+tick's survey runs, the loop's own count and no read of the store; the
+reconciler service of this tree actuates no step and prints 0 on every tick
+([the reconciler guide](../../agents/reconciler.md#status-output) states the
+count). A document carries `owed` from `"format": 6` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook

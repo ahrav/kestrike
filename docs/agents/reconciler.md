@@ -744,6 +744,13 @@ The end of an unbound entry is refused in two cases (`end_refused`):
    binds the instance and the listing shows it: the listed attachment is
    then that host's, which the loop detaches again.
 
+The takeover fence's end of an owner's unbound entry
+(`Reconciler::end_deposed`) asks case 2 alone, of the instance its caller's
+lookup names for the owner, on the volume record it reads and the listing
+it is given. It returns `RowUnlisted` and writes nothing. The plan asks the
+same function of the survey's record (`Zone::fences`) and names that end in
+`Plan::refused`, and the loop reads `Alarm(Binding)` on it either way.
+
 Where another attach or ended entry already binds the row's instance, the end
 returns `Conflict` and writes nothing, as it did before the listing's check,
 and the plan refuses that end by the same line.
@@ -1038,7 +1045,8 @@ Each tick replaces two files in the state directory, each by a rename,
 and then prints one line of `key=value` fields: `tick`, `zone`,
 `shards`, `states` and `blockers` (each name with its shard count, or
 `-`), `census` (`-` when unread), `cap`, `inflight` (`unread` when the
-census was unread), `holds` (the holds that apply),
+census was unread), `owed` (the count of abandons the loop owes, a number
+on every tick), `holds` (the holds that apply),
 `complete` (the sources that answered in full) and `client` (`Admitted`,
 or `ClientWithdrawn(<alarm>)`). A line reports that its tick's publish
 completed; it is no handle on the files. The two paths always hold the
@@ -1075,7 +1083,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 5`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1084,7 +1092,9 @@ The files:
   `directory_version` (the directory the tick admitted, `null` when it
   admitted none), `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
-  unread), `holds`, `verdicts` (`live`, `lost`, `conflict` and `unknown`
+  unread), `owed` (the count of abandons the zone loop owes when the tick's
+  survey runs, as the paragraph on the count below states), `holds`,
+  `verdicts` (`live`, `lost`, `conflict` and `unknown`
   host counts, `null` when the tick admitted no directory and so formed no
   host verdicts), `complete`, `unnamed_volumes` (the count of listed
   volumes that read impaired or lost, hold a record short of retired and
@@ -1144,14 +1154,37 @@ The files:
   on. Three states meet a reader of `part`:
   - Between a start of a build that writes format 5 or above and that
     run's first publish, the document in the state directory is the last
-    one the earlier build wrote; where that build wrote a format below 5,
-    the document holds no `part`. A reader that requires `part` refuses
-    it by its `format` and reads the next tick's document.
+    one an earlier run wrote. A document that a build of a format below 5
+    wrote holds no `part`. A reader
+    that requires `part` refuses it by its `format` and reads the next
+    tick's document.
   - A tick whose seal failed removes `status.sealed` and still writes
     `status.json`, whose `part` is the part that tick built.
   - A tick that admitted no directory, or that read no zone listing,
     writes the part that tick built: the flags of the sources it left
     unread read false, and the gauges it could not form read `null`.
+
+  The count `owed`: an abandon is the retirement of a created replacement
+  volume that the loop decided, followed by the write that moves the
+  shard's replacement receipt to its next attempt. The loop keeps one
+  entry for each abandon it decided in its process memory, at most 64,
+  from the write it spends on the abandon until the receipt's write
+  commits or the entry ends in one of the other ways that ABANDON-OWED
+  states (`OWED_MAX`, both in
+  `crates/kestrike/src/failover/zone_loop/replace.rs`). `owed` is the
+  number of those entries when the tick's survey runs
+  (`ZoneStatus::owed`). The loop adds and ends an entry at an actuation
+  alone, so the member is a number on every tick: a tick whose directory
+  or store read failed prints the entries the loop held ahead of that
+  survey, and that number is no read of the store. A new run of the
+  service starts with no entry and counts from 0. This service runs the
+  survey alone and actuates no step, so every document it writes prints
+  `"owed": 0` and every status line `owed=0`; a count above 0 comes from a
+  loop that runs the gated actuation. The count stands in `status.json`
+  and the status line alone: `status.sealed` and its schema hold no such
+  field, and no alarm row reads it. A document carries `owed` from format
+  6 on, and a reader that requires it refuses a document of a lower
+  format by its `format`.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
