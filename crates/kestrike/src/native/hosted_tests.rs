@@ -3980,7 +3980,10 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// number the library holds in its `slots`, where a line that named
 /// `--slots` would send its reader to the client's cap, and `--batch`
 /// with `--reserve` for a batch or a reserve of zero, which the library
-/// refuses alike as its client's batch.
+/// refuses alike as its client's batch. Four rows hold the lengths the
+/// client host's page gives as refused beside the arena's own rule: a
+/// response buffer of 4,096 bytes, a receive buffer of 8,192 and a packet
+/// buffer of either kind of 131,072.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3997,7 +4000,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
     let batch = "--batch, which a start holds under --reserve";
-    let rows: [(&str, Words, &str, &str, &str); 15] = [
+    let rows: [(&str, Words, &str, &str, &str); 17] = [
         (
             "two peers",
             Box::new(peers),
@@ -4079,6 +4082,16 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "--pool",
         ),
         (
+            "receive buffers shorter than one frame",
+            Box::new(|state| {
+                let pools = [POOLS[0], "packet-receive:8x8192", POOLS[2]];
+                start_over("serve", state, ROUTED, &pools, &[])
+            }),
+            "unstarted",
+            "Config(Endpoint(ReceiveRoom { data_room: 7856 }))",
+            "--pool",
+        ),
+        (
             "receive buffers whose room passes an mbuf's",
             Box::new(|state| {
                 let pools = [POOLS[0], "packet-receive:8x131072", POOLS[2]];
@@ -4086,6 +4099,16 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(PacketRoom(PacketReceive))",
+            "--pool",
+        ),
+        (
+            "header buffers whose room passes an mbuf's",
+            Box::new(|state| {
+                let pools = [POOLS[0], POOLS[1], "packet-header:8x131072"];
+                start_over("serve", state, ROUTED, &pools, &[])
+            }),
+            "unstarted",
+            "Config(PacketRoom(PacketHeader))",
             "--pool",
         ),
         (

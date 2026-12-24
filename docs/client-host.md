@@ -43,7 +43,11 @@ times 2,097,152. A case of the crate reads the `ExecStart` line of this page
 and holds its pools and their nine pages.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
-the page size. A start refuses any other length ahead of its first stage.
+the page size. A start refuses any other length ahead of its first stage. The
+hosted configuration's checks, which a start runs ahead of that stage too,
+refuse three lengths that rule admits: a `read-response` buffer under 8,192
+bytes, a `packet-receive` buffer under 16,384 bytes and a packet buffer of
+either kind of 131,072 bytes or more.
 
 ## Hugepages
 
