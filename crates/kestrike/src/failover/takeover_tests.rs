@@ -1566,18 +1566,21 @@ fn nominated_through_the_fencer(
 /// A Report #1 whose reservation type is a value NVMe reserves refuses `Unparsed(Unreadable)`. A holds and C is
 /// registered, so the Report is whole and passes the driver's identity check, which reads no type; the takeover's
 /// own parse refuses it. The takeover issues that one Report and no preempt, names its tenure as the recovery and
-/// leaves the registrations as they were.
-#[test]
-fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt() {
+/// leaves the registrations as they were. `returned` stands between the takeover's run and the assertion on its
+/// value: the case hands the value on as the run returned it, and a control plants a changed one.
+fn a_first_report_of_a_reserved_type_refuses_unparsed(
+    returned: impl FnOnce(Result<(), Refused>) -> Result<(), Refused>,
+) {
     let registry = a_holds_c_registered();
     registry.borrow_mut().rtype = RESERVED_TYPE;
     let (run, store) = nominated_through_the_fencer(&registry);
     assert_eq!(
-        run,
+        returned(run),
         Err(Refused {
             check: Check::Unparsed(NotSole::Unreadable),
             recovery: Some(own_target()),
-        })
+        }),
+        "the takeover returned another value than the typed refusal of its first parse"
     );
     assert_eq!(commands(&registry), ["report"], "one Report and no preempt");
     assert_eq!(
@@ -1588,6 +1591,47 @@ fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_pr
         ]
     );
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+#[test]
+fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| run);
+}
+
+/// The planted mutation: the refusal of the first parse suppressed, so the run over the reserved type returns as a
+/// takeover that acquired its tenure. The assertion of [`a_first_report_of_a_reserved_type_refuses_unparsed`] on
+/// the returned value fails on it.
+#[test]
+#[should_panic(
+    expected = "the takeover returned another value than the typed refusal of its first parse\n  left: Ok(())"
+)]
+fn negative_control_a_suppressed_refusal_of_the_first_parse_fails_the_case_s_assertion() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| match run {
+        Err(Refused {
+            check: Check::Unparsed(_),
+            ..
+        }) => Ok(()),
+        run => run,
+    });
+}
+
+/// The planted mutation: the refusal of the first parse recoded as the second parse's, with its reason and its
+/// recovery kept. The assertion of [`a_first_report_of_a_reserved_type_refuses_unparsed`] on the returned value
+/// fails on it.
+#[test]
+#[should_panic(
+    expected = "the takeover returned another value than the typed refusal of its first parse\n  left: Err(Refused { check: SecondUnparsed(Unreadable)"
+)]
+fn negative_control_a_first_parse_s_refusal_recoded_as_the_second_s_fails_the_case_s_assertion() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| {
+        run.map_err(|refused| match refused.check {
+            Check::Unparsed(refusal) => Refused {
+                check: Check::SecondUnparsed(refusal),
+                ..refused
+            },
+            _ => refused,
+        })
+    });
 }
 
 /// A Report #2 whose reservation type is a value NVMe reserves refuses `SecondUnparsed(Unreadable)`. Report #1

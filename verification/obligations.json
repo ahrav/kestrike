@@ -7514,6 +7514,36 @@
       "reference": "the request census and the injected frames' known causes, and a twin history without the refused GETs"
     },
     {
+      "id": "each-of-ten-refusals-of-an-owner-s-open-is-returned-as-its-own-type",
+      "property": "each-of-ten-refusals-of-an-owner-s-open-is-returned-as-its-own-type",
+      "transition": "Fresh::run for a holder of another instance under the fresh fixture's local-record double; Restart::run on a client whose record a raw exact-version write raised at zero attempts behind the role read; a takeover from Takeover::nominated through the product Fencer in reserving mode whose connect returns the attach refusal of a held device lock, and one over the gate fixture's reserving driver whose first or second Report shows a reservation type NVMe reserves; the single-reach sequence over a volume record that pins the own key under another host ID; SpdkDisk::attach_restart over the recorded setup with its mappings file removed, with the file rewritten with another boot between the restart's two reads, and over a namespace whose format carries metadata bytes; PersistenceProfile::derive over the Identify fixture under limits formed from MDTS whose unit exceeds the command",
+      "invariant": "each routine returns the refusal of its condition as that refusal's own type and value, and each case compares the value the routine returned with it: fresh::Check::Local(Local::Binding); restart::Check::Fresh; takeover::Check::Driver(Driver::LiveQueues), Check::Unparsed(NotSole::Unreadable) and Check::SecondUnparsed(NotSole::Unreadable); SingleReachCheck::EnrollRefused(Enrollment::Altered); SpdkAttachError::Mappings, SpdkAttachError::Stale and SpdkAttachError::Limits(LimitsError::Formatted); AtomicsRefusal::UnitExceedsCommand with its unit and its command; a returned value in which the refusal is suppressed, or recoded as another check's, fails that comparison",
+      "job": "workspace",
+      "tests": [
+        "failover::fresh::tests::a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_the_enrollment",
+        "failover::restart::tests::a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command",
+        "failover::takeover::tests::a_takeover_whose_connect_meets_a_held_device_lock_refuses_live_queues_behind_its_cas",
+        "failover::takeover::tests::a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt",
+        "failover::takeover::tests::a_second_report_of_a_reserved_type_refuses_second_unparsed_after_three_commands",
+        "failover::single_reach::tests::single_reach_check_enroll_refused_for_an_altered_pair",
+        "storage::device::spdk::attach_tests::a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_native_call",
+        "storage::device::spdk::attach_tests::a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale",
+        "storage::device::spdk::attach_tests::a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_frees_the_lock",
+        "storage::device::profile_tests::a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command"
+      ],
+      "controls": [
+        {
+          "test": "failover::takeover::tests::negative_control_a_suppressed_refusal_of_the_first_parse_fails_the_case_s_assertion",
+          "violation": "the takeover returned another value than the typed refusal of its first parse"
+        },
+        {
+          "test": "failover::takeover::tests::negative_control_a_first_parse_s_refusal_recoded_as_the_second_s_fails_the_case_s_assertion",
+          "violation": "left: Err(Refused { check: SecondUnparsed(Unreadable)"
+        }
+      ],
+      "reference": "the refusal each case writes as a literal, beside the case's own reads of the device command log, the reservation registry, the store's records and the native call log; the two controls run the case on a first Report of a reserved type whole, with the value the takeover returned changed between the run and the comparison: the refusal suppressed in one and recoded as the second parse's in the other; LIMITS: the controls change the returned value behind the routine and no line of the routine, and they stand on one of the ten cases; two of the ten checks, the fresh sequence's Local and the restart's Fresh, are defensive, and their cases reach them by an input that only a test gives"
+    },
+    {
       "id": "each-rearm-follows-a-disarm",
       "property": "each-rearm-follows-a-disarm",
       "transition": "a rearm of an idle worker, a second rearm while that deadline runs unexpired on a clock that stands still, a disarm and a third rearm, in a build with debug assertions",
