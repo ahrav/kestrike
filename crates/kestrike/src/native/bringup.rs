@@ -97,7 +97,7 @@ use super::dataplane::{
     stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError};
+use super::ena::{EnaPort, PortError, Unclosed};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::recovery::RecoveryWatch;
@@ -623,7 +623,7 @@ pub(crate) trait Stages<P: Platform> {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>>;
+    ) -> Result<(), Unclosed<'e>>;
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished>;
     fn drop_view(&mut self, view: PacketPool<'_>);
     #[expect(
@@ -847,7 +847,7 @@ impl<P: Platform> Stages<P> for Native {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>> {
+    ) -> Result<(), Unclosed<'e>> {
         port.close(undone)
     }
 
@@ -1396,7 +1396,8 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         if let Some(port) = port {
             in_time(&watchdog, ReleaseStage::PortClose)?;
             self.stages.close_port(port, &undone).map_err(|refused| {
-                behind(&watchdog, (ReleaseStage::PortClose, Cause::Port(refused.1)))
+                let cause = Cause::Port(refused.error());
+                behind(&watchdog, (ReleaseStage::PortClose, cause))
             })?;
             self.ran.push(ReleaseStage::PortClose);
         }

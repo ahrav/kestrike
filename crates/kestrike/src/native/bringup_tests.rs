@@ -27,7 +27,7 @@ use super::dataplane::{
 };
 use super::dataplane_tests::{host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError};
+use super::ena::{EnaPort, PortError, Unclosed};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
@@ -801,10 +801,10 @@ impl Stages<TestPlatform> for Scripted {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>> {
+    ) -> Result<(), Unclosed<'e>> {
         if self.script.down(ReleaseStage::PortClose) {
             self.script.late_in(ReleaseStage::PortClose);
-            return Err(Box::new((port, PortError::State)));
+            return Err(Unclosed::Refused(Box::new(port)));
         }
         let closed = port.close(undone);
         self.expire_ahead_of(ReleaseStage::CallerDetach);
@@ -2009,7 +2009,7 @@ fn the_native_close_stage_returns_what_the_port_s_close_returns() {
             .driver_close(move || status);
         let undone = registration.unregister(&watchdog()).unwrap();
         let closed = Stages::<TestPlatform>::close_port(&mut Native::default(), port, &undone);
-        closed.map_err(|refused| refused.1)
+        closed.map_err(|refused| refused.error())
     };
     let refused = PortError::Native("close", CLOSE_STATUS);
     assert_eq!(closed(CLOSE_STATUS), Err(refused));
