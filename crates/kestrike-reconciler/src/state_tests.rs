@@ -101,6 +101,25 @@ fn joined(spawner: JoinHandle<io::Result<Output>>) -> Result<ExitStatus, String>
     }
 }
 
+/// True in the process that runs the case `id` alone. Any other process runs that case in a process of this test
+/// binary, started through [`spawned`] under a time limit, requires its pass there and returns false. No other case
+/// takes `SPAWNING` or holds a [`Counted`] in that process, so a note of the case's spawn is a wait of the case's
+/// own making, and a wait of the case that never ends fails at the limit.
+fn alone(id: &str) -> bool {
+    const MARK: &str = "KESTRIKE_RECONCILER_GUARD_CASE";
+    if std::env::var(MARK).ok().as_deref() == Some(id) {
+        return true;
+    }
+    crate::fixture_tests::run_alone(
+        Command::new("timeout")
+            .args(["--kill-after=5s", "90s"])
+            .arg(std::env::current_exe().expect("the test executable has a path"))
+            .env(MARK, id),
+        id,
+    );
+    false
+}
+
 /// The gate of the case below and the thread that spawns its child. The child stands at its hook until it
 /// reads a byte of the gate. [`Gated::ended`] writes that byte and joins the thread, whose spawn reaps the
 /// child, and the drop calls it with a byte other than [`GO`] where the case has not: the drop runs on the
@@ -132,23 +151,26 @@ impl Drop for Gated {
 }
 
 /// A child started beside a hold of a state directory's lock is forked behind the hold and holds no copy of
-/// the lock. The case holds a [`Counted`], as each case of this file does that takes a lock, takes a state
-/// directory's lock, and starts a thread that spawns `true` through [`spawned_noting`]. The spawn writes `w`
-/// on the notes pipe ahead of its first wait. The child's hook, which runs behind its fork and ahead of its
-/// exec, writes `c` and stands at a read of the gate. The case reads one note under the lock, releases the
-/// lock, takes it again, and only then drops its `Counted`.
+/// the lock. The case runs in a process of its own ([`alone`]). It holds a [`Counted`], as each case of this
+/// file does that takes a lock, takes a state directory's lock, and starts a thread that spawns `true` through
+/// [`spawned_noting`]. The spawn writes `w` on the notes pipe ahead of its first wait. The child's hook, which
+/// runs behind its fork and ahead of its exec, writes `c` and stands at a read of the gate. The case reads one
+/// note under the lock, releases the lock, takes it again, and only then drops its `Counted`.
 ///
 /// The expected values come from the rule. The second take of a released lock succeeds, and the note under
-/// the lock is `w`: the spawn waits for the hold's end. A spawn that waits for no hold, and finds no other
-/// spawn in flight, forks at once. The note under the lock is then `c`, the child stands at its hook with a
-/// copy of the lock's descriptor, and the second take is refused as busy. Beside another spawn in flight such
-/// a spawn writes `w` for its wait on that one, and the case can pass it: the case rejects it in a run of its
-/// own. No wait of the case is a pause: each is a read of a pipe that ends at a note or at the pipe's end.
+/// the lock is `w`: in this process the spawn's first wait is for the case's hold. A spawn that waits for no
+/// hold forks at once. The note under the lock is then `c`, the child stands at its hook with a copy of the
+/// lock's descriptor, and the second take is refused as busy. No wait of the case is a pause: each is a read
+/// of a pipe that ends at a note or at the pipe's end.
 ///
 /// Behind the hold the spawn goes on, so the next note is `c`, and the child let go runs `true` to its end. A
 /// spawn that writes `w` and forks no child fails there.
 #[test]
 fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_no_copy_of_it() {
+    const ID: &str = "state::tests::a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_no_copy_of_it";
+    if !alone(ID) {
+        return;
+    }
     let (mut notes, note) = io::pipe().unwrap();
     let (gate, go) = io::pipe().unwrap();
     let (note_fd, gate_fd, go_fd) = (note.as_raw_fd(), gate.as_raw_fd(), go.as_raw_fd());
@@ -206,11 +228,17 @@ fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_n
     );
 }
 
-/// A spawn that waits for another spawn's end notes its wait ahead of it. The case holds a [`Counted`] and reads,
-/// under that hold, the note of a spawn that waits for the hold and then of one that waits for the first. With
-/// no second note a cycle stands: the case waits for the note, the second spawn for the first, that for the hold.
+/// A spawn that waits for another spawn's end notes its wait ahead of it. The case runs in a process of its own
+/// ([`alone`]). It holds a [`Counted`] and reads, under that hold, the note of a spawn that waits for the hold and
+/// then of one that waits for the first. With no second note a cycle stands: the case waits for the note, the
+/// second spawn for the first, that for the hold.
 #[test]
 fn a_spawn_that_waits_for_another_spawn_s_end_notes_its_wait_ahead_of_it() {
+    const ID: &str =
+        "state::tests::a_spawn_that_waits_for_another_spawn_s_end_notes_its_wait_ahead_of_it";
+    if !alone(ID) {
+        return;
+    }
     let noting = || {
         let (notes, note) = io::pipe().unwrap();
         let spawner = thread::spawn(move || {

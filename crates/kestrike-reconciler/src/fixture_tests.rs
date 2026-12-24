@@ -332,7 +332,7 @@ fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
 /// case with the child's output unless that one case passes there. `command` ends in the binary's path. The
 /// process starts through [`spawned`], so it is forked while no state case holds a scratch directory, and it
 /// gets no standard input.
-fn run_alone(command: &mut Command, case: &str) {
+pub(crate) fn run_alone(command: &mut Command, case: &str) {
     let output = spawned(
         command
             .args([case, "--exact", "--nocapture", "--test-threads", "1"])
