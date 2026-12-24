@@ -421,6 +421,54 @@ fn a_report_key_that_changes_on_a_survey_that_leaves_the_shard_unread_ends_the_r
 }
 
 #[test]
+fn a_failed_read_of_the_shard_keeps_the_run_of_two_hosts_that_read_live() {
+    use crate::failover::report::ReportKey;
+    use crate::failover::zone_loop::directory::{DerivedKey, Directory};
+    use crate::storage::store::sim::Arm;
+    const ROTATED: [u8; 32] = [0x91; 32];
+    for (rekeyed, silent_at) in [(None, 10), (Some(2), 20), (Some(3), 20)] {
+        let mut fixture = zone(1);
+        designate_all(&fixture);
+        fixture.stopped.insert((3, 1));
+        let survey = |fixture: &mut Fixture, rotated: Option<u64>, now_us: u64| {
+            let Some(number) = rotated else {
+                return tick(fixture, &[], now_us);
+            };
+            for number in 1..=fixture.hosts {
+                fixture.publish(number, &[]);
+            }
+            let mut listing = super::directory::listing(fixture.hosts, fixture.shards);
+            listing.version = 2;
+            let mut keys = super::directory::report_keys(&listing);
+            let report = |(of, key): &&mut (_, DerivedKey)| {
+                *of == host(number) && matches!(key, DerivedKey::Report(_))
+            };
+            let key = keys.iter_mut().find(report).unwrap();
+            key.1 = DerivedKey::Report(ReportKey::derive(&ROTATED));
+            let directory = Directory::new(listing, keys).unwrap();
+            fixture.zone.tick(Ok(directory), &mut fixture.world, now_us)
+        };
+        for at in 0..=20 {
+            let rotated = rekeyed.filter(|_| at >= 9);
+            if at == 9 {
+                if let Some(number) = rekeyed {
+                    fixture.rekey(number, &ROTATED);
+                }
+                fixture.store.schedule(Arm::Pass);
+                fixture.store.schedule(Arm::Unavailable);
+            }
+            let row = read(&survey(&mut fixture, rotated, NAMED + at * 10 * S), 1);
+            let told = format!("host {rekeyed:?} rekeyed, {at}0 s");
+            match at {
+                9 => assert!(matches!(row.0.0, ShardState::Unobserved(_)), "{told}"),
+                _ if at < silent_at => assert_eq!(row, (PROTECTED, 0, false), "{told}"),
+                _ => assert_eq!(row, (SILENT, 1, true), "{told}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn a_standby_that_enrolls_a_new_attach_and_pair_starts_a_new_bound() {
     use crate::failover::records::{EventKind, ShardRecord, VolumeRecord};
     use crate::storage::store::Key;

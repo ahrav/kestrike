@@ -11,10 +11,7 @@
 //!   takes the shard over and its wait entry leaves the reports, and a host that reads unknown, in conflict or
 //!   lost is judged by that verdict.
 //! - A shard's run ([`Run`]) holds the surveys on which the evidence stands for one standby and one active
-//!   volume. A survey preserves the run and defers silence classification when the shard's records are unread,
-//!   or, with an incomplete instance listing, when the run matches the standby and active volume, at least one
-//!   host reads `Unknown`, each `Unknown` host has a stamped report advance with `silent_us <= fresh_us`, and
-//!   any remaining host reads `Live`.
+//!   volume.
 //!   A survey that reads either host unknown beside a whole listing, lost or in conflict, or the record with
 //!   another standby, volume or enrollment, ends the run, and a survey more than the fresh window behind the
 //!   run's latest starts a new one.
@@ -60,12 +57,6 @@ thread_local! {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// SILENT-STANDBY: the shards of `observation` whose named standby is silent on the survey at `now_us`. The
-    /// call drops the wait stamps outside the bound and keeps the run of each shard it leaves unread. With an
-    /// incomplete instance listing, the call preserves a matching run when at least one host reads `Unknown`,
-    /// each `Unknown` host has a stamped report advance with `silent_us <= fresh_us`, and any remaining host
-    /// reads `Live`. When the evidence stands, the call starts or continues the run. It drops every other run,
-    /// including runs for unlisted shards.
     pub(super) fn silent(&mut self, observation: &Observation, now_us: u64) -> BTreeSet<Shard> {
         let mut silent = BTreeSet::new();
         let bound_us = self.bounds.standby_silent_us();
