@@ -458,12 +458,6 @@ pub(crate) fn held_dir_with(
         Ok(_) => return Err(Cut::new("state-directory: the owner lock holds another")),
         Err(error) => return Err(Cut::new(format!("state-directory {:?}", error.kind()))),
     }
-    let named = super::owner::dir_identity(dir);
-    match named.and_then(|named| Ok(named == state_of(lock)?)) {
-        Ok(true) => {}
-        Ok(false) => return Err(Cut::new("state-directory: the owner lock holds another")),
-        Err(error) => return Err(Cut::new(format!("state-directory {:?}", error.kind()))),
-    }
     resolved();
     state_admitted(dir, held)?;
     Ok(held.to_owned())

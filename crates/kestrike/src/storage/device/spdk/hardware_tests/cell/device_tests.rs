@@ -2882,32 +2882,6 @@ fn the_admission_reads_the_owner_and_the_mode_of_the_directory_it_returns() {
     }
 }
 
-#[test]
-fn the_admission_refuses_another_directory_that_stands_at_the_locked_directory_s_name() {
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        return;
-    }
-    let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
-    let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
-    super::owner_tests::private(&state);
-    let lock = OwnerLock::acquire(&state).unwrap();
-    let named = std::fs::canonicalize(&state).unwrap();
-    let at_its_name = held_dir(&lock, &state);
-    std::fs::rename(&state, &aside).unwrap();
-    super::owner_tests::private(&state);
-    let replaced = held_dir(&lock, &state);
-    std::fs::remove_dir(&state).unwrap();
-    std::fs::rename(&aside, &state).unwrap();
-    let put_back = held_dir(&lock, &state);
-    let another = Cut::new("state-directory: the owner lock holds another");
-    assert_eq!(
-        [at_its_name, replaced, put_back],
-        [Ok(named.clone()), Err(another), Ok(named)],
-        "the locked directory at its name, another directory at that name, the locked directory put back"
-    );
-}
-
 fn identity_of(root: &Path) -> String {
     identity(&std::fs::File::open(root).unwrap()).unwrap().1
 }

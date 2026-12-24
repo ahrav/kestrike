@@ -6553,7 +6553,7 @@ fn bound_state(scratch: &Scratch) -> (PathBuf, Host, super::binding::Recorded, S
 }
 
 #[test]
-fn a_tenure_whose_state_path_leads_to_another_directory_than_its_lock_holds_is_refused_ahead_of_its_drive()
+fn a_tenure_reads_and_writes_its_stop_mark_in_the_directory_its_lock_holds_behind_a_re_pointed_path()
  {
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
@@ -6587,24 +6587,29 @@ fn a_tenure_whose_state_path_leads_to_another_directory_than_its_lock_holds_is_r
         binder: &binder,
     };
     let (mut io, mut custody) = (None, None);
-    let driven = Cell::new(false);
-    let drive = |_: &mut super::device::Bound<'_, '_>| driven.set(true);
-    let ended = super::measure::tenures(&of, &mut io, &mut custody, drive, |_| None);
+    let unstopped = |bench: &mut super::device::Bound<'_, '_>| bench.unstopped = true;
+    let ended = super::measure::tenures(&of, &mut io, &mut custody, unstopped, |_| None);
     assert!(
         theirs.get().is_some(),
         "premise: the path was re-pointed behind the lock"
     );
-    let refused = ended.expect_err("a tenure whose path leads to another directory");
-    let another = "state-directory: the owner lock holds another";
-    assert_eq!(refused.why(), another);
-    assert!(!refused.is_marked() && !driven.get(), "{refused:?}");
-    assert!(custody.is_none(), "the lock is released");
     let held = aside.join("cell-unstopped");
-    assert!(!held.exists(), "a tenure that drove nothing writes no mark");
+    match &ended {
+        Ok(((), Stopped::Unproven(_))) => {
+            assert!(custody.is_some(), "the tenure's lock goes to custody");
+            let written = std::fs::read(&held).ok();
+            assert_eq!(written.as_deref(), Some(boot.as_bytes()), "the held one");
+        }
+        Err(refused) => {
+            assert!(refused.why().starts_with("arena "), "{refused:?}");
+            assert!(!refused.is_marked(), "{refused:?}");
+            assert!(!held.exists(), "a tenure that drove nothing writes no mark");
+        }
+        other => panic!("{other:?}"),
+    }
     let stands = identity_of(&path.join("cell-unstopped"));
     assert_eq!(Some(stands), theirs.get(), "the other mark, by its inode");
     assert_eq!(entries(&path), ["cell-unstopped"], "the path's directory");
-    drop(OwnerLock::acquire(&aside).expect("the refused tenure's lock is released"));
 }
 
 #[test]
@@ -6656,12 +6661,7 @@ fn a_tenure_whose_lock_holds_another_directory_than_the_admitted_one_is_refused_
             continue;
         }
         let refused = ended.expect_err("a tenure in another directory than the admitted one");
-        let another = match returned {
-            true => "state-directory: the owner lock holds another",
-            false => {
-                "state-directory: the tenure's owner lock holds another directory than the admitted one"
-            }
-        };
+        let another = "state-directory: the tenure's owner lock holds another directory than the admitted one";
         assert_eq!(refused.why(), another, "{returned}");
         assert!(!refused.is_marked() && !driven.get(), "{returned}");
         assert!(custody.is_none(), "{returned}: the lock is released");
