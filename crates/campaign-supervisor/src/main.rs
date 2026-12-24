@@ -38,9 +38,11 @@ fn main() -> ExitCode {
     let mut recorded = false;
     let exit = match args.first().and_then(|command| command.to_str()) {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        Some(command) if campaign_supervisor::campaign::COMMANDS.contains(&command) => {
-            Exit::Supervisor(campaign_supervisor::campaign::run(command, &args[1..]))
-        }
+        Some(
+            command @ ("admit" | "configure" | "show" | "status" | "dispatch" | "findings"
+            | "dispose" | "triage" | "calibrate" | "report" | "corpus" | "collect"
+            | "sweep" | "sweep-status" | "confirm" | "fuzz" | "fuzz-status"),
+        ) => Exit::Supervisor(campaign_supervisor::campaign::run(command, &args[1..])),
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some("admission-probe") => Exit::Sim(admission_probe(&args[1..])),
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -55,14 +57,14 @@ fn main() -> ExitCode {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some("gate") => campaign_supervisor::exit::Gate::run(&args[1..]),
         Some("--help") if args.len() == 1 => {
-            campaign_supervisor::output::line(commands());
+            campaign_supervisor::output::line(COMMANDS);
             Exit::Supervisor(Supervisor::Success)
         }
         _ => {
             if !args.is_empty() {
                 warn("campaign: no such command");
             }
-            warn(&commands());
+            warn(COMMANDS);
             Exit::Supervisor(Supervisor::Rejected)
         }
     };
@@ -76,16 +78,10 @@ fn main() -> ExitCode {
     ExitCode::from(exit.code())
 }
 
-fn commands() -> String {
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    let list = format!(
-        "{}\nother commands, each with its own arguments: sim, hardware, hardware-gate, gate, admission-probe",
-        campaign_supervisor::campaign::commands()
-    );
-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-    let list = "usage: campaign sim <arguments>, on 64-bit Linux only".to_owned();
-    list
-}
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use campaign_supervisor::campaign::COMMANDS;
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+const COMMANDS: &str = "usage: campaign sim <arguments>, on 64-bit Linux only";
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn admission_probe(args: &[OsString]) -> Sim {

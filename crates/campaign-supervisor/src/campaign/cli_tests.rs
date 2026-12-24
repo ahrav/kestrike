@@ -589,12 +589,8 @@ fn named(text: &str) -> std::collections::BTreeSet<&str> {
 /// line of a command names each key of that table with what it takes.
 #[test]
 fn each_command_answers_help_and_names_each_key_of_its_table() {
-    use super::super::usage::{COMMANDS, line};
+    use super::super::usage::line;
     use std::collections::BTreeSet;
-    assert_eq!(
-        COMMANDS.iter().collect::<BTreeSet<_>>(),
-        TABLE.iter().map(|(command, _)| command).collect()
-    );
     let asked = ["--help".into()];
     for (command, keys) in TABLE {
         assert_eq!(run(command, &asked), Supervisor::Success, "{command}");
@@ -638,10 +634,9 @@ fn each_command_answers_help_and_names_each_key_of_its_table() {
 /// The command list names each of the 17 commands once.
 #[test]
 fn the_command_list_names_each_command() {
-    use super::super::usage::{COMMANDS, commands};
-    let list = commands();
+    let list = super::super::usage::COMMANDS;
     let words: Vec<&str> = list.split_whitespace().collect();
-    for command in COMMANDS {
+    for (command, _) in TABLE {
         assert_eq!(
             words.iter().filter(|word| **word == command).count(),
             1,

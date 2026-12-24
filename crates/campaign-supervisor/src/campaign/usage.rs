@@ -1,22 +1,8 @@
-pub const COMMANDS: [&str; 17] = [
-    "admit",
-    "calibrate",
-    "collect",
-    "configure",
-    "confirm",
-    "corpus",
-    "dispatch",
-    "dispose",
-    "findings",
-    "fuzz",
-    "fuzz-status",
-    "report",
-    "show",
-    "status",
-    "sweep",
-    "sweep-status",
-    "triage",
-];
+pub const COMMANDS: &str = "usage: campaign <command> [<option> <value>]...\n\
+commands: admit calibrate collect configure confirm corpus dispatch dispose findings fuzz \
+fuzz-status report show status sweep sweep-status triage\n\
+`campaign <command> --help` prints the options of one of these commands.\n\
+other commands, each with its own arguments: sim, hardware, hardware-gate, gate, admission-probe";
 
 pub(super) const FLAGS: [&str; 3] = ["--explore", "--dry-run", "--summary"];
 
@@ -32,13 +18,4 @@ pub(super) fn line(command: &str, keys: &[&str]) -> String {
         }
     }
     line
-}
-
-pub fn commands() -> String {
-    format!(
-        "usage: campaign <command> [<option> <value>]...\n\
-         commands: {}\n\
-         `campaign <command> --help` prints the options of one of these commands.",
-        COMMANDS.join(" ")
-    )
 }

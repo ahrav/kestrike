@@ -53,7 +53,7 @@ pub use report::report;
 pub use show::show;
 pub use status::status;
 pub use storage::{Root, Storage};
-pub use usage::{COMMANDS, commands};
+pub use usage::COMMANDS;
 
 pub(crate) fn name(value: &str) -> Name {
     Name::new(value).expect("campaign record names are valid components")
