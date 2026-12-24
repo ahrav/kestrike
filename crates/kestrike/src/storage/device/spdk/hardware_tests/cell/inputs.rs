@@ -348,21 +348,27 @@ version 1; the owner starts a replace as a fill at its version, and the samples 
 words acked, refused or error in steady and restart. Each turn of a timed loop ends with one call of the
 storage's maintenance between two readings of the run's clock, behind the readings of the operations that
 ended in the turn; a reading there at or past the limit or the refill's cap cuts the run, and a busy turn's
-length leaves the span between the two readings out. A phase's timed loop ends at the reading behind its last
-call, which is the phase's end_us. A fill of load that ends refused is written as a row and may start again,
+length leaves the span between the two readings out. A phase's timed loop ends at its last reading of the
+clock, which is the phase's end_us and stands at or behind the reading behind its last call. A fill of load that ends refused is written as a row and may start again,
 as a row of its own, once the rig's next poll and that turn's maintenance call stand behind its refusal; it
-starts again until it ends otherwise or the limit cuts the run. A fill that an invalidation of its key revoked
+starts again until it ends otherwise or a cut ends the loop. A fill that an invalidation of its key revoked
 reads refused. RECORD states under composition
 retired_units, reserve_units, low_units and attach_budget_bytes as planned and, under phases, for each phase
 whose timed loop ran: open, the index of its open in opens; issued, the rows started by word; outcomes, the
-rows ended by word and outcome; refused, the refusals by the refusing call and its error; history, the fills,
+rows ended by word and outcome; refused, the refusals by the refusing call and its error, but for three words: revoked, for a fill whose receive
+ended Revoked or whose publication ended Superseded, which the count does not tell apart, and staged and
+admission, which name no error of the storage; history, the fills,
 replaces and invalidations refused because the tenure's history must record them, which a warm tenure of this
-cell cannot; absent, the acknowledged invalidations of a key the tenure held no object of; evicted, the
+cell cannot; absent, the invalidations whose call of the storage removed no mapping, counted as that call returns, so
+one that ends in error behind it or stands unended at a cut is counted as well; evicted, the
 evictions of the phase's storage; maintained, the maintenance calls by result; maintain_us, the summed spans
 of those calls, null where the phase's timed loop was cut; and elapsed_us, the phase's end_us less its
-begin_us, null where the phase did not close. A run that is refused ahead of its phases, as at the bind or at
-the tape, writes no composition. A file without the member makes no maintenance call and none of those
+begin_us, null where the phase did not close. A run that is refused ahead of the phases' runner, as at the bind or at
+the tape, writes no composition; one cut inside the runner ahead of its first timed loop writes the four
+planned figures and an empty phases. A file without the member makes no maintenance call and none of those
 readings, starts no fill again, and its RECORD holds no composition.
+This command alone takes the member: the io2 stand's entries and the batch refuse a workload file that holds
+it, also where its two shares are 0 and its budget is 268435456.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
 Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no

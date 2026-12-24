@@ -63,7 +63,8 @@ Required variables:
   KESTRIKE_CELL_HITS         the count of hits: 1 to 16777216; row fill sends none and records the number
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path: a regular file of kind ebs, its last name no
                              symbolic link. The command takes its object sizes, metadata bytes, weights,
-                             population and concurrency.
+                             population and concurrency, and refuses a file that holds the member
+                             composition.
 The manifest and the workload file are each opened ahead of any act, by a walk of the path from the root that
 follows at most 40 links: each must stand as a regular file whose last name is no symbolic link, and one that
 is absent is refused with exit 2 under its variable. A file whose last name starts with cell-batch. is refused

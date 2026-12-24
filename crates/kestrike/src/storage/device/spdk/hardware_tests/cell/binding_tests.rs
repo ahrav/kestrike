@@ -701,6 +701,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
         ("exercise_tests.rs".to_owned(), 1),
+        ("inputs_tests.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
@@ -741,6 +742,87 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         }
         assert!(recipe.contains(&format!("`{row}")), "{row}");
     }
+}
+
+/// Callers strip comments and literal contents from `code`. Each `ExactChild::spawn` or `ExactChild::spawn_under` reference must be a call whose last argument is `&[]` or contains `child_env(` after whitespace removal. `direct_child_starts` returns violations.
+fn direct_child_starts(code: &str) -> Vec<String> {
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    let name = concat!("ExactChild", "::spawn");
+    let (mut direct, mut rest) = (Vec::new(), code.as_str());
+    while let Some(at) = rest.find(name) {
+        let call = &rest[at..];
+        let behind = &call[name.len()..];
+        let behind = behind.strip_prefix("_under").unwrap_or(behind);
+        let head = call.len() - behind.len();
+        let (mut depth, mut from, mut arguments, mut end) = (0_i32, 1, Vec::new(), None);
+        for (at, c) in behind.char_indices() {
+            depth += i32::from("([{".contains(c)) - i32::from(")]}".contains(c));
+            if depth == 0 || (depth == 1 && c == ',') {
+                arguments.push(&behind[from.min(at)..at]);
+                from = at + 1;
+            }
+            if depth == 0 {
+                end = Some(at);
+                break;
+            }
+        }
+        let env = arguments.iter().rev().find(|argument| !argument.is_empty());
+        let called = behind.starts_with('(') && end.is_some();
+        let through = env.is_some_and(|env| *env == "&[]" || env.contains("child_env("));
+        if !(called && through) {
+            let shown = end.map_or(call.len(), |end| head + end + 1);
+            direct.push(call[..shown].to_owned());
+        }
+        rest = &call[name.len()..];
+    }
+    direct
+}
+
+#[test]
+fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_child_env() {
+    let rows: [(&str, &[&str]); 9] = [
+        ("let child = ExactChild::spawn(ID, &[]).unwrap();", &[]),
+        ("ExactChild::spawn(id, child_env(env).as_slice())", &[]),
+        (
+            "ExactChild::spawn_under(program, &WORDS, id, super::tools_tests::child_env(&env).as_slice(),\n)",
+            &[],
+        ),
+        (
+            "crate::exact_child::ExactChild::spawn(id, env).unwrap()",
+            &["ExactChild::spawn(id,env)"],
+        ),
+        (
+            "ExactChild::spawn(child_env(id), &inherited)",
+            &["ExactChild::spawn(child_env(id),&inherited)"],
+        ),
+        (
+            "ExactChild::spawn_under(program, &[], id, env.as_slice())",
+            &["ExactChild::spawn_under(program,&[],id,env.as_slice())"],
+        ),
+        (
+            "ExactChild::\n    spawn(pair(id, &[]), env)",
+            &["ExactChild::spawn(pair(id,&[]),env)"],
+        ),
+        ("let start = ExactChild::spawn;", &["ExactChild::spawn;"]),
+        (
+            "ExactChild::spawn(a, &[]); ExactChild::spawn(b, c)",
+            &["ExactChild::spawn(b,c)"],
+        ),
+    ];
+    for (code, direct) in rows {
+        assert_eq!(direct_child_starts(code), direct, "{code}");
+    }
+    let mut direct = Vec::new();
+    for (name, text) in cell_sources() {
+        let form = ["binding.rs", "binding_start.rs"];
+        if form.contains(&name.as_str()) || name.starts_with("binding/") {
+            continue;
+        }
+        let code = outside_head_form(&uncommented(&text, true));
+        let found = direct_child_starts(&code).into_iter();
+        direct.extend(found.map(|call| format!("{name}: {call}")));
+    }
+    assert_eq!(direct, Vec::<String>::new());
 }
 
 fn record_names(source: &str) -> std::collections::BTreeSet<String> {
@@ -11775,9 +11857,12 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let lent = (what == LENT_TO).then(Scratch::new);
     let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
-    let env = super::tools_tests::child_env(env.as_slice());
-    let child =
-        crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
+    let child = crate::exact_child::ExactChild::spawn_under(
+        "unshare",
+        &UNSHARE,
+        id,
+        super::tools_tests::child_env(env.as_slice()).as_slice(),
+    );
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
     let outcome = child.finish(deadline);
     match &outcome {
