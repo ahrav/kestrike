@@ -963,14 +963,18 @@ impl<'p> FetchCore<'p> {
                 return;
             }
             None => {
-                // An owner numbers every allocation above 0, so no owner's manifest names bytes under the allocation 0. Bound, it would reach the application with a fragment lease as the allocation of an object.
-                if manifest.allocation == 0 && manifest.total() > 0 {
-                    self.finish(requests, id, Status::IntegrityError, Decider::Cancel);
-                    return;
-                }
-                if manifest.metadata_len > fetch.metadata_cap || manifest.body_len > fetch.body_cap
+                // An owner numbers every allocation above 0, so no owner's manifest names bytes under the allocation 0. Bound, it would reach the application with a fragment lease as the allocation of an object. One branch and one call of `finish` serve this refusal and the cap check's, so a START that binds passes one test more and no second call site.
+                let unowned = manifest.allocation == 0 && manifest.total() > 0;
+                if unowned
+                    || manifest.metadata_len > fetch.metadata_cap
+                    || manifest.body_len > fetch.body_cap
                 {
-                    self.finish(requests, id, Status::TooLarge, Decider::Cancel);
+                    let status = if unowned {
+                        Status::IntegrityError
+                    } else {
+                        Status::TooLarge
+                    };
+                    self.finish(requests, id, status, Decider::Cancel);
                     return;
                 }
                 fetch.manifest = Some(manifest);
