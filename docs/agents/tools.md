@@ -294,9 +294,8 @@ lead, `<top> is not the top level of its repository, <top level>`. The tool make
 line, `git rev-parse --show-toplevel` in the caller's environment, and only where no directory from
 the working directory up to `<top>` holds a `.git` entry and `GIT_DIR` is unset. Each tool starts
 it through its own reader, so `no-python` and `tracker-references` stop it after 120 seconds with
-no sign, as they stop their other reads. Where that read names no repository above `<top>`, the tool
-goes on and its own first read fails in Git's words. A start with a `.git` entry on that way starts
-no further Git child.
+no sign. Where the bound stands and that read prints no top level outside `<top>`, the tool goes on
+under the bound. A start with a `.git` entry on that way starts no further Git child.
 
 `mutants-diff`, `red-green` and `plant-runner` write below the top level Git names, so they also
 refuse, with the same line, a top level that Git prints outside `<top>`, as under a `core.worktree`

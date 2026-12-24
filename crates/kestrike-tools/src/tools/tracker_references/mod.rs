@@ -89,8 +89,8 @@ fn help() -> String {
          its first 8000 bytes is unchecked.\n\n\
          The tool reads the repository Git finds from the working directory. From a working\n\
          directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
-         exits 2 where the top stands below another repository's top level, as a copy of the\n\
-         tree that holds no .git entry inside another checkout does.\n\n\
+         exits 2 where Git then finds no repository, as in a copy of the tree that holds no\n\
+         .git entry inside another checkout.\n\n\
          Exit 0 with no output for a tree that passes. Exit 1 with one line on standard output\n\
          for each failing line, as path, line number and the fragments found, and one line on\n\
          standard error. Exit 2 with one line on standard error where the tree has no\n\

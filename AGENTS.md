@@ -193,9 +193,9 @@ Beside the section, three rules hold:
   [the pre-push checks](docs/agents/ci.md#pre-push-checks). The hook starts its
   tools through the launcher, which builds on Linux alone: on a host without
   `/proc`, macOS among them, the hook refuses the push, so run the command and
-  push on a Linux host. Run `git config --local core.hooksPath .githooks` at
-  the top of a repository: in a copy of the tree below another repository's
-  top it changes that repository's configuration.
+  push on a Linux host. Set that hook path at the top of a repository: in a
+  copy below another repository's top the command changes that repository's
+  configuration.
 - Before pushing a change under `chaos/`, the validator, harness or judge libraries
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
