@@ -451,7 +451,7 @@ pub(crate) fn staged_by<R>(
 
 /// [`staged_by`] whose volume clock repeats `reading` from bring-up until a test queues another reading. `body`
 /// receives the `Live` stage if bring-up reaches `Live`; otherwise it receives the [`Short`] pair.
-fn staged_reading_by<R>(
+pub(crate) fn staged_reading_by<R>(
     ids: (Control, crate::failover::evidence::Pair, bool),
     volume: (Shared, Media),
     make: (fn() -> Storage<TestPlatform>, u64, Reading),
