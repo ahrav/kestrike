@@ -244,6 +244,11 @@ struct Received {
     /// The process published the status after the agent's previous turn. This field records that turn's timestamp,
     /// or zero on the agent's first turn.
     published_after: u64,
+    /// The silence rule measures elapsed time from `clock`, which defaults to the row's receipt time.
+    #[cfg(test)]
+    clock: u64,
+    #[cfg(test)]
+    starts: u32,
 }
 
 impl Received {
@@ -857,10 +862,24 @@ impl Agent {
                 }
             }
             // The row is built behind the checks, so a status they drop is copied nowhere.
+            #[cfg(test)]
+            let (clock, starts) = {
+                let prior = (self.statuses.iter()).find(|kept| kept.status.volume == status.volume);
+                let role = (status.shard, status.volume);
+                let unreported = (self.unreported.iter())
+                    .find(|&&(shard, volume, _)| (shard, volume) == role)
+                    .map(|&(.., since)| since);
+                let prior = prior.map(|kept| (kept.clock, kept.starts, kept.status.incarnation));
+                forms::row(prior, unreported, status, now)
+            };
             let received = Received {
                 status: *status,
                 at: now,
                 published_after: self.turned_at,
+                #[cfg(test)]
+                clock,
+                #[cfg(test)]
+                starts,
             };
             match (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume) {
                 Some(kept) => *kept = received,
@@ -1013,8 +1032,14 @@ impl Agent {
             let status = &kept.status;
             let held = status.phase == Phase::Held
                 || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-            let silent = now.saturating_sub(kept.at) > grace
-                && !matches!(status.phase, Phase::Parked | Phase::Closing);
+            #[cfg(not(test))]
+            let (since, exempt) = (
+                kept.at,
+                matches!(status.phase, Phase::Parked | Phase::Closing),
+            );
+            #[cfg(test)]
+            let (since, exempt) = (kept.clock, forms::exempt(status.phase, kept.fresh_at(now)));
+            let silent = now.saturating_sub(since) > grace && !exempt;
             held || silent
         };
         let named = |kept: &Received| {
@@ -1242,3 +1267,57 @@ fn reading(liveness: Liveness) -> Reading {
 #[cfg(test)]
 #[path = "agent_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+pub(crate) mod forms {
+    use std::cell::Cell;
+
+    use super::{Incarnation, Phase, Status};
+
+    thread_local! {
+        pub(crate) static A: Cell<bool> = const { Cell::new(false) };
+        pub(crate) static B: Cell<u32> = const { Cell::new(0) };
+        pub(crate) static C: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// `set` disables all three forms on the calling thread if `KESTRIKE_FORMS_OFF` is set at call time.
+    pub(crate) fn set(a: bool, b: u32, c: bool) {
+        let off = std::env::var_os("KESTRIKE_FORMS_OFF").is_some();
+        A.set(a && !off);
+        B.set(if off { 0 } else { b });
+        C.set(c && !off);
+    }
+
+    /// `row` returns `(clock, starts)` for the incoming status. `prior` is the replaced row's clock, start count
+    /// and incarnation. `unreported` is the start of the role's run of mentions with no status.
+    pub(super) fn row(
+        prior: Option<(u64, u32, Incarnation)>,
+        unreported: Option<u64>,
+        status: &Status,
+        now: u64,
+    ) -> (u64, u32) {
+        let before = prior.map_or(0, |(_, starts, _)| starts);
+        let again = prior.is_some_and(|(.., incarnation)| incarnation == status.incarnation);
+        let starts = match status.phase {
+            Phase::Serving => 0,
+            Phase::Starting if !again => before.saturating_add(1),
+            _ => before,
+        };
+        let spent = B.get() > 0 && starts > B.get();
+        let keeps = status.phase == Phase::Starting && (A.get() || spent);
+        let kept = prior.map(|(clock, ..)| clock).or(unreported);
+        (kept.filter(|_| keeps).unwrap_or(now), starts)
+    }
+
+    pub(super) fn exempt(phase: Phase, fresh: bool) -> bool {
+        match phase {
+            Phase::Parked => fresh || !C.get(),
+            Phase::Closing => true,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "agent_form_tests.rs"]
+mod form_tests;

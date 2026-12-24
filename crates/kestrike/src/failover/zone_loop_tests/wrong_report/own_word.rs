@@ -10,6 +10,8 @@ use crate::host::agent::{Outputs, SELF_SUSPECT, Synced};
 use crate::host::link::{Inbound, Incarnation};
 use crate::storage::{LoadCause, LoadRefusal};
 
+use super::super::observe::ZONE as ZONE_KEY;
+
 const H: u64 = 1_000_000;
 const STEP: u64 = H / 2;
 
@@ -79,6 +81,11 @@ struct Seen {
     refused: Vec<String>,
     able: BTreeMap<u32, Vec<u64>>,
     refusals: BTreeMap<(u64, u32), usize>,
+    starts: BTreeMap<(u64, u32), Vec<u64>>,
+    served: BTreeMap<(u64, u32), u64>,
+    nominations: Vec<(u64, u64, u32)>,
+    out_refusals: usize,
+    unwell: Vec<(u64, u32)>,
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +116,8 @@ struct Mesh {
     unopenable: Vec<(u64, u32)>,
     unopened: BTreeMap<(u64, u32), u64>,
     later: BTreeMap<(u64, u32), u64>,
+    procs: BTreeMap<(u64, u32), health_forms::Proc>,
+    out: Option<(u64, u64)>,
     seen: Seen,
 }
 
@@ -142,6 +151,8 @@ impl Mesh {
             unopenable: Vec::new(),
             unopened: BTreeMap::new(),
             later: BTreeMap::new(),
+            procs: BTreeMap::new(),
+            out: None,
             seen: Seen::default(),
         }
     }
@@ -180,6 +191,9 @@ impl Mesh {
         if self.bump_held(now) {
             self.refresh();
         }
+        let scripted = self.scripted(now);
+        let outage = self.outage(now);
+        let mut unwell = 0u32;
         let known = Gauge::known(1, 4);
         let mut nominated = Vec::new();
         let alive = self.alive();
@@ -188,6 +202,7 @@ impl Mesh {
             let mut statuses = self.statuses[&number].clone();
             statuses.extend(self.held_statuses(number, now));
             statuses.extend(self.unopened_statuses(number, now));
+            statuses.extend(scripted.get(&number).into_iter().flatten().copied());
             let (beats, probes) = (slices(&beats), slices(&probes));
             let headroom = Headroom {
                 ram: known,
@@ -205,7 +220,7 @@ impl Mesh {
                 statuses: &statuses,
                 heartbeats: &beats,
                 probes: &probes,
-                sync: self.sync.then_some(sync),
+                sync: (self.sync && !outage).then_some(sync),
                 clock: clock(now),
                 wall_us: now,
                 host: HostSample {
@@ -220,9 +235,11 @@ impl Mesh {
                 let changes = self.seen.health_changes.entry(number).or_default();
                 changes.push((now, healthy));
             }
+            unwell |= u32::from(!healthy) << number;
             self.route(number, now, out, &alive, &mut nominated);
         }
-        self.sync = false;
+        self.seen.unwell.push((now, unwell));
+        self.sync = self.sync && outage;
         self.sub += 1;
         for (by, shard, target) in nominated {
             self.take(by, shard, target, now);
@@ -298,6 +315,18 @@ impl Mesh {
         if record.standby != Some(host(by)) || Target::of(&record) != target {
             return;
         }
+        if self
+            .seen
+            .nominations
+            .iter()
+            .all(|seen| (seen.1, seen.2) != (by, number))
+        {
+            self.seen.nominations.push((now, by, number));
+        }
+        if self.outage(now) {
+            self.seen.out_refusals += 1;
+            return;
+        }
         if self.refusing.contains(&by) {
             *self.seen.refusals.entry((by, number)).or_default() += 1;
             return;
@@ -330,7 +359,12 @@ impl Mesh {
         }
         let declaring = self.declaring();
         cures::DECLARING.set(declaring);
+        let unread = self
+            .outage(self.lab.cell.now_us)
+            .then_some(Key::Standbys(ZONE_KEY));
+        self.lab.cell.faults.borrow_mut().unread = unread;
         let (survey, _) = self.lab.close();
+        self.lab.cell.faults.borrow_mut().unread = None;
         for row in &survey.status().shards {
             let number = row.shard.get();
             if !self.watched.contains(&number) {
@@ -1147,4 +1181,5 @@ fn a_threshold_of_eleven_moves_the_shards_of_lost_hosts_and_a_cut_off_side_still
 }
 
 mod device_side;
+mod health_forms;
 mod shared_bit;
