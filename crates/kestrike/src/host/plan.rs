@@ -495,7 +495,8 @@ impl Plan {
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of node 0, the port and the clients'
     /// addresses the wire's constructor judged, the hugepage directory of the plan's configuration, and a DMA
-    /// policy that admits no host without an IOMMU.
+    /// policy that admits no host without an IOMMU. The configuration's `no_iommu` key is not read: a
+    /// configuration that sets it plans, and the policy built here still admits no such host.
     ///
     /// # Errors
     ///
