@@ -14,7 +14,8 @@ fn declaring(w: &mut Watch, from: u64, sequence: u64) -> Vec<Nominated> {
 fn read(w: &Watch) -> Option<Failure> {
     match w.liveness(host(11)) {
         Some(Liveness::Dead(suspicion)) => Some(suspicion.failure),
-        _ => None,
+        Some(Liveness::Alive) => None,
+        other => panic!("owner 11 reads {other:?}"),
     }
 }
 
@@ -119,9 +120,9 @@ fn a_healthy_heartbeat_ahead_of_the_rise_or_behind_it_ends_the_kept_count() {
 
 type Change = fn(&mut Vec<ShardRecord>, &mut Vec<(Host, Partition)>);
 
-fn behind(changes: &[Change]) -> [Option<Failure>; 3] {
+fn behind(b: WatchBounds, changes: &[Change]) -> [Option<Failure>; 4] {
     let mut records = vec![at(2), record(4, 11, 2), record(2, 12, 2)];
-    let mut w = watch(&records);
+    let mut w = watch_with(&records, b);
     let mut sequence = 0;
     let mut window = |w: &mut Watch, from: u64| {
         sequence += 1;
@@ -140,39 +141,45 @@ fn behind(changes: &[Change]) -> [Option<Failure>; 3] {
         change(&mut records, &mut placement);
     }
     w.sync(&records, &placement, 32).unwrap();
-    [32, 42, 52].map(|from| window(&mut w, from))
+    [32, 42, 52, 62].map(|from| window(&mut w, from))
 }
 
 #[test]
 fn every_other_change_opens_the_observation_anew_alone_and_beside_a_rise() {
+    let mut long_grace = bounds();
+    long_grace.detect.peer_grace = 4 * H;
+    let declared = Some(Failure::Declared);
+    let graces = [
+        (
+            "a new-peer grace of two windows",
+            bounds(),
+            [None, None, declared, declared],
+        ),
+        (
+            "a new-peer grace of four windows",
+            long_grace,
+            [None, None, None, declared],
+        ),
+    ];
     let rise: Change = |records, _| records[0] = at(3);
-    let kept = [Some(Failure::Declared); 3];
     let second_rise: Change = |records, _| records[1] = record(4, 11, 5);
     let dropped: Change = |records, _| {
         records.remove(1);
     };
-    assert_eq!(behind(&[rise]), kept, "one target's E rises");
-    assert_eq!(behind(&[rise, second_rise]), kept, "both targets' E rise");
-    assert_eq!(
-        behind(&[rise, dropped]),
-        kept,
-        "a rise beside a dropped target"
-    );
-
-    let designated: Change = |records, _| records.push(record(3, 11, 2));
+    let designated: Change = |records, _| records.push(record(3, 11, 9));
     let regenerated: Change = |records, _| {
         records[1] = ShardRecord {
             generation: ShardGeneration::new(4).unwrap(),
             ..record(4, 11, 3)
         };
     };
-    let reowned: Change = |records, _| records[2] = record(2, 11, 2);
+    let reowned: Change = |records, _| records[2] = record(2, 11, 3);
     let lowered: Change = |records, _| records[1] = record(4, 11, 1);
     let moved: Change = |_, placement| {
         let owner = placement.iter_mut().find(|(h, _)| *h == host(11));
         owner.unwrap().1 = Partition(4);
     };
-    let anew = [None, None, Some(Failure::Declared)];
+    let reversed: Change = |records, _| records.reverse();
     let others = [
         ("a new designation", designated),
         ("a new generation", regenerated),
@@ -180,10 +187,63 @@ fn every_other_change_opens_the_observation_anew_alone_and_beside_a_rise() {
         ("a lower attempt count", lowered),
         ("a move between partitions", moved),
     ];
-    for (name, other) in others {
-        assert_eq!(behind(&[other]), anew, "{name} alone");
-        assert_eq!(behind(&[rise, other]), anew, "{name} beside a rise");
+    for (grace, b, anew) in graces {
+        let kept = [declared; 4];
+        assert_eq!(behind(b, &[rise]), kept, "{grace}: one target's E rises");
+        assert_eq!(
+            behind(b, &[rise, second_rise]),
+            kept,
+            "{grace}: both targets' E rise"
+        );
+        assert_eq!(
+            behind(b, &[rise, dropped]),
+            kept,
+            "{grace}: a rise beside a dropped target"
+        );
+        for (name, other) in others {
+            assert_eq!(behind(b, &[other]), anew, "{grace}: {name} alone");
+            assert_eq!(
+                behind(b, &[rise, other]),
+                anew,
+                "{grace}: {name} behind a rise in the record order"
+            );
+            assert_eq!(
+                behind(b, &[rise, other, reversed]),
+                anew,
+                "{grace}: {name} ahead of a rise in the record order"
+            );
+        }
     }
+}
+
+#[test]
+fn a_new_designation_starts_the_holder_grace_again() {
+    let mut b = bounds();
+    b.arbiter.holder_grace = 45;
+    let mut w = declared(&[at(2)], b);
+    w.sync(&[at(2), record(3, 11, 2)], &placement(), 32)
+        .unwrap();
+    let mut published = Vec::new();
+    for (from, sequence) in [(32, 4), (42, 5), (52, 6), (62, 7), (72, 8)] {
+        let mut shards: Vec<_> = declaring(&mut w, from, sequence)
+            .iter()
+            .map(|n| n.shard.get())
+            .collect();
+        shards.sort_unstable();
+        published.push((from + H, shards));
+    }
+    let none = Vec::new;
+    let expected = [
+        (42, none()),
+        (52, none()),
+        (62, none()),
+        (72, none()),
+        (82, vec![1, 3]),
+    ];
+    assert_eq!(
+        published, expected,
+        "the holder's age passes 45 at 82, counted from the sync at 32"
+    );
 }
 
 #[test]

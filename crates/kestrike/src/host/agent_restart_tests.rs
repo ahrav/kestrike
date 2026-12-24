@@ -6,7 +6,7 @@ use super::link::{Inbound, Status};
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::{Revalidated, WatchBounds};
-use crate::failover::records::{Host, ShardRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
@@ -189,9 +189,9 @@ impl Zone {
             for (to, bytes) in out.probes {
                 next[to.get() as usize - 1].probes.push(bytes.to_vec());
             }
-            for (_, message) in out.messages {
+            for (to, message) in out.messages {
                 if let Inbound::Nominate(witness) = message {
-                    nominated.push((host(at as u64 + 1), witness));
+                    nominated.push((host(at as u64 + 1), to, witness));
                 }
             }
         }
@@ -200,16 +200,18 @@ impl Zone {
         if owner_unhealthy && self.fell.is_none() {
             self.fell = Some(now);
         }
-        for (by, witness) in nominated {
-            self.take(by, witness, owner_unhealthy);
+        for (by, to, witness) in nominated {
+            self.take(by, to, witness, owner_unhealthy);
         }
         self.now += TURN;
     }
 
-    fn take(&mut self, by: Host, witness: Revalidated, owner_unhealthy: bool) {
+    fn take(&mut self, by: Host, to: VolumeId, witness: Revalidated, owner_unhealthy: bool) {
         let record = (self.records.iter_mut()).find(|r| r.shard == witness.shard);
         let record = record.unwrap();
-        let named = record.standby == Some(by) && Target::of(record) == witness.target;
+        let named = record.standby == Some(by)
+            && record.active == to
+            && Target::of(record) == witness.target;
         if named && self.now < witness.until_us {
             record.owner = by;
             record.standby = None;
@@ -242,10 +244,8 @@ fn restarts(h: u64) -> Process {
     }
 }
 
-const GRACES: [(u64, u64); 2] = [(1, 2), (2, 1)];
-
-fn graced(h: u64) -> impl Iterator<Item = WatchBounds> {
-    GRACES.into_iter().map(move |(n, d)| bounds(h, n * h / d))
+fn graced(h: u64) -> [WatchBounds; 2] {
+    [bounds(h, h / 2), bounds(h, 2 * h)]
 }
 
 fn beside(dead: Process, fell: u64) {

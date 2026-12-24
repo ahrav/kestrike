@@ -421,6 +421,39 @@ fn a_full_table_observes_a_rebooted_host_in_its_slot() {
 }
 
 #[test]
+fn a_refused_reattempt_leaves_the_peer_as_it_was() {
+    let b = bounds();
+    let mut table = Detector::new(b).unwrap();
+    let handle = table.track(ObservationGeneration(1), 0).unwrap();
+    for t in 1..=3 {
+        table.heartbeat(handle, t, 0, false);
+        table.window(handle, t, true, false).unwrap().unwrap();
+    }
+    assert!(table.peer(handle).unwrap().stands_declared(&b));
+    table.heartbeat(handle, 4, 1, true);
+    let held = *table.peer(handle).unwrap();
+    for (generation, now, name) in [
+        (1, 3, "a generation that is no newer"),
+        (2, 2, "a time ahead of the last close"),
+    ] {
+        assert_eq!(
+            table.reattempt(handle, ObservationGeneration(generation), now),
+            Some(Err(DetectRefusal::Time)),
+            "{name}"
+        );
+        assert_eq!(*table.peer(handle).unwrap(), held, "{name}");
+    }
+    assert_eq!(
+        table.reattempt(handle, ObservationGeneration(2), 3),
+        Some(Ok(()))
+    );
+    let opened = *table.peer(handle).unwrap();
+    assert_eq!(opened.generation(), ObservationGeneration(2));
+    assert!(!opened.stands_declared(&b), "the healthy heartbeat ends it");
+    assert_ne!(opened, held);
+}
+
+#[test]
 fn a_full_table_tracks_a_replacement_host_in_a_vacated_slot() {
     let mut table = Detector::new(bounds()).unwrap();
     let a = table.track(ObservationGeneration(3), 0).unwrap();
@@ -437,6 +470,7 @@ fn a_full_table_tracks_a_replacement_host_in_a_vacated_slot() {
     assert_eq!(table.window(b, 1, true, false), None);
     assert_eq!(table.reboot(b, ObservationGeneration(9), 1), None);
     assert_eq!(table.retrack(b, ObservationGeneration(9), 1), None);
+    assert_eq!(table.reattempt(b, ObservationGeneration(9), 1), None);
     assert_eq!(
         table.peer(a).copied(),
         Some(Peer::new(ObservationGeneration(3), 0))
@@ -447,6 +481,7 @@ fn a_full_table_tracks_a_replacement_host_in_a_vacated_slot() {
     assert_eq!(table.peer(c).copied(), Some(fresh));
     assert_eq!(table.heartbeat(b, 9, 9, true), None);
     assert_eq!(table.reboot(b, ObservationGeneration(4), 1), None);
+    assert_eq!(table.reattempt(b, ObservationGeneration(4), 1), None);
     assert_eq!(table.untrack(b), None);
     assert_eq!(table.peer(c).copied(), Some(fresh));
     assert_eq!(

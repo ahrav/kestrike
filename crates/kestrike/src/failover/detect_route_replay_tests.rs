@@ -421,6 +421,9 @@ fn replay_detect(json: &str) -> Result<usize, String> {
         {
             return Err(format!("peer state at {i}"));
         }
+        if peer.tracked_since() != n(model, "trackedSince") + 20 {
+            return Err(format!("grace start at {i}"));
+        }
     }
     Ok(trace["states"].as_array().unwrap().len() - 1)
 }
@@ -508,6 +511,13 @@ fn an_altered_restart_trace_fails_at_the_action_it_changes() {
         replay_detect(&unread.to_string()).unwrap_err(),
         "result at 9: Declared != Alive",
         "the first declaring window behind a reattempt reads the kept count"
+    );
+    let mut restarted = restart("DeclaredAfterReattempt");
+    restarted["states"][7]["coreCase::detect::peer"]["trackedSince"]["#bigint"] = "1".into();
+    assert_eq!(
+        replay_detect(&restarted.to_string()).unwrap_err(),
+        "grace start at 7",
+        "a reattempt recorded with a grace start other than the one it kept"
     );
     let mut kept = restart("Reattempted");
     kept["states"][4]["coreCase::detect::peer"]["declared"]["#bigint"] = "1".into();
