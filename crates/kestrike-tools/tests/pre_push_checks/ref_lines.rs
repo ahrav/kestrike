@@ -7,8 +7,8 @@ use std::fs;
 
 use super::chaos_checks::{CONTRACT_CHECK, contract_command};
 use super::push::{
-    BINARY, Fixture, RECONCILE_FAILED, RECONCILE_PASSED, STUB, VALIDATOR, VERUS_SOURCE, ZERO,
-    finished, spawn_with_input, top,
+    BINARY, Fixture, NO_REF_LINE, RECONCILE_FAILED, RECONCILE_PASSED, STUB, VALIDATOR,
+    VERUS_SOURCE, ZERO, finished, spawn_with_input, top,
 };
 
 fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
@@ -73,6 +73,26 @@ fn a_malformed_ref_line_fails() {
     assert_eq!(run.stderr, "pre-push: malformed ref line: 'ref-update'\n");
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(fx.ran().is_empty());
+}
+
+/// A start whose standard input holds no ref line, none at all or blank lines alone, checks no commit:
+/// Git starts the hook so for a push that sends nothing, and a person does who starts the tool without
+/// the lines. The tool says so in one line on standard error and exits 0, to a named remote and to an
+/// unnamed one, and runs no check. The wrong implementation ends such a start with exit 0 and no line,
+/// which a caller reads as a pass of the push's checks.
+#[test]
+fn a_start_with_no_ref_line_says_that_no_commit_was_checked_and_exits_0() {
+    let fx = Fixture::new();
+    for input in ["", "\n", " \t\n\n"] {
+        for run in [finished(unnamed(&fx, input)), finished(fx.start(input))] {
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.as_str()),
+                (Some(0), "", NO_REF_LINE),
+                "{input:?}"
+            );
+        }
+        assert!(fx.ran().is_empty(), "{input:?}: {:?}", fx.ran());
+    }
 }
 
 /// A push with a ref line whose local or remote field is shaped as an option exits 2 with the malformed

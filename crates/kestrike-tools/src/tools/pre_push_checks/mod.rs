@@ -8,7 +8,10 @@
 //! user owns in a directory its group or other users can write. It then reads
 //! standard input whole, decodes it as UTF-8 with each other byte kept as a surrogate, and splits it into
 //! lines, and refuses the input before any Git read where a line's local or remote field is no full
-//! object id. [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
+//! object id. Where standard input holds no ref line, none at all or blank lines alone, as where Git
+//! starts the hook for a push that sends nothing and where a person starts the tool without the lines,
+//! the tool checks no commit, and where no step refuses it ends with [`NO_REF_LINE`] and exit 0.
+//! [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
 //! runs the weakened-test scan of each range through [`scan_range`], with standard error as its report
 //! stream, the research-artifact scan of each sent commit through [`research_artifacts::scan`], with
 //! standard error as both of its streams, the chaos record guard, and each tip's checks in a worktree of
@@ -142,6 +145,11 @@ pub const NAME: &str = "pre-push-checks";
 
 /// A failed write to standard error.
 const STREAM_FAILED: u8 = 120;
+
+/// The last line of a start whose standard input holds no ref line and that no step refuses. Exit 0
+/// with no line would read as a pass of the push's checks where the start checked no commit.
+const NO_REF_LINE: &str = "pre-push: standard input holds no ref line, so no commit was checked; a ref \
+     line is `<local ref> <local id> <remote ref> <remote id>`, as Git writes it to the hook";
 
 /// The exit code of a push that ends, with everything it prints already written.
 type Exit = u8;
@@ -284,6 +292,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     let lines = Text::from_os(OsStr::from_bytes(&input)).splitlines();
     drop(input);
     formed(&lines, cancel::check).map_err(|failure| refused(&failure))?;
+    let unlined = lines.iter().all(|line| line.strip().is_empty());
     let started = Plan::new(destination, cancel::check);
     cancel::check()?;
     let mut plan = started.map_err(|failure| refused(&failure))?;
@@ -344,6 +353,11 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     }
     for failure in &failures {
         let said = say(&format!("pre-push: failed: {failure}"));
+        cancel::check()?;
+        said?;
+    }
+    if unlined && failures.is_empty() {
+        let said = say(NO_REF_LINE);
         cancel::check()?;
         said?;
     }

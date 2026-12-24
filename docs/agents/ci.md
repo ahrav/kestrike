@@ -3900,7 +3900,13 @@ it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
 commit pushed under a new name included; the test selection's check, receipt
 admission, receipt replay, links check and Verus reconciliation run the hook's
-own image on the tip's tree. A failed check blocks the push. The
+own image on the tip's tree. A failed check blocks the push. A start whose
+standard input holds no ref line, none at all or blank lines alone, checks no
+commit: Git starts the hook so for a push that sends nothing, and so does a
+start of the tool by hand without the lines. Where no step refuses such a
+start, the tool ends it with
+``pre-push: standard input holds no ref line, so no commit was checked; a ref line is `<local ref> <local id> <remote ref> <remote id>`, as Git writes it to the hook``
+on standard error and exit 0. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner

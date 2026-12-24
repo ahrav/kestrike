@@ -450,6 +450,12 @@ pub fn reconcile_line(tip: &str) -> String {
 
 pub const RECONCILE_PASSED: &str = "judge-verus: the trust inventory matches its sources\n";
 
+/// The tool's whole standard error for a start whose standard input holds no ref line and that no step
+/// refuses: the one line that says no commit was checked.
+pub const NO_REF_LINE: &str = "pre-push: standard input holds no ref line, so no commit was checked; a ref \
+                               line is `<local ref> <local id> <remote ref> <remote id>`, as Git writes it \
+                               to the hook\n";
+
 pub fn links_line(tip: &str) -> String {
     format!(
         "pre-push: {}: bash scripts/tool.sh model-links check\n",

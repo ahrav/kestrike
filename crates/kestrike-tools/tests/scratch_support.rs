@@ -28,7 +28,9 @@ use std::sync::OnceLock;
 
 use kestrike_tools::ownership::{SHARED, shared_directories, traversed};
 
-use crate::pre_push_checks::push::{finished, fresh, probe, probe_to, spawn_with_input};
+use crate::pre_push_checks::push::{
+    NO_REF_LINE, finished, fresh, probe, probe_to, spawn_with_input,
+};
 use crate::restart::{expect_child, started_again, unclaimed};
 
 /// With these flags an open succeeds only where the last component itself is a directory.
@@ -822,7 +824,10 @@ fn the_guards_refuse_a_shared_root_until_narrow_clears_its_write_bits() {
     let shared = shared_directories(&root).expect("the lineage reads");
     assert!(!shared.contains(&root), "{shared:?}");
     let passed = probe(&root);
-    assert_eq!((passed.code, passed.stderr.as_str()), (Some(0), ""));
+    assert_eq!(
+        (passed.code, passed.stderr.as_str()),
+        (Some(0), NO_REF_LINE)
+    );
 }
 
 /// [`probe`] isolates the scratch-directory guard from the lookup of the Git executable. Naming
@@ -841,7 +846,7 @@ fn the_probe_starts_no_git_command() {
     let unnamed = probe(&root);
     assert_eq!(
         (unnamed.code, unnamed.stderr.as_str()),
-        (Some(0), ""),
+        (Some(0), NO_REF_LINE),
         "the probed tool started a Git command"
     );
 }

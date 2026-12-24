@@ -18,8 +18,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
-    BINARY, Fixture, LAUNCHER_STUB, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed,
-    entries, executable, finished, hunks, index_and_worktree, probed_root, records,
+    BINARY, Fixture, LAUNCHER_STUB, NO_REF_LINE, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases,
+    changed, entries, executable, finished, hunks, index_and_worktree, probed_root, records,
     spawn_with_input, split_hunks, top,
 };
 
@@ -2301,7 +2301,7 @@ fn pre_push_starts_its_readers_on_long_ref_lines_under_allexport() {
 /// The built tool's refusal of a malformed ref line passes through the hook: exit 2 with the tool's
 /// sentence, the global hook does not start, and the directory `TMPDIR` names keeps its modification
 /// time, so no entry was made or removed in it during the run. On an empty input the same arrangement
-/// exits 0 and the global hook starts.
+/// exits 0 behind the tool's line that no commit was checked, and the global hook starts.
 #[test]
 fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
     probed_root();
@@ -2316,7 +2316,7 @@ fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
             "no-python: malformed ref line: 'ref-update'\n",
             false,
         ),
-        ("", 0, "", true),
+        ("", 0, NO_REF_LINE, true),
     ] {
         let mut command = repo.hook_with(&checked, LAUNCHER);
         command
