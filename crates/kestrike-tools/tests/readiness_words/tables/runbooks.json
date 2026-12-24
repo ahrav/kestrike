@@ -1506,6 +1506,7 @@
           "With status `75` the connection timed out, was refused or found the host or the network unreachable: run step 2 and this step again once `{bind_wait}` has passed, and where the line returns, escalate to `{escalation_owner}` with the output.",
           "`kestrike-bind: the state directory \"<directory>\" does not stand, and a release makes none`",
           "the tool made no directory and took no lock.",
+          "For a release, run no release under another name: escalate to `{escalation_owner}` with the output and those two reads.",
           "`bind.lock` stays in its place while a process that may hold it runs: nobody and no cleanup removes it, moves it aside or replaces it then.",
           "The tool compares the name with the file it locked only while it takes the lock, so behind such a change the next bind, release or client start locks the file the name then holds, beside the holder.",
           "`kestrike-bind: Lock(Custom { kind: Other, error: LockNameRefusal { tries: 4 } })`: in each of its four tries the tool locked the file it had opened at `bind.lock` and then found another file, or none, under that name",

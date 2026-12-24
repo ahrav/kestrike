@@ -668,7 +668,18 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 }
 
 pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
-    private_to(Trusted::read(owner)?, state_dir)
+    private_to(Trusted::read(owner)?, state_dir)?;
+    match fs::metadata(state_dir) {
+        Ok(found) if found.is_dir() => Ok(()),
+        Ok(_) => {
+            let fault = StateDirFault::Create(io::ErrorKind::AlreadyExists.into());
+            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
+        }
+        Err(_) => {
+            let fault = StateDirFault::Untrusted(PathFault::Unread);
+            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
+        }
+    }
 }
 
 pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {

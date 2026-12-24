@@ -341,12 +341,7 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
 
 fn escaped(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt as _;
-    let bytes = path.as_os_str().as_bytes().iter();
-    let shown: String = bytes
-        .flat_map(|byte| std::ascii::escape_default(*byte))
-        .map(char::from)
-        .collect();
-    format!("\"{shown}\"")
+    format!("\"{}\"", path.as_os_str().as_bytes().escape_ascii())
 }
 
 fn state_dir_ready(
@@ -354,47 +349,55 @@ fn state_dir_ready(
     release: bool,
     owner: u32,
 ) -> Result<(), (String, Option<Slip>)> {
-    let absent = |path: &Path| matches!(std::fs::metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound);
-    let above = match state_dir.parent() {
-        Some(above) if above.as_os_str().is_empty() => Path::new("."),
-        Some(above) => above,
-        None => state_dir,
-    };
-    let named = escaped(state_dir);
-    if release && absent(state_dir) {
-        return Err((
-            format!("the state directory {named} does not stand, and a release makes none"),
-            Slip::of(
-                format!(
-                    "no entry stands at {named}, or the entry there is a link that leads to none"
-                ),
-                HELD,
-            ),
-        ));
-    }
-    if !release && absent(above) {
-        let parent = escaped(above);
-        return Err((
-            format!(
-                "the directory {parent} above the state directory {named} does not stand, and a bind \
-                 makes the state directory alone"
-            ),
-            Slip::of(
-                format!(
-                    "no entry stands at {parent}, or the entry there is a link that leads to none"
-                ),
-                format!(
-                    "make {parent} first, as a directory that root alone owns and can write, or name a \
-                     --state-dir under a directory that stands"
-                ),
-            ),
-        ));
-    }
     let ready = match release {
         true => admit_state_dir(state_dir, owner),
         false => make_state_dir(state_dir, owner),
     };
     ready.map_err(|error| {
+        let refused = StateDirRefusal::of(&error);
+        let unreached = matches!(
+            refused.map(StateDirRefusal::fault),
+            Some(StateDirFault::Untrusted(PathFault::Unread | PathFault::Unresolved))
+        );
+        let absent = |path: &Path| {
+            unreached
+                && matches!(std::fs::metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        };
+        let above = match state_dir.parent() {
+            Some(above) if above.as_os_str().is_empty() => Path::new("."),
+            Some(above) => above,
+            None => state_dir,
+        };
+        let named = escaped(state_dir);
+        if release && absent(state_dir) {
+            return (
+                format!("the state directory {named} does not stand, and a release makes none"),
+                Slip::of(
+                    format!(
+                        "no entry stands at {named}, or the entry there is a link that leads to none"
+                    ),
+                    HELD,
+                ),
+            );
+        }
+        if !release && absent(above) {
+            let parent = escaped(above);
+            return (
+                format!(
+                    "the directory {parent} above the state directory {named} does not stand, and a bind \
+                     makes the state directory alone"
+                ),
+                Slip::of(
+                    format!(
+                        "no entry stands at {parent}, or the entry there is a link that leads to none"
+                    ),
+                    format!(
+                        "make {parent} first, as a directory that root alone owns and can write, or name a \
+                         --state-dir under a directory that stands"
+                    ),
+                ),
+            );
+        }
         (
             error.to_string(),
             state_dir_slip(state_dir, release, &error),
@@ -4404,10 +4407,25 @@ mod tests {
         let refused = state_dir_ready(&mistyped, true, owner);
         let made = entries(&dir);
         let stands = dir.join("stands");
-        std::fs::create_dir(&stands).unwrap();
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&stands)
+            .unwrap();
         let admitted = state_dir_ready(&stands, true, owner).map_err(|(line, _)| line);
         let within = entries(&stands);
+        let file = dir.join("file");
+        std::fs::write(&file, b"").unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let a_file = state_dir_ready(&file, true, owner);
         std::fs::remove_dir_all(&dir).unwrap();
+        let (_, no_directory) = a_file.expect_err("a release of a regular file");
+        let no_directory =
+            no_directory.expect("a cause and a remedy for a state directory that is a file");
+        assert!(
+            no_directory.cause.ends_with("exists and is no directory")
+                && no_directory.remedy == HELD,
+            "{no_directory:?}"
+        );
         let (line, slip) = refused.expect_err("a release of an absent directory");
         assert_eq!(
             line,

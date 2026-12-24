@@ -747,9 +747,11 @@ What the read does not see:
   - `kestrike-bind: the state directory "<directory>" does not stand, and a release makes none`, or
     `kestrike-bind: the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`:
     the tool made no directory and took no lock. The line prints the name between quotes with each byte outside
-    printable ASCII escaped, so a blank at its end and a byte such as `\xc2\xa0` show. Compare it with
-    `{bind_state_dir}` as the operator file gives it, give that directory, and where the two already agree,
-    escalate to `{escalation_owner}` with the output and that of `ls -lnd` of the directory above it.
+    printable ASCII escaped, so a blank at its end and a byte such as `\xc2\xa0` show. For the bind of this
+    step, where the printed name differs from `{bind_state_dir}` as the operator file gives it, run step 2 and
+    this step again with that directory; where the two agree, escalate to `{escalation_owner}` with the output
+    and that of `ls -lnd -- {bind_state_dir}` and of the same read of the directory above it. For a release, run
+    no release under another name: escalate to `{escalation_owner}` with the output and those two reads.
   - `kestrike-bind: write-combining manifest {wc_manifest}: Manifest("file system")`: the manifest stands on a
     file system type outside the Entry conditions' list, as an NFS mount is. The tool read no line of the
     manifest, wrote no driver attribute and no mappings record, and the controller is still on `nvme`. Place

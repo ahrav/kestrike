@@ -597,7 +597,9 @@ and, as that line does, ahead of the privilege check; a state directory, or
 an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
-opened, whose path does not resolve, or that is no directory; a manifest
+opened, whose path does not resolve, or that is no directory; a release
+whose state directory does not stand and a bind whose state directory has
+no directory above it; a manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, below an entry that is no directory or named with a
 trailing separator, denied permission at its open, `fstat` or read, not
@@ -654,7 +656,8 @@ lines:
   a release reads the state directory it is given and creates neither it
   nor a directory above it. The line prints the directory's bytes with
   each byte outside printable ASCII escaped, as `\xc2\xa0` for a
-  non-breaking space, between quotes that show a blank at its end.
+  non-breaking space, and with a backslash ahead of a quote, an apostrophe
+  and a backslash, between quotes that show a blank at its end.
 - `the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`:
   a bind makes the state directory with mode 0700 where it is absent and
   the directory above it stands, and makes no directory above it.
