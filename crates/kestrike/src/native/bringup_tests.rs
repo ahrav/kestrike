@@ -548,10 +548,21 @@ impl Stages<TestPlatform> for Scripted {
         supervisor: Arc<dyn Supervisor>,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         if self.script.up(Stage::PortAttach) {
-            return Err(match self.script.plant.get() {
-                Some(Plant::Attach(refusal)) => DataplaneError::Port(refusal),
-                _ => DataplaneError::NoEni,
-            });
+            let Some(Plant::Attach(refusal)) = self.script.plant.get() else {
+                return Err(DataplaneError::NoEni);
+            };
+            if matches!(refusal, PortError::Native(..)) {
+                // A native step's refusal comes out of a constructed port: the port's own order of its last steps runs over a file-backed port whose configure refuses, and the port drops there with no lease taken.
+                let function = Function::file_backed(&self.pci.0).unwrap();
+                let id = registration.id();
+                let port = EnaPort::detached(function, None, id, false, supervisor);
+                let configure = |_: &mut EnaPort<'e>| Err(refusal);
+                let Err(refused) = port.leased_behind(registration, configure, |_| Ok(())) else {
+                    unreachable!("the scripted configure refuses");
+                };
+                return Err(DataplaneError::Port(refused));
+            }
+            return Err(DataplaneError::Port(refusal));
         }
         assert_eq!(receive, self.script.sizes().0, "the receive ring's bound");
         let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))

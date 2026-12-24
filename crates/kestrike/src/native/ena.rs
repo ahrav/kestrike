@@ -603,7 +603,7 @@ impl<'e> EnaPort<'e> {
         let llq = llq(env.probe_log()).ok_or(PortError::Llq)?;
         let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
-        let mut port = Self {
+        let port = Self {
             id,
             address: Some(address),
             pci,
@@ -637,18 +637,34 @@ impl<'e> EnaPort<'e> {
             driver: Driver::Native,
             _env: PhantomData,
         };
-        port.configure()?;
-        // SAFETY: the callback only stores to the leaked flag, which outlives every delivery.
-        native("callback", unsafe {
-            sys::rte_eth_dev_callback_register(
-                id,
-                sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET,
-                Some(on_reset),
-                std::ptr::from_ref(port.reset).cast_mut().cast(),
-            )
-        })?;
-        port.lease = Some(registration.device_attached());
-        Ok(port)
+        port.leased_behind(registration, Self::configure, |port| {
+            // SAFETY: the callback only stores to the leaked flag, which outlives every delivery.
+            native("callback", unsafe {
+                sys::rte_eth_dev_callback_register(
+                    id,
+                    sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET,
+                    Some(on_reset),
+                    std::ptr::from_ref(port.reset).cast_mut().cast(),
+                )
+            })
+        })
+    }
+
+    /// CONFIGURE, THEN LEASE: the last steps of a port's attach, in their order. `configure` runs on the constructed port, then `callback`, and only behind both is the device leased from `registration`. A refusal of either drops the port with no lease taken, so the release of a start refused there runs its undo with no leased device that has not proved its stop.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of `configure` or of `callback`.
+    pub(super) fn leased_behind(
+        mut self,
+        registration: &mut ArenaRegistration<'_>,
+        configure: impl FnOnce(&mut Self) -> Result<(), PortError>,
+        callback: impl FnOnce(&Self) -> Result<(), PortError>,
+    ) -> Result<Self, PortError> {
+        configure(&mut self)?;
+        callback(&self)?;
+        self.lease = Some(registration.device_attached());
+        Ok(self)
     }
 
     /// Configures one queue pair with the qualified offloads, the MTU and the effective rings.

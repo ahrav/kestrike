@@ -1228,7 +1228,7 @@ type Unstopped = (
     bool,
 );
 
-/// The failed starts that end behind the environment's probe with no port stopped. The port's attach refuses as a whole under the script, which runs no driver: the two attach histories differ in the port's own error they plant, a native step's behind the driver's configure and a qualification's ahead of it. A third attach refusal has its release run the registration's undo, with no port to stop, and then hold at the arena, whose unmap the kernel refuses: an undo shows nothing of a port. The registration is refused with its cleanup failed too, so the environment counts it and its finish holds. The environment's own refusal is its initialization's, which does not say whether its probe ran.
+/// The failed starts that end behind the environment's probe with no port stopped. The script runs no driver, and the two attach histories differ in the port's own error they plant. A qualification's refuses the attach as a whole, ahead of any port. A native step's, behind the driver's configure, comes out of a constructed port: the scripted attach builds its file-backed port and runs the port's own order of its last steps with a configure that refuses, so the port drops with no lease taken and the release's undo, which refuses while a leased device has not proved its stop, runs to its end. A third attach refusal has its release run the registration's undo, with no port to stop, and then hold at the arena, whose unmap the kernel refuses: an undo shows nothing of a port. The registration is refused with its cleanup failed too, so the environment counts it and its finish holds. The environment's own refusal is its initialization's, which does not say whether its probe ran.
 fn unstopped() -> [Unstopped; 5] {
     let behind_configure = PortError::Native("mtu", -libc::EINVAL);
     let unqualified = PortError::Capability("offloads");
@@ -1285,9 +1285,9 @@ fn failed_and_held(state: &Path) -> [String; 3] {
     ["failed", "held", "ok"].map(|key| value(&end, key))
 }
 
-/// A start that fails behind its environment's probe of the network function with no stop of a port proven has that function's bus mastering off where it returns, by one clear through the function's own configuration space, and returns its refusal: an attach refused behind the driver's configure and one refused at the port's qualification, each with a release that ran to its end; a start refused at registration whose environment's finish held; an environment whose initialization failed, which leaves unknown whether its probe ran; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena.
+/// A start that fails behind its environment's probe of the network function with no stop of a port proven has that function's bus mastering off where it returns, by one clear through the function's own configuration space, and returns its refusal: an attach refused behind the driver's configure, inside a constructed port that took no lease, and one refused at the port's qualification, each with a release that ran to its end, its undo among its steps; a start refused at registration whose environment's finish held; an environment whose initialization failed, which leaves unknown whether its probe ran; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena.
 ///
-/// The case rejects a start that returns with the function as the probe left it; a clear made in the attach's own refusal path, which the registration's and the environment's rows have none of; a rule that counts a probe only where the environment's stage completed; a rule that reads the undo of a release as a proven stop of a port; and a start that clears twice.
+/// The case rejects a start that returns with the function as the probe left it; a clear made in the attach's own refusal path, which the registration's and the environment's rows have none of; a rule that counts a probe only where the environment's stage completed; a rule that reads the undo of a release as a proven stop of a port; a port that takes its lease ahead of its configure, which leaves the release of a refused configure held, with a lease that no stop proof retired; and a start that clears twice.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1406,13 +1406,15 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
         assert_eq!(failed_and_held(&state), ["Environment", "none", "false"]);
         let _ = std::fs::remove_dir_all(&state);
 
-        // The control of the clear's access: it needs the function's command register alone.
+        // The control of the clear's access: it needs the function's command register alone. The port's own open refuses the function for the `reset` it lacks, ahead of any port.
         let state = scratch("shown-resetless");
         let resetless = Scene {
             resetless: true,
             ..Scene::default()
         };
-        let ended = started_over(resetless, false, start, &state, UNROUTED, script, &counts);
+        let unopened = PortError::Pci(std::io::ErrorKind::NotFound);
+        let unopened = (Some(Stage::PortAttach), Some(Plant::Attach(unopened)));
+        let ended = started_over(resetless, false, start, &state, UNROUTED, unopened, &counts);
         let Ended::Returned(shown) = ended else {
             panic!("a function with no `reset`: the start parked in place of returning");
         };
