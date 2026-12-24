@@ -205,6 +205,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let live = |host: Host| seen(host).is_some_and(|seen| seen.verdict == HostEvidence::Live);
         let serves = |host: Host| seen(host).and_then(owner_verdict) == Some(HostEvidence::Live);
+        let reports = &self.reports;
+        let waits = |host: Host, shard: Shard, volume: VolumeId| {
+            let taken_us = reports.taken_us(host);
+            taken_us.is_some() && reports.waited(host, shard, volume) == taken_us
+        };
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 continue;
@@ -215,8 +220,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let named = record.standby.filter(|&named| named != slot.host)?;
                 let enrolled =
                     active.volume == record.active && active.enrolled(slot.host).is_some();
-                let judged = serves(record.owner) && live(named) && live(slot.host);
-                (enrolled && slot.host != record.owner && judged)
+                let judged = serves(record.owner) || waits(named, record.shard, record.active);
+                (enrolled && slot.host != record.owner && judged && live(named) && live(slot.host))
                     .then_some((slot.host, record.active))
             });
             let Some((host, volume)) = slot else {
@@ -230,7 +235,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 .filter(|run| (run.0, run.1) == (host, volume));
             let since_us = run.filter(|_| !waiting).map_or(now_us, |run| run.2);
             slots.insert(held.shard, (host, volume, since_us));
-            let taken_us = self.reports.taken_us(host).unwrap_or(0);
+            let taken_us = reports.taken_us(host).unwrap_or(0);
             if taken_us.saturating_sub(since_us) > bound_us {
                 unwaited.insert((held.shard, host));
             }

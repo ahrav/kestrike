@@ -813,3 +813,6 @@ fn a_successor_that_waits_behind_its_bound_in_a_zone_with_no_other_host_takes_th
     assert_eq!(kinds(&survey), [("designate", successor)]);
     assert_eq!(named, Some(successor));
 }
+
+mod kept_attach;
+mod run_ends;
