@@ -1617,31 +1617,14 @@ fn a_front_that_no_writer_moves_keeps_the_one_entry_shed_and_then_refuses_the_en
 
         let mut held = Held::new(Owner::NoEntry);
         plant_front(&mut held.cell, front, &[]);
-        let (owner, fence_us) = (held.owner, held.cell.bounds.fence_us());
+        let owner = held.owner;
         let (before, written) = (held.cell.volume(1), volume_commits(&held.cell));
-        let (mut from, mut overdue) = (None, None);
-        for _ in 0..TICKS {
-            let (at, nominated, outcomes) = held.tick(true);
-            if from.is_none() && !nominated {
-                continue;
-            }
-            let from = *from.get_or_insert(at);
-            assert!(nominated, "{row}: the nomination stands at {at}");
+        held.overdue_from_three_settle_times(row, |_, at, outcomes| {
             assert!(
                 outcomes.iter().any(end_alarmed(owner, Reason::EntryCap)),
                 "{row}: {outcomes:?} at {at}"
             );
-            let fence = outcomes.iter().any(overdue_end(owner));
-            assert_eq!(fence, at >= from + fence_us, "{row}: {at} from {from}");
-            assert_eq!(held.paged(), 0, "{row}: a page ahead of the alarm");
-            if fence {
-                overdue = Some(at);
-                break;
-            }
-        }
-        assert!(overdue.is_some(), "{row}: no Fence within {TICKS} ticks");
-        held.tick(true);
-        assert_eq!(held.paged(), 1, "{row}: fence-overdue");
+        });
         let cell = held.cell;
         assert_eq!(cell.volume(1), before, "{row}: a write");
         assert_eq!(volume_commits(&cell), written, "{row}: a write");
@@ -3074,8 +3057,36 @@ impl Held {
         let nominated = !tick.survey.plan().nominated.is_empty();
         let outcomes = cell.actuate(&tick.survey);
         cell.after_actuate();
+        self.parts.drain(..self.parts.len().saturating_sub(1));
         self.parts.push(tick.part);
         (at, nominated, outcomes)
+    }
+
+    fn overdue_from_three_settle_times(
+        &mut self,
+        row: &str,
+        mut each: impl FnMut(&mut Cell, u64, &[Outcome]),
+    ) {
+        let settle_us = self.cell.bounds.config().detach_settle_us;
+        let (mut from, mut fence) = (None, false);
+        for _ in 0..TICKS {
+            let (at, nominated, outcomes) = self.tick(true);
+            let pages = usize::from(fence);
+            assert_eq!(self.paged(), pages, "{row}: fence-overdue at {at}");
+            if from.is_none() && !nominated {
+                continue;
+            }
+            let from = *from.get_or_insert(at);
+            assert!(nominated, "{row}: the nomination stands at {at}");
+            fence = outcomes.iter().any(overdue_end(self.owner));
+            let due = at >= from + 3 * settle_us;
+            assert_eq!(fence, due, "{row}: Fence at {at} from {from}");
+            each(&mut self.cell, at, &outcomes);
+            if at >= from + 4 * settle_us {
+                return;
+            }
+        }
+        panic!("{row}: no survey four settle times behind the first within {TICKS} ticks");
     }
 
     fn paged(&self) -> usize {
@@ -3106,32 +3117,18 @@ fn a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_
         let row = format!("{is:?} {cause:?}");
         let mut held = Held::new(is);
         let owner = held.owner;
-        let fence_us = held.cell.bounds.fence_us();
         cause.set(&mut held.cell, true);
         let before = held.cell.volume(1);
-        let (mut from, mut alarm, mut named) = (None, None, false);
-        while alarm.is_none() {
-            let (at, nominated, outcomes) = held.tick(true);
-            let from = *from.get_or_insert(at);
-            assert!(nominated, "{row}: the nomination stands at {at}");
+        let mut named = false;
+        held.overdue_from_three_settle_times(&row, |cell, _, outcomes| {
             assert!(!outcomes.iter().any(advanced_end(owner)), "{row}");
             named |= (cause.verdict())
                 .is_none_or(|reason| outcomes.iter().any(end_alarmed(owner, reason)));
-            match outcomes.iter().any(overdue_end(owner)) {
-                true => {
-                    assert!(at >= from + fence_us, "{row}: {at} from {from}");
-                    alarm = Some(at);
-                }
-                false => assert!(at < from + fence_us, "{row}: silent at {at} from {from}"),
-            }
-            assert_eq!(held.paged(), 0, "{row}: a page ahead of the alarm");
             if cause == Cause::StandbyUnlisted {
-                cause.set(&mut held.cell, true);
+                cause.set(cell, true);
             }
-        }
+        });
         assert!(named, "{row}: the cause keeps its own verdict");
-        held.tick(true);
-        assert_eq!(held.paged(), 1, "{row}: fence-overdue");
         assert_eq!(held.cell.volume(1), before, "{row}: no volume write");
         assert_eq!(detach_calls(&held.cell, owner), 0, "{row}");
         cause.set(&mut held.cell, false);
