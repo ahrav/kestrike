@@ -283,7 +283,8 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(Stri
 
 /// `checked` reads and parses the record at `given` ahead of the committed context's reads, then
 /// returns the report of [`check`] in document order at an indent of one and a line feed: one JSON
-/// document, whose `verdict` member holds the verdict.
+/// document, whose `verdict` member holds the verdict. A refusal of [`check`] passes through
+/// [`placed`], which adds the place of a runbook index entry's slip as a second line.
 ///
 /// # Errors
 ///
@@ -296,7 +297,8 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
     let record = recovery_packages::parse(&data, &subject)?;
     drop(data);
     let committed = committed(root, sources)?;
-    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)?;
+    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)
+        .map_err(|refusal| placed(refusal, &record, None, &committed))?;
     let mut text = json::try_indented_in_order_by(&Value::Object(report), 1)?;
     text.try_reserve(1).map_err(|_| Refusal::unfit())?;
     text.push('\n');
@@ -440,7 +442,7 @@ fn judged(
         owners: &GAMEDAY_JUDGES,
         confirms: CONFIRMS,
     };
-    let receipt = Value::Object(rd::judge(
+    let receipt = rd::judge(
         &parsed,
         &inputs,
         &committed,
@@ -448,7 +450,10 @@ fn judged(
         &record_sha256,
         &inputs_sha256,
         &mut caller,
-    )?);
+    );
+    let receipt = Value::Object(
+        receipt.map_err(|refusal| placed(refusal, &parsed, Some(&inputs), &committed))?,
+    );
     let text = rendered(&receipt)?;
     let exit = ready_exit(&receipt)?;
     let Some(output) = values
@@ -460,6 +465,34 @@ fn judged(
     let named = [record.to_path_buf(), inputs_path];
     published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
+}
+
+/// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the
+/// member at fault behind it ([`rd::index_place`], [`rd::inputs_place`]): `readiness: the runbook
+/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`.
+fn placed(
+    refusal: Refusal,
+    record: &Value,
+    inputs: Option<&Value>,
+    committed: &Committed,
+) -> Refusal {
+    let indexed = rd::index_place(&refusal, committed).map(|place| ("runbook index", place));
+    let found = indexed.or_else(|| {
+        let place = rd::inputs_place(&refusal, record, inputs?, committed)?;
+        Some(("inputs file", place))
+    });
+    match found {
+        Some((file, place)) => Refusal::refused(text!(
+            refusal.sentence(),
+            "\n",
+            TOOL,
+            ": the ",
+            file,
+            ": ",
+            place
+        )),
+        None => refusal,
+    }
 }
 
 /// The value and its digest come from one read of the file.

@@ -862,12 +862,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Asks the driver for a loss latched since the table's last record, with the volume armed for the query's length.
     /// A query that unwinds leaves `self.armed` set and readiness withdrawn, so `is_lost`, the next tick and `close` read the volume as lost.
     fn flush_reads_loss(&mut self) -> bool {
-        let armed = self.armed.replace(true);
-        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let lost = self.observe_driver_loss();
-        withdrawal.returned();
-        self.armed.set(armed);
-        lost
+        Self::with_arm(&mut *self, |volume| volume.observe_driver_loss())
     }
 
     pub(super) fn fail_open_runs(&mut self) {
