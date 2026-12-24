@@ -258,7 +258,10 @@ fn a_successor_takes_a_canary_short_of_full_evidence() {
         assert_eq!(gate.rebuilt(), taken.is_ok());
         let unreleased: Vec<Action> = gate.unreleased().copied().collect();
         let expected = if taken.is_ok() {
-            vec![canary]
+            vec![Action {
+                admitted_us: world.now_us,
+                ..canary
+            }]
         } else {
             Vec::new()
         };
@@ -532,4 +535,114 @@ fn a_rebuilt_gate_keeps_its_members_and_its_kept_baseline_through_a_later_rebuil
     world.omitted.clear();
     let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
     assert_eq!(listed, [TAKEOVER]);
+}
+
+fn wide(n: usize) -> ExitOperation {
+    let mut bytes = [0xA0; 16];
+    bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
+    ExitOperation::new(bytes).unwrap()
+}
+
+#[test]
+fn an_admission_holds_the_unreleased_rows_to_the_bound_a_successor_s_rebuild_takes() {
+    let mut world = World::new();
+    let crowd = 6..6 + MAX_HOSTS as u32;
+    for at in crowd.clone() {
+        world.put(shard_record(at, 3, None));
+        world.unreported.push(shard(at));
+    }
+    let log: Vec<Action> = crowd
+        .map(|at| {
+            let record = &world.records[&shard(at)];
+            Action {
+                id: wide(at as usize),
+                host: record.owner,
+                shard: (record.shard, record.generation, record.attempts),
+                volume: record.active,
+                kind: ActionKind::Restart {
+                    release: 1,
+                    digest: NEW,
+                },
+                seen: Some(([1; 16], 1)),
+                admitted_us: world.now_us,
+                retry: 0,
+            }
+        })
+        .collect();
+    let mut gate = gate_with(2, 2);
+    assert_eq!(gate.rebuild(log, [], [], None, world.now_us), Ok(()));
+    assert_eq!(gate.unreleased().count(), MAX_HOSTS);
+    let command = handoff(&world, 2, 7);
+    let full = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(full.decisions, [Decision::Refused(Reason::HostCap)]);
+    assert_eq!(gate.unreleased().count(), MAX_HOSTS);
+    let mut taken = Gate::new(bounds());
+    let log = gate.unreleased().copied();
+    let rebuilt = taken.rebuild(log, [], gate.kept(), gate.members(), world.now_us);
+    assert_eq!(rebuilt, Ok(()), "the successor takes the log it is owed");
+}
+
+#[test]
+fn a_rebuild_holds_the_handoff_receipts_to_their_bound() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let record = world.records[&shard(1)];
+    for n in 0..MAX_HOSTS {
+        let command = Command::Handoff {
+            id: wide(n),
+            shard: shard(1),
+            generation: record.generation,
+            attempts: record.attempts,
+        };
+        let abandon = Command::Abandon { id: wide(n) };
+        let outcome = tick(&mut gate, &mut world, vec![command, abandon]);
+        assert!(
+            matches!(outcome.decisions[0], Decision::Admitted(_)),
+            "handoff {n}"
+        );
+    }
+    let further = logged_transfer(&world, 9, 2);
+    let refused = gate.rebuild([further], [], [], None, world.now_us);
+    assert_eq!(refused, Err(RebuildError::Length));
+    assert_eq!(gate.unreleased().count(), 0);
+    let mut fresh = successor(&gate, &world);
+    assert_eq!(fresh.rebuild([further], [], [], None, world.now_us), Ok(()));
+}
+
+fn colored(colors: usize) -> Members {
+    let member = |n: usize| Member {
+        shard: shard(100 + n as u32),
+        owner: host(1),
+        complete: false,
+    };
+    Members {
+        release: 1,
+        target: NEW,
+        colors: (0..colors)
+            .map(|n| (Color(10 + n as u16), vec![member(n)]))
+            .collect(),
+        canary: None,
+    }
+}
+
+#[test]
+fn a_rebuild_holds_a_record_s_colors_to_the_bound_of_a_queued_release() {
+    let mut over = Gate::new(bounds());
+    let refused = over.rebuild([], [], [], Some(colored(MAX_HOSTS + 1)), 0);
+    assert_eq!(refused, Err(RebuildError::Length));
+    let mut within = Gate::new(bounds());
+    let taken = within.rebuild([], [], [], Some(colored(MAX_HOSTS)), 0);
+    assert_eq!(taken, Ok(()));
+}
+
+#[test]
+fn an_install_holds_a_release_s_colors_to_the_bound_of_a_queued_release() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let mut wide = release(1, NEW);
+    wide.colors = (0..=MAX_HOSTS as u16).map(|n| Color(1 + n)).collect();
+    let installed = tick(&mut gate, &mut world, vec![start(A, wide)]);
+    let authorization = Decision::Refused(Reason::Authorization);
+    assert_eq!(installed.decisions, [authorization]);
+    assert!(gate.installed().is_none());
 }

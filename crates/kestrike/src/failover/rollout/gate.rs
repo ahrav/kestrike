@@ -489,7 +489,7 @@ pub enum Reason {
     /// move outside the gate. Beside [`State::Held`] it is the refusal of a retry whose host, or whose transfer's
     /// target, another unreleased action of the gate holds ([`Gate::retry`]).
     Busy,
-    /// The flight holds as many hosts as the host cap, or more.
+    /// The flight's host count meets or exceeds the host cap, or the gate holds [`MAX_HOSTS`] unreleased actions.
     HostCap,
     /// The flight holds as many transfers as the handoff cap, or more.
     HandoffCap,
@@ -1249,7 +1249,7 @@ fn staged_members(members: Option<Members>) -> Result<Option<Members>, RebuildEr
     let Some(mut members) = members else {
         return Ok(None);
     };
-    let (mut colors, mut total) = (BTreeSet::new(), 0_usize);
+    let (mut colors, mut total, mut listed) = (BTreeSet::new(), 0_usize, 0_usize);
     for (color, owed) in &members.colors {
         total = total.saturating_add(owed.len());
         if total > MAX_KEPT {
@@ -1259,6 +1259,10 @@ fn staged_members(members: Option<Members>) -> Result<Option<Members>, RebuildEr
         let repeated = !owed.iter().all(|member| shards.insert(member.shard));
         if repeated || !colors.insert(*color) {
             return Err(RebuildError::Members(*color));
+        }
+        listed += usize::from(!owed.is_empty());
+        if listed > MAX_HOSTS {
+            return Err(RebuildError::Length);
         }
     }
     if let Some(canary) = &members.canary {
@@ -1737,6 +1741,7 @@ impl Gate {
         let mut unverified = (actions.iter())
             .filter(|admitted| admitted.progress == Progress::Unverified)
             .count();
+        let mut receipts = self.receipts();
         let mut handed = None;
         if let Some(canary) = canary {
             let logged_us = canary.action.admitted_us;
@@ -1797,6 +1802,12 @@ impl Gate {
                 continue;
             }
             self.one_digest(&actions, &action)?;
+            if target(&action).is_some() && action.retry == 0 {
+                if receipts >= MAX_HOSTS {
+                    return Err(RebuildError::Length);
+                }
+                receipts += 1;
+            }
             index.insert(action.id.bytes(), actions.len());
             actions.push(Admitted {
                 action,
@@ -3039,7 +3050,7 @@ impl Gate {
         let Some(order) = colors.iter().position(|&color| color == wave.color) else {
             return Head::Decided(Decision::Refused(Reason::Authorization));
         };
-        if !current || repeated {
+        if !current || repeated || colors.len() > MAX_HOSTS {
             return Head::Decided(Decision::Refused(Reason::Authorization));
         }
         let rebound = retargeted(&self.actions, release.id, release.target)
@@ -3969,6 +3980,9 @@ impl Gate {
         if last.is_some_and(|last| observation.now_us < last.saturating_add(self.bounds.spacing_us))
         {
             return Err(Reason::Spacing);
+        }
+        if self.find(action.id).is_none() && self.unreleased().count() >= MAX_HOSTS {
+            return Err(Reason::HostCap);
         }
         let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
         let transfer = target(action).is_some();
