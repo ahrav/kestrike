@@ -228,6 +228,14 @@ pub(crate) fn open(
     {
         return Err(Undecodable::Invalid);
     }
+    #[cfg(test)]
+    if planted(Plant::MagicAlone) {
+        return Ok((
+            FormatId(field(block, FORMAT_AT)),
+            u64::from_le_bytes(field(block, GENERATION_AT)),
+            u64::from_le_bytes(field(block, SEQUENCE_AT)),
+        ));
+    }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
     if version != VERSION {
         let sealed = block[ROLE_AT] == role as u8 && checks(crc, block);
@@ -443,6 +451,8 @@ pub(crate) enum Plant {
     /// [`Fold::begin`] admits a recorded unit of at most [`MAX_ROOT_UNIT`] bytes in place of [`WIDER_READ`].
     FoldCapped,
     SkipsIdentity,
+    /// A matching magic suffices for [`open`] and `delta::decode` to admit a block.
+    MagicAlone,
 }
 
 #[cfg(test)]

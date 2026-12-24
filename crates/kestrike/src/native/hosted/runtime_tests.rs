@@ -69,7 +69,7 @@ const RELEASE: [ReleaseStage; 11] = [
 
 /// Where a case holds its polling thread between two turns, and what it counts there.
 #[derive(Default)]
-struct Gate {
+pub(crate) struct Gate {
     /// Whether the gate is shut, whether the polling thread waits at it, and the passes a shut gate still lets through.
     state: Mutex<(bool, bool, u32)>,
     changed: Condvar,
@@ -78,7 +78,7 @@ struct Gate {
     /// The allocations counted for the polling thread when it began its last pass. What the cases' own fixtures allocate on that thread is made unmeasured and stands outside the count.
     allocations: AtomicUsize,
     /// Whether the owner's side takes no turn.
-    silent: AtomicBool,
+    pub(crate) silent: AtomicBool,
     /// The `ReadResponse` buffers that were out of their pool at the last pass.
     sources: AtomicUsize,
     /// The PUT DATA frames the link took from the driver's sends.
@@ -126,7 +126,7 @@ type Replies = Vec<(Kind, u32)>;
 
 /// A gate its case shut. The drop opens the gate: a case that fails while its polling thread waits at the shut gate unwinds through this, the thread passes, and the drop of the case's runtime, which joins that thread, returns, so the failure is reported. A case that holds it declares it behind its runtime, so it drops first.
 #[must_use = "the gate opens where this is dropped"]
-struct Shut<'g>(&'g Gate);
+pub(crate) struct Shut<'g>(&'g Gate);
 
 impl Drop for Shut<'_> {
     fn drop(&mut self) {
@@ -317,7 +317,7 @@ impl Gate {
     }
 
     /// Shuts the gate and returns once the polling thread waits at it. The gate stays shut until [`open`](Self::open) or the drop of the returned [`Shut`], whichever comes first.
-    fn stall(&self) -> Shut<'_> {
+    pub(crate) fn stall(&self) -> Shut<'_> {
         // The guard stands ahead of the wait, whose bound fails the case with the gate shut.
         let shut = Shut(self);
         let mut state = self.state();
@@ -343,14 +343,14 @@ impl Gate {
     }
 
     /// Lets the polling thread, which waits at the shut gate, make one turn, and returns once it waits there again: one poll of the driver and, behind it, one turn of the owner's side.
-    fn step(&self) {
+    pub(crate) fn step(&self) {
         let mut state = self.waited(self.state());
         (state.1, state.2) = (false, 1);
         self.changed.notify_all();
         drop(self.waited(state));
     }
 
-    fn open(&self) {
+    pub(crate) fn open(&self) {
         self.state().0 = false;
         self.changed.notify_all();
     }
@@ -524,7 +524,7 @@ fn in_order(completion: &Completion, attempted_us: u64, deadline_us: u64) {
 }
 
 /// The configuration of a runtime over the simulated link: the client the link's owner admits, eight entries of the scenario's caps, and an arena of packet buffers for the client's batch beside eight `ReadResponse` buffers.
-fn link_config() -> Config {
+pub(crate) fn link_config() -> Config {
     let (client, key, key_epoch) = linked_client(8);
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
@@ -557,7 +557,7 @@ const SOURCES: u32 = 8;
 
 /// What a link's polling thread does ahead of its runtime's body.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Custody {
+pub(crate) enum Custody {
     /// Nothing: the body runs at once.
     Lent,
     /// Two builds the driver refuses over the same transport, an early one and one behind the boot nonce's draws, ahead of the body's own.
@@ -588,7 +588,7 @@ fn link_start(
             charged.config.dataplane.reserve,
             charged.config.clients[0].batch,
         );
-        linked(SEED, &pools, sizes, |link| {
+        linked(SEED, &pools, sizes, charged.config.body_cap, |link| {
             let Linked {
                 mut end,
                 arena,
@@ -1181,7 +1181,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         charged.config.clients[0].batch,
     );
     let bytes = Polling::bytes(charged.config.entries).expect("a count that forms");
-    linked(SEED, &pools, sizes, |link| {
+    linked(SEED, &pools, sizes, charged.config.body_cap, |link| {
         let Linked {
             mut end,
             arena,
@@ -1241,7 +1241,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
 
 /// The silent transport stands in the place of a port and reports that port's receive ring, so the engine's client holds the control reserve to the ring whichever transport the driver is lent: the ring and one batch are at most the reserve. The link's configuration reserves one batch. Beside a link whose ring is 16 the body over the silent transport is refused at the driver's stage, as the body over that link itself is; beside a link with no ring the same body is built and lends.
 ///
-/// The case rejects a silent transport that reports a ring of zero whatever its port's, over which the client program comes up, and writes its ready record, with a reserve the public start refuses.
+/// The case rejects a silent transport that reports a ring of zero whatever its port's, over which a start over the scripted stages comes up, and writes its ready record, with a reserve the public start refuses.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1256,7 +1256,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         charged.config.dataplane.reserve,
         charged.config.clients[0].batch,
     );
-    linked(SEED, &pools, sizes, |link| {
+    linked(SEED, &pools, sizes, charged.config.body_cap, |link| {
         let Linked {
             mut end,
             arena,
@@ -1689,7 +1689,7 @@ fn link_up(plant: Option<Plant>, gate: &Arc<Gate>, custody: Custody) -> Runtime 
 }
 
 /// [`link_up`] from `config`.
-fn link_up_over(
+pub(crate) fn link_up_over(
     config: Config,
     plant: Option<Plant>,
     gate: &Arc<Gate>,
