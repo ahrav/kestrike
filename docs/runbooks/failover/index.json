@@ -207,6 +207,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/portable/boot.rs",
+     "symbol": "pub(crate) struct BootStamp",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/fallback.rs",
      "symbol": "pub fn fall_back",
      "sha256": null

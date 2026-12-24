@@ -208,6 +208,21 @@ fn a_restart_on_its_own_boot_under_a_reader_that_trusts_no_reading_opens_warm_an
 }
 
 #[test]
+fn a_restart_on_its_own_boot_serves_an_entry_until_its_saved_second_and_no_longer() {
+    const EDGE: u64 = 3_000_000_000;
+    let before: fn() -> Storage<TestPlatform> = || storage_sampled(EDGE - 1);
+    let at: fn() -> Storage<TestPlatform> = || storage_sampled(EDGE);
+    for (make, served) in [(before, hit(10)), (at, miss(10))] {
+        let _booted = Booted::on(Some(here()));
+        let a = first_tenure(&[(10, EDGE)], &[]);
+        let (gets, (installed, omitted, _)) =
+            restarted(a, (make, UNTRUSTED), &[10]).unwrap_or_else(|short| panic!("{short:?}"));
+        assert_eq!(gets, [served]);
+        assert_eq!((installed, omitted), (1, 0));
+    }
+}
+
+#[test]
 fn the_same_restart_on_another_boot_or_host_or_behind_a_disruption_loads_by_the_portable_pair_alone()
  {
     let other_boot = "ffffffff-0000-4000-8000-000000000001";
