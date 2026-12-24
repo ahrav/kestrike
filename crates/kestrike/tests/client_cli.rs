@@ -32,6 +32,11 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
+use file_size_limit::capped;
+
 #[path = "support/version.rs"]
 #[allow(
     dead_code,
@@ -1404,28 +1409,6 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Gives the child a file size limit of zero with SIGXFSZ at its default:
-/// a write that would grow a regular file ends a process that keeps that
-/// disposition.
-fn limited(command: &mut Command) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: between `fork` and `exec` the closure calls `signal` and, where that succeeds, `setrlimit`, which change the child's disposition of SIGXFSZ and its file size limit and nothing of this process.
-    unsafe {
-        command.pre_exec(|| {
-            let limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
-                || libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        })
-    }
-}
-
 /// Writes at `path` the mappings of an instance no host is, with one
 /// dataplane ENI: a start reads them whole, finds an inventory that is not
 /// this host's and ends ahead of every stage, with its end record.
@@ -1493,7 +1476,7 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
         .args(["-c", "echo line >&2"])
         .env_clear()
         .stderr(taken("shell"));
-    let premise = ran(limited(&mut shell));
+    let premise = ran(capped(&mut shell, 0));
     assert_eq!(
         premise.status.signal(),
         Some(libc::SIGXFSZ),
@@ -1517,7 +1500,7 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
             .stdin(Stdio::null())
             .stdout(taken("out"))
             .stderr(taken("err"));
-        let output = ran(limited(&mut command));
+        let output = ran(capped(&mut command, 0));
         assert_eq!(output.status.signal(), None, "{step}: {output:?}");
         assert_eq!(output.status.code(), Some(1), "{step}: {output:?}");
         // The start removed the control's end record under its locks, and its own met the limit.
@@ -1547,7 +1530,7 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
         .args(["-c", "echo line >&2"])
         .env_clear()
         .stderr(taken("shell"));
-    let premise = ran(limited(&mut shell));
+    let premise = ran(capped(&mut shell, 0));
     assert_eq!(
         premise.status.signal(),
         Some(libc::SIGXFSZ),
@@ -1568,7 +1551,7 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
                 .stdout(taken("out"))
                 .stderr(taken("err"));
             let output = match under_limit {
-                true => ran(limited(&mut command)),
+                true => ran(capped(&mut command, 0)),
                 false => ran(&mut command),
             };
             (
