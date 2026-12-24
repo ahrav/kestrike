@@ -563,6 +563,25 @@ fn print_trace() {
     );
 }
 
+fn parked(road: &str) {
+    let Some(read) = probe(CONNECTED.get()) else {
+        return;
+    };
+    println!(
+        "PARKED state={} flags={:#x} shadow={} eventidx={}",
+        state_name(read.state),
+        read.flags,
+        !read.shadow_doorbell.is_null(),
+        !read.eventidx.is_null()
+    );
+    if setting("KESTRIKE_OUTSIDE_ROLLBACK_PAGES").as_deref() == Some("held") {
+        assert!(
+            !read.shadow_doorbell.is_null() && !read.eventidx.is_null(),
+            "behind a {road} that proved no disable the library holds both doorbell pages"
+        );
+    }
+}
+
 fn attach(row: usize, bdf: &str, assumed: Option<DeviceKind>, single: bool) {
     start_environment();
     let setup = recorded_attach(row, Live::Recorded, bdf);
@@ -657,21 +676,8 @@ fn attach(row: usize, bdf: &str, assumed: Option<DeviceKind>, single: bool) {
             if !log
                 .iter()
                 .any(|(_, event)| matches!(event, Event::Detach(_)))
-                && let Some(read) = probe(CONNECTED.get())
             {
-                println!(
-                    "PARKED state={} flags={:#x} shadow={} eventidx={}",
-                    state_name(read.state),
-                    read.flags,
-                    !read.shadow_doorbell.is_null(),
-                    !read.eventidx.is_null()
-                );
-                if setting("KESTRIKE_OUTSIDE_ROLLBACK_PAGES").as_deref() == Some("held") {
-                    assert!(
-                        !read.shadow_doorbell.is_null() && !read.eventidx.is_null(),
-                        "behind a rollback that proved no disable the library holds both doorbell pages"
-                    );
-                }
+                parked("rollback");
             }
             if log.contains_detach_of(0) {
                 assert_eq!(ended, (0, None, false, Ok(()), 1, None));
@@ -690,6 +696,10 @@ fn attach(row: usize, bdf: &str, assumed: Option<DeviceKind>, single: bool) {
                 disk.reach_ready(),
                 disk.lost()
             );
+            if let Some(signal) = setting("KESTRIKE_OUTSIDE_ROLLBACK_AT_STOP") {
+                signal_target(&signal);
+                std::thread::sleep(Duration::from_millis(200));
+            }
             let stopping = Instant::now();
             let stopped = proven(&mut disk, Duration::from_secs(10));
             println!(
@@ -700,6 +710,7 @@ fn attach(row: usize, bdf: &str, assumed: Option<DeviceKind>, single: bool) {
             );
             print_trace();
             let Ok(stopped) = stopped else {
+                parked("stop");
                 return;
             };
             registration.device_stopped(stopped).unwrap();
