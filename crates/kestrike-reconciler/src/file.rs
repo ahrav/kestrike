@@ -69,6 +69,9 @@ fn trusted(owner: u32, user: u32) -> bool {
     owner == 0 || owner == user
 }
 
+/// A file's or a directory's device and inode numbers.
+pub(crate) type Place = (u64, u64);
+
 /// `passed` applies this limit to the entire path resolution, including nested symbolic links.
 const LINKS_MAX: usize = 40;
 
@@ -95,7 +98,12 @@ fn steps(path: &Path) -> Vec<Step> {
 /// # Errors
 ///
 /// `passed` returns `ELOOP` when resolution encounters a symbolic link after following [`LINKS_MAX`] links.
-pub(crate) fn passed(path: &Path) -> Result<Vec<(u64, u64)>, FileError> {
+pub(crate) fn passed(path: &Path) -> Result<Vec<Place>, FileError> {
+    route(path).map(|(passed, _)| passed)
+}
+
+/// `route` returns [`passed`]'s directory identities and the resolved entry's `(device, inode)` pair.
+fn route(path: &Path) -> Result<(Vec<Place>, Place), FileError> {
     let mut rest = steps(path);
     let mut at = PathBuf::from("/");
     let mut passed = Vec::new();
@@ -127,7 +135,8 @@ pub(crate) fn passed(path: &Path) -> Result<Vec<(u64, u64)>, FileError> {
         let target = std::fs::read_link(&entry).map_err(FileError::Io)?;
         rest.extend(steps(&target));
     }
-    Ok(passed)
+    let end = std::fs::metadata(&at).map_err(FileError::Io)?;
+    Ok((passed, (end.dev(), end.ino())))
 }
 
 /// `pin` must be an `O_PATH` descriptor of the calling thread. `/proc/thread-self/fd` names that thread's
@@ -161,6 +170,33 @@ fn reopened(pin: &File) -> io::Result<File> {
 /// [`FileError::NotRegular`], [`FileError::Owner`], [`FileError::Writable`], [`FileError::Shared`],
 /// [`FileError::TooLarge`], or [`FileError::Io`] for a failed open, metadata read or read.
 pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileError> {
+    bytes(&pinned(path, access)?, limit)
+}
+
+/// `read_passed` returns [`read`]'s bytes and [`passed`]'s directory identities, read while the checked file is
+/// held open.
+///
+/// # Errors
+///
+/// `read_passed` returns [`FileError::Io`] when the walk ends at another file than the checked one.
+pub(crate) fn read_passed(
+    path: &Path,
+    limit: u64,
+    access: Access,
+) -> Result<(Vec<u8>, Vec<Place>), FileError> {
+    let pin = pinned(path, access)?;
+    let (passed, end) = route(path)?;
+    let meta = pin.metadata().map_err(FileError::Io)?;
+    if end != (meta.dev(), meta.ino()) {
+        return Err(FileError::Io(io::Error::other(
+            "the path came to name another file while it was read",
+        )));
+    }
+    Ok((bytes(&pin, limit)?, passed))
+}
+
+/// `pinned` returns a descriptor for the file that passed [`read`]'s checks.
+fn pinned(path: &Path, access: Access) -> Result<File, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
@@ -182,7 +218,11 @@ pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileErro
     if access == Access::Private && !private(&meta).map_err(FileError::Io)? {
         return Err(FileError::Shared);
     }
-    let file = reopened(&pin).map_err(FileError::Io)?;
+    Ok(pin)
+}
+
+fn bytes(pin: &File, limit: u64) -> Result<Vec<u8>, FileError> {
+    let file = reopened(pin).map_err(FileError::Io)?;
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
