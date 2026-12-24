@@ -5699,3 +5699,41 @@ fn an_entry_with_no_cause_keeps_the_flags_byte_of_a_writer_of_the_base_and_decod
         );
     }
 }
+
+/// A reader of schema 6 that holds the 46 recovery-check labels from `Records` to `Retention` reads the codes 0 to
+/// 46 at the check's byte and refuses every other code `ReportError::Flag`, which drops the whole report. A build
+/// declares the same report schema beside that reader, so the gate admits the two side by side, and each check code
+/// this build seals under schema 6 lies in that range: the report of a standby whose takeover waits for the fence
+/// is one such report.
+#[test]
+fn a_waiting_standbys_report_carries_a_check_code_every_schema_6_reader_holds() {
+    const CODES_OF_46_LABELS: std::ops::RangeInclusive<u8> = 0..=46;
+    assert_eq!(SCHEMA, 6, "the range holds for schema 6");
+    let (state, _) = standby_unavailable();
+    let waiting = VolumeEntry {
+        tenure: Some((
+            ShardGeneration::new(3).unwrap(),
+            ActivatedEpoch::new(10).unwrap(),
+        )),
+        phase: Some(Phase::Standby),
+        named: Some(true),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Unfenced),
+            attempts: Some(1),
+            age_us: Some(1_000_000),
+            ..Recovery::UNAVAILABLE
+        },
+        ..bare("vol-0a", RecordedRole::Standby)
+    };
+    let bytes = sealed(1, &state, &[waiting]);
+    let read = Reader::default().accept(&bytes, key_of).unwrap();
+    assert_eq!(read.entries, [waiting], "this build reads its own report");
+    let code = bytes[label_offset("recovery.check")];
+    assert!(
+        CODES_OF_46_LABELS.contains(&code),
+        "schema {SCHEMA} seals check code {code} for a takeover that waits for the fence; a schema-{SCHEMA} reader \
+         of the 46 labels that end at `Retention` refuses the report `Flag`"
+    );
+}
