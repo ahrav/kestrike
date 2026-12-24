@@ -837,3 +837,59 @@ fn a_second_displaced_host_is_detached_and_marked_after_the_nomination_lapses() 
     assert_eq!(detach_calls(&cell, third), 1);
     cell.clean();
 }
+
+#[test]
+fn behind_the_owner_s_mark_a_named_spare_lets_the_second_mark_then_the_takeover_then_the_flip_land()
+{
+    use super::replace::{FLIP_TICKS, flipped, lost_zone, named};
+    crate::failover::loss::MARK_WRITER.set(false);
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    let standby = cell.shard(1).standby.unwrap();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    cell.drops = false;
+    named(&mut cell);
+    let volume = cell.shard(1).active;
+    plant_volume(&cell, 1, |held| {
+        for host in [owner, third] {
+            let entry = held.events.iter_mut().rfind(|entry| entry.host == host);
+            let entry = entry.unwrap();
+            entry.kind = EventKind::Ended;
+            entry.instance = Some(instance(host.get()));
+        }
+        held.push(EventKind::Detach, owner, ERA).unwrap();
+    });
+    attachments(&mut cell).retain(|row| row != instance(owner.get()).as_str());
+    let held = cell.volume(1);
+    assert!(held.fenced(owner) && !held.fenced(third));
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        flipped(cell, &lost) || cell.volume(1).fenced(third)
+    });
+    assert!(
+        cell.volume(1).fenced(third) && !flipped(&cell, &lost),
+        "neither the second mark nor a flip within {} ticks: {:?}",
+        seen.len(),
+        seen.last()
+    );
+    let held = cell.volume(1);
+    let pair = |host: Host| {
+        let own = held.pairs.iter().find(|entry| entry.host == host);
+        own.expect("a recorded pair").pair
+    };
+    let (a_pair, c_pair) = (pair(owner), pair(standby));
+    let table = RefCell::new(Table {
+        entries: vec![registrant(a_pair, 1, true), registrant(c_pair, 2, false)],
+        rtype: 2,
+    });
+    let local = local_of(standby, volume, c_pair);
+    take_over(&cell, &table, (standby, c_pair), &local).expect("C's takeover");
+    assert_eq!(cell.shard(1).owner, standby);
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert_eq!(
+        cell.store().0.borrow().flips,
+        [lost.generation.get()],
+        "one flip"
+    );
+    cell.clean();
+}
