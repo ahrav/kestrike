@@ -716,7 +716,9 @@ pass removes a forgotten build's directory under the rule of
 digest names no other build: the installed binary stays the runner's
 choice, and its refused pair stays named, while no fetch of that build
 id runs. While the fetch of the named binary runs, the build is not
-usable, so a stint then selects the build in force and judges its pair.
+usable, so a stint then selects the build in force and judges its pair,
+unless the build in force has that id too; then the stint is `blocked`
+until the fetch returns.
 A fetched build whose probe gives no verdict stays the
 runner's choice and is asked again each stint, since a probe without a
 verdict says nothing of the build. A new
@@ -1022,12 +1024,15 @@ lock of the state directory. `STATE` is the runner's `--state` and
 
    It requires a state directory that is private to the user who runs
    it, by the check `run` makes on its own `--state`, and creates
-   nothing there. It reads the instance id as `run` does, `state.json`, and the copy in
-   force that `state.json` names, which it holds to its digest. It
+   nothing there. It holds `builds/`, `builds/<build>/`, `assignments/`
+   and `roots/` under it to the same check, each where it stands. It
+   reads the instance id as `run` does. It
    checks `builds/<build>/` against the build's own `record.json`, as
    the runner does before it starts a build's binary; the check compares
    the files with the host's own record and does not authenticate the
-   record. It prints one JSON document:
+   record. It then reads `state.json` and the copy in force that
+   `state.json` names, which it holds to its digest. It prints one JSON
+   document:
 
    | Member | Meaning |
    | --- | --- |
@@ -1040,12 +1045,18 @@ lock of the state directory. `STATE` is the runner's `--state` and
    build, the build stays on disk. A root with no `confirm/state`
    directory and no confirmed line has the listing of no finding. A root
    whose listing fails carries `error` in place of `listing`, the other
-   roots are still listed, and the exit is 1: leave that root, whose
-   error the health record also names under `upload_error`. Each row
+   roots are still listed, and the exit is 1: leave that root. The
+   health record names the same error under `upload_error`, except for
+   a listing that lacks its `findings` or its `release_blockers` array:
+   that error is `retire`'s alone, and the store pass reads such a
+   listing as unresolved. Each row
    under `findings` of a listing holds the finding's `id`, `resolved`,
-   true or false, and `blocker`, true while the finding counts against a
+   true or false, `blocker`, true while the finding counts against a
    release, which an unresolved violation, panic or abort does by
-   default. A finding
+   default, and `dispositions`, the finding's numbered decisions with
+   the latest last. `resolved` shows the latest decision alone. Keep
+   this listing: after an exit 14 or 10 of step 2, the next listing is
+   compared with it. A finding
    whose row holds no `resolved` member names a record the listing could
    not verify; `dispose` does not resolve it, and its root stays until a
    person has read it.
@@ -1072,11 +1083,11 @@ lock of the state directory. `STATE` is the runner's `--state` and
    | Exit | What to do |
    | --- | --- |
    | 0 | `dispose` printed the disposition it recorded |
-   | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, check that `STATE` is the runner's `--state` |
+   | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, check that `STATE` is the runner's `--state` |
    | 12 | `dispose` exited 2: it refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
    | 13 | `dispose` exited 3 (`another process holds the state directory lock`): another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
-   | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it: read the line `dispose` printed and list the root again, as after exit 10 |
-   | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again. A finding that reads resolved was written. One that reads unresolved was not, and the call may be repeated; each call that lands appends one disposition. A listing that fails, or a row with no `resolved` member, settles nothing: leave the root |
+   | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
+   | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated; each call that lands appends one entry, a `resolved` with the call's evidence. Where the last entry is a `harness` or a `release-blocker` added since, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
    | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root` and `--finding` come together |
 
    The first form exits 0 with every root listed, 1 where a root's
@@ -1086,13 +1097,17 @@ lock of the state directory. `STATE` is the runner's `--state` and
    root has ended. A root whose `confirmation` is `backlog`, or whose
    `pending` is true, can still run queued jobs, and a later `confirm`
    of it can record more findings. The root is clear when its
-   `confirmation` is `idle`, its `pending` is false and every row of its
-   listing is resolved. Once the runner has deleted every root that
+   `confirmation` is `idle`, its `pending` is false,
+   `roots/<campaign>/confirm/confirmed` counts every complete line of
+   its `suspects.jsonl`, where an absent count is 0, and every row of
+   its listing is resolved. A root whose count is short still waits for
+   a `confirm`, which can record a finding. Once the runner has deleted every root that
    names the build and then `builds/<build>/`, the command exits 2 with
    `build <BUILD> is not on disk`. That line marks the finished step
    only beside a second fact: no root under `.roots` of `state.json`
    names `BUILD`, a root of another instance and a root marked
-   `deleting` included. A mistyped `BUILD` prints the same line.
+   `deleting` included. A mistyped `BUILD` prints the same line, and so
+   does a `STATE` that holds no such build.
 
 A `resolved` recorded in error stands until a later disposition of that
 finding, `harness` or `release-blocker`, which the build's own
