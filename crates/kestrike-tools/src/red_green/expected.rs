@@ -172,7 +172,7 @@ const SEQUENCE: &str = r"(?:\x1b(\[0?m(\x0f(\$<2>)?)?|\[[0-9;]*m|\(B)|\xed\xb2\x
 /// `RESET` matches a terminal's `sgr0` sequence, which libtest emits after a colored word.
 const RESET: &str = concat!(
     r"(\x1b\(B\x1b\[m|\x1b\[m\x1b\(B|\x1b\[0?m(\x0f(\$<2>)?)?|\x1b\[0;10m",
-    r"|\xed\xb2\x9b0m\x1b\(B)",
+    r"|\xed\xb2\x9b0m(\x1b\(B)?)",
 );
 
 pub const QUOTE: &str = "| ";
