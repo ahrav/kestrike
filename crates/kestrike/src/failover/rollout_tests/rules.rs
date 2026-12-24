@@ -4762,7 +4762,9 @@ fn the_retry_step_reads_the_canary_in_the_replaced_row_s_place_for_that_row_s_re
 /// A rebuild restores the rows in the log's order, and the release's first restored row stands as its canary. Where
 /// that row's retry is logged too, the retry stands in the row's place wherever the log holds it: the retry is
 /// deliverable and the release's other restart waits on it. Where the other restart is logged first, it is the
-/// canary and the retry waits.
+/// canary and the retry waits. Two successors in turn, each rebuilt from the handover, the recorded owners and the
+/// unreleased rows of the gate before it, preserve that gate's `deliverable` results for the replaced row, the
+/// retry and shard 2's row.
 #[test]
 fn a_restored_retry_stands_as_the_canary_in_its_parent_s_place_wherever_the_log_holds_it() {
     let (fixture, [first, second]) = two_in_flight();
@@ -4792,6 +4794,25 @@ fn a_restored_retry_stands_as_the_canary_in_its_parent_s_place_wherever_the_log_
             delivered, expected,
             "the retry, then shard 2's row, of {order:?}"
         );
+        let mut earlier = gate;
+        for succession in 1..=2 {
+            let mut heir = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+            let handed = earlier.handover();
+            let rebuilt = heir.rebuild(earlier.logged(), [], earlier.kept(), handed, world.now_us);
+            assert_eq!(rebuilt, Ok(()), "succession {succession} of {order:?}");
+            world.later(1);
+            let started = tick(&mut heir, &mut world, vec![start(A, release(1, NEW))]);
+            assert_eq!(started.decisions, [Decision::Accepted]);
+            let observation = world.observation();
+            let rows = [first, retry, second];
+            let answers = rows.map(|row| heir.deliverable(row.id, &observation));
+            let named = [Err(Reason::Unknown), expected[0], expected[1]];
+            assert_eq!(
+                answers, named,
+                "succession {succession} of {order:?} names the canary its predecessor named"
+            );
+            earlier = heir;
+        }
     }
 }
 

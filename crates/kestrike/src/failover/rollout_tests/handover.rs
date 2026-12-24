@@ -624,19 +624,25 @@ fn replaced_handoffs(world: &World, rows: usize) -> Handover {
 #[test]
 fn a_handed_replaced_handoff_is_a_receipt_for_a_rebuild_and_for_a_handoff_command() {
     let mut world = World::new();
-    let further = logged_transfer(&world, 9, 2);
-    let mut over = Gate::new(bounds());
-    let handed = replaced_handoffs(&world, MAX_HOSTS);
-    let refused = over.rebuild([further], [], [], handed, world.now_us);
-    assert_eq!(
-        (refused, over.rebuilt()),
-        (Err(RebuildError::Length), false),
-        "the record brings every receipt of the bound, and the log one handoff more"
-    );
-    let mut short = Gate::new(bounds());
-    let handed = replaced_handoffs(&world, MAX_HOSTS - 1);
-    let taken = short.rebuild([further], [], [], handed, world.now_us);
-    assert_eq!((taken, short.unreleased().count()), (Ok(()), 1));
+    let handoff_9 = logged_transfer(&world, 9, 2);
+    let orphan = Action {
+        retry: 1,
+        ..handoff_9
+    };
+    for (further, name) in [(handoff_9, "a handoff"), (orphan, "a retry with no parent")] {
+        let mut over = Gate::new(bounds());
+        let handed = replaced_handoffs(&world, MAX_HOSTS);
+        let refused = over.rebuild([further], [], [], handed, world.now_us);
+        assert_eq!(
+            (refused, over.rebuilt()),
+            (Err(RebuildError::Length), false),
+            "the record brings every receipt of the bound, and the log {name} more"
+        );
+        let mut short = Gate::new(bounds());
+        let handed = replaced_handoffs(&world, MAX_HOSTS - 1);
+        let taken = short.rebuild([further], [], [], handed, world.now_us);
+        assert_eq!((taken, short.unreleased().count()), (Ok(()), 1), "{name}");
+    }
     let mut full = Gate::new(bounds());
     let handed = replaced_handoffs(&world, MAX_HOSTS);
     let taken = full.rebuild([], [], [], handed, world.now_us);
@@ -796,16 +802,214 @@ fn a_successor_that_opens_between_a_retry_and_its_abandon_keeps_the_replaced_act
     assert_eq!((retry.retry, retry.shard), (1, parent.shard));
     assert_eq!(earlier.handover().replaced, [parent]);
     let mut gate = successor(&earlier, &world);
+    let rebuilt_us = world.now_us;
     let unreleased: Vec<ExitOperation> = gate.unreleased().map(|held| held.id).collect();
     assert_eq!(unreleased, [retry.id]);
+    assert_eq!(
+        gate.handover().replaced,
+        [parent],
+        "the successor hands the replaced handoff on while its retry stands unreleased"
+    );
     world.entry(1).exit = None;
     world.later(20);
     let commands = vec![Command::Abandon { id: parent.id }, command];
     let decided = tick(&mut gate, &mut world, commands);
     assert_eq!(decided.decisions[0], Decision::Accepted);
-    assert_eq!(decided.details[1], Some(Detail::Receipt));
+    let receipt = Action {
+        admitted_us: rebuilt_us,
+        ..parent
+    };
+    assert_eq!(
+        (decided.decisions[1], decided.details[1]),
+        (Decision::Admitted(receipt), Some(Detail::Receipt)),
+        "the copy of the handoff is answered with the replaced handoff's own row"
+    );
+    assert_ne!(parent.id, retry.id);
     assert_eq!(decided.admitted, []);
     assert_eq!(gate.unreleased().count(), 0, "the abandon ends the retry");
+}
+
+fn replaced_restarts(world: &World, rows: usize) -> Handover {
+    let row = |n: usize| Action {
+        id: wide(n),
+        kind: ActionKind::Restart {
+            release: 100 + n as u64,
+            digest: NEW,
+        },
+        ..logged(world, 1, 3)
+    };
+    Handover {
+        replaced: (0..rows).map(row).collect(),
+        ..Handover::default()
+    }
+}
+
+#[test]
+fn a_rebuild_counts_no_release_whose_replaced_restart_stands_for_no_canary() {
+    let world = World::new();
+    let mut gate = Gate::new(bounds());
+    let handed = replaced_restarts(&world, MAX_HOSTS);
+    let restart = logged(&world, 7, 1);
+    let taken = gate.rebuild([restart], [], [], handed, world.now_us);
+    assert_eq!(
+        (taken, gate.unreleased().count()),
+        (Ok(()), 1),
+        "each replaced restart's retry is gone, so its release has no canary to hand on"
+    );
+    let mut heir = Gate::new(bounds());
+    let log = gate.logged();
+    let rebuilt = heir.rebuild(log, [], gate.kept(), gate.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+}
+
+#[test]
+fn an_admission_holds_the_releases_with_a_canary_to_the_count_a_rebuild_takes() {
+    let mut world = solo();
+    let mut gate = gate();
+    world.inputs.hosts = true;
+    let installed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    assert_eq!(installed.admitted, []);
+    let rows: Vec<Action> = (0..MAX_HOSTS)
+        .map(|n| Action {
+            id: wide(n),
+            kind: ActionKind::Restart {
+                release: 100 + n as u64,
+                digest: NEW,
+            },
+            ..logged(&world, 7, 2)
+        })
+        .collect();
+    let restored = gate.rebuild(rows.clone(), [], [], None, world.now_us);
+    assert_eq!(restored, Ok(()));
+    short_of_full(&mut world, &mut gate, &rows[..1]);
+    assert_eq!(gate.handover().canaries.len(), MAX_HOSTS);
+    world.inputs.hosts = false;
+    world.later(1);
+    let full = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (full.state, full.reason, full.admitted.len()),
+        (State::Held, Some(Reason::Receipts), 0),
+        "the first restart of the installed release would be the canary of one release more"
+    );
+    let mut heir = Gate::new(bounds());
+    let log = gate.logged();
+    let rebuilt = heir.rebuild(log, [], gate.kept(), gate.handover(), world.now_us);
+    assert_eq!(
+        rebuilt,
+        Ok(()),
+        "the successor takes the record and the log"
+    );
+}
+
+#[test]
+fn a_restored_replaced_restart_spaces_no_copy_of_its_own_retry() {
+    let spaced = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 20_000).unwrap();
+    let mut fixture = solo();
+    let mut earlier = Gate::new(spaced);
+    earlier.rebuild([], [], [], None, 0).unwrap();
+    let parent = tick(&mut earlier, &mut fixture, vec![start(A, release(1, NEW))]).admitted[0];
+    fixture.later(1);
+    fixture.entry(1).exit = exit(parent.id, resumed());
+    tick(&mut earlier, &mut fixture, Vec::new());
+    fixture.later(20_000);
+    let retry = tick(&mut earlier, &mut fixture, Vec::new()).admitted[0];
+    assert_eq!((retry.retry, retry.shard), (1, parent.shard));
+    assert_eq!(earlier.handover().replaced, [parent]);
+    let handed = (earlier.logged(), earlier.handover());
+    let logged = (vec![parent, retry], Handover::default());
+    for (name, (log, record)) in [("a handover", handed), ("a log of both rows", logged)] {
+        let mut world = fixture.clone();
+        let mut gate = Gate::new(spaced);
+        let rebuilt = gate.rebuild(log, [], earlier.kept(), record, world.now_us);
+        assert_eq!(rebuilt, Ok(()), "{name}");
+        world.later(1);
+        let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(started.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(
+            gate.deliverable(retry.id, &world.observation()),
+            Ok(()),
+            "{name}: the retry waited out its host's spacing on the earlier gate, ahead of its admission"
+        );
+        world.later(20);
+        world.complete(&retry);
+        let next = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (next.state, next.reason, next.admitted.len()),
+            (State::Verifying, Some(Reason::Spacing), 0),
+            "{name}: host 1's next restart waits out the spacing behind the restored rows"
+        );
+        world.later(20_000);
+        let spaced_out = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&spaced_out), [(1, 5)], "{name}");
+    }
+}
+
+#[test]
+fn an_abandon_of_a_replaced_action_ends_no_row_that_is_not_its_retry() {
+    let (mut world, parent, retry) = super::rules::retried();
+    let other = Action {
+        id: retry.id,
+        ..logged_transfer(&world, 9, 2)
+    };
+    let handed = Handover {
+        replaced: vec![parent],
+        ..Handover::default()
+    };
+    let mut gate = Gate::new(bounds());
+    let rebuilt = gate.rebuild([other], [], [], handed, world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    assert_eq!(
+        gate.handover().replaced,
+        [],
+        "the row under the retry identity is a handoff of another shard, and the gate holds no retry"
+    );
+    world.later(1);
+    let abandon = Command::Abandon { id: parent.id };
+    let ended = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    let unreleased: Vec<ExitOperation> = gate.unreleased().map(|held| held.id).collect();
+    assert_eq!(
+        unreleased,
+        [other.id],
+        "the handoff of shard 2 stays in flight"
+    );
+}
+
+#[test]
+fn a_rebuild_reads_no_conflict_in_a_first_attempt_under_an_abandoned_handoff_s_retry_identity() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let parent = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(parent.id, resumed());
+    tick(&mut earlier, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut earlier, &mut world, Vec::new()).admitted[0];
+    assert_eq!((retry.retry, retry.shard), (1, parent.shard));
+    let first_attempt = Action {
+        id: retry.id,
+        ..parent
+    };
+    let unrelated = Action {
+        retry: 1,
+        ..logged(&world, 8, 3)
+    };
+    for log in [vec![], vec![unrelated]] {
+        let held = log.len();
+        let handed = Handover {
+            abandoned: vec![parent, first_attempt],
+            ..Handover::default()
+        };
+        let mut gate = Gate::new(bounds());
+        let rebuilt = gate.rebuild(log, [], [], handed.clone(), world.now_us);
+        assert_eq!(
+            (rebuilt, gate.handover().abandoned),
+            (Ok(()), handed.abandoned),
+            "a log of {held} rows: both abandoned handoffs are first attempts"
+        );
+    }
 }
 
 #[test]

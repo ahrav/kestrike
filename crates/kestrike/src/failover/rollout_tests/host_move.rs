@@ -1753,6 +1753,91 @@ fn a_later_color_sent_inside_a_hold_leaves_the_installed_color_to_the_tick_that_
 }
 
 #[test]
+fn a_later_color_of_the_installed_release_waits_for_the_published_done_of_a_color_never_installed()
+{
+    const C: Color = Color(3);
+    const D: Color = Color(4);
+    let order = Decision::Refused(Reason::Order);
+    for rollback in [false, true] {
+        let mut world = ownerless();
+        world.records.remove(&shard(5));
+        world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, C);
+        world.hosts.get_mut(&host(4)).unwrap().placement = placed(4, D);
+        let mut gate = gate_with(2, 2);
+        let wave = Release {
+            colors: vec![C, D, A],
+            ..release(1, NEW)
+        };
+        let command = |color: Color| {
+            let authorization = Authorization {
+                wave: Wave { zone: ZONE, color },
+                target: NEW,
+                until_us: u64::MAX,
+            };
+            let release = wave.clone();
+            match rollback {
+                true => Command::Rollback {
+                    release,
+                    authorization,
+                },
+                false => Command::Start {
+                    release,
+                    authorization,
+                },
+            }
+        };
+        let installed = tick(&mut gate, &mut world, vec![command(C)]);
+        assert_eq!(installed.decisions, [Decision::Accepted], "{rollback}");
+        assert_eq!(admitted_pairs(&installed), [(2, 2)], "{rollback}");
+        world.later(20);
+        world.complete(&installed.admitted[0]);
+        let first = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((first.state, first.reason), (State::Done, None));
+        world.later(1);
+        world.inputs.hosts = true;
+        let skipped = tick(&mut gate, &mut world, vec![command(A)]);
+        assert_eq!(
+            (skipped.state, skipped.reason, skipped.decisions),
+            (State::Held, Some(Reason::Hosts), vec![order]),
+            "{rollback}: inside a hold, with color D never installed"
+        );
+        world.put(shard_record(4, 4, Some(2)));
+        world.inputs.hosts = false;
+        world.later(1);
+        let early = tick(&mut gate, &mut world, vec![command(A)]);
+        assert_eq!(
+            (early.state, early.decisions),
+            (State::Done, vec![order]),
+            "{rollback}: behind the hold, where host 4 of color D owns shard 4"
+        );
+        world.later(1);
+        let middle = tick(&mut gate, &mut world, vec![command(D)]);
+        assert_eq!(middle.decisions, [Decision::Accepted], "{rollback}");
+        assert_eq!(admitted_pairs(&middle), [(4, 4)], "{rollback}");
+        world.later(1);
+        let unfinished = tick(&mut gate, &mut world, vec![command(A)]);
+        assert_eq!(
+            unfinished.decisions,
+            [order],
+            "{rollback}: color D installed"
+        );
+        world.later(20);
+        world.complete(&middle.admitted[0]);
+        let second = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((second.state, second.reason), (State::Done, None));
+        world.later(1);
+        let last = tick(&mut gate, &mut world, vec![command(A)]);
+        assert_eq!(last.decisions, [Decision::Accepted], "{rollback}");
+        let color = gate.installed().map(|(_, granted)| granted.wave.color);
+        assert_eq!(
+            color,
+            Some(A),
+            "{rollback}: each earlier color is published done"
+        );
+    }
+}
+
+#[test]
 fn a_wave_beside_a_standing_move_publishes_store_behind_a_first_candidate_that_waits() {
     let wave = || Release {
         colors: vec![B, A],

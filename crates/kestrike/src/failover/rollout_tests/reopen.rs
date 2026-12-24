@@ -2656,6 +2656,72 @@ fn a_delivery_check_ahead_of_the_first_tick_behind_a_rebuild_reads_the_handoff_t
 }
 
 #[test]
+fn a_refused_tick_behind_a_rebuild_reads_the_handoff_the_rebuild_ended_as_a_fitting_tick_does() {
+    use super::complete::crowd;
+    let inventory = (State::Held, Some(Reason::Inventory));
+    for served in [false, true] {
+        let mut world = World::new();
+        world.records.remove(&shard(5));
+        let extra = crowd(&mut world);
+        let mut replaced = rebuilt(pair());
+        let command = handoff(&world, 1, 7);
+        let first = tick(&mut replaced, &mut world, vec![command]).admitted;
+        world.later(1);
+        let command = handoff(&world, 2, 8);
+        let second = tick(&mut replaced, &mut world, vec![command]).admitted;
+        assert_eq!(pairs(&[first[0], second[0]]), [(1, 1), (2, 2)]);
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&halted), ALARMED, "tick 3: the store alarm latches");
+        world.inputs.store_alarm = false;
+        let mut gate = Gate::succeeding(pair(), &replaced);
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (resumed.decisions, gate.halt(), gate.rebuilt()),
+            (vec![Decision::Accepted], None, false),
+            "tick 4: a resume in the rebuild wait of the reopen ends the store halt"
+        );
+        assert_eq!(
+            gate.rebuild([second[0]], [], [], None, world.now_us),
+            Ok(())
+        );
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        world.omitted.clone_from(&extra);
+        for refused in 5..=6 {
+            world.later(1);
+            let over = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                (read(&over), gate.halt()),
+                (inventory, None),
+                "tick {refused}, refused at the bound: host 3 owns shard 1 at the attempt the first handoff \
+                 wrote"
+            );
+        }
+        world.omitted.clear();
+        if served {
+            let entry = serving_entry(&world.records[&shard(1)]);
+            world.entries.insert(shard(1), entry);
+        }
+        world.later(1);
+        let fitting = tick(&mut gate, &mut world, Vec::new());
+        let expected = match served {
+            true => TAKEOVER,
+            false => (State::Verifying, None),
+        };
+        assert_eq!(
+            read(&fitting),
+            expected,
+            "served {served}: tick 7, the first fitting tick behind the rebuild, reads the ended handoff"
+        );
+    }
+}
+
+#[test]
 fn a_handoff_that_a_rebuild_ended_explains_its_target_s_ownership_on_one_fitting_tick_alone() {
     let mut world = World::new();
     let mut replaced = gate();
