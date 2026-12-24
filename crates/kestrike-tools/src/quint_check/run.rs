@@ -449,18 +449,19 @@ impl<'a> Runner<'a> {
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
             .transpose()?;
-        let (cwd, environ) =
-            replay
-                .as_ref()
-                .map_or((directory.as_path(), self.environ), |environ| {
-                    (
-                        source
-                            .parent()
-                            .filter(|path| !path.as_os_str().is_empty())
-                            .unwrap_or(Path::new(".")),
-                        environ,
-                    )
-                });
+        let mut uncolored = self.environ.clone();
+        environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
+        let (cwd, environ) = replay
+            .as_ref()
+            .map_or((directory.as_path(), &uncolored), |environ| {
+                (
+                    source
+                        .parent()
+                        .filter(|path| !path.as_os_str().is_empty())
+                        .unwrap_or(Path::new(".")),
+                    environ,
+                )
+            });
         let mut started_argv = argv.clone();
         if f.command == Command::Replay
             && started_argv.starts_with(&["cargo".into(), "test".into()])
