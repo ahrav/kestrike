@@ -575,8 +575,6 @@ fn a_run_whose_capture_fails_kills_and_reaps_its_live_tool_ahead_of_its_answer()
             let mut running = Running::new(child);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             running.feed("");
-            #[cfg(target_arch = "x86_64")]
-            refuse(libc::SYS_poll, libc::EPERM);
             refuse(libc::SYS_ppoll, libc::EPERM);
             let started = Instant::now();
             let error = running.run().expect_err("a run whose capture cannot poll");
@@ -834,8 +832,6 @@ fn a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_in
         "bind::tool_tests::a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_instant",
         CHILD_DEADLINE,
         || {
-            #[cfg(target_arch = "x86_64")]
-            refuse(libc::SYS_poll, libc::EPERM);
             refuse(libc::SYS_ppoll, libc::EPERM);
             let kernel = SysfsKernel;
             let interval = Duration::from_secs(3);
@@ -1541,7 +1537,7 @@ fn ppoll_row() {
         [None, Some(0), None, Some(0), Some(0), Some(0)],
         MATCHED,
     );
-    let error = tool::idle(Duration::from_millis(1)).expect_err("ppoll under the filter");
+    let error = tool::idle(CHILD_DEADLINE).expect_err("ppoll under the filter");
     assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
     let mut none: [libc::pollfd; 0] = [];
     let mut timeout = libc::timespec {
@@ -2915,8 +2911,10 @@ fn a_run_carries_an_os_code_of_fcntl_only_where_the_call_failed_with_it() {
             let rows = [
                 (libc::F_GETFL, Ok(-4096), invalid(undecoded.to_owned())),
                 (libc::F_GETFL, Ok(NARROWED), unread(NARROWED)),
+                (libc::F_GETFL, Ok(WIDE), unread(WIDE)),
                 (libc::F_SETFL, Ok(-4096), invalid(undecoded.to_owned())),
                 (libc::F_SETFL, Ok(5), unread(5)),
+                (libc::F_SETFL, Ok(WIDE), unread(WIDE)),
                 (
                     libc::F_GETFL,
                     Err(libc::EIO),
@@ -2973,6 +2971,29 @@ fn a_run_carries_an_os_code_of_fcntl_only_where_the_call_failed_with_it() {
 }
 
 #[test]
+fn a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most",
+        CHILD_DEADLINE,
+        || {
+            let interval = Duration::from_millis(1200);
+            let replies = Mutex::new(Replies::default());
+            scripted(&replies, &[POLL], || {
+                let started = Instant::now();
+                let waited = tool::idle(interval).map_err(|error| error.to_string());
+                let took = started.elapsed();
+                let polls = Replies::seen(&replies, POLL);
+                assert!(
+                    waited == Ok(()) && took >= interval && (1..=3).contains(&polls),
+                    "a wait of {interval:?} answered {waited:?} after {took:?} and {polls} \
+                     polls, each answered by the kernel"
+                );
+            });
+        },
+    );
+}
+
+#[test]
 fn a_poll_repeats_only_behind_an_eintr_of_its_own() {
     exact_child::run(
         "bind::tool_tests::a_poll_repeats_only_behind_an_eintr_of_its_own",
@@ -2980,12 +3001,14 @@ fn a_poll_repeats_only_behind_an_eintr_of_its_own() {
         || {
             let ended = std::io::Error::from_raw_os_error(libc::EIO);
             let undecoded = "`ppoll` returned -4096 beside no error number of the kernel's";
+            let counted = "`ppoll` returned 1 for 0 descriptors";
             let rows = [
                 (
                     Ok(-4096),
                     (ErrorKind::InvalidData, None, undecoded.to_owned()),
                     1,
                 ),
+                (Ok(1), (ErrorKind::InvalidData, None, counted.to_owned()), 1),
                 (
                     Err(libc::EINTR),
                     (ended.kind(), Some(libc::EIO), ended.to_string()),
