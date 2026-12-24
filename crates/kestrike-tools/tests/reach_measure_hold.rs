@@ -433,7 +433,8 @@ fn text(path: &std::path::Path) -> &str {
 
 struct Lease {
     file: File,
-    /// `taken` marks the start of the lease for `holds_for`.
+    /// `taken` marks the grant of the lease, from which `holds_for` counts. The kernel's break
+    /// timer starts later, at the launch's open.
     taken: Instant,
     breaks: Duration,
 }
@@ -492,8 +493,9 @@ impl Lease {
         let (spent, breaks) = (self.taken.elapsed(), self.breaks);
         assert!(
             pending(spent, needs, breaks),
-            "premise: the kernel breaks the lease {breaks:?} behind its start, and the case \
-             spent {spent:?} and needs {needs:?} more"
+            "premise: the kernel breaks the lease {breaks:?} behind the launch's open, which \
+             follows the grant, and the case spent {spent:?} since the grant and needs {needs:?} \
+             more"
         );
     }
 }
