@@ -1007,6 +1007,7 @@ fn number(job: &Job, key: &str) -> Option<u128> {
     job.option(key).and_then(|value| value.parse().ok())
 }
 
+#[derive(Clone, Copy)]
 enum Layout {
     Fixed(u128),
     Drawn,
@@ -1188,7 +1189,7 @@ fn judged(
     let mut table_last = 0;
     for jobs in &entries {
         let job = &jobs[0];
-        if !matches!(layout(jobs), Layout::Fixed(_)) {
+        if let Layout::Drawn | Layout::Grouped = layout(jobs) {
             let (members, path) = side(&job.name, driven(job))?;
             let requests = integer(members, "total_ios", &path)?;
             let sum = spread.sum(requests, integer(members, "io_bytes", &path)?);
@@ -1199,12 +1200,12 @@ fn judged(
     for jobs in &entries {
         let job = &jobs[0];
         let job_count = jobs.len() as u128;
-        let grouped = matches!(layout(jobs), Layout::Grouped);
+        let shape = layout(jobs);
         let name = || job.name.clone();
         let (members, path) = side(&job.name, driven(job))?;
         let requests = integer(members, "total_ios", &path)?;
         let bytes = integer(members, "io_bytes", &path)?;
-        let fits = match layout(jobs) {
+        let fits = match shape {
             Layout::Fixed(block) => bytes == requests * block,
             Layout::Drawn | Layout::Grouped => spread.gives(requests, bytes, &counts),
         };
@@ -1285,7 +1286,10 @@ fn judged(
                 return Err(Refusal::Sync(job.name.clone()));
             }
         }
-        let each = if grouped { 2 } else { 1 };
+        let each = match shape {
+            Layout::Grouped => 2,
+            Layout::Fixed(_) | Layout::Drawn => 1,
+        };
         let (rate, moved, unit, slack, cap) = match number(job, "rate_iops") {
             Some(rate) => (rate, requests, "requests", 1, None),
             None => {
