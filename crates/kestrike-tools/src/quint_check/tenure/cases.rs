@@ -47,6 +47,18 @@ fn control(
     violated(directed(f, recipe), recipe.len() + 1)
 }
 
+/// `behind_fence` searches the takeover step for `turns` turns behind the fresh owner's activation and the fence of
+/// `hosts`.
+fn behind_fence(mut f: CaseFields, hosts: &[&str], turns: usize) -> Result<Case, Refusal> {
+    let prefix = [&FRESH_H1[..], &fence(hosts)].concat();
+    f.extra = format!("{}{}", prefixed(&prefix, Some(TAKEOVER_STEP.step)), f.extra);
+    f.step = Some("prefixed".into());
+    let bound = bounded(&f.name, prefix.len(), turns)?;
+    f.settings.insert("BOUND".into(), bound.to_string());
+    f.after = Some(Integer::from(prefix.len() + 1));
+    Case::try_from(f)
+}
+
 pub(super) fn cases(
     runs: &[Run],
     run_edits: &[RunEdits],
@@ -73,18 +85,20 @@ pub(super) fn cases(
     for witness in WITNESSES {
         let mut reach = forms::reach("tenure", witness)?.fields().clone();
         if witness == FENCED_REACH.0 {
-            let prefix = [&FRESH_H1[..], &fence(&["h1"])].concat();
             reach.mutations.push(edit(OWNER_ALONE));
-            reach.extra = format!(
-                "{}{}",
-                prefixed(&prefix, Some(TAKEOVER_STEP.step)),
-                reach.extra
-            );
-            reach.step = Some("prefixed".into());
-            let bound = bounded(&reach.name, prefix.len(), FENCED_REACH.1)?;
-            reach.settings.insert("BOUND".into(), bound.to_string());
-            reach.after = Some(Integer::from(prefix.len() + 1));
-            cases.push(Case::try_from(reach)?);
+            cases.push(behind_fence(reach, &["h1"], FENCED_REACH.1)?);
+            continue;
+        }
+        if let Some(&(_, run, behind, action)) = RUN_REACHES.iter().find(|row| row.0 == witness) {
+            let name = reach.name.as_str();
+            let (_, recipe, _) = found(runs, |run| run.0, name, "checked runs", run)?;
+            let trace = at(recipe, name, action, at(recipe, name, behind, 0)?)? + 2;
+            let mutations = run_edits
+                .iter()
+                .find(|row| row.0 == run)
+                .map_or_else(Vec::new, |row| edits(row.1));
+            let f = declared(name, "unreached", mutations, reach.extra.clone());
+            cases.push(violated(directed(f, recipe), trace)?);
             continue;
         }
         cases.push(Case::try_from(scheduled(reach, schedule(witness)))?);
@@ -141,6 +155,10 @@ pub(super) fn cases(
             String::new(),
         );
         f.expected = Expected::Violation;
+        if FENCED_MUTANTS.contains(&name) {
+            cases.push(behind_fence(f, &["h1", "h3"], FENCED_TURNS)?);
+            continue;
+        }
         cases.push(Case::try_from(scheduled(f, schedule(name)))?);
     }
     cases.extend(reclaim_cases(
@@ -253,7 +271,7 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
     let name = "interruptedTakeoverFreshHostRecovers-one-round";
     let (_, recipe, end) = run(name, "interruptedTakeoverFreshHostRecovers")?;
     let safety = format!("  val runSafety = safety and (turn == {} implies {end})\n", recipe.len());
-    let fold = vec![pair("1.to(REQUESTS).fold(", "1.to(1).fold("), edit(OWNER_ALONE)];
+    let fold = vec![edit(HOSTS_FOUR), pair("1.to(REQUESTS).fold(", "1.to(1).fold(")];
     cases.push(Case::try_from(directed(declared(format!("tenure-run-{name}"), "runSafety", fold, safety), recipe))?);
 
     let opened = [fence(&["h1"]), acts(&[r#"takeoverStart("h2")"#, "decideAny", "reply(2)"])].concat();

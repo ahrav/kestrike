@@ -223,7 +223,7 @@ fn the_53_mutants_are_the_recorded_rows_in_order() {
             .filter(|mutant| mutant.replacements().len() == n);
         rows.count()
     });
-    assert_eq!(shapes, [46, 6, 1]);
+    assert_eq!(shapes, [46, 5, 2]);
 }
 
 #[test]

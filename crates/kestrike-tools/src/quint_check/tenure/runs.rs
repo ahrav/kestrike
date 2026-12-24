@@ -31,8 +31,24 @@ pub static CHAIN: LazyLock<Vec<String>> = LazyLock::new(|| [
     "nameStandby(\"h3\")", "fenceEnd(\"h2\")", "fenceMark(\"h2\")", "takeoverStart(\"h3\")", "decideAny", "reply(3)", "takeoverReport1(3)",
 ].map(String::from).into());
 
+/// `h2`'s takeover behind the fence of `h1` and `h3` stops after its CAS, and a fourth host attaches, is named and
+/// takes over behind the fence of `h2` through its Report #1.
 #[rustfmt::skip]
 pub static INTERRUPTED: LazyLock<Vec<String>> = LazyLock::new(|| [
+    FRESH_H1.as_slice(),
+    &fence(&["h1", "h3"]),
+    &[
+        "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverCrash(2)", "recordAttach(\"h4\")",
+        "attachRequest(4, true)", "enroll(4)", "nameStandby(\"h4\")",
+    ].map(String::from),
+    &fence(&["h2"]),
+    &["takeoverStart(\"h4\")", "decideAny", "reply(3)", "takeoverReport1(3)"].map(String::from),
+].concat());
+
+/// The interrupted takeover behind the owner's fence alone, with `h3` as the next standby: each case over it
+/// carries [`OWNER_ALONE`].
+#[rustfmt::skip]
+pub static INTERRUPTED_ALONE: LazyLock<Vec<String>> = LazyLock::new(|| [
     FRESH_H1.as_slice(),
     &["fenceEnd(\"h1\")", "fenceMark(\"h1\")", "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverCrash(2)"].map(String::from),
     &CHAIN,
@@ -40,7 +56,7 @@ pub static INTERRUPTED: LazyLock<Vec<String>> = LazyLock::new(|| [
 
 #[rustfmt::skip]
 pub static THREE_HOP: LazyLock<Vec<String>> = LazyLock::new(|| [
-    &INTERRUPTED[..INTERRUPTED.len() - 1],
+    &INTERRUPTED_ALONE[..INTERRUPTED_ALONE.len() - 1],
     &[
         "takeoverCrash(3)", "recordAttach(\"h4\")", "attachRequest(4, true)", "enroll(4)", "nameStandby(\"h4\")",
         "fenceEnd(\"h3\")", "fenceMark(\"h3\")", "takeoverStart(\"h4\")", "decideAny", "reply(4)", "takeoverReport1(4)",
@@ -112,9 +128,9 @@ pub const RUN_MUTATIONS: [(&str, &[Replacement]); 12] = [
         ("pure val REQUESTS = 4", "pure val REQUESTS = 5"),
         OWNER_ALONE,
     ]),
-    ("interruptedTakeoverFreshHostRecovers", &[OWNER_ALONE]),
+    ("interruptedTakeoverFreshHostRecovers", &[HOSTS_FOUR]),
     ("pausedSuccessorRefusesLaterHolder", &[OWNER_ALONE]),
-    ("staleStandbyDesignation", &[OWNER_ALONE]),
+    ("staleStandbyDesignation", &[HOSTS_FOUR]),
 ];
 
 /// Each row is a control's name, its model edit, and the length in states of the trace that violates it.
@@ -296,8 +312,8 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
         INTERRUPTED.as_slice(),
         &["takeoverPreempt(3)", "restartReport2(3)"].map(String::from),
     ].concat(), concat!(
-        "fb.keys().contains(3) and holder == \"h3\" and preempts == Set((\"h3\", \"h1\", true)) ",
-        "and rec.owner == \"h3\" and rec.standby == \"\" and rec.g == 1 ",
+        "fb.keys().contains(3) and holder == \"k4\" and preempts == Set((\"h4\", \"h1\", true)) ",
+        "and rec.owner == \"h4\" and rec.standby == \"\" and rec.g == 1 ",
         "and rec.active == \"v1\" and not(retired.contains(\"v1\"))",
     )),
     ("threeHopFreshHostRecovers", [
@@ -314,10 +330,14 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
     )),
     ("staleStandbyDesignation", [
         FRESH_H1.as_slice(),
-        &["fenceEnd(\"h1\")", "fenceMark(\"h1\")", "takeoverStart(\"h2\")", "nameStandby(\"h3\")", "decideAny", "reply(2)"].map(String::from),
+        &fence(&["h1", "h3"]),
+        &[
+            "takeoverStart(\"h2\")", "recordAttach(\"h4\")", "attachRequest(4, true)", "enroll(4)",
+            "nameStandby(\"h4\")", "decideAny", "reply(2)",
+        ].map(String::from),
     ].concat(), concat!(
         "procs.get(2).phase == \"refused\" and not(deviceActs.contains(2)) and rec.owner == \"h1\" ",
-        "and rec.standby == \"h3\"",
+        "and rec.standby == \"h4\"",
     )),
     ("twoAttachedOneNamed", [
         FRESH_H1.as_slice(),

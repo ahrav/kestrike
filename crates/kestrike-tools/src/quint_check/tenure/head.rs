@@ -283,6 +283,7 @@ pub const MUTANTS: [ModelMutant; 53] = [
     mutant("takeover-unnamed-standby", "NamedStandbyTakesOver", &[
         (NAMED, "val named = true"),
         ("bumpHolds(r, s) and s.standby == r.to", "bumpHolds(r, s)"),
+        OWNER_ALONE,
     ]),
     mutant("takeover-preempts-unrecorded-holder", "NoPreemptOfForeignKey", &[
         (TAKEOVER_HOLDER, "val recordedHolder = holding and holder != q.key"),
@@ -378,6 +379,41 @@ pub const TAKEOVER_STEP: Schedule = Schedule {
 /// The case for `FENCED_REACH.0` uses `prefixed` to run `takeoverStep` after the prefix, at a bound of the prefix's
 /// length plus the limit.
 pub const FENCED_REACH: (&str, usize) = ("witnessSupersededPreempt", 12);
+/// The mutants whose violation lies past the takeover schedule's bound once the fence takes both other hosts. Each
+/// searches `takeoverStep` for [`FENCED_TURNS`] turns behind the fresh owner's activation and the fence of `h1`
+/// and `h3`.
+pub const FENCED_MUTANTS: [&str; 4] = [
+    "takeover-report-before-cas",
+    "restart-retires-recorded-holder",
+    "restart-retires-recorded-holder-observation",
+    "target-activates-on-read",
+];
+pub const FENCED_TURNS: usize = 8;
+/// Each row names a witness, the checked run whose recipe reaches it, and the action that reaches it at or behind
+/// the row's earlier action.
+///
+/// The takeover schedule holds no attach of a further host, and every takeover fences both other hosts, so the
+/// schedule's search reaches no second takeover; a landing behind a takeover's FB lies past its bound.
+pub const RUN_REACHES: [(&str, &str, &str, &str); 3] = [
+    (
+        "witnessTakeoverChain",
+        "interruptedTakeoverFreshHostRecovers",
+        "takeoverStart(\"h4\")",
+        "decideAny",
+    ),
+    (
+        "witnessLandAfterTakeoverFb",
+        "takeoverPredecessorLanding",
+        "restartReport2(2)",
+        "land",
+    ),
+    (
+        "witnessStaleStandbyRefused",
+        "staleStandbyDesignation",
+        "nameStandby(\"h4\")",
+        "decideAny",
+    ),
+];
 
 pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
     let named = [
@@ -393,12 +429,9 @@ pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
 pub static TAKEOVER_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
     let named = [
         "witnessTakeoverFb",
-        "witnessTakeoverChain",
         "witnessSupersededPreempt",
-        "witnessLandAfterTakeoverFb",
         "witnessStatusRetires",
         "witnessUnnamedRefused",
-        "witnessStaleStandbyRefused",
         "witnessUnknownThenRestart",
         "witnessRerunAfterForeignRefusal",
         "witnessRerunAfterUnheldRefusal",
