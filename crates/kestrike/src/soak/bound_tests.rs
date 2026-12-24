@@ -3223,6 +3223,98 @@ fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_
     }
 }
 
+/// The first flush returns `WouldBlock` if `raise(SIGTERM)` succeeds or the OS error if it fails. Later flushes
+/// return `Ok(())`.
+struct Signalled<'a> {
+    held: &'a mut Vec<u8>,
+    raised: &'a Cell<bool>,
+}
+
+impl std::io::Write for Signalled<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.held.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.raised.replace(true) {
+            return Ok(());
+        }
+        // SAFETY: SIGTERM is a valid signal number, and `raise` sends it to the calling thread.
+        if unsafe { libc::raise(libc::SIGTERM) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+}
+
+/// The process's SIGTERM action and whether the calling thread blocks the signal.
+fn sigterm() -> (libc::sighandler_t, bool) {
+    // SAFETY: all-zero bytes are a valid `sigaction` and a valid `sigset_t`; with a null new action `sigaction`
+    // writes the signal's action to `action`, with a null new mask `pthread_sigmask` writes the calling thread's
+    // mask to `held`, and `sigismember` reads that initialized set.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
+            0
+        );
+        let mut held: libc::sigset_t = std::mem::zeroed();
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut held),
+            0
+        );
+        (
+            action.sa_sigaction,
+            libc::sigismember(&held, libc::SIGTERM) == 1,
+        )
+    }
+}
+
+/// `guarded` keeps the run's SIGTERM guard active until `concluded` returns.
+#[test]
+fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_outcome_and_its_line()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_outcome_and_its_line",
+        Duration::from_secs(120),
+        || {
+            use super::bound::{Begun, announced, guarded};
+            let default = (libc::SIG_DFL, false);
+            assert_eq!(
+                sigterm(),
+                default,
+                "premise: SIGTERM has its default action and is open on this thread"
+            );
+            let (mut held, raised) = (Vec::new(), Cell::new(false));
+            let receipt = Begun {
+                receipt: Signalled {
+                    held: &mut held,
+                    raised: &raised,
+                },
+                begun: true,
+            };
+            let outcome = guarded(receipt, PATIENT.patience, |guard, _| {
+                *guard = Some(announced(Duration::from_secs(600)));
+                Ok(None)
+            });
+            assert_eq!(outcome, Ok(None), "the run's outcome stands");
+            assert!(
+                raised.get() && crate::net::serving::Serving::requested(),
+                "the flush raised the SIGTERM, and the guard's handler took it"
+            );
+            assert_eq!(
+                String::from_utf8(held).unwrap(),
+                format!("{SOAK_HEAD}\"concluded\": \"passed\"}}}}\n")
+            );
+            assert_eq!(
+                sigterm(),
+                default,
+                "the default action stands again behind the last line"
+            );
+        },
+    );
+}
+
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
     let arena = arena_on(TestPlatform::heap(4096), 16, 8);
     let Device { volume, control } = Device::new(storage, &arena);

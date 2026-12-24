@@ -629,15 +629,29 @@ pub fn soak_bound<W: Write>(
     let (nvme, reach, store, _) = &opened;
     let reach = *reach;
     let line = run_line(&config, bound.run, &host, nvme, reach, store.session.get());
-    let mut receipt = Begun {
+    let receipt = Begun {
         receipt,
         begun: false,
     };
     let inputs = (reservations, serving);
-    let lines = (&*line, reach, &mut receipt);
-    let outcome = bound_run(&lock, config, &bound, opened, inputs, lines);
-    concluded(receipt, outcome, config.patience)
-        .map(|failure| failure.map(|failure| (failure, reach)))
+    guarded(receipt, config.patience, |guard, receipt| {
+        let lines = (&*line, reach, receipt);
+        bound_run(&lock, config, &bound, opened, inputs, lines, guard)
+    })
+    .map(|failure| failure.map(|failure| (failure, reach)))
+}
+
+/// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns.
+pub(super) fn guarded<W: Write>(
+    mut receipt: Begun<W>,
+    patience: Duration,
+    run: impl FnOnce(&mut Option<Serving>, &mut Begun<W>) -> Outcome,
+) -> Outcome {
+    let mut serving = None;
+    let outcome = run(&mut serving, &mut receipt);
+    let outcome = concluded(receipt, outcome, patience);
+    drop(serving);
+    outcome
 }
 
 fn bound_run<W: Write>(
@@ -647,6 +661,7 @@ fn bound_run<W: Write>(
     (nvme, reach, opened, claim): StoreOpened,
     (reservations, serving): (Option<ReservationLimits>, Bounds),
     receipt: (&str, Reach, W),
+    guard: &mut Option<Serving>,
 ) -> Outcome {
     let claim = claimed(&Host::system(), &nvme, claim)?;
     let Opened {
@@ -684,7 +699,7 @@ fn bound_run<W: Write>(
     // SIGTERM asks the run to close while the arena is registered or the
     // controller attached; the default disposition would end the process
     // with both live, and in no-IOMMU mode that proves nothing about DMA.
-    let _serving = announced(bound.run);
+    *guard = Some(announced(bound.run));
     let mut registration = ArenaRegistration::register(&env, &arena, policy)
         .map_err(|error| format!("registration: {}", error.refusal()))?;
     let metadata = crate::bind::Imds::connect(60).map_err(|error| unconnected(&error))?;
