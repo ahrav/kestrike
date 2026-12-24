@@ -15,8 +15,7 @@ use crate::control_text::{listed_name, name_of, nested, outermost};
 use crate::production_text::closing;
 use crate::text::is_space;
 
-/// One attribute, whose bracket nests brackets two deep.
-pub(super) const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]";
+pub(super) use crate::control_text::ATTRIBUTE;
 
 /// `NAME_CHARACTER` matches ASCII letters, digits, `_`, and characters outside ASCII other than
 /// white space, U+200E and U+200F.

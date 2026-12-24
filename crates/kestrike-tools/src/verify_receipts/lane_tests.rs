@@ -857,6 +857,13 @@ mod leaves {
     fn t() {}
     #[test] fn t() {}
 }
+mod nested {
+    #![cfg(any())]
+}
+#[doc = stringify!(a[b[c]])] mod nested {
+    #[test]
+    fn t() {}
+}
 ";
 
 #[test]
@@ -864,7 +871,13 @@ fn a_declaration_whose_attributes_share_its_header_s_line_is_read_and_weighed() 
     let scratch = Scratch::new("lane-shared-line");
     let source = scratch.0.join("lib.rs");
     let root = LaneRoot::new(SHARED_LINE, &scratch.0, &source);
-    let asked = [("wide", true), ("narrow", true), ("leaves::t", false)];
+    let asked = [
+        ("wide", true),
+        ("narrow", true),
+        ("leaves::t", false),
+        ("nested", true),
+        ("nested::t", false),
+    ];
     let answers = asked.map(|(test, module)| {
         let [x86_64, aarch64] = Arch::LANE.map(|arch| root.lane_compiles(test, arch, module));
         (test, x86_64, aarch64)
@@ -879,6 +892,8 @@ fn a_declaration_whose_attributes_share_its_header_s_line_is_read_and_weighed() 
     assert_eq!(witness("narrow"), (None, Some("narrow::t".to_owned())));
     let leaf = Some("leaves::t".to_owned());
     assert_eq!(witness("leaves"), (leaf.clone(), leaf));
+    let inner = Some("nested::t".to_owned());
+    assert_eq!(witness("nested"), (inner.clone(), inner));
 }
 
 const UNREAD_FORMS: &str = "\
@@ -928,6 +943,14 @@ macro_rules! made {
 }
 #[cfg(windows)]
 mod ruled {}
+mod lone {
+    #[cfg(windows)]
+    #[test]
+    fn t() {}
+    #[test]
+    const
+    fn t() {}
+}
 ";
 
 #[test]
@@ -935,8 +958,7 @@ fn a_declaration_in_a_form_the_reader_takes_no_header_from_is_a_fault_of_the_loo
     let scratch = Scratch::new("lane-unread-forms");
     let source = scratch.0.join("lib.rs");
     let root = LaneRoot::new(UNREAD_FORMS, &scratch.0, &source);
-    let form =
-        "behind a qualifier or other code on its line, a form the reader takes no header from";
+    let form = "behind a qualifier or other code, a form the reader takes no header from";
     let input = "in the input of a macro, which the reader expands for no declaration";
     let top = "the crate root";
     for (test, module, place, item, clause) in [
@@ -944,6 +966,7 @@ fn a_declaration_in_a_form_the_reader_takes_no_header_from_is_a_fault_of_the_loo
         ("behind::t", false, top, "mod behind", form),
         ("spaced", true, top, "mod spaced", form),
         ("leaves::t", false, "leaves", "fn t", form),
+        ("lone::t", false, "lone", "fn t", form),
         ("cpu", true, top, "mod cpu", input),
         ("cpu::t", false, top, "mod cpu", input),
         ("called::t", false, "called", "fn t", input),
@@ -958,7 +981,9 @@ fn a_declaration_in_a_form_the_reader_takes_no_header_from_is_a_fault_of_the_loo
         let refused = Err((true, words));
         assert_eq!(answers, [refused.clone(), refused], "{test}");
     }
-    for module in ["behind", "spaced", "leaves", "cpu", "called", "ruled"] {
+    for module in [
+        "behind", "spaced", "leaves", "lone", "cpu", "called", "ruled",
+    ] {
         let found = Arch::LANE.map(|arch| root.lane_witness(module, arch));
         assert_eq!(found, [Ok(None), Ok(None)], "{module}");
     }
@@ -978,7 +1003,7 @@ fn a_declaration_the_walk_cannot_read_is_a_fault_beside_one_the_build_leaves_out
     let source = scratch.0.join("lib.rs");
     let out = " {\n    #![cfg(any())]\n}\n";
     let text = format!(
-        "#[path = \"off\\x2ers\"]\nmod cooked;\nmod cooked{out}#[allow(a[b[c]])]\nmod ahead;\nmod ahead{out}mod gone;\nmod gone{out}mod twice;\nmod twice{out}mod twice{out}#[path = \"nowhere.rs\"]\nmod pathed;\nmod pathed{out}#[path = \"off.rs\"]\nmod n;\n#[path = \"on.rs\"]\nmod n;\n#[path = \"wide.rs\"]\nmod w;\n"
+        "#[path = \"off\\x2ers\"]\nmod cooked;\nmod cooked{out}#[doc = stringify!(a[b[c[d]]])]\nmod ahead;\nmod ahead{out}mod gone;\nmod gone{out}mod twice;\nmod twice{out}mod twice{out}#[path = \"nowhere.rs\"]\nmod pathed;\nmod pathed{out}#[path = \"off.rs\"]\nmod n;\n#[path = \"on.rs\"]\nmod n;\n#[path = \"wide.rs\"]\nmod w;\n"
     );
     let root = LaneRoot::new(&text, &scratch.0, &source);
     let unread = "the module cooked on the way to the test is declared with a path attribute the reader does not read: #[path = \"off\\x2ers\"]";
@@ -987,7 +1012,6 @@ fn a_declaration_the_walk_cannot_read_is_a_fault_beside_one_the_build_leaves_out
     for arch in Arch::LANE {
         for (module, words, named) in [
             ("cooked", unread, ""),
-            ("ahead", unowned, ""),
             ("gone", absent, "/gone.rs or "),
             ("twice", absent, "/twice/mod.rs"),
             ("pathed", absent, "/nowhere.rs"),
@@ -1005,6 +1029,17 @@ fn a_declaration_the_walk_cannot_read_is_a_fault_beside_one_the_build_leaves_out
                 assert!(reason.ends_with("/lib.rs'"), "{module}: {reason}");
             }
         }
+        let fault = root.lane_compiles("ahead", arch, true).unwrap_err();
+        let run = "the crate root declares the mod ahead for ahead behind an attribute on a line";
+        assert!(
+            unweighed(&fault) && told(&fault).1.starts_with(run),
+            "{fault}"
+        );
+        let fault = root.lane_witness("ahead", arch).unwrap_err();
+        assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
+        let reason = fault.reason().to_str().unwrap();
+        assert!(reason.starts_with(unowned), "{reason}");
+        assert!(reason.ends_with("/lib.rs'"), "{reason}");
         for module in ["n", "w"] {
             let test = format!("{module}::t");
             let comment = format!("{module}:2 opens a block comment that never closes");
@@ -1471,7 +1506,7 @@ fn a_declaration_the_build_leaves_out_is_not_read_for_its_path_or_its_file() {
 fn an_unread_declaration_in_a_module_file_is_a_fault_that_names_that_file() {
     let scratch = Scratch::new("lane-unread-in-file");
     let parent: &[u8] =
-        b"#[path = \"off\\x2ers\"]\nmod cooked;\n#[allow(a[b[c]])]\nmod ahead;\nmod gone;\n";
+        b"#[path = \"off\\x2ers\"]\nmod cooked;\n#[doc = stringify!(a[b[c[d]]])]\nmod ahead;\nmod gone;\n";
     written(&scratch, &[("parent.rs", parent)]);
     let source = scratch.0.join("lib.rs");
     let root = LaneRoot::new("mod parent;\n", &scratch.0, &source);
@@ -1490,8 +1525,8 @@ fn an_unread_declaration_in_a_module_file_is_a_fault_that_names_that_file() {
                 "a module on the way to the test is declared with no file at ",
             ),
         ] {
-            let below = format!("parent::{module}");
-            let fault = root.lane_compiles(&below, arch, true).unwrap_err();
+            let read = root.scope_views(&["parent", module], arch);
+            let fault = read.map(|_| ()).unwrap_err();
             assert!(!unweighed(&fault) && !no_scope(&fault), "{module}: {fault}");
             let reason = fault.reason().to_str().unwrap();
             assert!(reason.starts_with(words), "{module}: {reason}");

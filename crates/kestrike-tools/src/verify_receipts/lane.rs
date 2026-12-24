@@ -23,11 +23,12 @@ use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled, is_word};
 use crate::control_text::{
     Declared, Formula, Input, Refusal, Root, Siblings, attributed, body_opens_inner, cfg_formula,
-    cfg_truth, cfg_weigh, gated_listing_walk, listed_name, nested, outermost,
+    cfg_truth, cfg_weigh, gated_listing_walk, listed_name, nested, outermost, starts_item,
 };
 use crate::json::Value;
 use crate::python;
 use crate::rust_text::Lexeme;
+use crate::rust_tokens::shebang_end;
 use crate::text::{Text, is_space, text, words};
 
 /// An architecture of the hosts that run the workspace lane.
@@ -334,8 +335,7 @@ impl Unowned {
                  no function"
             }
             Self::Form => {
-                "behind a qualifier or other code on its line, a form the reader takes no \
-                 header from"
+                "behind a qualifier or other code, a form the reader takes no header from"
             }
             Self::Macro => "in the input of a macro, which the reader expands for no declaration",
         }
@@ -459,6 +459,10 @@ impl ScopeViews {
             let unbuilt = item.unbuilt();
             if !unbuilt && attributed(&masked[..lines.start]) {
                 return Err(Unowned::Run);
+            }
+            let head = shebang_end(masked).min(lines.start);
+            if !unbuilt && !starts_item(&masked[head..lines.start]) {
+                return Err(Unowned::Form);
             }
             if !unbuilt && kind == Kind::Fn && body_opens_inner(masked, item.name().end) {
                 return Err(Unowned::Body);

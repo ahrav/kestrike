@@ -29,6 +29,9 @@ pub(super) fn visibility() -> String {
     format!(r"pub(?:{}*\([^()]*\))?", blank())
 }
 
+/// `ATTRIBUTE` matches an attribute with up to two nested bracket levels inside `#[...]`.
+pub(crate) const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]";
+
 fn header_prefix() -> String {
     format!(r"(?:{}{SPACE}+)?mod{SPACE}", visibility())
 }
@@ -48,7 +51,7 @@ static LISTED_INLINE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^[ \t]*((?:#\[(?:[^\[\]]|\[[^\[\]]*\])*\]{SPACE}*)*){}",
+        r"(?m)^[ \t]*((?:{ATTRIBUTE}{SPACE}*)*){}",
         header_prefix()
     ))
 });
@@ -72,9 +75,8 @@ pub(super) static PATH: LazyLock<Regex> = LazyLock::new(|| {
         r##"#\[{SPACE}*path{SPACE}*={SPACE}*(?:r#*)?"([^"]+)"#*{SPACE}*\]"##
     ))
 });
-/// One direct attribute of a header's run in masked code, whose bracket nests brackets one
-/// deep, as [`HEADER`] reads each attribute of the run.
-static DIRECT: LazyLock<Regex> = LazyLock::new(|| compiled(r"#\[(?:[^\[\]]|\[[^\[\]]*\])*\]"));
+/// `DIRECT` matches each direct attribute in the run that [`HEADER`] captures in masked code.
+static DIRECT: LazyLock<Regex> = LazyLock::new(|| compiled(ATTRIBUTE));
 /// A whole direct `path` attribute in masked code, where its one literal is blank.
 static MASKED_PATH: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A#\[{SPACE}*path{SPACE}*={SPACE}*\]\z")));
