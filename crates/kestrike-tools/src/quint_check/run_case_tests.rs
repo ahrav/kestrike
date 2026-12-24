@@ -771,13 +771,16 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let marks = Scratch::new("quint-marks");
     let args = marks.0.join("args");
     // The stand-in sleeps an hour, so that no start, which beside other cases can take minutes,
-    // outlasts it and the signal finds the case running.
+    // outlasts it and the signal finds the case running. The runner's seconds are that hour as
+    // well: a runner whose wait reads no signal then returns no sooner than the hour, far past
+    // the bound on the return behind the record, where under seconds within that bound it would
+    // end the case at them with the signal's code.
     let quint = format!(
         "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 3600 &\nwait\n",
         args.display()
     );
     let case = listed("progress");
-    let (ran, marked) = std::thread::scope(|scope| {
+    let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
             // install and start beside other cases, so it runs far past either. A wait that ends
@@ -793,16 +796,19 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             };
+            let recorded = std::time::Instant::now();
             interrupt.record(libc::SIGTERM);
-            marked
+            (marked, recorded)
         });
-        let ran = own(&case, &quint, 600, &interrupt);
-        (ran, waiter.join().expect("the waiter ends"))
+        let ran = own(&case, &quint, 3600, &interrupt);
+        let returned = std::time::Instant::now();
+        (ran, returned, waiter.join().expect("the waiter ends"))
     });
     assert!(
         marked,
         "the signal was recorded ahead of the stand-in's mark"
     );
+    assert!(returned.saturating_duration_since(recorded) < Duration::from_secs(600));
     assert_eq!(ran.end, End::Stopped(143));
     assert_eq!(ran.lines, "RUN  progress\n");
     let directory = ran.output.0.join("progress");
