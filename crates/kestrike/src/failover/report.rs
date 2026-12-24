@@ -721,6 +721,7 @@ pub struct VolumeEntry {
     /// request or because it has no exit source.
     pub exit: Option<Exit>,
     pub ended_exit: Option<EndedExit>,
+    pub witness: Option<bool>,
     pub pressure: Pressure,
     /// The last evaluated Report's registrant judgment.
     pub registrants: Option<Registrants>,
@@ -810,8 +811,9 @@ pub struct RecoveryTimes {
 pub struct Retention {
     pub first_damage: Option<Damage>,
     /// Entries installed at the commit, and entries the conversion omitted.
-    pub installed: u64,
-    pub omitted: u64,
+    pub installed: Option<u64>,
+    pub omitted: Option<u64>,
+    pub expired: Option<u64>,
     /// Units the warm bootstrap's allocator holds restored.
     pub held_units: u64,
     /// Slot units that failed a check, and slot units the device could not read.
@@ -1444,6 +1446,7 @@ impl VolumeEntry {
             },
             exit: None,
             ended_exit: None,
+            witness: None,
             pressure: Pressure {
                 frontier: Gauge::Unavailable,
                 ancestry: Gauge::Unavailable,
@@ -1550,6 +1553,13 @@ impl VolumeEntry {
         activated && refused && *self == held
     }
 
+    fn fits_5(&self) -> bool {
+        let counted = |kept: Retention| {
+            kept.installed.is_some() && kept.omitted.is_some() && kept.expired.is_none()
+        };
+        self.ended_exit.is_none() && self.witness.is_none() && self.retention.is_none_or(counted)
+    }
+
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts
     /// it. The bytes carry no schema, so a sender that carries an entry outside a report names `SCHEMA` beside it.
     ///
@@ -1561,7 +1571,7 @@ impl VolumeEntry {
     }
 
     pub fn encode_as<const N: usize>(&self) -> Result<[u8; N], ReportError> {
-        field(N == ENTRY_6 || self.ended_exit.is_none())?;
+        field(self.witness != Some(false) && (N == ENTRY_6 || self.fits_5()))?;
         let bytes = entry_bytes(self);
         Self::decode_as(&bytes).map(|_| bytes)
     }
@@ -1613,7 +1623,8 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
         | u8::from(e.flip) << 2
         | cause
         | u8::from(e.spent) << 5
-        | u8::from(e.captures.side_list) << 6);
+        | u8::from(e.captures.side_list) << 6
+        | u8::from(N == ENTRY_6 && e.witness == Some(true)) << 7);
     w.label(WITHDRAWALS, e.withdrawal);
     w.label(REFUSALS, e.refusal);
     w.u8(index(ENUMERATIONS, &e.enumeration));
@@ -1666,7 +1677,7 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
     ] {
         w.count(time);
     }
-    w.put(retention_bytes(e.retention.as_ref()));
+    w.put(retention_bytes::<N>(e.retention.as_ref()));
     w.gauge(e.suffix.blocks);
     w.count(e.suffix.flush_lag_us);
     w.gauge(e.recovery_io.peak);
@@ -1711,7 +1722,7 @@ fn known_flags(flags: [Option<bool>; 4]) -> u8 {
 /// `Some(r)` starts with byte `1`, followed by the `first_damage` code and the big-endian counts; `None` is
 /// [`RETENTION`] zero bytes.
 #[inline(always)]
-fn retention_bytes(retention: Option<&Retention>) -> [u8; RETENTION] {
+fn retention_bytes<const N: usize>(retention: Option<&Retention>) -> [u8; RETENTION] {
     let mut out = [0; RETENTION];
     let Some(r) = retention else {
         return out;
@@ -1722,9 +1733,18 @@ fn retention_bytes(retention: Option<&Retention>) -> [u8; RETENTION] {
     };
     w.u8(1);
     w.label(DAMAGES, r.first_damage);
-    for count in [r.installed, r.omitted, r.held_units] {
-        w.u64(count);
+    if N == ENTRY_6 {
+        for count in [r.installed, r.omitted, r.expired] {
+            let known = count.and_then(|count| u32::try_from(count).ok());
+            w.u32(known.unwrap_or(u32::MAX));
+        }
+        w.u32(0);
+    } else {
+        for count in [r.installed, r.omitted] {
+            w.u64(count.unwrap_or(0));
+        }
     }
+    w.u64(r.held_units);
     for count in [
         r.failed_units,
         r.unread_units,
@@ -2102,7 +2122,9 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
     let serving = f.label(SERVING)?;
     out.serving = serving;
     let flags = f.u8();
-    flag((flags >> 7 == 0) & (serving.is_some() | (flags & 0x27 == 0)))?;
+    let witnessed = flags >> 7 != 0;
+    flag(((N == ENTRY_6) | !witnessed) & (serving.is_some() | (flags & 0x27 == 0)))?;
+    out.witness = witnessed.then_some(true);
     out.load_cause = match (flags >> 3) & 3 {
         0 => None,
         code => Some(LOAD_CAUSES[usize::from(code) - 1]),
@@ -2218,7 +2240,7 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
             & (times.live_us.zip(times.retained_us))
                 .is_none_or(|(live, retained)| live == retained),
     )?;
-    out.retention = take_retention(&f.bytes())?;
+    out.retention = take_retention::<N>(&f.bytes())?;
     let suffix = Backlog {
         blocks: f.gauge()?,
         flush_lag_us: f.count()?,
@@ -2275,12 +2297,24 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
 /// matches its unit counts: no damage with no failed or unread unit, `Unread` with unread units and no failed one,
 /// `Header`, `Chunk` and `Units` with a failed unit, and `Content` with any counts.
 #[inline(always)]
-fn take_retention(bytes: &[u8; RETENTION]) -> Result<Option<Retention>, ReportError> {
+fn take_retention<const N: usize>(
+    bytes: &[u8; RETENTION],
+) -> Result<Option<Retention>, ReportError> {
     let mut f = Fields { bytes, at: 0 };
     let present = f.u8();
     flag(present == 1 || (present == 0 && bytes[1..] == [0; RETENTION - 1]))?;
     let first_damage = f.label(DAMAGES)?;
-    let (installed, omitted, held_units) = (f.u64(), f.u64(), f.u64());
+    let (installed, omitted, expired) = match N {
+        ENTRY_5 => (Some(f.u64()), Some(f.u64()), None),
+        _ => {
+            let counts = [f.u32(), f.u32(), f.u32()];
+            flag(f.u32() == 0)?;
+            let [installed, omitted, expired] =
+                counts.map(|count| (count != u32::MAX).then_some(u64::from(count)));
+            (installed, omitted, expired)
+        }
+    };
+    let held_units = f.u64();
     let (failed_units, unread_units) = (f.u32(), f.u32());
     field(match first_damage {
         None => (failed_units | unread_units) == 0,
@@ -2292,6 +2326,7 @@ fn take_retention(bytes: &[u8; RETENTION]) -> Result<Option<Retention>, ReportEr
         first_damage,
         installed,
         omitted,
+        expired,
         held_units,
         failed_units,
         unread_units,
@@ -2564,8 +2599,9 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
-        let carried = ENTRY_LEN == ENTRY_6 || entries.iter().all(|e| e.ended_exit.is_none());
-        field(carried).map_err(SealError::Field)?;
+        let carried = ENTRY_LEN == ENTRY_6 || entries.iter().all(VolumeEntry::fits_5);
+        let stated = entries.iter().all(|e| e.witness != Some(false));
+        field(carried && stated).map_err(SealError::Field)?;
         let host = self.envelope.id.host;
         self.carried = (entries.iter())
             .filter_map(|entry| Carried::of(host, entry))

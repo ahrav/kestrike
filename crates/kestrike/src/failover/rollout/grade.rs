@@ -325,7 +325,9 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
     }
     let damaged = renewed
         && ((entry.retention).is_some_and(|kept| {
-            kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
+            kept.first_damage.is_some()
+                || kept.suffix_damage > 0
+                || kept.omitted.is_none_or(|omitted| omitted > 0)
         }) || entry.load_refusal.is_some());
     match damaged {
         true => Some(Reason::LoadDamage),

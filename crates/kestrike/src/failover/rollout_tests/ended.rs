@@ -1,3 +1,4 @@
+use super::gate::solo;
 use super::handover::successor;
 use super::rules::handoff;
 use super::*;
@@ -295,5 +296,29 @@ fn a_refused_transfer_is_read_from_the_ended_exit_of_the_admitted_tenure() {
         world.later(20);
         serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
         assert_eq!(read(&mut gate, &mut world), (halt, 1), "{above}");
+    }
+}
+
+#[test]
+fn an_unknown_omitted_count_grades_the_load_damaged_and_a_count_of_zero_does_not() {
+    let rows = [
+        (Some(0), None),
+        (Some(1), Some(Reason::LoadDamage)),
+        (None, Some(Reason::LoadDamage)),
+    ];
+    for (omitted, halt) in rows {
+        let mut world = solo();
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let action = first.admitted[0];
+        world.later(20);
+        world.complete(&action);
+        let mut kept = damaged().unwrap();
+        kept.first_damage = None;
+        kept.omitted = omitted;
+        world.entry(1).retention = Some(kept);
+        let read = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), halt, "{omitted:?}");
+        assert_eq!(read.state == State::Halted, halt.is_some(), "{omitted:?}");
     }
 }

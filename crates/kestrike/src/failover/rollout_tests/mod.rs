@@ -514,8 +514,9 @@ pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
 pub(crate) fn damaged() -> Option<Retention> {
     Some(Retention {
         first_damage: Some(crate::failover::report::Damage::Chunk),
-        installed: 1,
-        omitted: 0,
+        installed: Some(1),
+        omitted: Some(0),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,

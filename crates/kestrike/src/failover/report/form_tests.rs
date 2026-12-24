@@ -210,3 +210,141 @@ fn a_held_restart_s_entry_keeps_its_kind_beside_an_ended_exit() {
     };
     assert_eq!(serving.encode_as::<ENTRY_6>(), Err(ReportError::Field));
 }
+
+const FLAGS: usize = 37;
+const ACCOUNT: usize = 261;
+
+fn kept(installed: Option<u64>, omitted: Option<u64>, expired: Option<u64>) -> VolumeEntry {
+    let account = Retention {
+        first_damage: None,
+        installed,
+        omitted,
+        expired,
+        held_units: 9,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    VolumeEntry {
+        retention: Some(account),
+        ..bare("vol-0a", RecordedRole::Owner)
+    }
+}
+
+fn counts(entry: &VolumeEntry) -> [Option<u64>; 3] {
+    let account = entry.retention.expect("an account");
+    [account.installed, account.omitted, account.expired]
+}
+
+#[test]
+fn a_schema_6_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknown() {
+    let most = u64::from(u32::MAX - 1);
+    let rows = [
+        ([Some(0), Some(0), Some(0)], [0_u32, 0, 0]),
+        ([Some(most), Some(most), Some(most)], [u32::MAX - 1; 3]),
+        ([Some(7), Some(5), None], [7, 5, u32::MAX]),
+        ([None, None, None], [u32::MAX; 3]),
+    ];
+    for (values, wire) in rows {
+        let entry = kept(values[0], values[1], values[2]);
+        let bytes = entry.encode_as::<ENTRY_6>().unwrap();
+        let mut expected = vec![1, 0];
+        expected.extend(wire.iter().flat_map(|count| count.to_be_bytes()));
+        expected.extend([0; 4]);
+        expected.extend(9_u64.to_be_bytes());
+        assert_eq!(bytes[ACCOUNT..ACCOUNT + 26], expected[..], "{values:?}");
+        assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry), "{values:?}");
+    }
+    for larger in [u64::from(u32::MAX), u64::MAX] {
+        let entry = kept(Some(larger), Some(larger), Some(larger));
+        let bytes = entry.encode_as::<ENTRY_6>().unwrap();
+        let decoded = VolumeEntry::decode_as(&bytes).unwrap();
+        assert_eq!(counts(&decoded), [None; 3], "{larger}");
+    }
+    let bytes = kept(Some(1), Some(2), Some(3))
+        .encode_as::<ENTRY_6>()
+        .unwrap();
+    for free in 0..4 {
+        let mut changed = bytes;
+        changed[ACCOUNT + 14 + free] = 1;
+        assert_eq!(
+            VolumeEntry::decode_as(&changed),
+            Err(ReportError::Flag),
+            "{free}"
+        );
+    }
+}
+
+#[test]
+fn an_account_s_first_byte_admits_the_label_code_0_alone() {
+    let present = kept(Some(1), Some(2), None).encode_as::<ENTRY_6>().unwrap();
+    let absent = bare("vol-0a", RecordedRole::Owner)
+        .encode_as::<ENTRY_6>()
+        .unwrap();
+    assert_eq!((present[ACCOUNT], absent[ACCOUNT]), (1, 0));
+    for code in 1..=127_u8 {
+        for bytes in [present, absent] {
+            let mut labelled = bytes;
+            labelled[ACCOUNT] |= code << 1;
+            let refused = VolumeEntry::decode_as(&labelled);
+            assert_eq!(refused, Err(ReportError::Flag), "code {code}");
+        }
+    }
+}
+
+#[test]
+fn a_witness_is_bit_7_of_the_first_flags_byte_in_schema_6_alone() {
+    let plain = bare("vol-0a", RecordedRole::Owner);
+    let witnessed = VolumeEntry {
+        witness: Some(true),
+        ..plain
+    };
+    let (clear, set) = (
+        plain.encode_as::<ENTRY_6>().unwrap(),
+        witnessed.encode_as::<ENTRY_6>().unwrap(),
+    );
+    assert_eq!((clear[FLAGS] >> 7, set[FLAGS] >> 7), (0, 1));
+    assert_eq!(
+        VolumeEntry::decode_as(&clear).map(|entry| entry.witness),
+        Ok(None)
+    );
+    assert_eq!(VolumeEntry::decode_as(&set), Ok(witnessed));
+    let denied = VolumeEntry {
+        witness: Some(false),
+        ..plain
+    };
+    assert_eq!(denied.encode_as::<ENTRY_6>(), Err(ReportError::Field));
+    assert_eq!(denied.encode_as::<ENTRY_5>(), Err(ReportError::Field));
+    assert_eq!(witnessed.encode_as::<ENTRY_5>(), Err(ReportError::Field));
+    let mut five = plain.encode_as::<ENTRY_5>().unwrap();
+    five[FLAGS] |= 0x80;
+    assert_eq!(VolumeEntry::decode_as(&five), Err(ReportError::Flag));
+}
+
+#[test]
+fn a_schema_5_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness() {
+    let entry = kept(Some(u64::MAX), Some(u64::from(u32::MAX)), None);
+    let bytes = entry.encode_as::<ENTRY_5>().unwrap();
+    let mut expected = vec![1, 0];
+    expected.extend(u64::MAX.to_be_bytes());
+    expected.extend(u64::from(u32::MAX).to_be_bytes());
+    expected.extend(9_u64.to_be_bytes());
+    assert_eq!(bytes[ACCOUNT..ACCOUNT + 26], expected[..]);
+    let decoded = VolumeEntry::decode_as(&bytes).unwrap();
+    assert_eq!((decoded, decoded.witness), (entry, None));
+    for unsealed in [
+        kept(None, Some(1), None),
+        kept(Some(1), None, None),
+        kept(Some(1), Some(1), Some(0)),
+    ] {
+        assert_eq!(unsealed.encode_as::<ENTRY_5>(), Err(ReportError::Field));
+        let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+        let sealed = writer.seal(&state(), &[unsealed], 0, 0);
+        assert_eq!(sealed, Err(SealError::Field(ReportError::Field)));
+    }
+}

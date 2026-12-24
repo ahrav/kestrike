@@ -91,6 +91,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         },
         exit: None,
         ended_exit: None,
+        witness: None,
         pressure: unavailable_pressure(),
         registrants: None,
         hold: None,
@@ -221,8 +222,9 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         },
         retention: Some(Retention {
             first_damage: Some(Damage::Chunk),
-            installed: 37,
-            omitted: 2,
+            installed: Some(37),
+            omitted: Some(2),
+            expired: None,
             held_units: 40,
             failed_units: 1,
             unread_units: 0,
@@ -2287,8 +2289,9 @@ mod field_by_field {
                 let mut rest = Bytes(&rest);
                 let retention = Retention {
                     first_damage: optional(&mut rest, DAMAGES)?,
-                    installed: rest.u64()?,
-                    omitted: rest.u64()?,
+                    installed: Some(rest.u64()?),
+                    omitted: Some(rest.u64()?),
+                    expired: None,
                     held_units: rest.u64()?,
                     failed_units: rest.u32()?,
                     unread_units: rest.u32()?,
@@ -2360,6 +2363,7 @@ mod field_by_field {
             captures,
             exit,
             ended_exit: None,
+            witness: None,
             pressure,
             registrants,
             hold,
@@ -3454,6 +3458,7 @@ fn largest(at: usize) -> VolumeEntry {
             status: *EXITS.last().unwrap(),
         }),
         ended_exit: None,
+        witness: None,
         pressure: Pressure {
             frontier: top,
             ancestry: top,
@@ -3490,8 +3495,9 @@ fn largest(at: usize) -> VolumeEntry {
         },
         retention: Some(Retention {
             first_damage: Some(Damage::Content),
-            installed: u64::MAX,
-            omitted: u64::MAX,
+            installed: Some(u64::MAX),
+            omitted: Some(u64::MAX),
+            expired: None,
             held_units: u64::MAX,
             failed_units: u32::MAX,
             unread_units: u32::MAX,
@@ -5198,8 +5204,9 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
     );
     let account = Retention {
         first_damage: None,
-        installed: 0,
-        omitted: 0,
+        installed: Some(0),
+        omitted: Some(0),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
