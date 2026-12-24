@@ -415,6 +415,15 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 A state directory that ran before and lost its `watermark` has lost the floor the client checks reads against. A
 copy older than the last raise lowers the floor to the copy's marks, and the client then accepts a store that went
 back to any version at or above them ([the reconciler guide](../../agents/reconciler.md#state-directory)).
+A `watermark` that a mount covers is not shown lost by that alone: the service exits 4 with
+`the file watermark stands on another mount than its directory`, or 3 with `Log` where the cover lands during a
+run, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds both exits. A
+bind of the `watermark` at its own name keeps the file's device and inode, so it passes a raise that writes in
+place. A raise that writes the whole file is refused, since the rename of the new file over the bound name fails
+with `EBUSY` and the store client withdraws under `Log` (exit 3), and the next open of the file is refused with
+exit 4. The
+cover alone licenses no step W1 and does not show that the entry beneath the mount holds every raise; step W1
+keeps its own precondition and approvals.
 
 ### Step W1: Restore the watermark file
 
