@@ -763,7 +763,10 @@ no driver file, writes no record and keeps every entry in its directory.
 It runs as root or as the directory's owner, in any PID namespace, and
 takes `--state-dir` alone. A staging name is the name of a record with
 `.tmp` behind it, or another spelling of that name: another ASCII case,
-periods behind it, or bytes outside ASCII in or behind `.tmp`. The records
+periods behind it, or bytes outside ASCII in or behind `.tmp`; an entry
+that its directory resolves a staging name to by a further rule of
+equal names, and lists under a spelling outside these, stays outside the
+run's listing as it stays outside every staging sweep's. The records
 are `mappings`, `authority`, `authority-refused-<digest>`,
 `authority-unconfirmed-<digest>`, `ready`, `end`, `host.key` and
 `assignment` in the state directory, and `shard-<n>`, `replacement-<n>`,
