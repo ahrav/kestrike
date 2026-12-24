@@ -220,9 +220,9 @@ fn planting(lane: &Lane) {
         &cargo,
         &format!(
             "#!/usr/bin/env bash\n\
-             if [ ! -e \"$STUB_DONE\" ]; then\n  : > \"$STUB_DONE\"\n\
-             \x20 if [ -n \"${{STUB_KEPT:-}}\" ]; then\n    ln -s \"$STUB_KEPT\" \"$STUB_LINK\"\n\
-             \x20 else\n    mkfifo \"$STUB_LINK\"\n    cat \"$STUB_LINK\" > /dev/null 2>&1 &\n  fi\n\
+             if [ ! -e \"$STUB_DONE\" ]; then\n\
+             \x20 if [ -n \"${{STUB_KEPT:-}}\" ]; then\n    ln -s \"$STUB_KEPT\" \"$STUB_LINK\" && : > \"$STUB_DONE\"\n\
+             \x20 elif mkfifo \"$STUB_LINK\"; then\n    : > \"$STUB_DONE\"\n    cat \"$STUB_LINK\" > /dev/null 2>&1 &\n  fi\n\
              fi\n\
              exec {} \"$@\"\n",
             quoted(&kept)

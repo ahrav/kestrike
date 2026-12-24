@@ -1149,7 +1149,7 @@ fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
                 .lane
                 .path(&format!("home/.cache/kestrike-kani/{KANI}/bin/cargo-kani")),
             "#!/usr/bin/env bash\n\
-             [ -e \"$STUB_DONE\" ] || { : > \"$STUB_DONE\"; ln -s \"$STUB_KEPT\" \"$STUB_LINK\"; }\n\
+             [ -e \"$STUB_DONE\" ] || { ln -s \"$STUB_KEPT\" \"$STUB_LINK\" && : > \"$STUB_DONE\"; }\n\
              echo 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n",
         );
         let path =
@@ -1263,7 +1263,7 @@ fn a_kani_provision_that_fails_writes_through_no_link_made_at_the_lane_s_own_sum
     fs::remove_file(&complete).unwrap_or_else(|error| panic!("{}: {error}", complete.display()));
     executable(
         &fixture.lane.bin().join("cargo"),
-        "#!/usr/bin/env bash\n: > \"$STUB_DONE\"\nln -s \"$STUB_KEPT\" \"$STUB_LINK\"\nexit 7\n",
+        "#!/usr/bin/env bash\nln -s \"$STUB_KEPT\" \"$STUB_LINK\" && : > \"$STUB_DONE\"\nexit 7\n",
     );
     let (kept, done, summary) = (
         fixture.lane.path("outside.md"),
