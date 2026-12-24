@@ -43,7 +43,7 @@ pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
 pub(crate) use traced::{trace_me, try_trace_me};
 #[cfg(all(target_os = "linux", not(miri)))]
-pub(crate) use watcher::{exempt, inherited_death_signal};
+pub(crate) use watcher::{exempt, inherited_death_signal, watcher_answered};
 
 /// Linux builds outside Miri use `watcher::exempt` to exempt the calling thread from the fork
 /// handler for the duration of `start`.
@@ -55,6 +55,11 @@ pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
 #[cfg(all(target_os = "linux", miri))]
 pub(crate) fn inherited_death_signal() -> libc::c_int {
     -1
+}
+
+#[cfg(all(target_os = "linux", miri))]
+pub(crate) fn watcher_answered() -> bool {
+    false
 }
 
 /// # Panics

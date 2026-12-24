@@ -4,9 +4,14 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::restart::{rerun, started_again};
+use crate::restart::{rerun, started_again, watcher_answered};
 
-const STARTED: &str = "KESTRIKE_CHAOS_HARNESS_ALONE";
+pub(crate) const STARTED: &str = "KESTRIKE_CHAOS_HARNESS_ALONE";
+
+/// [`alone`] uses this panic message when the process that claims the start gets `false` from
+/// `watcher_answered()`.
+pub(crate) const UNWATCHED: &str = "no watcher answered at the start of the process that runs the \
+                                    case alone, so no process ends the commands the case leaves";
 
 /// `built` uses the digest from the case's judge table as a stand-in for a source-derived digest.
 pub(crate) fn built(_top: &Path, judge: &super::Judge<'_>) -> Result<String, crate::json::Text> {
@@ -47,8 +52,14 @@ pub(crate) fn wait_gone(pid: &str) -> bool {
 /// process otherwise. A case runs its body in a process with one thread to prevent a concurrent fork
 /// from inheriting a descriptor the body holds: a writable descriptor for an executable the body
 /// then starts, or a descriptor that holds a file lock the body then takes again.
+///
+/// # Panics
+///
+/// In the process that claims the start, `alone` panics with [`UNWATCHED`] when
+/// `watcher_answered()` returns `false`.
 pub(crate) fn alone(module: &str, name: &str) -> bool {
     if started_again(STARTED).is_some() {
+        assert!(watcher_answered(), "{UNWATCHED}");
         return true;
     }
     let launcher = Command::new(std::env::current_exe().expect("the test executable"));
