@@ -6,6 +6,9 @@
 //!
 //! - REFUSE-BEFORE-ACCESS: [`PrincipalKeys::load`] takes a path, the configuration's principals and its PUT grant
 //!   and holds no disk, store or port, so each refusal returns before any device or store access.
+//! - ONE-CONFIGURATION: [`PrincipalKeys::of`] takes the key file's path, the peers and the PUT grant from one
+//!   loaded configuration, so a start that loads its keys through it hands the key source no peer and no grant
+//!   that another configuration states. [`PrincipalKeys::load`] takes the three apart and pairs nothing.
 //! - KEYS-NOT-QUOTED: no refusal holds key text, and `Debug` prints no key byte. A refusal of the loader's own
 //!   rules names a principal of the configuration or a line number: each line is judged by itself, from its
 //!   bytes, and a line whose key is malformed, bytes that are no text among them, names its principal where
@@ -30,7 +33,7 @@
 
 use std::path::Path;
 
-use super::config::{FileError, lines_of, read};
+use super::config::{Config, FileError, lines_of, read};
 use crate::net::{KEY_LEN, KeyEntry, KeyError, KeyRing, Keys, PutPermits};
 use crate::storage::EngineBudget;
 
@@ -88,6 +91,19 @@ fn key(digits: &[u8]) -> Option<[u8; KEY_LEN]> {
 }
 
 impl PrincipalKeys {
+    /// Reads the key file `config` names, for that configuration's own clients in peer order and its own PUT
+    /// grant (ONE-CONFIGURATION).
+    ///
+    /// # Errors
+    ///
+    /// As [`load`](Self::load).
+    pub fn of(config: &Config) -> Result<Self, KeysError> {
+        let principals: Vec<u32> = (config.clients.iter())
+            .map(|client| client.principal)
+            .collect();
+        Self::load(&config.keys, &principals, &config.put)
+    }
+
     /// Reads the key file at the absolute `path` under the configuration file's rules, for the peers `principals`
     /// in peer order and the PUT grant `put`.
     ///
