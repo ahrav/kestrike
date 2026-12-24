@@ -8,10 +8,9 @@ call.
 
 ## Commands
 
-`init`, `run`, `verdict` and `check` each take the absolute path of the
-configuration file, `check` also takes the absolute path of a candidate
-directory file and, where given, of a kept copy to compare it with, and
-`schema` takes no argument:
+Each command takes the absolute path of the configuration file, and
+`check` also takes the absolute path of a candidate directory file and,
+where given, of a kept copy to compare it with:
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
@@ -19,7 +18,6 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept
-kestrike-reconciler schema
 ```
 
 - `init` validates the configuration and every file it names, creates the
@@ -159,15 +157,6 @@ kestrike-reconciler schema
   After a restart, the content to keep is the one the run's first
   `admitted` line names. `check` of the configured path behind the rename
   compares the file with itself, so run it ahead of the rename.
-- `schema` prints one line on standard output, `status_schema=<n>`, the
-  schema this executable seals, and exits 0
-  ([The sealed status's schema](#the-sealed-statuss-schema)). It is the
-  line a run of the same executable prints. The command loads no
-  configuration, opens neither the state directory nor the store table and
-  sends no request, so it runs from the file ahead of the file's install,
-  as any user, on a host that can run the executable. A word behind
-  `schema` is refused with exit 2, and a standard output that refuses the
-  line ends the command with exit 1 and the refusal on standard error.
 
 `init`, `run` and `verdict` check the configuration file, then the
 directory file, then
@@ -1035,8 +1024,9 @@ accepts no status of the zone from that start on, so `status-absent` fires
 after its window and every other row that reads the status stays quiet,
 the pages among them, as each row's `missing` member states. Before the
 first start of a reconciler executable in a zone, read the schema that
-executable seals from that executable, with `schema` run from the file
-ahead of its install (`<file> schema` prints `status_schema=<n>`), and see
+executable seals from that executable, with `--version` run from the file
+ahead of its install (its line `family=status.sealed writes=<n>-<n>` names
+the schema at both ends), and see
 that the evaluator holds a
 reader for it, built from the status contract of that executable's build,
 beside its reader for the schema the running service seals
@@ -1057,8 +1047,8 @@ failure or a boot takes no reader check: it runs the file at the unit's
 path, and it is a first start only where the same change placed another
 file there. Where the evaluator holds no reader of the schema a run
 seals, `status-absent` fires and the service keeps running. An executable
-that answers `schema` with `unknown command` and exit 2 is of a build
-earlier than the command, and its schema is unread from the file. The one
+that answers `--version` with `unknown command` and exit 2 is of a build
+earlier than that answer, and its schema is unread from the file. The one
 other read of such a file's schema is made while it runs: the SHA-256 of
 the running executable beside the running invocation's line, which the
 status reader entry of RB-activation step 11 keeps as a running-file
@@ -1078,7 +1068,7 @@ and a copy the collector holds among them, on a step up of the schema and
 on a return to the earlier one alike. A running process seals the schema
 of the file it was started from until it ends, so a replaced file alone
 retires no reader. The running schema is read from the running
-invocation's line and each startable file's with `schema`, as above.
+invocation's line and each startable file's with `--version`, as above.
 
 The deploy gate compares no status schema. Its format table lists the
 formats that one build of the fleet reads from another, and the status is
@@ -1325,7 +1315,7 @@ as the user `kestrike-reconciler` with the configuration at
 order.
 
 First, while the executable stands at a path that no unit starts, read the
-schema it seals with `schema` and make the check of
+schema it seals with `--version` and make the check of
 [The sealed status's schema](#the-sealed-statuss-schema), which the status
 reader entry of
 [RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
