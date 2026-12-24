@@ -815,4 +815,5 @@ fn a_successor_that_waits_behind_its_bound_in_a_zone_with_no_other_host_takes_th
 }
 
 mod kept_attach;
+mod share;
 mod run_ends;

@@ -2322,11 +2322,19 @@ impl<'a> Zone<'a> {
         let mut skipped = Vec::new();
         let mut paced = Vec::new();
         let mut waiting: Vec<Start<'a>> = Vec::new();
+        let silenced: BTreeSet<Shard> = self.silent.iter().map(|&(shard, _)| shard).collect();
+        let half = (config.attach_starts_per_window as usize).div_ceil(2);
+        let mut held = (context.starts.iter())
+            .filter(|((shard, ..), at)| in_window(**at) && silenced.contains(shard))
+            .count();
+        let shares = |need: Need, shard: Shard, held: usize| {
+            need == Need::Standby && held >= half && silenced.contains(&shard)
+        };
         // The start credit an attach under `key` takes once admitted with `opened` starts in the window, or what
         // stops it. A live attach meets neither a hold nor the window and takes no credit. A hold stops every new
         // attach. A new attach whose start the window already holds takes no credit, and the full window does not
         // stop it.
-        let bars = |attach: Attach, key: &(Shard, Host, VolumeId), opened: usize| {
+        let bars = |attach: Attach, key: &(Shard, Host, VolumeId), shared: bool, opened: usize| {
             if attach != Attach::Open {
                 return Ok(0);
             }
@@ -2334,6 +2342,9 @@ impl<'a> Zone<'a> {
                 return Err(Bar::Hold);
             }
             let known = (context.starts.get(key)).is_some_and(|&at| in_window(at));
+            if !known && shared {
+                return Err(Bar::Share);
+            }
             if !known && opened >= config.attach_starts_per_window as usize {
                 return Err(Bar::Window);
             }
@@ -2371,7 +2382,8 @@ impl<'a> Zone<'a> {
                     else {
                         continue;
                     };
-                    let Ok(credit) = bars(attach, &(shard, host, record.active), opened) else {
+                    let Ok(credit) = bars(attach, &(shard, host, record.active), false, opened)
+                    else {
                         continue;
                     };
                     refused += 1;
@@ -2396,11 +2408,12 @@ impl<'a> Zone<'a> {
                     // A hold or the full window that would stop this start's new attach with a unit free judges
                     // it: a start under a hold enters neither list, and one the window stops is the window's.
                     let chosen = self.choose(start.records, start.need, start.incumbent, &tally);
+                    let shared = shares(start.need, shard, held);
                     let bar = (chosen.ok()).and_then(|(host, attach)| {
-                        bars(attach, &(shard, host, record.active), opened).err()
+                        bars(attach, &(shard, host, record.active), shared, opened).err()
                     });
                     match bar {
-                        Some(Bar::Hold) => {}
+                        Some(Bar::Hold | Bar::Share) => {}
                         Some(Bar::Window) => paced.push(at),
                         None => skipped.push(at),
                     }
@@ -2431,9 +2444,9 @@ impl<'a> Zone<'a> {
                 host,
             };
             let key = (shard, host, record.active);
-            let credit = match bars(attach, &key, opened) {
+            let credit = match bars(attach, &key, shares(start.need, shard, held), opened) {
                 Ok(credit) => credit,
-                Err(Bar::Hold) => continue,
+                Err(Bar::Hold | Bar::Share) => continue,
                 Err(Bar::Window) => {
                     if standby {
                         paced.push(at);
@@ -2443,6 +2456,7 @@ impl<'a> Zone<'a> {
             };
             if attach == Attach::Open {
                 opened += credit;
+                held += credit * usize::from(silenced.contains(&shard));
                 admitted.push(key);
             }
             if slot.is_none_or(|slot| slot.host != host) {
@@ -2566,6 +2580,7 @@ struct Admission {
 enum Bar {
     Hold,
     Window,
+    Share,
 }
 
 /// The layout refusal that the create step raises for `receipt` ahead of its spend, also on a tick whose budgets

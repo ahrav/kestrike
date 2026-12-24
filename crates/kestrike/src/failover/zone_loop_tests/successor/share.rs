@@ -1,0 +1,82 @@
+use super::*;
+
+const HOSTS: u64 = 12;
+
+fn zone(shards: u32, per_window: u32) -> Cell {
+    let mut config = config_of(shards as usize);
+    config.attach_starts_per_window = per_window;
+    let mut cell = Cell::with(HOSTS, shards, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
+    cell.run_until(400, Cell::designated);
+    for _ in 0..70 {
+        cell.tick();
+    }
+    cell
+}
+
+fn stop_every_wait(cell: &mut Cell, shards: u32) {
+    for shard in 1..=shards {
+        for number in 1..=HOSTS {
+            cell.fixture.stopped.insert((number, shard));
+        }
+    }
+}
+
+fn starts(cell: &mut Cell, ticks: usize) -> Vec<(usize, u32)> {
+    let mut seen = Vec::new();
+    for at in 0..ticks {
+        let (survey, _) = cell.tick();
+        let started = survey.plan().starts.iter();
+        seen.extend(started.map(|&(shard, ..)| (at, shard.get())));
+    }
+    seen
+}
+
+fn at_tick(at: usize, shards: std::ops::RangeInclusive<u32>) -> Vec<(usize, u32)> {
+    shards.map(|shard| (at, shard)).collect()
+}
+
+#[test]
+fn a_lone_silent_shard_takes_its_turns_inside_the_share() {
+    let mut cell = zone(1, 16);
+    stop_every_wait(&mut cell, 1);
+    let turns: Vec<usize> = (starts(&mut cell, 200).iter()).map(|&(at, _)| at).collect();
+    assert_eq!(turns, [9, 23, 37, 86, 100, 149, 163]);
+}
+
+fn lost_standby_s_start(silent: u32) -> (Vec<(usize, u32)>, Option<(usize, u32)>) {
+    let mut cell = zone(10, 8);
+    stop_every_wait(&mut cell, silent);
+    let before = starts(&mut cell, 50);
+    let lost = cell.shard(7).standby.unwrap();
+    let named = |cell: &Cell, number: u32| cell.shard(number).standby == Some(lost);
+    let needs: Vec<u32> = (1..=10).filter(|&number| named(&cell, number)).collect();
+    assert_eq!(needs, [7]);
+    cell.lose(lost.get());
+    (before, starts(&mut cell, 30).first().copied())
+}
+
+#[test]
+fn a_lost_host_s_need_gets_its_start_beside_four_silent_shards_as_with_none() {
+    let (before, beside) = lost_standby_s_start(4);
+    assert_eq!(before, at_tick(9, 1..=4), "half of the window of eight");
+    let (none, alone) = lost_standby_s_start(0);
+    assert_eq!((none, alone), (Vec::new(), Some((6, 7))));
+    assert_eq!(beside, alone);
+}
+
+#[test]
+fn a_zone_whose_standbys_all_stop_keeps_the_whole_window_while_its_successors_wait() {
+    let mut cell = zone(10, 8);
+    let stopped: Vec<Host> = (1..=10)
+        .map(|shard| cell.shard(shard).standby.unwrap())
+        .collect();
+    for (shard, standby) in (1..=10).zip(&stopped) {
+        cell.fixture.stopped.insert((standby.get(), shard));
+    }
+    let wave = [at_tick(9, 1..=4), at_tick(13, 5..=8)].concat();
+    assert_eq!(starts(&mut cell, 60), wave);
+    let succeeded = |shard: u32| cell.shard(shard).standby != Some(stopped[shard as usize - 1]);
+    let moved: Vec<u32> = (1..=10).filter(|&shard| succeeded(shard)).collect();
+    assert_eq!(moved, [1, 2, 3, 4, 5, 6, 7, 8]);
+}
