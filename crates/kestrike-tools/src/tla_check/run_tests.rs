@@ -1164,8 +1164,10 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
 const RETURNED: Duration = Duration::from_secs(600);
 
 /// A stalled step's signal is recorded once its stand-in's `java.pid` stands, or [`STARTED`] behind
-/// the case's start. The stand-in sleeps an hour, and the case requires the run to return within
-/// [`RETURNED`] of the record. Each step's limit is that hour as well: a run that ends a stalled
+/// the case's start; the case requires the mark ahead of the record, so the signal finds the
+/// stand-in running. The stand-in sleeps an hour, and the case requires the run to return within
+/// [`RETURNED`] of the record, counted from an instant ahead of the record to the run's return.
+/// Each step's limit is that hour as well: a run that ends a stalled
 /// step only at its limit returns an hour behind that step's start, past [`RETURNED`] of a record
 /// that stands at most [`STARTED`] behind the case's start. Under the ordinary limit of
 /// `tla2sany.SANY`, which equals [`RETURNED`], such a run would return inside the bound.
@@ -1197,14 +1199,21 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
         };
         let mut out = Vec::new();
         let began = Instant::now();
-        let (result, recorded) = thread::scope(|scope| {
+        let (result, returned, recorded) = thread::scope(|scope| {
             let recording = stalled.map(|_| {
                 scope.spawn(|| {
-                    while java_pid(&marker).is_none() && began.elapsed() < STARTED {
+                    let marked = loop {
+                        if java_pid(&marker).is_some() {
+                            break true;
+                        }
+                        if began.elapsed() >= STARTED {
+                            break false;
+                        }
                         thread::sleep(Duration::from_millis(5));
-                    }
+                    };
+                    let recorded = Instant::now();
                     interrupt.record(signal);
-                    Instant::now()
+                    (marked, recorded)
                 })
             });
             let result = run_with(
@@ -1220,10 +1229,17 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
                 limits,
                 Some(&interrupt),
             );
-            let recorded = recording.map_or(began, |recording| recording.join().unwrap());
-            (result, recorded)
+            let returned = Instant::now();
+            // With no stalled step the signal stands ahead of the run, and no mark is owed.
+            let recorded = recording.map_or((true, began), |recording| recording.join().unwrap());
+            (result, returned, recorded)
         });
-        assert!(recorded.elapsed() < RETURNED);
+        let (marked, recorded) = recorded;
+        assert!(
+            marked,
+            "the signal was recorded ahead of the stand-in's mark"
+        );
+        assert!(returned.saturating_duration_since(recorded) < RETURNED);
         assert!(
             matches!(result, Err(RunFailure::Interrupted(found)) if found == signal),
             "{result:?}"
