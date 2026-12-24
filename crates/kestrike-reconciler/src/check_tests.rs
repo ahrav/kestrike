@@ -499,6 +499,22 @@ fn the_word_uncompared_admits_a_candidate_over_a_compared_file_that_fails_a_chec
         line.ends_with("shard 2 listed, units 64, slots 3, slot_units 3, entries 64"),
         "{line}"
     );
+    let retired = candidate(&scratch, |directory| {
+        directory["version"] = json!(2);
+        directory["hosts"][0]["state"] = json!("retired");
+    });
+    let host = Host::new(11).unwrap();
+    let unnamed = super::check(&config, &retired, &words).unwrap_err();
+    assert!(
+        matches!(&unnamed, Refused::Retire { unnamed, unretired } if *unnamed == [host] && unretired.is_empty()),
+        "{unnamed}"
+    );
+    let named = Words {
+        retire: vec![host],
+        ..words
+    };
+    let listed = super::check(&config, &retired, &named).unwrap().to_string();
+    assert!(listed.contains("; host 11 listed, retired, "), "{listed}");
 }
 
 #[test]

@@ -1,9 +1,10 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use kestrike::failover::records::Host;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
@@ -443,9 +444,14 @@ fn a_lock_path_that_holds_no_lock_file_of_its_own_stops_the_install() {
     let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (opened, done) = std::sync::mpsc::channel();
     let writer = {
         let fifo = fifo.clone();
-        std::thread::spawn(move || fs::OpenOptions::new().write(true).open(fifo).map(drop))
+        std::thread::spawn(move || {
+            let end = fs::OpenOptions::new().write(true).open(fifo).map(drop);
+            let _ = opened.send(());
+            end
+        })
     };
     let before = site.entries();
     let refused = |lock: &Path, cause: &str| {
@@ -473,7 +479,7 @@ fn a_lock_path_that_holds_no_lock_file_of_its_own_stops_the_install() {
     refused(site.scratch.path(), "not a regular file");
     refused(&fifo, "not a regular file");
     assert!(
-        !writer.is_finished(),
+        done.recv_timeout(Duration::from_millis(300)).is_err(),
         "the lock's open took the FIFO's other end"
     );
     let own = "which is no lock file of its own";
@@ -484,8 +490,13 @@ fn a_lock_path_that_holds_no_lock_file_of_its_own_stops_the_install() {
     refused(&link, &format!("it is the directory file, {own}"));
     refused(&candidate, &format!("it is the candidate, {own}"));
     assert!(site.entries() == before, "an entry changed");
-    drop(File::open(&fifo).unwrap());
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
     writer.join().unwrap().unwrap();
+    drop(reader);
 }
 
 #[test]
