@@ -4371,6 +4371,10 @@ fn a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it() {
             "clause 1: crates/kestrike/src/failover/reconcile.rs declares StandbyGate with another field list than the rule lists"
         ]
     );
+    let kept = Kept::new();
+    let changed = Reading::of(&files).kept(&kept, "", RECONCILE, &files[RECONCILE], || "changed");
+    let standing = Reading::of(tree()).kept(&kept, "", RECONCILE, &tree()[RECONCILE], || "tree");
+    assert_eq!((changed, standing), ("changed", "tree"));
     assert_eq!(findings(tree()), [""; 0]);
 }
 
@@ -4395,7 +4399,8 @@ fn a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind
     let kept = Kept::new();
     let absent = Reading::of(&files).kept(&kept, "", RECONCILE, "", || "absent");
     let standing = Reading::of(tree()).kept(&kept, "", RECONCILE, &tree()[RECONCILE], || "tree");
-    assert_eq!((absent, standing), ("absent", "tree"));
+    let again = Reading::of(tree()).kept(&kept, "", RECONCILE, &tree()[RECONCILE], || "again");
+    assert_eq!((absent, standing, again), ("absent", "tree", "tree"));
     assert_eq!(findings(tree()), [""; 0]);
 }
 
@@ -4411,6 +4416,17 @@ fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_
         [
             "clause 4: scripts/tool.sh holds kestrike_lab, and the file can set a cfg",
             "clause 6: scripts/tool.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
+        ]
+    );
+    const ADDED: &str = "scripts/added.sh";
+    assert!(!tree().contains_key(ADDED));
+    let mut files = tree().clone();
+    files.insert(ADDED.to_owned(), tree()[LANE].clone());
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 4: scripts/added.sh holds kestrike_lab, and the file can set a cfg",
+            "clause 6: scripts/added.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
         ]
     );
     assert_eq!(findings(tree()), [""; 0]);
