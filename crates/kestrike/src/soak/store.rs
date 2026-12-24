@@ -1920,7 +1920,7 @@ fn unguarded(
             return Ok(true);
         }
         let own = |entry: &std::fs::Metadata| entry.nlink() == 1 && entry.uid() == store.owner;
-        let read = (store.held.regular(OsStr::new(name), false))
+        let read = (store.held.regular_placed(OsStr::new(name), false))
             .and_then(|file| FileLog::staged_bytes(&file, own));
         let judged = read.and_then(|bytes| match bytes.is_empty() {
             true => Ok(Some(None)),

@@ -730,6 +730,19 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
         mount_code(&source, &dir.join(name), c"", libc::MS_BIND)?;
     }
     mount_code(&log, &swept.join("watermark"), c"", libc::MS_BIND)?;
+    let blank = root.join("blank");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&blank)
+        .map_err(|_| NO_STORE)?;
+    super::staged(
+        &log_of(&blank),
+        &Watermark::default().encode().map_err(|_| NO_STORE)?,
+    );
+    super::staged(&blank.join("watermark.tmp"), b"");
+    super::staged(&root.join("empty"), b"");
+    let stage = blank.join("watermark.tmp");
+    mount_code(&root.join("empty"), &stage, c"", libc::MS_BIND)?;
     let cover = fs::metadata(&log).map_err(|_| NO_STORE)?;
     let cover = (cover.dev(), cover.ino());
     let record = [(std::ffi::OsString::from("authority"), cover)];
@@ -768,6 +781,10 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
         format!(
             "the reset's look, a covered first coverage page: {:?}",
             look(&covers[1].0, false, &[])?
+        ),
+        format!(
+            "the reset's look, an empty file bound at the watermark's staging name: {:?}",
+            look(&blank, true, &[])?
         ),
     ])
 }
@@ -813,6 +830,11 @@ fn each_later_look_at_a_covered_watermark_answers_its_placement() {
                     format!(
                         "the reset's look, a covered first coverage page: {}",
                         unheld("page-1-0")
+                    ),
+                    format!(
+                        "the reset's look, an empty file bound at the watermark's staging name: Err(\"soak \
+                         store: the watermark's file cannot be held to the store directory's mount, and \
+                         nothing is removed: the file watermark.tmp {OTHER_MOUNT}\")"
                     ),
                 ],
                 "each look behind the first open answers a covered watermark with its placement"
