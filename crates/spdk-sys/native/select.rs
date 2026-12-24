@@ -206,10 +206,10 @@ pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
 
 /// Creates the file at `path`, open for reading and writing, with the permission bits of `like`
 /// and the owner's read bit. The file is made exclusively, so an entry that stands at the path
-/// fails the call with [`io::ErrorKind::AlreadyExists`]. On Unix the file is created under those
-/// bits, so a copy of a file that others may not read is at no moment open to them, and its
-/// owner reads it where `like` is read through a group alone; the bits are set once more behind
-/// the creation, since the mask of the process takes bits away from a file it creates.
+/// fails the call with [`io::ErrorKind::AlreadyExists`]. On Unix the file's mode at its creation
+/// is no wider than those bits, which the mask of the process may narrow, so a copy of a file
+/// that others may not read is at no moment open to them; the bits are then set whole, and its
+/// owner reads the file where `like` is read through a group alone.
 ///
 /// # Errors
 ///

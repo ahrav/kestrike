@@ -156,8 +156,8 @@ fn probe(plain: Option<&str>) -> String {
             "static" => "static",
             _ => panic!("unknown link-plan line {line}"),
         };
-        // The probe searches as the build does: an archive's own directory is a search path
-        // only where the build handed on no digest of the install.
+        // The probe names the directories that the build names: an archive's own directory only
+        // where the build handed on no digest of the install. Their order is the probe's own.
         if env!("SPDK_SYS_INSTALL_PATCHES").is_empty() {
             rustc.arg(format!("-Lnative={}", path.parent().unwrap().display()));
         }

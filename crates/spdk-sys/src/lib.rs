@@ -51,9 +51,11 @@
 //! Install a manual build into a prefix that no controlled build wrote, or
 //! remove that build's `share/spdk-sys` ahead of the install: a manual
 //! install leaves a build record that stands there in place. Where that
-//! record holds `Archive: ` lines, its rows of the replaced archives
-//! withhold the patch set from the build of this crate; a record with no
-//! such line is read as the install's.
+//! record holds `Archive: ` lines, they withhold the patch set where a
+//! linked archive's copy is not the one its row states, under the
+//! conditions that `INSTALL_PATCHES` states; a record with no such line is
+//! read as the install's where the build's starter states no measure of
+//! the archives, and gives no patch set where it states one.
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!

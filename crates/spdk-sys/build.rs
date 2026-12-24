@@ -56,8 +56,8 @@
 //! script does not name reaches the directory: one of the linker's own, a
 //! directory of `LIBRARY_PATH`, or a path of the Rust flags or of another
 //! build script. Where it hands on none, the library
-//! directory is a third path behind those two, and no copy of such an
-//! archive stays in the copies' directory. Where the record holds
+//! directory is a third path behind those two, and the build removes its
+//! copies of such archives from the copies' directory. Where the record holds
 //! `Archive: ` lines, under a stated measure and with none, the
 //! digest is handed on only where besides the SHA-256 of each copy, the
 //! plan's and the bare names', stands in the record's one line of
@@ -365,7 +365,8 @@ fn main() {
     // bare name's copy that fails, a copy that the record states no such row for or that is not
     // read, such a row with no copy, and two rows of one name, whatever archive the name is, give
     // no digest and fail no build, and the copies of the
-    // bare names' archives are then removed: no link line names them. The digest comes with
+    // bare names' archives are then removed, each that the file system removes: no link line
+    // names them. The digest comes with
     // the bare names whose copies the link then takes.
     let (staged, copies) = staged_archives(&libdir, &plan, sources, &out);
     let installed = agreed.and_then(|(patches, rows, bare)| {
@@ -605,8 +606,10 @@ fn staged_archives(
 /// directory `staged` under its checked link name, and gives each copy with its archive's
 /// installed file name. `None` where a copy is not made, or does not open with the magic of an
 /// archive that holds its members, as a thin archive's does not: each copy this call made is
-/// removed, so the copies' directory holds no file that no link line names, the install gives no
-/// digest, and the build goes on and links the library from the library directory. A copy
+/// removed, the install gives no digest, and the build goes on with the library directory
+/// among its link search paths, where the link searches for the library by its own name. A
+/// removal that the file system refuses is passed over, and a file that so stays is named by
+/// no link line. A copy
 /// joins the batch at its creation by this call and no sooner: where the archive's metadata is
 /// not read or the copy's name is taken, as by a plan's archive of the same name, the call
 /// gives `None` and the file that stands at that name is left.
@@ -633,8 +636,9 @@ fn staged_bare(staged: &Path, bare: Vec<(String, fs::File)>) -> Option<Vec<(Path
     Some(copies)
 }
 
-/// Removes each copy of `batch`, the copies of the bare names' archives that one run made; a
-/// copy that does not stand is passed over.
+/// Removes each copy of `batch`, the copies of the bare names' archives that one run made. A
+/// copy that does not stand, or whose removal the file system refuses, is passed over: no link
+/// line names a file that stays.
 fn removed(batch: &[(PathBuf, String)]) {
     for (copy, _) in batch {
         let _ = fs::remove_file(copy);
@@ -642,8 +646,9 @@ fn removed(batch: &[(PathBuf, String)]) {
 }
 
 /// Copies the open archive `source` to the new file `copy`, which [`select::created`] makes
-/// exclusively and with the archive's permission bits from its creation, and returns the
-/// copy's first eight bytes, as [`filled`] gives them.
+/// exclusively, under a mode at its creation that is no wider than its final bits, and returns
+/// the copy's first eight bytes, as [`filled`] gives them. The final bits are the permission
+/// bits that the archive's metadata held when this call read it, with the owner's read bit.
 fn copied(source: fs::File, copy: &Path) -> io::Result<[u8; 8]> {
     let archive = source.metadata()?;
     let written = select::created(copy, &archive)?;
