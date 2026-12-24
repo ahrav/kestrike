@@ -45,6 +45,14 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     reading(path, source_in(root, path)?)
 }
 
+pub(crate) fn flat(path: &str) -> Result<Reading, String> {
+    flat_in(&top(), path)
+}
+
+pub(super) fn flat_in(root: &Path, path: &str) -> Result<Reading, String> {
+    Ok(read_as(path, source_in(root, path)?)?.joined())
+}
+
 /// `read_as` returns the reading of the document at `path` with its mask. `text` holds the line
 /// endings of its file. A Rust file is read as [`source::code`] gives it, with each literal's
 /// content veiled. Every other text has `\r\n` and `\r` read as `\n`: a Markdown document that
@@ -163,8 +171,11 @@ impl<'a> Documents<'a> {
     /// mark holds. Every other region reads the document's reading.
     fn region(&mut self, path: &str, region: &[Cut]) -> Result<Found, String> {
         let read = self.get(path);
-        if let Some((Cut::Written, rest)) = region.split_first() {
+        if let Some((first @ Cut::Written, rest)) = region.split_first() {
             let source = read.source.as_ref().map_err(Clone::clone)?;
+            if source.is_empty() {
+                return Err(format!("{first}: the cut leaves an empty text"));
+            }
             return cut_reading(&Reading::plain(source.clone()), rest);
         }
         let text = read.text.as_ref().map_err(Clone::clone)?;

@@ -2470,7 +2470,9 @@ text, and it fails on a text region whose characters other than white space all 
 destination, an info string or a literal's content. A row that reads a doc comment or the words of a literal opens its region with the cut
 `{"written": true}` and reads the file as it stands, where every place holds. A hand case reads
 the text `document` gives, and a Rust file as it stands through `written`; the rule of places is
-the row check's.
+the row check's. A hand case that counts a mark in a document's code counts through `flat`,
+which gives the document with its runs of white space joined and counts the places that hold, so
+a fragment inside a literal's content counts for none.
 
 The cuts, each a JSON object:
 
@@ -2510,7 +2512,8 @@ The cuts, each a JSON object:
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.
 - `{"written": true}`: first in the region of a word row over a `.rs` document, the file as it
-  stands, its comments and the contents of its literals included, for the cuts behind it.
+  stands, its comments and the contents of its literals included, for the cuts behind it. The
+  cut fails on an empty file, as each cut that leaves an empty text does.
 
 A cut by a step, a field, a section, a row or a line reads one line at a time, so a name that holds a
 line feed opens no line. A heading, field, header row, line, decision row or `{"id": X}` that a cut

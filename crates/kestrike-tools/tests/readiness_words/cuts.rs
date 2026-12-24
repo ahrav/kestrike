@@ -135,7 +135,7 @@ const SPELLED: &str = "the region of a Markdown document holds a backslash, whic
 /// inside it, and at every place of a mark of white space alone. `page` is `true` for the text of
 /// a Markdown document and for each part cut from it.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Reading {
+pub(crate) struct Reading {
     text: String,
     mask: String,
     page: bool,
@@ -232,7 +232,7 @@ impl Reading {
     }
 
     /// The count of the places of `mark` that hold, left to right, none overlapping another.
-    pub(super) fn count(&self, mark: &str) -> usize {
+    pub(crate) fn count(&self, mark: &str) -> usize {
         let (mut count, mut from) = (0, 0);
         while let Some(at) = self.place(mark, from) {
             count += 1;
@@ -281,7 +281,7 @@ impl Reading {
 
     /// The text with each run of white space as one blank and none at either end, as `joined`
     /// gives it, and the mask's bytes of the characters kept.
-    fn joined(&self) -> Self {
+    pub(super) fn joined(&self) -> Self {
         let (mut text, mut mask) = (String::new(), String::new());
         let mut gap = false;
         for (at, each) in self.text.char_indices() {

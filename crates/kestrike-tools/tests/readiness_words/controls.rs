@@ -13,10 +13,10 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
 use super::cuts::cut_all;
-use super::held::{document_in, held_in};
+use super::held::{document_in, flat_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk};
-use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top};
+use super::{Cut, Reading, Region, Row, Step, cut, document, hand, held, table, top};
 use crate::scratch_support::scratch_root;
 
 /// A directory of mode 0700 that the case made under a fresh name in the scratch root, with the
@@ -75,6 +75,10 @@ impl Tree {
     /// `document` reads `path` below the case's directory as the row check reads a row's document.
     pub(super) fn document(&self, path: &str) -> Result<String, String> {
         document_in(&self.0, path)
+    }
+
+    pub(super) fn flat(&self, path: &str) -> Result<Reading, String> {
+        flat_in(&self.0, path)
     }
 }
 

@@ -7,6 +7,7 @@ use kestrike_tools::text::Text;
 use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::read::read_text;
 use super::source::{FRONTMATTER, LIFETIME, PREFIXED};
+use super::texts::joined;
 use super::{cut, document, written};
 
 const GUARD: &str = "if !unsettled.retires {";
@@ -355,6 +356,34 @@ fn the_cut_written_stands_first_in_the_region_of_a_row_over_a_rust_file() {
         cut("// a\n", &cuts),
         Err("cut written: the cut opens the region of a row over a `.rs` document".to_owned())
     );
+}
+
+#[test]
+fn the_cut_written_fails_on_an_empty_file_as_every_cut_that_leaves_an_empty_text() {
+    let tree = Tree::new();
+    tree.write("empty.rs", b"");
+    tree.write("blank.rs", b"\n");
+    let whole = r#"[{"written": true}]"#;
+    failed_on(
+        "empty.rs",
+        tree.row(&row_on("empty.rs", whole, &without(GUARD))),
+        &["cut written: the cut leaves an empty text"],
+    );
+    let read = tree.row(&row_on("blank.rs", whole, &without(GUARD)));
+    assert_eq!(read, NONE);
+}
+
+#[test]
+fn a_flat_reading_counts_a_fragment_in_code_and_none_inside_a_literal_s_content() {
+    let tree = Tree::new();
+    let text = "fn f() {\n    g();\n}\nconst T: &str = \"fn f() { g(); }\";\n";
+    tree.write("code.rs", text.as_bytes());
+    let fragment = "fn f() { g(); }";
+    let document = tree.document("code.rs").expect("the file reads");
+    assert_eq!(joined(&document).matches(fragment).count(), 2);
+    let flat = tree.flat("code.rs").expect("the file reads");
+    assert_eq!(flat.count(fragment), 1);
+    assert_eq!(flat.count("const T: &str = \"fn f()"), 1);
 }
 
 /// `written` returns this crate's source reader with its module comment, which `document`
