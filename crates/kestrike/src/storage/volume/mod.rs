@@ -212,6 +212,8 @@ pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
+mod suffix_closed_end_tests;
+#[cfg(test)]
 mod suffix_failed_tail_tests;
 #[cfg(test)]
 mod suffix_remove_tests;

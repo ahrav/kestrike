@@ -140,6 +140,7 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, entries};
 use super::requests::RequestId;
 
 mod alarm_histories;
+mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
 mod failed_tail;
