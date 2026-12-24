@@ -114,7 +114,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Deviation:** as that runbook.
 - **Retry or reconcile:** none, but the repeat that the Action states.
 - **Rollback or roll-forward:** if this run stops on a repeat of this step while a host it started in step 3
-  still awaits step 4's verification, leave the hold set and any claim standing; record a stop, not a rollback.
+  still awaits step 4's verification, or on a repeat that step 5 ordered, leave the hold set and any claim
+  standing; record a stop, not a rollback.
   At rollback, clear the hold where this run is the run that set it, as step 1 of RB-zone-hold
   finds that run under the lock. An inherited hold stays set at this rollback,
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of

@@ -219,6 +219,9 @@ hold.
   whatever `holds.operator` reads.
   After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
   writes no flag.
+  If a fresh document cannot be read, record that and do not rely on the hold an older document displays.
+  If `directory_version` is null, record the displayed hold but do not rely on it or edit the hold by it: that
+  tick admitted no directory, so open [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal.
   A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
