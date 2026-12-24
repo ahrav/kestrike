@@ -1661,6 +1661,19 @@ fn a_lock_built_over_a_closed_table_answers_closed_at_its_first_turn() {
     assert!(work.is_empty(), "a closed table hands out no work");
 }
 
+/// AN EMPTY TURN TAKES NO LOCK behind a stop that no close came ahead of: the stop closes admission itself and writes the word, so the turn behind it answers closed, where a stop that left the word answers open.
+#[test]
+fn a_turn_behind_a_stop_alone_answers_closed() {
+    let lock = Shared::new(Table::new(1, LIMITS), Monotonic::start());
+    lock.stop();
+    let mut work = Vec::new();
+    assert!(
+        matches!(lock.drain(&mut work), (_, true)),
+        "the turn reads the close the stop made"
+    );
+    assert!(work.is_empty(), "a stopped table hands out no work");
+}
+
 /// AN EMPTY TURN TAKES NO LOCK behind a section that took the table's last work away: the section writes the word false, so the turn behind it reads its time with no lock. Three such sections stand here, each over a table whose one piece of work it removes: a take and a wait that end a queued request at its deadline, the clock held at that deadline, and a publication that retires a request whose cancel no turn took. A section that left the word as it stood sends the next turn into its own section, where the probe finds the lock held.
 #[test]
 fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
