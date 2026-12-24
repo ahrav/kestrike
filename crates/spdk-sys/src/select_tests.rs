@@ -947,7 +947,8 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
     let made = Command::new("mkfifo").arg(&record).status().unwrap();
     assert!(made.success(), "mkfifo {}", record.display());
     let (root, place) = (prefix.clone(), below.clone());
-    let opened = within(move || Held::open(&root).is_some_and(|held| held.beneath(&place).is_some()));
+    let opened =
+        within(move || Held::open(&root).is_some_and(|held| held.beneath(&place).is_some()));
     assert!(!opened, "a FIFO at the name");
     std::fs::remove_file(&record).unwrap();
     std::fs::create_dir(&record).unwrap();
@@ -4739,6 +4740,13 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
             (installed.dev(), installed.ino()),
             (copied.dev(), copied.ino()),
             "{} is a link to {}",
+            copy.display(),
+            archive.display()
+        );
+        assert_eq!(
+            copied.mode() & 0o7777,
+            installed.mode() & 0o7777,
+            "{} has other permissions than {}",
             copy.display(),
             archive.display()
         );

@@ -560,20 +560,24 @@ fn staged_archives(
     (staged, copies)
 }
 
-/// Copies the open archive `source`, or the file at `installed` where there is none, to `copy`,
-/// gives the copy the archive's modification time and returns the copy's first eight bytes. Cargo
+/// Copies the open archive `source`, or the file at `installed` where there is none, to the new
+/// file `copy`, which takes the archive's permissions ahead of its first byte and the archive's
+/// modification time behind its last, and returns the copy's first eight bytes. The copy is made
+/// exclusively: an entry that stands at its name fails it. Cargo
 /// reruns the build script when a path listed by `rerun-if-changed` has a modification time later
 /// than the script's last start.
 fn copied(source: Option<fs::File>, installed: &Path, copy: &Path) -> io::Result<[u8; 8]> {
     let mut source = source.map_or_else(|| fs::File::open(installed), Ok)?;
-    let modified = source.metadata()?.modified()?;
+    let archive = source.metadata()?;
     let (mut written, mut opening) = (fs::File::options(), [0; 8]);
-    written.read(true).write(true).create(true).truncate(true);
+    written.read(true).write(true).create_new(true);
     let mut written = written.open(copy)?;
+    written.set_permissions(archive.permissions())?;
     source.rewind()?;
     io::copy(&mut source, &mut written)?;
     written.rewind()?;
     written.read_exact(&mut opening)?;
+    let modified = archive.modified()?;
     written.set_modified(modified).map(|()| opening)
 }
 
