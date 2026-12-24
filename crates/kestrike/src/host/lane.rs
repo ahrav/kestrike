@@ -474,7 +474,8 @@ pub(crate) mod hold {
         /// The hook of the capture pass that runs on this thread.
         pub(crate) static PASS: RefCell<Option<PassHook>> = const { RefCell::new(None) };
         /// The lane's hook. [`Lane::start`](super::Lane::start) takes it from the starting thread: a threaded lane
-        /// installs it on the lane thread, and an inline lane drops it.
+        /// installs it on the lane thread, and an inline lane drops it. An inline lane's job shows no hook its
+        /// points: a hook installed on the thread of an inline lane stands unread there.
         pub(crate) static LANE: RefCell<Option<LaneHook>> = const { RefCell::new(None) };
     }
 
@@ -915,10 +916,15 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
 
 #[cfg(test)]
 impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
-    /// `job` runs on the calling thread even when `holding` delays its completion delivery.
+    /// `job` runs on the calling thread even when `holding` delays its completion delivery. The thread's lane hook
+    /// is out of its place for the run, so no point of the job shows it, and stands there again behind the run: an
+    /// inline job that waited in the hook would stop the turn that must release it, and a hook that stands pending
+    /// is kept for a later [`Lane::start`].
     fn run(&mut self, kind: Kind, job: Job) {
         let client = self.client.as_mut().expect("a live lane holds its client");
+        let pending = hold::LANE.take();
         let done = ran(job, client, self.storage);
+        hold::LANE.set(pending);
         if let Done::Open { opened, .. } = &done {
             let opened = opened.as_ref().map(|(_, opened)| *opened);
             self.opens.push(opened.map_err(|refused| *refused));

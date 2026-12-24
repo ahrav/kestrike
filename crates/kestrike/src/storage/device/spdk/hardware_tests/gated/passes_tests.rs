@@ -28,10 +28,18 @@ use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::passes::{IDLE, Pass, Passing, Removal};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint, ShardRecord};
+use crate::failover::retire::Target;
 use crate::host::lane::hold::{self, LaneHook, Point, Stage};
+use crate::host::lane::{Done, Job, Lane, Publish};
+use crate::storage::checkpoint::tests::{SESSION, layout};
+use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::device::sim::{SimControl, Stage as Device};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::store::Key;
+use crate::storage::recovery::checkpoint::UNIT_LEN;
+use crate::storage::recovery::{Capture, CaptureEpoch, SideCap};
+use crate::storage::store::sim::Shared;
+use crate::storage::store::{Key, Read};
+use crate::storage::store_tests::{client, record, shard};
 
 const PASSES: [Instant; 5] = [
     Instant::WalkDone,
@@ -950,6 +958,105 @@ fn an_inline_lane_drops_the_lane_s_hook_so_a_lane_instant_holds_nothing_there() 
         .expect("the checkpoint the view names behind the Publish");
     assert_eq!((pass.before, new.capture), (Some(first), first.capture + 1));
     assert_eq!(named(&setup), Some(new));
+}
+
+/// A Publish of capture `capture` into `slot` over `read`, its one unit written and read back and its cut proved,
+/// as a pass submits one to the lane.
+fn publishing(
+    named: Option<NamedCheckpoint>,
+    read: Read<ShardRecord>,
+    (slot, capture): (u32, u32),
+) -> Job {
+    let tenure = (shard(), SESSION);
+    let mut possible = PossiblyNamed::new(tenure, layout(4), named);
+    let checkpoint = crate::storage::recovery::checkpoint::Checkpoint {
+        shard: tenure.0,
+        session: tenure.1,
+        capture,
+    };
+    let units = vec![Box::new([0; UNIT_LEN])];
+    let mut staged = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+    staged.wrote(0);
+    staged.read_back((slot, 0), &[0; UNIT_LEN]);
+    let (cap, epoch) = (
+        SideCap {
+            entries: 1,
+            words: 1,
+        },
+        CaptureEpoch::default(),
+    );
+    let mut pass = Capture::at_counter(u64::from(capture) - 1);
+    pass.start((1, epoch), 1, 0, 1, true, cap).unwrap();
+    pass.advance(1).unwrap();
+    let publish = Publish {
+        own: Target::of(read.value()),
+        cut: pass.intact(tenure, epoch).unwrap(),
+        possible,
+        read,
+        epoch,
+        staged,
+        loss: None,
+    };
+    Job::Publish(Box::new(publish))
+}
+
+#[test]
+fn an_inline_lane_built_directly_shows_the_thread_s_hook_no_point_of_a_publish_at_its_submit_or_at_a_deferred_release()
+ {
+    let _unhooked = Unhooked;
+    let store = Shared::new();
+    let mut host = client(&store);
+    let tenure = ShardRecord {
+        attempts: 1,
+        ..record()
+    };
+    host.create_shard(tenure).unwrap();
+    let read = host.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let storage = crate::storage::owner_fixture::storage(8);
+    // The hook counts its calls and holds nothing. It stands on the thread ahead of the lane, as one that a
+    // watch installed for a lane the thread starts later.
+    let calls = Arc::new(AtomicU32::new(0));
+    let counting = |calls: &Arc<AtomicU32>| -> LaneHook {
+        let calls = Arc::clone(calls);
+        Box::new(move |_| {
+            calls.fetch_add(1, Ordering::AcqRel);
+        })
+    };
+    hold::LANE.set(Some(counting(&calls)));
+    let mut lane = Lane::inline(host, &storage);
+    let committed = |lane: &mut Lane<'_, _, _, _>, what: &str| match lane.poll() {
+        Some(Done::Publish {
+            published: Ok(read),
+            ..
+        }) => read,
+        other => panic!("{what}: {other:?}"),
+    };
+    lane.submit(publishing(None, read, (0, 1))).unwrap();
+    let read = committed(&mut lane, "the Publish run at its submit");
+    let first = read.value().checkpoint;
+    assert_eq!(first.map(|named| (named.slot, named.capture)), Some((0, 1)));
+    // The second Publish is queued ahead of its hook's install and runs at the release.
+    lane.inline_mut().defer();
+    lane.submit(publishing(first, read, (1, 2))).unwrap();
+    assert!(lane.poll().is_none(), "a deferred job runs at its release");
+    hold::LANE.set(Some(counting(&calls)));
+    assert!(lane.inline_mut().release_deferred());
+    let read = committed(&mut lane, "the Publish run at its release");
+    let second = read.value().checkpoint;
+    assert_eq!(
+        second.map(|named| (named.slot, named.capture)),
+        Some((1, 2))
+    );
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "an inline lane's Publish shows the thread's hook neither of its two points"
+    );
+    assert!(
+        hold::LANE.with_borrow(Option::is_some),
+        "the hook stands on the thread behind the inline jobs, for a lane the thread starts later"
+    );
+    drop(lane.end());
 }
 
 #[test]
