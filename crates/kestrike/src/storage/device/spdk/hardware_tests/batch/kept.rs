@@ -1,8 +1,8 @@
 //! The entries of the state directory that a run removes or replaces, and the walk that keeps an input apart from them.
 //!
-//! An admitted run unlinks entries of the state directory: the record that an earlier run of its run and cycle left, the cell's record and samples, and the soak store's files. [`Kept`] is what one gate of the command reads of that directory through one descriptor: the directory's own device and inode, and those of each entry the directory keeps, with the entries below a directory it keeps. [`Kept::opened`] walks an input's path from the root under held descriptors and hands out the file at its last name, opened for reading, only where no level of the route is such an entry or takes a kept name in the state directory.
+//! An admitted run unlinks entries of the state directory: the record that an earlier run of its run and cycle left, the cell's record and samples, and the soak store's files, which the zeroing's store removal reaches by the store's names. [`Kept`] is what one gate of the command reads of that directory through one descriptor: the directory's own device and inode, and those of each entry the directory keeps, with the entries below a directory it keeps. [`Kept::opened`] walks an input's path from the root under held descriptors and hands out the file at its last name, opened for reading, only where no level of the route is such an entry or takes a kept name in the state directory.
 //!
-//! The module owns two rules. A listed entry is judged by its name alone, through [`kept_name`], and its device and inode are taken with no link followed: no entry of the state directory is resolved, whatever it links to, but the names at which the command or a step of the cell removes or replaces an entry, which [`Kept::read`] looks up. And both gates read an input through [`Kept::opened`], so the second gate refuses every route that the first refuses, and an input is known at both by the device and inode of the descriptor it was opened by.
+//! The module owns two rules. A listed entry is judged by its name alone, through [`kept_name`], and its device and inode are taken with no link followed: no entry of the state directory is resolved, whatever it links to, but the names at which the command or a step of the cell removes or replaces an entry, which [`Kept::read`] looks up: the file such a name resolves to is reserved, and below a directory that one of the soak store's names resolves to, every entry. And both gates read an input through [`Kept::opened`], so the second gate refuses every route that the first refuses, and an input is known at both by the device and inode of the descriptor it was opened by.
 //!
 //! The walk's loop is this module's, since what it judges at each level is another rule than the cell's walk holds, which refuses every route that enters the state directory. Its two steps are the cell's: `entry` opens one name under a held descriptor with no link followed, and `queued` lays a route's names out.
 
@@ -72,7 +72,7 @@ pub(super) enum Unlisted {
     Entries,
     /// A directory at a kept name holds a tree deeper than [`DEPTH`] levels of directories.
     Depth,
-    /// The directory, an entry of it or a lookup in it gave an error of this kind. A kept directory that another directory replaced between its listing and its open gives `InvalidData`.
+    /// The directory, an entry of it or a lookup in it gave an error of this kind. A kept directory that another directory replaced between its listing and its open gives `InvalidData`, and so does a directory that one of the soak store's names resolved to and that another replaced between the lookup and its open.
     Unread(io::ErrorKind),
 }
 
@@ -110,12 +110,14 @@ pub(super) struct Kept {
 impl Kept {
     /// `read` lists the state directory that `dir` holds and reserves the device and inode of each entry whose name [`kept_name`] accepts, read with no link followed. Below such an entry that is a directory it reserves every entry, and descends each directory among them, to [`DEPTH`] levels of directories, 4, the entry itself being the first. It reads at most [`ENTRIES`] entries, 4096, in all.
     ///
-    /// `acted` are the names at which the command, or a step of the cell that it calls, removes or replaces an entry. Each is also looked up in the directory through any link at it, and the file it resolves to is reserved: a directory that folds case resolves such a name to an entry it lists under another spelling, which the comparison of bytes in [`kept_name`] passes.
+    /// `acted` are the names at which the command, or a step of the cell that it calls, removes or replaces an entry, each with the word whether it is one of the soak store's names. Each is also looked up in the directory through any link at it, and the file it resolves to is reserved: a directory that folds case resolves such a name to an entry it lists under another spelling, which the comparison of bytes in [`kept_name`] passes.
+    ///
+    /// Where one of the store's names resolves to a directory that is not reserved by then, `read` reserves every entry below it as it does below a kept directory that it lists: each entry read with no link followed, the directory being the first of the [`DEPTH`] levels, inside the one count of [`ENTRIES`], and the directory it lists held to the device and inode that the lookup read. A directory that is reserved by then was listed with the entries below it, since the store's names are looked up ahead of the other names. The lookup of another name reserves the one file it resolves to and nothing below it.
     ///
     /// # Errors
     ///
     /// [`Unlisted::Entries`] and [`Unlisted::Depth`] where the listing passes a bound, and [`Unlisted::Unread`] with the kind of the error of the directory's read, of an entry's or of a lookup's. An entry that the directory's read gave and that is gone by the time its device and inode are read is `Unread` with `NotFound` where the listing would reserve it, at a kept name of the state directory or below a directory it keeps: such an entry moved aside inside the listing and put back behind it would stand unreserved. At a free name of the state directory an entry that is gone is no entry, and a name of `acted` that resolves to none adds none.
-    pub(super) fn read(dir: &File, acted: &[String]) -> Result<Self, Unlisted> {
+    pub(super) fn read(dir: &File, acted: &[(String, bool)]) -> Result<Self, Unlisted> {
         let own = identity(&dir.metadata()?);
         let mut kept = Self {
             own: Some(own),
@@ -123,19 +125,29 @@ impl Kept {
         };
         let mut left = ENTRIES;
         kept.listed(dir, 1, &mut left)?;
-        for name in acted {
-            match std::fs::metadata(within(dir).join(name)) {
-                Ok(meta) => {
-                    kept.reserved.insert(identity(&meta));
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        // The store's names are looked up first: until another name is looked up, every directory that is reserved was listed.
+        let (stores, others): (Vec<_>, Vec<_>) = acted.iter().partition(|(_, store)| *store);
+        for (name, store) in stores.into_iter().chain(others) {
+            let named = within(dir).join(name);
+            let meta = match std::fs::metadata(&named) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
+            };
+            let fresh = kept.reserved.insert(identity(&meta));
+            if *store && fresh && meta.is_dir() {
+                let below = directory(&named)?;
+                // The directory listed next is the one whose device and inode the lookup reserved.
+                if identity(&below.metadata()?) != identity(&meta) {
+                    return Err(Unlisted::Unread(io::ErrorKind::InvalidData));
+                }
+                kept.listed(&below, 2, &mut left)?;
             }
         }
         Ok(kept)
     }
 
-    /// Reserves the entries of `dir`: of the state directory, at `level` 1, those of a kept name, and of a directory below it every entry. A directory among the reserved entries is the `level`th level of directories below the state directory, and is listed in turn. `left` counts the entries the listing may still read.
+    /// Reserves the entries of `dir`: of the state directory, at `level` 1, those of a kept name, and of a directory below it, or of one that a store's name resolves to, every entry. A directory among the reserved entries is the `level`th level of directories below the state directory, and is listed in turn. `left` counts the entries the listing may still read.
     fn listed(&mut self, dir: &File, level: usize, left: &mut usize) -> Result<(), Unlisted> {
         for listed in std::fs::read_dir(within(dir))? {
             let listed = listed?;

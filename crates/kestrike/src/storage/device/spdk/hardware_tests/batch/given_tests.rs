@@ -636,6 +636,99 @@ fn a_hard_link_of_a_file_below_a_kept_directory_is_refused_at_both_gates() {
     }
 }
 
+/// The soak store's three names, each with its staging name, are looked up in the state directory, and an input below a directory that one of them resolves to is refused at both gates, under the input's own variable and with the input's inode and bytes as they stood. No directory of a test host folds case, so a symbolic link at the store's name stands in for the directory that a state directory that folds case stores under another spelling: the link names a directory outside the state directory that holds the input, no name of the input's own route is a kept one, and the listing reserves the link and not the directory it names. With no entry at the name the input passes both gates.
+#[test]
+fn an_input_below_a_directory_that_a_store_s_name_resolves_to_is_refused_at_both_gates() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let stores = [
+        "soak-store",
+        "soak-store.tmp",
+        "soak-store.kept",
+        "soak-store.kept.tmp",
+        "soak-store.removed",
+        "soak-store.removed.tmp",
+    ];
+    for index in 0..2 {
+        let inputs = Inputs::new("ebs");
+        let (short, plain) = input(&inputs, index);
+        let outside = inputs.dir().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let path = outside.join("input");
+        std::fs::rename(&plain, &path).unwrap();
+        let inputs = inputs.with(short, &path);
+        let read = given(&inputs.var(), pair()).unwrap();
+        let (_lock, held) = locked(&inputs);
+        let both = || (first(&inputs), held_inputs(&read, &held));
+        let stood = || {
+            let inode = std::fs::metadata(&path).unwrap().ino();
+            (inode, std::fs::read(&path).unwrap())
+        };
+        let before = stood();
+        for name in stores {
+            assert_eq!(both(), (Ok(()), Ok(())), "{short} at {name}: no entry");
+            let entry = inputs.state().join(name);
+            symlink(&outside, &entry).unwrap();
+            let refused = (refusal(short), refusal(short));
+            assert_eq!(both(), refused, "{short} at {name}");
+            assert_eq!(stood(), before, "{short} at {name}: the input");
+            std::fs::remove_file(&entry).unwrap();
+        }
+    }
+}
+
+/// The entries below a directory that one of the store's names resolves to are reserved with it, as those below a kept directory that the state directory lists. An input that is a hard link of a file below that directory, one level below it and three, is refused at both gates, though the input stands at a name of its own in the scratch directory and its route does not pass the directory. A gate that reserved the device and inode of the directory alone would take that input. Ahead of the link at the store's name the input passes both gates.
+#[test]
+fn a_hard_link_of_a_file_below_a_directory_that_a_store_s_name_resolves_to_is_refused_at_both_gates()
+ {
+    for name in ["soak-store", "soak-store.kept.tmp", "soak-store.removed"] {
+        for below in ["watermark", "a/b/record"] {
+            for index in 0..2 {
+                let inputs = Inputs::new("ebs");
+                let (short, path) = input(&inputs, index);
+                let read = given(&inputs.var(), pair()).unwrap();
+                let (_lock, held) = locked(&inputs);
+                let outside = inputs.dir().join("outside");
+                let linked = outside.join(below);
+                std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+                std::fs::hard_link(&path, &linked).unwrap();
+                let both = || (first(&inputs), held_inputs(&read, &held));
+                let at = format!("{short} at {below} below {name}");
+                assert_eq!(both(), (Ok(()), Ok(())), "{at}: no entry at the name");
+                std::os::unix::fs::symlink(&outside, inputs.state().join(name)).unwrap();
+                assert_eq!(both(), (refusal(short), refusal(short)), "{at}");
+            }
+        }
+    }
+}
+
+/// A name that differs from one of the store's names in case alone is another name where the directory folds no case: the state directory keeps no entry of it, and no lookup of a store's name resolves to it. An input below a directory of such a name in the state directory passes both gates, for a spelling of each of the store's three names. A gate that compared names with their case folded, or that reserved every directory of the state directory, would refuse it.
+#[test]
+fn an_input_below_a_directory_named_as_a_store_in_another_case_passes_both_gates() {
+    let spelled = [
+        ("Soak-Store", "soak-store"),
+        ("SOAK-STORE.kept", "soak-store.kept"),
+        ("Soak-store.removed", "soak-store.removed"),
+    ];
+    for (other, store) in spelled {
+        assert!(other.eq_ignore_ascii_case(store) && other != store);
+        for index in 0..2 {
+            let inputs = Inputs::new("ebs");
+            let (short, plain) = input(&inputs, index);
+            let dir = inputs.state().join(other);
+            std::fs::create_dir_all(&dir).unwrap();
+            let folds = inputs.state().join(store).exists();
+            assert!(!folds, "premise: the scratch directory folds no case");
+            let path = dir.join("input");
+            std::fs::rename(&plain, &path).unwrap();
+            let inputs = inputs.with(short, &path);
+            assert_eq!(first(&inputs), Ok(()), "{short} below {other}: given");
+            let read = given(&inputs.var(), pair()).unwrap();
+            let (_lock, held) = locked(&inputs);
+            assert_eq!(held_inputs(&read, &held), Ok(()), "{short} below {other}");
+        }
+    }
+}
+
 /// A listing that does not end inside its bounds refuses the state directory at both gates, in words that name the directory and the bound it passes. A kept tree of `DEPTH` levels of directories, 4, is listed, and one level more is refused; `ENTRIES` entries, 4096, the state directory's own and those below a directory it keeps, are listed, and one more is refused. A free directory is not listed, whatever it holds.
 #[test]
 fn a_state_directory_whose_listing_passes_its_bounds_is_refused_at_both_gates() {
