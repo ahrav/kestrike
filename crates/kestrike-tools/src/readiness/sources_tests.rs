@@ -87,9 +87,10 @@ pub(crate) struct ModuleStandIns {
 /// holds `lister`'s path as a JSON string. `lister` prints a `module` row for each line matching
 /// `^mod <name>;$`, `production` for the plain line and `gated` for the same line prefixed with
 /// `#[cfg(test)] `, where `<name>` holds lowercase ASCII letters, underscores and bytes outside
-/// ASCII, and a production `item` row for each line's head matching `^pub [a-z]* [A-Za-z0-9_]*`,
-/// which holds the item's whole name of ASCII letters, digits and underscores. It unsets
-/// `POSIXLY_CORRECT` so `sed` interprets `\x80-\xff` as the byte range 0x80 through 0xff.
+/// ASCII, and a production `item` row for each line `pub <keyword> <name>` whose `<name>`, the
+/// longest run of ASCII letters, digits and underscores, ends the line or precedes an ASCII byte.
+/// `lister` unsets `POSIXLY_CORRECT` so `sed` interprets `\x80-\xff` as the byte range 0x80
+/// through 0xff.
 pub(crate) fn module_stand_ins(directory: &Path) -> ModuleStandIns {
     let (cargo, lister) = (directory.join("cargo"), directory.join("lister"));
     let log = directory.join("starts.log");
@@ -117,7 +118,7 @@ pub(crate) fn module_stand_ins(directory: &Path) -> ModuleStandIns {
         &lister,
         "lister",
         &log,
-        "unset POSIXLY_CORRECT\nLC_ALL=C /usr/bin/sed -n -e 's/^#\\[cfg(test)\\] mod \\([a-z_\\x80-\\xff]*\\);$/gated\\tmodule\\tmod \\1/p' -e 's/^mod \\([a-z_\\x80-\\xff]*\\);$/production\\tmodule\\tmod \\1/p' -e 's/^\\(pub [a-z]* [A-Za-z0-9_]*\\).*/production\\titem\\t\\1/p'\n",
+        "unset POSIXLY_CORRECT\nLC_ALL=C /usr/bin/sed -n -e 's/^#\\[cfg(test)\\] mod \\([a-z_\\x80-\\xff]*\\);$/gated\\tmodule\\tmod \\1/p' -e 's/^mod \\([a-z_\\x80-\\xff]*\\);$/production\\tmodule\\tmod \\1/p' -e 's/^\\(pub [a-z]* [A-Za-z0-9_]*\\)\\([^A-Za-z0-9_\\x80-\\xff].*\\)\\?$/production\\titem\\t\\1/p'\n",
     );
     ModuleStandIns {
         cargo: cargo.into_os_string(),
@@ -1971,11 +1972,8 @@ fn the_lister_stand_in_reads_a_name_outside_ascii_under_posixly_correct() {
     }
 }
 
-/// The lister stand-in lists an item under its complete name. The source's one item is
-/// `pub fn load_v2`, so the anchor on that name resolves and the anchors on `pub fn load` and
-/// `pub fn load_v` are refused. A stand-in that reads a name as ASCII letters lists the item as
-/// `pub fn load`, and one that reads letters and underscores lists it as `pub fn load_v`: under
-/// either, a shorter name resolves and the whole name is refused.
+/// Action-anchor matching requires the lister stand-in to preserve identifier boundaries. If the
+/// stand-in truncates a name at `_`, a digit, or U+00E9, its listing lets a prefix anchor resolve.
 #[test]
 fn the_lister_stand_in_reads_an_item_s_name_through_its_underscores_and_digits() {
     let planted = base_planted();
@@ -1995,9 +1993,15 @@ fn the_lister_stand_in_reads_an_item_s_name_through_its_underscores_and_digits()
     };
     let data = anchor("pub fn load_v2").expect("the whole name resolves");
     assert_eq!(&*data, source.as_slice());
-    for cut in ["pub fn load", "pub fn load_v"] {
+    for (declared, cut) in [
+        ("load_v2", "pub fn load"),
+        ("load_v2", "pub fn load_v"),
+        ("load\u{e9}", "pub fn load"),
+    ] {
+        let text = format!("pub fn {declared}() {{}}\n");
+        fs::write(planted.root.join(path), text).expect("the source is written");
         let refusal = anchor(cut).expect_err("the source declares the whole name alone");
-        assert_eq!(refusal.kind(), Kind::Refused, "{cut}");
+        assert_eq!(refusal.kind(), Kind::Refused, "{declared}: {cut}");
         assert_eq!(
             refusal.sentence().to_string(),
             format!(
@@ -2005,7 +2009,7 @@ fn the_lister_stand_in_reads_an_item_s_name_through_its_underscores_and_digits()
                  does not resolve as production code: {path} declares no '{cut}' outside test \
                  items"
             ),
-            "{cut}"
+            "{declared}: {cut}"
         );
     }
 }
