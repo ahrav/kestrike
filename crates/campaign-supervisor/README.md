@@ -1408,7 +1408,8 @@ A run goes through these steps:
    the run with exit 4 and every corpus directory and the record as they
    stand, and so does a record that does not parse, a record of the
    merged directory and the corpus it replaced that names one directory
-   as both included. With no record:
+   as both and a record of removals whose `backup` or `emptied` line
+   names the kept directory's inode included. With no record:
    `corpus/` is kept and a directory at `corpus.old/` removed; with no
    `corpus/`, the start writes a record of `corpus.old/` and renames it
    back; a root with neither gets an empty `corpus/`, unless a directory
@@ -1488,7 +1489,21 @@ A run goes through these steps:
    where that party puts a file at `corpus.new/`. Where
    its record is published, the next start ends with exit 4 where a
    directory stands at `corpus.old/` or at `corpus.new/`, or where
-   `corpus/` gives another directory or none. A kill behind the
+   `corpus/` gives another directory or none. A write of the record
+   stages its bytes in `.corpus.swap.tmp`, syncs that file, renames it
+   over `corpus.swap`, checks that `corpus.swap` gives the file it
+   synced, and syncs the root. Up to the rename the write changes
+   `.corpus.swap.tmp` alone and no entry at `corpus.swap`. Where no
+   other party changes
+   `.corpus.swap.tmp`, a write that fails there leaves at that name:
+
+   - at the removal of an earlier entry there: that entry;
+   - at the staged file's exclusive create: no entry, the entry that
+     refused the create, or a new empty file;
+   - at the staged file's write, at its sync or at the rename: the
+     staged file with the bytes written until then.
+
+   A kill behind the
    rename leaves the entry the rename put at `corpus.swap`: the record,
    unless another file took the staged name. A write that fails at the
    root's sync behind a check of the published name that passed leaves
@@ -1496,7 +1511,9 @@ A run goes through these steps:
    kill came ahead of the root's sync, and where that sync failed, no
    root sync made the rename durable, and a power loss can take it
    back. A write
-   whose check of the published name fails leaves what stands at
+   whose check of the published name fails, with the error `another
+   file took the staged name ahead of its rename` where `corpus.swap`
+   gives another file than the one the write synced, leaves what stands at
    `corpus.swap` then: the record where the check's read alone failed,
    another file where one took the staged or the published name, and
    none where the name is vacant; no root sync follows, so a power loss
@@ -1513,7 +1530,10 @@ A run goes through these steps:
    `corpus/`, or restores the one at `corpus.old/` where `corpus/` is
    vacant, and removes a directory beside it at `corpus.old/` or
    `corpus.new/`, an original that another party's renames left there
-   included. Behind that party's move of `corpus.new/` to `corpus.old/`
+   included. A file or a symlink at `corpus`, `corpus.old` or
+   `corpus.new` ends that start with exit 4 ahead of any removal, as
+   stated above for an entry at one of those names that is no
+   directory. Behind that party's move of `corpus.new/` to `corpus.old/`
    and of `corpus/` to `corpus.new/` at the swap's first read, the
    first exit reads a vacant `corpus/` and writes no record, and the
    next start restores the merged directory and removes the original. A
