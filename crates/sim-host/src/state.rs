@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::assignment::Assignment;
+
 pub const BOUND: u64 = 16 << 20;
 
 fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -138,6 +140,28 @@ pub fn roots(state: &Path) -> PathBuf {
     state.join("roots")
 }
 
+/// `copy` reads the stored assignment copy that `digest` names, within
+/// [`crate::assignment::COPY_BOUND`], and parses it.
+///
+/// # Errors
+///
+/// `copy` returns an error if the file is missing, the bounded read
+/// fails, the file's SHA-256 differs from `digest`, or
+/// [`Assignment::parse`] refuses the bytes.
+pub fn copy(state: &Path, digest: &str) -> Result<Assignment, String> {
+    let path = assignment_path(state, digest);
+    let bytes = crate::file::read(&path, crate::assignment::COPY_BOUND)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .ok_or_else(|| format!("{} is missing", path.display()))?;
+    if crate::file::sha256(&bytes) != digest {
+        return Err(format!(
+            "{} differs from its recorded digest",
+            path.display()
+        ));
+    }
+    Assignment::parse(&bytes)
+}
+
 fn check(state: &State) -> Result<(), String> {
     if state.format != 1 {
         return Err(format!("format {} is not 1", state.format));
@@ -167,21 +191,27 @@ fn check(state: &State) -> Result<(), String> {
     Ok(())
 }
 
-pub fn load(state: &Path) -> Result<State, String> {
+/// `stored` returns `Ok(None)` when `state.json` is absent and
+/// `Ok(Some(state))` when the decoded `State` passes `check`.
+pub fn stored(state: &Path) -> Result<Option<State>, String> {
     let path = path(state);
     match crate::file::read(&path, BOUND) {
-        Ok(None) => Ok(State {
-            format: 1,
-            ..State::default()
-        }),
+        Ok(None) => Ok(None),
         Ok(Some(bytes)) => {
             let loaded: State = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             check(&loaded).map_err(|error| format!("{}: {error}", path.display()))?;
-            Ok(loaded)
+            Ok(Some(loaded))
         }
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+pub fn load(state: &Path) -> Result<State, String> {
+    Ok(stored(state)?.unwrap_or(State {
+        format: 1,
+        ..State::default()
+    }))
 }
 
 /// Replaces `state.json` with `value`, refusing an encoding past
