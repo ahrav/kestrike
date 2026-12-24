@@ -301,6 +301,11 @@ pub fn kept<T>(list: &mut Vec<T>, item: T, room: &mut usize) -> Option<()> {
     Some(())
 }
 
+/// What [`launches`] holds for an open repetition of a `use`: the `set` and the `shared` that
+/// its `)` restores, where the repetition may stand no time, and the name behind an `as` that
+/// opens it.
+type Entered<'a> = (Option<(usize, Option<usize>)>, Option<&'a [u8]>);
+
 /// `cleared` leaves no word among the words that may end the path of a `use`, which
 /// [`launches`] holds in `ends` from `set` on. Where an open repetition that may stand no time
 /// keeps the words it was entered with, `shared` holds where those end: they stay, and `set`
@@ -644,8 +649,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   repetition reads the words that may end the path ahead of the repetition; a word, `::`,
 ///   a comma, a `*`, a brace and a parameter leave none of them, and a repetition that may stand no
 ///   time, with the mark `?` or `*`, keeps them beside what its pieces leave, through
-///   repetitions that stand one behind the other or one inside another. The reader expands
-///   no macro: it reads which spelled words may stand last.
+///   repetitions that stand one behind the other or one inside another. A repetition that
+///   may stand more than once with no separator puts its first piece directly behind its
+///   last, so an `as` that opens one renames the words that its pieces leave as well. The
+///   reader expands no macro: it reads which spelled words may stand last.
 ///   The reader ends a `use` at a `$(` of any other form, a separator of two other pieces as
 ///   `=>` among them, and a rename behind it passes. Names are compared by their bytes, and
 ///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
@@ -770,11 +777,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     let mut named = Vec::new();
     // The index behind the last `use` that was read, so that each is read once.
     let mut read = 0;
-    // The words that may end the path of a `use` with a repetition, and what the `)` of each
-    // open repetition restores, as the arm of `use` holds them. Both serve every `use` of the
-    // source and are charged to the room as they grow.
+    // The words that may end the path of a `use` with a repetition, and for each open
+    // repetition what its `)` restores with the name behind an `as` that opens it, as the arm
+    // of `use` holds them. Both serve every `use` of the source and are charged to the room as
+    // they grow.
     let mut ends: Vec<&[u8]> = Vec::new();
-    let mut entered: Vec<Option<(usize, Option<usize>)>> = Vec::new();
+    let mut entered: Vec<Entered<'_>> = Vec::new();
     for (index, (offset, piece)) in pieces.iter().enumerate() {
         match piece {
             // A `use` holds words, `::`, braces, commas and `*` up to its `;`, and in a macro's
@@ -829,6 +837,16 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             for from in &ends[set..] {
                                 kept(&mut renamed, (*from, to), &mut room)?;
                             }
+                            // Where it opens a repetition, it opens each repetition around
+                            // that one whose first piece the one inside it is, and may stand
+                            // behind a turn of any of them: their `)` reads on from here.
+                            let mut first = read;
+                            for (_, turn) in entered.iter_mut().rev() {
+                                if read != opened + 1 || !mark(first - 1, b'(') {
+                                    break;
+                                }
+                                (*turn, first) = (Some(to), first - 2);
+                            }
                         }
                         (Piece::Word(word), before, _) => {
                             cleared(&mut ends, &mut set, &mut shared);
@@ -875,13 +893,23 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             if restored.is_some() {
                                 shared = Some(ends.len());
                             }
-                            kept(&mut entered, restored, &mut room)?;
+                            kept(&mut entered, (restored, None), &mut room)?;
                             (last, repeated, opened) = (None, true, read);
                         }
                         (Piece::Mark(b')'), ..) => {
-                            let (Some(restored), Some(end)) = (entered.pop(), repeats(read)) else {
+                            let (Some((restored, turn)), Some(end)) =
+                                (entered.pop(), repeats(read))
+                            else {
                                 break;
                             };
+                            // A repetition that may stand more than once with no separator
+                            // puts its first piece directly behind its last, so an `as`
+                            // that opens it renames the words that its pieces leave here.
+                            if let Some(to) = turn.filter(|_| end == read + 1 && !mark(end, b'?')) {
+                                for from in &ends[set..] {
+                                    kept(&mut renamed, (*from, to), &mut room)?;
+                                }
+                            }
                             if let Some(restored) = restored {
                                 (set, shared) = restored;
                             }

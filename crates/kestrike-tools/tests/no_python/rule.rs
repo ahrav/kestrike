@@ -1640,6 +1640,36 @@ fn a_name_spelled_as_renames_nothing_where_it_opens_a_repetition_of_a_use() {
     assert_eq!(launched(&source), [start]);
 }
 
+/// A repetition that may stand more than once with no separator puts its first piece
+/// directly behind its last, so an `as` that opens it renames the last words of the turn
+/// before. In the first import the `as` opens a repetition that may stand no time, which
+/// opens one that stands once or more and ends with `P`: a second turn renames `P`. In the
+/// second the `as` opens such a repetition itself. Each start draws its line, written by
+/// hand, and none with the values of the two constants changed about. A reader that gives
+/// an `as` the words ahead of its repetition alone passes both starts. The last two imports
+/// bring `P` under no other name: the turns of the one stand apart behind a comma, and the
+/// other stands once at the most. A reader that gives the first piece of every repetition
+/// the words that its pieces leave refuses them.
+#[test]
+fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() {
+    for import in [
+        "use crate::{G $($(as TOOL, $x)?, P)+};",
+        "use crate::{G $(as TOOL, P)*};",
+    ] {
+        let (source, start) = started("P", ["python3", "git"], import, "TOOL");
+        assert_eq!(launched(&source), [start], "{import}");
+        let (source, _) = started("P", ["git", "python3"], import, "TOOL");
+        assert_eq!(launched(&source), [] as [&str; 0], "{import}");
+    }
+    for import in [
+        "use crate::{G $($(as TOOL, $x)?, P),+};",
+        "use crate::{G $($(as TOOL, $x)?, P)?};",
+    ] {
+        let (source, _) = started("P", ["python3", "git"], import, "TOOL");
+        assert_eq!(launched(&source), [] as [&str; 0], "{import}");
+    }
+}
+
 /// A word `use` opens an import only where it is the keyword. A constant may be named
 /// `r#use` and a macro's parameter `$use`, and in the path of a `use` each is a piece of that
 /// import as any other name and parameter. In the first source the constant `r#use` stands
@@ -2297,7 +2327,7 @@ fn a_source_whose_matching_passes_the_limit_has_no_list_of_lines() {
 /// arrow the two readings end apart. Its 47 pieces take the reader's second request for
 /// pieces, 63 slots of four words. The search for the constant's value takes 64 slots of
 /// one word and 32 for the braces, the constant 32 slots of three words, the rename 32 pairs
-/// of four, the words that may end the path 32 slots of two, the restores 32 of three, the
+/// of four, the words that may end the path 32 slots of two, the restores 32 of five, the
 /// matching 64 slots of two, the names 32 of two, the openers 64 of one, and the finding 32
 /// offsets of one word and 32 lines of two. The limit holds the requests to the byte: a
 /// reader that puts a word, a restore or an opener behind its list with no charge gives the
@@ -2308,7 +2338,7 @@ fn the_lists_of_a_use_with_a_repetition_are_charged_to_the_source_s_room() {
                    <Command>::new::<fn() -> u8>(T);\n}\n";
     let line: &[u8] = b"    <Command>::new::<fn() -> u8>(T);";
     let pieces = 63 * 4 + 64 + 32;
-    let lists = 32 * (3 + 4 + 2 + 3 + 2) + 64 * 2 + 64 + 32 * (1 + 2);
+    let lists = 32 * (3 + 4 + 2 + 5 + 2) + 64 * 2 + 64 + 32 * (1 + 2);
     let all = (pieces + lists) * size_of::<usize>();
     assert_eq!(launches(source, all), Some(vec![line]));
     assert_eq!(launches(source, all - 1), None);
