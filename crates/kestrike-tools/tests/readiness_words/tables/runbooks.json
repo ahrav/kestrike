@@ -3131,5 +3131,14 @@
           "refused: SharedKey(Host(N)): a key of host N holds the value of an earlier entry of `report_keys` or `request_keys`",
           "refused: UnlistedKey(Host(N)): a key names host N, which `hosts` does not list",
           "`the report key of host N: expected 64 lowercase hexadecimal digits`",
-          "`a value its field does not take at line L column C`"]}
+          "`a value its field does not take at line L column C`"]},
+  {"case": "a_committed_control_plane_runbook_repairs_a_state_directory_only_under_its_own_rule",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}],
+   "in": ["Hold the line's `<path>` to `{state_dir}`",
+          "the last component is the directory itself and no symbolic link",
+          "the `Log` branch's two conditions hold for `{state_dir}/watermark`",
+          "Both commands must succeed, and the second reading must show the same device and inode",
+          "a command that fails, with the owner and mode as then found recorded, or a second reading that shows another entry has no repair: keep the unit stopped"],
+   "out": ["goes as the status key file's does"]}
 ]}
