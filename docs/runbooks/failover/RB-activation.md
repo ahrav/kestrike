@@ -286,9 +286,11 @@ the deployment runs on AArch64.
     the agent's grace and an owner's reader each count by the monotonic clock of their own process, and a time namespace gives
     its processes an offset of that clock: a process started in another one counts the incarnation's times, the grace and the
     clock daemon's stamps (step 12, check 12.2) against a clock the others do not read. Each of the four roles checks its time namespace at its start: `time_namespace::check`, which `Core::new`, `Agent::new`, `begin`, `recover`, `bring_up` and `stand_by` call first, reads the calling thread's `ns/time` entry, and a role whose entry names another namespace than the host's initial one, or whose namespace the check cannot tell, ends with a refusal that names ONE-TIME-NAMESPACE:
-    the supervisor's core and the agent are not built, and an owner's or a standby's phase ends `Rerun::TimeNamespace`. On this tree the callers of those starts are test code and the gated hardware test. That check runs in a process that has started, and no code checks the one boot, so this step's comparison stays, which finds the fault ahead of a start. The change names
-    how each of the four is started, and the link `ns/time` under each one's process directory reads the same
-    text as that of the host's first process; a process whose link differs, or cannot be read, is not started.
+    the supervisor's core and the agent are not built, and an owner's or a standby's phase ends `Rerun::TimeNamespace`. On this tree the callers of those starts are test code and the gated hardware test. That check runs in a process that has started. This step's comparison comes ahead of the start: the change names
+    how each of the four is started, and the link `ns/time_for_children` under the directory of the process that starts it
+    reads the same text as the link `ns/time` of the host's first process. Where it differs, or cannot be read, the role is not
+    started. Once a role runs, its own `ns/time` link is compared in the same way. No code checks the one boot, and these links do
+    not show it.
 - **Expected invariant:** a backoff value is named and is above zero; the policy has no retry limit; one
   incarnation of a volume runs at a time, each with the next incarnation number; the hand-over ends before the
   next start; every process of the host runs in the host's initial time namespace; after every end whose last status reads phase `Starting`, `Recovering`, `Standby`, `Serving` or
