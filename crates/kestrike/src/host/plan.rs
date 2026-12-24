@@ -58,8 +58,9 @@
 //! whose earlier PUT is live or ended with its record unrevoked, and `StoragePressure` for every other, a key
 //! whose PUT published among them, since a publication revokes its own record; ahead of the table a BEGIN is
 //! refused as before, for a missing permit, as `RequestPressure` or as `Contended`. No object is evicted, no
-//! expired object is removed and no retired slot returns to use, until the storage closes; a lookup still
-//! answers an object at or past its deadline as expired. The maintenance terms are the composition's to set.
+//! object is removed for its expiry and no retired slot returns to use, until the storage closes; a lookup
+//! still answers an object at or past its deadline as expired. The maintenance terms are the composition's to
+//! set.
 
 use std::fmt;
 use std::net::Ipv4Addr;
