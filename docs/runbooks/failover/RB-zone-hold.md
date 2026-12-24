@@ -143,7 +143,7 @@ hold.
 - **Timeout:** one tick.
 - **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; follow
   the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
-- **Retry or reconcile:** none.
+- **Retry or reconcile:** no retry of the write; repeat this step when step 2's Action calls for it.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value
   before the refused attempt leaves nothing to return. Where a restore kept the hold set over an attempted set
@@ -193,9 +193,14 @@ hold.
   `false`, it sets the hold as this run's own once that set is admitted. Where the locked read is `true`,
   it writes nothing, and the hold is inherited unless step 1 still finds
   this run as the run that set it.
-  At each review compare the status document's `directory_version`, if not null, with the `version` this run
-  read with the hold under the directory lock on its latest pass through step 1; where they differ, go back to
-  step 1 under the lock to read the hold and look for its setter again, whatever `holds.operator` reads.
+  At each review a run that relies on the hold compares the status document's `directory_version`, if not null,
+  with the `version` it read with the hold under the directory lock on its latest pass through step 1, before
+  any write on that pass.
+  With no such read, watch without comparing versions; take step 1 before relying on the hold.
+  Where the versions differ, go back to step 1 under the lock to read the hold and look for its setter again,
+  whatever `holds.operator` reads.
+  After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
+  writes nothing.
   A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
