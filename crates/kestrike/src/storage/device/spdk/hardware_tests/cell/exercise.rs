@@ -237,6 +237,10 @@ reading stands under that end. At a reading at or past it with the load still ru
 volume and attaches cold as the fallback with the reason Bootstrapping. Where a reading in that wait fails, or
 the reading ahead of the open gave no end, the open shuts the warm volume and reads refused with the reason
 warm-wait, and the owner file stands.
+The owner reads the unit's stop request ahead of each turn of that wait and ahead of the fallback's attach.
+Where the request is set, the open shuts the warm volume where it still stands, starts no attach and reads
+refused, with the reason warm-wait in the wait and attach ahead of the fallback, and keeps the owner file. A
+poll in flight ends ahead of that reading.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line

@@ -1618,21 +1618,47 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
 pub(crate) struct Windowed<'c> {
     clock: &'c mut dyn FnMut() -> Option<u64>,
     until_us: Option<u64>,
+    stop_asked: &'c dyn Fn() -> bool,
+    /// The first `turn` starts stop checks for subsequent `admit` calls: each returns `stop-request` if the unit has requested a stop.
+    waited: bool,
 }
 
 impl<'c> Windowed<'c> {
-    pub(crate) fn of(clock: &'c mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Self {
+    pub(crate) fn of(
+        clock: &'c mut dyn FnMut() -> Option<u64>,
+        limit_s: u64,
+        stop_asked: &'c dyn Fn() -> bool,
+    ) -> Self {
         let until_us = window(clock, limit_s);
-        Self { clock, until_us }
+        Self {
+            clock,
+            until_us,
+            stop_asked,
+            waited: false,
+        }
+    }
+
+    fn unstopped(&self) -> Result<(), Cut> {
+        match (self.stop_asked)() {
+            true => Err(Cut::new("stop-request")),
+            false => Ok(()),
+        }
     }
 }
 
 impl Attach for Windowed<'_> {
     fn admit(&mut self) -> Result<(), Cut> {
-        Ok(())
+        match self.waited {
+            true => self.unstopped(),
+            false => Ok(()),
+        }
     }
 
     fn turn(&mut self) -> Turn {
+        self.waited = true;
+        if let Err(cut) = self.unstopped() {
+            return Turn::Cut(cut);
+        }
         match self.until_us {
             Some(until_us) => Turn::within((self.clock)(), until_us),
             None => Turn::Cut(Cut::new("clock")),
@@ -1729,7 +1755,7 @@ fn tenure(
     };
     let storages = Storages::default();
     let mut clock = clock_us;
-    let mut windowed = Windowed::of(&mut clock, base.limit_s);
+    let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);
     reported(&mut rig.started);
     let row = record.row(warm_reads_peak(&record, tenure.as_ref()));

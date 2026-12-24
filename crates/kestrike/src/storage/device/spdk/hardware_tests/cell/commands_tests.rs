@@ -22152,16 +22152,32 @@ fn opened_in_window<'s, 'a>(
     storages: &'s super::owner::Storages,
     readings: &[Option<u64>],
 ) -> WindowedOpen<'s, 'a> {
+    let (opened, _) = opened_with_stop(rig, dir, storages, readings, (1, None));
+    opened
+}
+
+fn opened_with_stop<'s, 'a>(
+    rig: &mut Strained<'a>,
+    dir: &Path,
+    storages: &'s super::owner::Storages,
+    readings: &[Option<u64>],
+    (limit_s, stop_at): (u64, Option<usize>),
+) -> (WindowedOpen<'s, 'a>, usize) {
+    let asks = std::cell::Cell::new(0);
+    let stop_asked = || {
+        asks.set(asks.get() + 1);
+        stop_at.is_some_and(|at| asks.get() >= at)
+    };
     let mut calls = 0;
     let mut clock = || {
         calls += 1;
         let scripted = readings.get(calls - 1);
         *scripted.expect("a clock call behind the last scripted reading")
     };
-    let mut windowed = super::commands::Windowed::of(&mut clock, 1);
+    let mut windowed = super::commands::Windowed::of(&mut clock, limit_s, &stop_asked);
     let shape = super::owner_tests::shape();
     let (record, tenure) = super::owner::open(rig, dir, &shape, storages, &mut windowed);
-    (record, tenure, calls)
+    ((record, tenure, calls), asks.get())
 }
 
 #[test]
@@ -22196,12 +22212,25 @@ fn an_exercise_open_whose_warm_load_outlasts_the_rig_s_patience_inside_its_windo
         assert_eq!((rig.steps, calls), (WARM_STEPS, 1 + WARM_STEPS), "{last}");
         stop(&mut rig, tenure.unwrap()).unwrap();
     }
+    let scratch = Scratch::new();
+    let mut rig = Strained::over(stopped_clean(&arena, scratch.path()));
+    let storages = Storages::default();
+    let readings = window_readings(WARM_STEPS - 1, Some(WINDOW_END_US));
+    let longer = (2, None);
+    let ((record, tenure, _), _) =
+        opened_with_stop(&mut rig, scratch.path(), &storages, &readings, longer);
+    assert_eq!(
+        (record.open, rig.steps),
+        (Opened::Warm, WARM_STEPS),
+        "a limit of two seconds covers the reading that ends a limit of one: {record:?}"
+    );
+    stop(&mut rig, tenure.unwrap()).unwrap();
     let source = include_str!("commands.rs");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
         "let mut clock = clock_us;",
-        "let mut windowed = Windowed::of(&mut clock, base.limit_s);",
+        "let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);",
         "let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);",
     ];
     let places = order.map(|step| tenure.find(step).expect(step));
@@ -22303,4 +22332,79 @@ fn a_missing_reading_in_an_exercise_open_s_warm_wait_refuses_the_open_behind_the
             stop(&mut rig, tenure.unwrap()).unwrap();
         }
     }
+}
+
+#[test]
+fn a_stop_request_in_an_exercise_open_s_warm_wait_refuses_the_open_and_keeps_the_saved_state() {
+    use super::owner::{Cut, Storages, stop};
+    use super::owner_tests::{Seen, WARM_STEPS, shape, stopped_clean};
+    let arena = shape().arena(crate::storage::test_platform::TestPlatform::heap(4096));
+    let loading = [Seen::Latch, Seen::Poll { loading: true }];
+    let asked = Some(Cut::new("stop-request"));
+    let ample = window_readings(WARM_STEPS - 1, Some(WINDOW_ORIGIN_US + 1));
+    for turn in [1, 2, WARM_STEPS] {
+        let row = format!("a request read at turn {turn}");
+        let scratch = Scratch::new();
+        let mut rig = Strained::over(stopped_clean(&arena, scratch.path()));
+        let stops = rig.sim.stops;
+        let storages = Storages::default();
+        let ((record, tenure, calls), asks) =
+            opened_with_stop(&mut rig, scratch.path(), &storages, &ample, (1, Some(turn)));
+        assert!(tenure.is_none(), "{row}");
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Refused, "warm-wait", false),
+            "{row} {record:?}"
+        );
+        assert_eq!(record.cut, asked, "{row}");
+        assert_eq!(
+            (calls, asks),
+            (turn, turn),
+            "{row}: that turn reads no clock"
+        );
+        let drivers = (rig.sim.attached(), rig.sim.stops - stops);
+        assert_eq!(drivers, (false, 1), "{row}: the warm driver alone, stopped");
+        let seen = rig.seen.take();
+        let polls = 2 * (turn - 1);
+        assert_eq!(seen[..polls], loading.repeat(turn - 1), "{row}");
+        let later = seen[polls..].iter().any(|seen| loading.contains(seen));
+        assert!(!later, "{row}: no poll behind the request");
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert!(owner.is_some(), "{row}: the owner file stands");
+        let storages = Storages::default();
+        let (record, tenure, _) = opened_in_window(&mut rig, scratch.path(), &storages, &ample);
+        assert_eq!(record.open, Opened::Warm, "{row} {record:?}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+    }
+    for turn in [1, WARM_STEPS] {
+        let row = format!("a request read behind the window's end at turn {turn}");
+        let scratch = Scratch::new();
+        let mut rig = Strained::over(stopped_clean(&arena, scratch.path()));
+        let stops = rig.sim.stops;
+        let storages = Storages::default();
+        let readings = window_readings(turn - 1, Some(WINDOW_END_US));
+        let stop_at = (1, Some(turn + 1));
+        let ((record, tenure, calls), asks) =
+            opened_with_stop(&mut rig, scratch.path(), &storages, &readings, stop_at);
+        assert!(tenure.is_none(), "{row}");
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Refused, "attach", false),
+            "{row} {record:?}"
+        );
+        assert_eq!(record.cut, asked, "{row}");
+        assert_eq!((calls, asks), (1 + turn, turn + 1), "{row}");
+        let drivers = (rig.sim.attached(), rig.sim.stops - stops);
+        assert_eq!(drivers, (false, 1), "{row}: no cold attach");
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert!(owner.is_some(), "{row}: the owner file stands");
+        let storages = Storages::default();
+        let (record, tenure, _) = opened_in_window(&mut rig, scratch.path(), &storages, &ample);
+        assert_eq!(record.open, Opened::Warm, "{row} {record:?}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+    }
+    let usage: Vec<&str> = super::exercise::USAGE.split_whitespace().collect();
+    let usage = usage.join(" ");
+    let said = "starts no attach and reads refused, with the reason warm-wait in the wait and attach ahead of the fallback, and keeps the owner file.";
+    assert_eq!(usage.matches(said).count(), 1, "{said}");
 }
