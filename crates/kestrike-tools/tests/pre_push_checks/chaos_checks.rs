@@ -509,6 +509,26 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_refused_row_counts_each_selecting_path_once_across_two_bases() {
+    let fx = Fixture::new();
+    let first = fx.commit(&[
+        (TLA_CHECK_CASES, ""),
+        ("tla/Device.cfg", "a\n"),
+        ("tla/Lifecycle.cfg", "a\n"),
+    ]);
+    let second = fx.commit(&[("tla/Device.cfg", "b\n")]);
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
+    let run = fx.push_with(&[(&tip, &first), (&tip, &second)], &[("cargo", 1)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    let failed = format!(
+        "{TLA_CHECK_RUN}: selected by tla/Device.cfg and 1 more; its output holds no test summary: check the TLC registry, model inputs and recorded answers against the runner and judge"
+    );
+    assert_eq!(run.failures(), [failed], "{}", run.stderr);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_cargo_row_s_report_reaches_standard_output_and_its_refusal_names_the_failed_cases() {
     let fx = Fixture::new();
     let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
