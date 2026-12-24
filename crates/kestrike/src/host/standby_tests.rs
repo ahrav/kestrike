@@ -3163,3 +3163,34 @@ fn a_nomination_starts_its_takeover_ahead_of_any_local_check_of_the_wait() {
     assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }
+
+#[test]
+fn a_standby_whose_local_check_refuses_keeps_the_credit_of_its_attach() {
+    use crate::failover::standbys::tests::listing;
+    use crate::failover::standbys::{ActiveVolume, Entry, Zone};
+    let refusal = Some(restart::Local::Absent);
+    let run = nominated_each_window(refusal, c_record(), own_holds(), 6);
+    let (_, report) = run.reports.last().unwrap();
+    let own = |entry: &&crate::failover::report::VolumeEntry| entry.shard == shard();
+    assert!(
+        report
+            .entries
+            .iter()
+            .filter(own)
+            .all(|entry| entry.local_refused())
+    );
+    assert_eq!(report.entries.iter().filter(own).count(), 1);
+    let record = shard_record();
+    let census = listing(
+        Zone(1),
+        shard(),
+        Entry {
+            target: Target::of(&record),
+            host: c_host(),
+        },
+    );
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let known = |held| (held == shard()).then(|| ActiveVolume::of(&record));
+    assert_eq!(census.pending(Some(other), report, known), 0);
+    assert_eq!(census.pending(Some(other), report, |_| None), 1);
+}

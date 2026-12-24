@@ -3243,6 +3243,7 @@
             "host::standby_tests::a_standby_entry_reads_standby_only_on_a_named_volume_neither_retired_nor_deleted",
             "host::standby_tests::a_standby_entry_reads_standby_only_while_the_volume_read_lists_the_enrolled_pair",
             "host::standby_tests::a_standby_entry_reads_unrecorded_for_an_attach_bound_to_another_instance",
+            "host::standby_tests::a_standby_whose_local_check_refuses_keeps_the_credit_of_its_attach",
             "host::standby_tests::a_takeover_refused_for_a_record_it_cannot_complete_on_keeps_the_wait_with_no_write_and_no_device_command",
             "host::standby_tests::a_takeover_refused_with_no_write_is_nominated_again_and_commits",
             "host::standby_tests::a_takeover_s_attach_error_is_its_cause_where_its_check_names_none",

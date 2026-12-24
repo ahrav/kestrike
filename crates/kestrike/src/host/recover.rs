@@ -73,9 +73,9 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
-    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
-    VolumeEntry, held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
+    RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry,
+    held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -1166,15 +1166,6 @@ where
 /// `LOCAL_REFUSALS` sets the threshold for reporting a refused local check.
 pub(crate) const LOCAL_REFUSALS: u32 = 3;
 
-/// [`standing`] gives a waiting entry this recovery part when `refused` is true.
-const LOCAL_REFUSED: RecoveryPart = RecoveryPart {
-    kind: Some(RecoveryKind::Takeover),
-    outcome: Some(RecoveryOutcome::Refused),
-    check: Some(RecoveryCheck::Local),
-    next: Some(RecoveryNext::Stop),
-    ..RecoveryPart::UNAVAILABLE
-};
-
 fn recorded(holder: &Holder, volume: &VolumeRecord, record: &ShardRecord) -> bool {
     let active = record.active == holder.volume;
     let current = matches!(volume_state(record, volume), Ok(VolumeState::Active));
@@ -1194,7 +1185,7 @@ fn recorded(holder: &Holder, volume: &VolumeRecord, record: &ShardRecord) -> boo
 /// reports tenure `None` and recovery `RecoveryPart::UNAVAILABLE`. The entry takes its remaining fields from
 /// [`VolumeEntry::unobserved`].
 /// When `refused` is true and [`recorded`] holds, the entry reads role `Unrecorded`, tenure `None` and recovery
-/// [`LOCAL_REFUSED`].
+/// [`RecoveryPart::LOCAL_REFUSED`].
 pub(crate) fn standing(
     (holder, shard, run): (&Holder, Shard, Run),
     (volume, record): (&VolumeRecord, &ShardRecord),
@@ -1207,7 +1198,7 @@ pub(crate) fn standing(
         false => RecordedRole::Unrecorded,
     };
     let (recovery, tenure) = match (recorded && refused, attempt) {
-        (true, _) => (LOCAL_REFUSED, None),
+        (true, _) => (RecoveryPart::LOCAL_REFUSED, None),
         (false, Some((part, target))) => (part, held_tenure(target)),
         (false, None) => (RecoveryPart::UNAVAILABLE, None),
     };
