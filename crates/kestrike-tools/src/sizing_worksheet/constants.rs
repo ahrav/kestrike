@@ -614,8 +614,7 @@ enum Entry {
     /// error code, `EACCES` or `EPERM`. The variant stands first, so it sorts ahead of another
     /// mark of the same entry.
     Denied(&'static str, i32),
-    /// A name longer than `.rs` that ends in it and whose status, links followed, is a regular
-    /// file.
+    /// A name that ends in `.rs` and whose status, links followed, is a regular file.
     Source,
     /// An entry whose own kind is a symbolic link and whose status, links followed, is a directory.
     Linked,
@@ -626,8 +625,7 @@ fn denied(query: &'static str, error: &io::Error) -> Option<Entry> {
     matches!(code, libc::EACCES | libc::EPERM).then_some(Entry::Denied(query, code))
 }
 
-/// `walked` returns each regular file, links followed, whose name is longer than `.rs` and ends in
-/// it, in `directory`
+/// `walked` returns each regular file, links followed, whose name ends in `.rs` in `directory`
 /// and in the directories below it, each entry there that is a symbolic link to a directory, and
 /// each entry there whose listing, kind or status fails with `EACCES` or `EPERM`,
 /// each with its names below `directory` and its [`Entry`], sorted together by those names.
@@ -716,8 +714,7 @@ fn walked(
                     None => return Err(fault(error, &path)),
                 },
             }
-            let name = name.as_encoded_bytes();
-            if name.len() > ".rs".len() && name.ends_with(b".rs") && regular(&path)? {
+            if name.as_encoded_bytes().ends_with(b".rs") && regular(&path)? {
                 found.push((inner, path, Entry::Source));
             }
         }

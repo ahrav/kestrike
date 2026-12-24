@@ -1458,15 +1458,18 @@ fn a_lookup_in_a_file_that_is_no_rust_file_by_its_name_starts_no_lister() {
     assert!(planted.starts() > 0, "the Rust file is listed");
 }
 
-/// A file named `.rs` alone is no Rust file for a lookup and for a crate's scan. A direct lookup in
-/// `q/src/.rs`, which holds a declaration of `B` and has a stand-in reply for its bytes, is refused
-/// by that name and starts no lister, beside the same bytes in `q/src/a.rs`, which give 9: a lookup
-/// that tested the name's ending alone would list the file. `p/src/.rs` holds a second declaration
-/// of `B` beside the one in `p/src/layout.rs`: the scan of the crate leaves the file out, so
-/// `MIDDLE` reads 7, where a walk that tested the ending alone would file `.rs` under `B`. With a
-/// second declaration in `p/src/extra.rs`, a Rust file, `MIDDLE` has no value.
+/// A file named `.rs` alone is no Rust file for a lookup, and a crate that holds an entry of that
+/// name refuses a lookup across it. A direct lookup in `q/src/.rs`, which holds a declaration of
+/// `B` and has a stand-in reply for its bytes, is refused by that name and starts no lister, beside
+/// the same bytes in `q/src/a.rs`, which give 9: a lookup that tested the name's ending alone would
+/// list the file. The scan of a crate takes each name that ends in `.rs`, a name of `.rs` alone
+/// among them. `p/src/.rs` as a link to `q/src/a.rs` is refused by the scan as a symbolic link.
+/// `p/src/.rs` as a regular file with a second declaration of `B`, beside the one in
+/// `p/src/layout.rs`, is refused by the lookup in it, by its name. A walk that left such a name
+/// out would count the declaration of `layout.rs` alone and give 7 for both trees. With the second
+/// declaration in `p/src/extra.rs`, a Rust file, `MIDDLE` has no value.
 #[test]
-fn a_file_named_rs_alone_is_refused_by_a_lookup_and_left_out_of_its_crate_s_table() {
+fn a_file_named_rs_alone_is_refused_by_a_lookup_and_refuses_a_lookup_across_its_crate() {
     let dotted: [Edit; 2] = [
         ("q/src/.rs", LINKED[5].1, None),
         ("p/src/.rs", LINKED[5].1, None),
@@ -1494,10 +1497,25 @@ fn a_file_named_rs_alone_is_refused_by_a_lookup_and_left_out_of_its_crate_s_tabl
     );
     assert_eq!(listed, Ok(Some(9)));
     assert!(planted.starts() > 0, "the Rust file is listed");
-    assert_eq!(
+    let linked = checkout(&LINKED, &[("p/src/.rs", "q/src/a.rs")]);
+    let across = [
+        middle(&linked, LINKED_ASKED),
         middle(&planted, LINKED_ASKED),
-        Ok(Some(7)),
-        "a walk that tests the suffix alone files `p/src/.rs` under `B`"
+    ];
+    assert!(
+        across.iter().all(Result::is_err),
+        "a walk that leaves the name out gives the 7 of `layout.rs`: {across:?}"
+    );
+    let [link, file] = across;
+    assert_eq!(
+        refused_source(&linked, link),
+        "Rust source <root>/p/src/.rs: the entry is a symbolic link, and the scan of a crate reads \
+         regular files alone"
+    );
+    assert_eq!(
+        refused_source(&planted, file),
+        "Rust source <root>/p/src/.rs: source <root>/p/src/.rs resolves to <root>/p/src/.rs, \
+         which is no Rust file"
     );
     let control = checkout(&with(&LINKED, &[EXTRA]), &[]);
     assert_eq!(middle(&control, LINKED_ASKED), Ok(None));
