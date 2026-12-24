@@ -41,12 +41,13 @@
 //!
 //! Invariant: an attach, detach or create reaches a zone double only while its control plane is up.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::tests::world::Event;
+use crate::net::ownership::Shard;
 use crate::storage::store::sim::{Counts, Sent};
 use crate::storage::store::{Key, Store};
 
@@ -193,7 +194,6 @@ pub(crate) struct Logged {
     pub(crate) steps: Vec<(Kind, u32)>,
     pub(crate) refused: Vec<(Kind, u32)>,
     pub(crate) fenced: Vec<(Kind, u32)>,
-    pub(crate) waits: Vec<Step>,
 }
 
 impl Logged {
@@ -211,27 +211,92 @@ impl Logged {
             | Step::ReleaseAttach { shard, host } => owner(*shard) == Some(*host),
             _ => false,
         };
-        let ends = (plan.nominated.iter()).map(|&(shard, host)| Step::End { shard, host });
         Self {
             steps: plan.steps.iter().map(logged).collect(),
             refused: (plan.unrun()).map(|(step, _)| logged(&step)).collect(),
             fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
-            waits: (plan.unlisted.iter().copied()).chain(ends).collect(),
         }
     }
 
-    /// `overdue` appends held steps with an `Alarm(Fence)` outcome to `refused`.
-    pub(crate) fn overdue(&mut self, rows: &[super::reconcile::Stepped]) {
+    pub(crate) fn overdue(&mut self, due: &[Step]) {
+        let logged = |step: &Step| (Kind::of(step), step.shard().get());
+        self.refused.extend(due.iter().map(logged));
+    }
+
+    pub(crate) fn planned(&self) -> usize {
+        self.steps.len() + self.refused.len()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Deadlines {
+    first_us: Option<u64>,
+    ends: BTreeMap<(Shard, Host), u64>,
+    entries: BTreeMap<(VolumeId, u32), Option<u64>>,
+}
+
+impl Deadlines {
+    pub(crate) fn overdue(
+        &mut self,
+        survey: &Survey,
+        rows: &[super::reconcile::Stepped],
+        now_us: u64,
+        (tick_us, fence_us): (u64, u64),
+    ) -> Vec<Step> {
         use crate::failover::zone_loop::actuate::{Reason, Verdict};
-        let planned = self.steps.len() + self.refused.len();
-        let mut waits = self.waits.iter();
-        for row in rows.iter().skip(planned) {
-            let alarmed = row.verdict == Verdict::Alarm(Reason::Fence);
-            if !alarmed || !waits.any(|step| *step == row.step) {
-                return;
-            }
-            self.refused.push(row.planned());
+        let floor = *self.first_us.get_or_insert(now_us) + tick_us;
+        let start = now_us.max(floor);
+        let late = |from: u64| now_us.saturating_sub(from.max(floor)) >= fence_us;
+        for returned in self.entries.values_mut() {
+            returned.get_or_insert(now_us);
         }
+        let Ok(view) = &survey.observation().zone else {
+            return Vec::new();
+        };
+        let plan = survey.plan();
+        let mut due = Vec::new();
+        for held in &view.shards {
+            let Ok(Some(records)) = &held.records else {
+                continue;
+            };
+            let owner = records.record.owner;
+            let Some((seq, _)) = records.active.latest_entry(owner) else {
+                continue;
+            };
+            let entry = (records.record.active, seq);
+            let of_owner = |step: &Step| match *step {
+                Step::Detach { shard, host } | Step::ReleaseAttach { shard, host } => {
+                    (shard, host) == (held.shard, owner)
+                }
+                _ => false,
+            };
+            for row in rows.iter().filter(|row| of_owner(&row.step)) {
+                let detach = matches!(row.step, Step::Detach { .. });
+                let answered = matches!(
+                    row.verdict,
+                    Verdict::Advance | Verdict::Wait(Reason::Unknown)
+                );
+                let from = (!(detach && answered)).then_some(start);
+                self.entries.entry(entry).or_insert(from);
+            }
+            for step in plan.unlisted.iter().filter(|step| of_owner(step)) {
+                let from = *self.entries.entry(entry).or_insert(Some(start));
+                due.extend(from.is_some_and(late).then_some(*step));
+            }
+        }
+        let read = |shard: Shard| {
+            let mut shards = view.shards.iter();
+            shards.any(|held| held.shard == shard && held.records.is_ok())
+        };
+        self.ends
+            .retain(|nominated, _| plan.nominated.contains(nominated) || !read(nominated.0));
+        for &(shard, host) in &plan.nominated {
+            let step = Step::End { shard, host };
+            let from = *self.ends.entry((shard, host)).or_insert(start);
+            let ended = rows.iter().any(|row| row.step == step && row.advanced());
+            due.extend((late(from) && !ended).then_some(step));
+        }
+        due
     }
 }
 

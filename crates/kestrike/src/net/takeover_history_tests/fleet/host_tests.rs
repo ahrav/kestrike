@@ -18266,6 +18266,22 @@ fn ends_of_h0_on_s0(report: &Report) -> Vec<crate::failover::zone_loop::actuate:
         .collect()
 }
 
+fn sent_nothing(report: &Report, shard: u32) {
+    let attempts = report.hosts.takeovers.iter();
+    for attempt in attempts.filter(|attempt| attempt.shard == shard) {
+        let wrote = attempt.consumed.as_ref().and_then(|of| of.wrote.as_ref());
+        assert!(attempt.refused.is_some(), "a standby takes the shard over");
+        assert!(
+            wrote.is_none(),
+            "the takeover's write went out: {attempt:?}"
+        );
+        assert!(
+            attempt.commands.is_empty(),
+            "a command went out: {attempt:?}"
+        );
+    }
+}
+
 fn fired_over(report: &Report) -> Vec<crate::failover::report::alarm_tests::Fired> {
     let (inputs, refused) = super::alarms::inputs(&report.alarm_log);
     assert_eq!(refused, 0, "{}", report.summary());
@@ -18287,11 +18303,9 @@ fn a_stray_attachment_at_a_paused_owner_s_loss_holds_its_end_and_the_owner_s_ret
         ends.contains(&Step::Alarm(Reason::Foreign)),
         "the End's stop: {ends:?}"
     );
-    assert!(
-        !taken(&report).iter().any(|(shard, _)| *shard == s0),
-        "no standby takes s0 over: {:?}",
-        taken(&report)
-    );
+    let tried = report.hosts.takeovers.iter();
+    assert!(tried.filter(|attempt| attempt.shard == s0).count() > 0);
+    sent_nothing(&report, s0);
     let retired = (report.duties.exits.iter())
         .any(|(at, _, exit, _)| *at == s0 && matches!(exit, crate::host::Exit::Retire(_)));
     assert!(retired, "H0's tenure of s0 withdraws with its flip request");
@@ -18321,6 +18335,7 @@ fn a_stray_attachment_at_a_crashed_owner_s_loss_fires_fence_foreign_and_a_crash_
         "the End of H0's attach: {ends:?}"
     );
     assert!(ends.contains(&Step::Alarm(Reason::Foreign)), "{ends:?}");
+    sent_nothing(&report, s0);
     let slot = (ALARMS.iter()).position(|reason| *reason == Alarmed::Foreign);
     let slot = slot.expect("the table lists the foreign label");
     let mut reader = StatusReader::default();

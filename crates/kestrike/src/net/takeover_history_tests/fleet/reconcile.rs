@@ -208,6 +208,7 @@ pub(crate) struct ReconcilerActor {
     /// The round before which a latency charge defers the actor's next tick.
     pub(crate) waits: u64,
     pub(crate) log: MemLog,
+    pub(crate) deadlines: super::degraded::Deadlines,
 }
 
 impl ReconcilerActor {
@@ -227,6 +228,7 @@ impl ReconcilerActor {
             held: None,
             waits: 0,
             log: MemLog::default(),
+            deadlines: super::degraded::Deadlines::default(),
         }
     }
 
@@ -1866,8 +1868,16 @@ impl Fleet<'_> {
         let mut logged = Logged::of(&survey);
         self.plant_storm(r);
         let rows = self.recon.outcomes.len();
-        self.actuate_turn(r, survey);
-        logged.overdue(&self.recon.outcomes[rows..]);
+        self.actuate_turn(r, survey.clone());
+        let planned = (rows + logged.planned()).min(self.recon.outcomes.len());
+        let zone = self.reconcilers[r].zone;
+        let config = zone_config(zone, self.zone_cells(zone).len(), self.reconcilers[r].cap);
+        let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
+        let bounds = bounds.expect("the bounds the fleet opened the loop under");
+        let periods = (bounds.config().tick_us, bounds.fence_us());
+        let rows = &self.recon.outcomes[rows..planned];
+        let deadlines = &mut self.reconcilers[r].deadlines;
+        logged.overdue(&deadlines.overdue(&survey, rows, loop_now(self.round), periods));
         self.check_census(r);
         self.ticked(r, before, Some(&logged));
     }
