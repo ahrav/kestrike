@@ -1626,6 +1626,132 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
     }
 }
 
+/// The returned closure models attach ordering: the pool advances its capture epoch before publishing `tenure` and `layout` together with `BlockWrite::Atomic`.
+fn attach_ahead_of_the_words(
+    tenure: (crate::net::ownership::Shard, u64),
+    layout: crate::failover::records::Layout,
+) -> impl FnOnce(&super::super::owner::Pool) {
+    move |pool| {
+        pool.replaced();
+        let publication = (pool.journal_words().claim()).expect("the words' first claim");
+        publication.publish(
+            tenure,
+            Some(layout),
+            super::super::device::BlockWrite::Atomic,
+        );
+    }
+}
+
+fn words_hook_armed() -> bool {
+    super::super::capture::AHEAD_OF_WORDS.with(|ahead| ahead.borrow().is_some())
+}
+
+/// `cut_intact` returns `Replaced` and leaves the suffix log unrequired when the hook's attach runs inside the call. In the control row the same attach runs before the pass starts, and the proof requires the suffix.
+#[test]
+fn a_proof_that_an_attach_lands_inside_is_judged_under_the_attach_s_epoch() {
+    use super::super::capture::AHEAD_OF_WORDS;
+    use super::super::volume_fixture::prefix_layout;
+    use crate::failover::records::Layout;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    let rows = [
+        ("an attach lands inside the proof", true, true),
+        (
+            "an attach over other units lands inside the proof",
+            true,
+            false,
+        ),
+        (
+            "the control: the attach lands ahead of the pass",
+            false,
+            true,
+        ),
+    ];
+    for (name, inside, usable) in rows {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+        let own = prefix_layout(&s);
+        let bound = Layout {
+            units: own.units + u64::from(!usable),
+            ..own
+        };
+        let attach = attach_ahead_of_the_words(tenure, bound);
+        let armed = if inside {
+            Some(attach)
+        } else {
+            attach(s.pool());
+            None
+        };
+        let counter = s.start_capture(8, true, 8).unwrap();
+        assert_eq!(drain(&s).len(), 1, "{name}: premise: the pass walked");
+        let started_under = s.capture_epoch();
+        if let Some(attach) = armed {
+            AHEAD_OF_WORDS.with(|ahead| *ahead.borrow_mut() = Some(Box::new(attach)));
+        }
+        let required = || s.pool().capture_lock().unwrap().suffix.required();
+        let proof = s.cut_intact(tenure, counter).map(CutIntact::counter);
+        assert!(!words_hook_armed(), "{name}: the hook ran inside the call");
+        assert_eq!(
+            (s.admits_layout(&own), s.capture_epoch() != started_under),
+            (usable, inside),
+            "{name}: premise: the layout the attach bound, and whether the epoch advanced behind the pass's start"
+        );
+        if !inside {
+            assert_eq!(proof, Ok(counter), "{name}");
+            assert!(required(), "{name}: the proof requires the suffix");
+            continue;
+        }
+        assert_eq!(
+            proof,
+            Err(CaptureError::Replaced),
+            "{name}: a pass from ahead of the attach gets no proof"
+        );
+        assert!(!required(), "{name}: the refused proof requires no suffix");
+        finish(&s, counter).unwrap();
+        assert!(!required(), "{name}: the finished pass requires no suffix");
+    }
+}
+
+/// When the hook attaches a layout with a different unit count during `start_capture`, the call returns `Unavailable` before starting a pass. The next start returns `NoFreeCheckpointSlot`.
+#[test]
+fn a_capture_start_that_an_attach_lands_inside_is_refused_for_the_epoch_ahead_of_the_layout() {
+    use super::super::capture::AHEAD_OF_WORDS;
+    use super::super::volume_fixture::prefix_layout;
+    use crate::failover::records::Layout;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    for (name, inside) in [
+        ("an attach over other units lands inside the start", true),
+        ("the control: no attach", false),
+    ] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let own = prefix_layout(&s);
+        let other = Layout {
+            units: own.units + 1,
+            ..own
+        };
+        let passes = || s.pool().capture_lock().unwrap().counter();
+        if inside {
+            let attach = attach_ahead_of_the_words(tenure, other);
+            AHEAD_OF_WORDS.with(|ahead| *ahead.borrow_mut() = Some(Box::new(attach)));
+        }
+        let started = s.start_capture(8, true, 8);
+        assert!(!words_hook_armed(), "{name}: the hook ran inside the call");
+        if !inside {
+            assert_eq!((started, passes()), (Ok(1), 1), "{name}: the pass starts");
+            continue;
+        }
+        assert_eq!(
+            (started, passes()),
+            (Err(CaptureError::Unavailable), 0),
+            "{name}: the start is refused for the epoch and starts no pass"
+        );
+        assert_eq!(
+            (s.start_capture(8, true, 8), passes()),
+            (Err(CaptureError::NoFreeCheckpointSlot), 0),
+            "{name}: premise: the next start reads the attach's layout, which admits no suffix"
+        );
+    }
+}
+
 #[test]
 fn a_proof_ahead_of_the_attach_is_refused_and_a_cold_attach_finds_the_suffix_log_unrequired() {
     use super::super::device::sim::media;

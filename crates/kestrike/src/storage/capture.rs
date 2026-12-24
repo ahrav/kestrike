@@ -11,6 +11,10 @@
 //! Publication and removal try the pool gate under their shard gate when the in-flight pass needs the departing member's entry, so the entry is copied while the member still owns its units. A required suffix also needs that try for every FILL publication and every recorded removal, to copy the record's entry or identity; a failed try refuses the change.
 //!
 //! A `CaptureEntry` owns copies of its extent words, so later reuse of the slot leaves previously copied entries unchanged.
+//!
+//! # Attach words and the capture epoch
+//!
+//! An attach advances the capture epoch before publishing its layout words. `Storage::cut_intact` and capture start read the words before checking the epoch. If either reads an attach's layout, its epoch check sees that attach's epoch or a later one. An epoch change during capture start takes precedence over a layout error: the start returns `Unavailable` even when the layout would yield `NoFreeCheckpointSlot`.
 
 use super::allocation::AllocationId;
 use super::gate::GateError;
@@ -40,10 +44,22 @@ thread_local! {
     pub(super) static REPLACE_AFTER_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests use this one-shot hook to publish an attachment after the caller reads the attach words but before [`Storage::with_suffix_attached`] tries to lock `capture`.
     pub(super) static AHEAD_OF_SUFFIX_LOCK: std::cell::RefCell<Option<AheadOfSuffixLock>> = const { std::cell::RefCell::new(None) };
+    /// Tests use this one-shot hook to act on the pool immediately before `Storage::cut_intact` or a capture start reads the attach words.
+    pub(super) static AHEAD_OF_WORDS: std::cell::RefCell<Option<AheadOfWords>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 pub(super) type AheadOfSuffixLock = Box<dyn FnOnce(&super::recovery::JournalWords)>;
+
+#[cfg(test)]
+pub(super) type AheadOfWords = Box<dyn FnOnce(&Pool)>;
+
+#[cfg(test)]
+fn ahead_of_words(pool: &Pool) {
+    if let Some(act) = AHEAD_OF_WORDS.with(std::cell::RefCell::take) {
+        act(pool);
+    }
+}
 
 /// Poisons capture serialization while the table walk or the membership change it guards unwinds, as [`Capture::poison`] does. A mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop, so the retirement, the fill publication and the warm install's fold arm this over their capture guards and disarm it once the walk returns, and the removal arms it from its commit until its membership change returns; `capture_visit` catches its walk's panic and runs `Capture::poison` itself.
 pub(in crate::storage) struct PoisonOnUnwind<'g, 'c>(
@@ -438,11 +454,15 @@ impl<P: Platform> Storage<P> {
         }
         // An attached volume's unfinished bootstrap can still install restored slots at steps above any `t0` read now.
         let (state, gate) = self.readiness.state_and_attach_gate();
+        #[cfg(test)]
+        ahead_of_words(pool);
+        // If the start reads an attach's layout words, its second epoch read sees that attach's epoch or a later one.
+        let unopenable = pool.admits_no_layout();
         if gate || state == super::readiness::State::Loading || pool.epoch() != epoch {
             return Err(CaptureError::Unavailable);
         }
         // A pass here could publish no checkpoint, and its proof would require a log that never opens.
-        if pool.admits_no_layout() {
+        if unopenable {
             return Err(CaptureError::NoFreeCheckpointSlot);
         }
         let t0 = pool.insert_step.load(Ordering::Relaxed);
@@ -591,10 +611,14 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock()?;
         capture.check_counter(counter)?;
+        #[cfg(test)]
+        ahead_of_words(pool);
+        // If the proof reads an attach's layout words, its epoch read sees that attach's epoch or a later one.
+        let unopenable = pool.journal_words().block_write().is_none() || pool.admits_no_layout();
         let proof = capture.intact(tenure, pool.epoch())?;
         // The proof requires the tenure's suffix, and a suffix opens only over a bound layout that spans the
         // storage's metadata units, passes its floor and holds at least one delta block.
-        if pool.journal_words().block_write().is_none() || pool.admits_no_layout() {
+        if unopenable {
             return Err(CaptureError::NoFreeCheckpointSlot);
         }
         // A published proof makes the membership recoverable from its checkpoint, so every later change to it is
