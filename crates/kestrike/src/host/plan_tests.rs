@@ -177,8 +177,8 @@ fn a_port_the_wire_refuses_is_refused_with_the_wires_keys() {
 }
 
 /// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's
-/// words: a volume the metadata prefix fills, a volume off the storage's unit and a key count whose entry cap
-/// passes its type.
+/// words: a volume the metadata prefix fills, a volume off the storage's unit, a key count whose entry cap
+/// passes its type and an object above the storage's ceiling.
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
@@ -201,7 +201,16 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..configured()
     };
     let words = "the entry cap passes its type".to_owned();
-    assert_eq!(refusal(&countless), (sizing, words));
+    assert_eq!(refusal(&countless), (sizing.clone(), words));
+    // An object of 1 GiB lies above the storage's ceiling of 512 MiB. On a volume wide enough for its prefix
+    // the storage's own validation refuses it, with its length beside its 64 bytes of metadata.
+    let oversized = Config {
+        volume_bytes: 1 << 34,
+        object_bytes: 1 << 30,
+        ..configured()
+    };
+    let words = "storage config: ObjectTooLarge { len: 1073741888, limit: 536870912 }".to_owned();
+    assert_eq!(refusal(&oversized), (sizing, words));
 }
 
 /// The records of the lab configuration's plan: a volume record that holds the plan's layout.

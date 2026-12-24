@@ -295,14 +295,6 @@ impl Plan {
         let payload = (prefix.and_then(|units| (bytes / IO_UNIT).checked_sub(units)))
             .filter(|&payload| payload > 0)
             .ok_or_else(|| words("the metadata prefix fills the volume"))?;
-        let extents = (largest as u64).div_ceil(EXTENT_PAYLOAD);
-        let large = match extents {
-            0 | 1 => 0,
-            _ => (slots as u64).min((payload * IO_UNIT) as u64 / EXTENT_PAYLOAD),
-        };
-        let roots = (large.checked_mul(block_bytes(block_order(extents.max(2)))))
-            .and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok())
-            .ok_or_else(|| words("the sequence arena passes its type"))?;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
             raw_bytes: bytes,
@@ -321,14 +313,14 @@ impl Plan {
             metadata_retries: 4,
             clock: CLOCK,
             feed: FEED,
-            block_roots: roots,
+            block_roots: 0,
             reserve_units: 1,
             record: RecordConfig { chunk_len: 8192 },
             nodes: node_zero().map_err(&sizing)?,
             maintenance: None,
             recovery: self::recovery(recovery, slots, payload).map_err(&sizing)?,
         };
-        let storage = StorageConfig {
+        let mut storage = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
             body_cap: body,
@@ -338,8 +330,20 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let storage =
-            (storage.validate()).map_err(|error| sizing(format!("storage config: {error:?}")))?;
+        let refusal = |error| sizing(format!("storage config: {error:?}"));
+        // The storage's validation holds the largest object to its ceiling, so the extent count it returns lies
+        // inside the domain of the sequence block's order. The roots that follow from it are validated in turn.
+        let admitted = storage.validate().map_err(refusal)?;
+        let extents = u64::from(admitted.largest_geometry().extents());
+        let large = match extents {
+            0 | 1 => 0,
+            _ => (slots as u64).min((payload * IO_UNIT) as u64 / EXTENT_PAYLOAD),
+        };
+        let roots = (large.checked_mul(block_bytes(block_order(extents.max(2)))))
+            .and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok())
+            .ok_or_else(|| words("the sequence arena passes its type"))?;
+        storage.volume.block_roots = roots;
+        let storage = storage.validate().map_err(refusal)?;
         let planned = Self {
             layout,
             storage,
