@@ -79,6 +79,7 @@
 //! drivers.
 
 mod hit_gate;
+mod lent;
 mod raw_wire;
 
 use std::cell::RefCell;
@@ -87,6 +88,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use self::lent::lent;
 use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
@@ -460,8 +462,10 @@ fn the_owner_serves_the_volume() {
 }
 
 /// The owner's stage: the volume's controller beside the port on the one
-/// registration, attached with no authority record. The body takes the
-/// driver for its volume and gives it back once the owner shut down.
+/// registration, attached with no authority record. The body lends the
+/// driver to its volume ([`lent()`]), and the driver is the stage's again
+/// wherever the body leaves: once the owner shut down, and where a check of
+/// the body unwinds.
 struct Controller<'l> {
     lock: &'l OwnerLock,
     disk: Option<SpdkDisk<'l, Spdk>>,
@@ -472,7 +476,7 @@ struct Controller<'l> {
 /// patience bounds the polling, not one quiesce call. A quiesce that found
 /// nothing outstanding leaves the controller enabled; its stop proof needs
 /// the disable.
-fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
+fn disable<D: Disk>(disk: &mut D) -> Result<(), String> {
     let stopping = Instant::now();
     loop {
         match disk.quiesce() {
@@ -549,6 +553,9 @@ impl CallerStage<TestPlatform> for Controller<'_> {
 /// with the driver `controller` attached: over `storage` it serves `clients`
 /// clients for `seconds`, closes, drains, shuts down and disables the
 /// controller, gives the driver back to `controller` and returns the port.
+/// The volume holds the driver as a lent one, so an exit ahead of the
+/// owner's shutdown, an unwind among them, gives the driver back as well,
+/// enabled as that exit left it.
 fn serve_the_volume<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     controller: &mut Controller<'_>,
@@ -563,7 +570,7 @@ fn serve_the_volume<'e>(
         pools,
         ..
     } = dataplane;
-    let disk = controller.disk.take().expect("the stage attached it");
+    let disk = lent(&mut controller.disk).expect("the stage attached it");
     let allowances = burst.port().allowances();
     let mut volume = Volume::attach(
         storage,
@@ -708,7 +715,7 @@ fn serve_the_volume<'e>(
         "allowances before {allowances:?} after {:?}",
         port.allowances()
     );
-    controller.disk = Some(disk);
+    drop(disk);
     port
 }
 

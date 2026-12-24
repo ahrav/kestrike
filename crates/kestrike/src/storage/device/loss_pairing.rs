@@ -190,6 +190,8 @@ const ROWS: &[Row] = &[
     row!(Wrapper, "device/table_tests.rs", "Silent"),
     row!(Wrapper, "device/spdk/hardware_tests/fence_premise/tests/fencing.rs", "Preparing<'_>"),
     row!(Wrapper, "device/spdk/hardware_tests/fence_premise/tests/own_key.rs", "Ordered"),
+    // The one implementor outside the storage tree: the owner's lent driver of the host-pair cases.
+    Row { kind: Kind::Wrapper, file: "crates/kestrike/src/net/host_pair_tests/lent.rs", ty: "Lent", case: "crates/kestrike/src/net/host_pair_tests/lent.rs" },
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
     row!(NoLatch, "device/spdk/hardware_tests/gated/hold_tests.rs", "Unwinding"),
     row!(NoLatch, "device/spdk/hardware_tests/raw_volume_tests.rs", "Factless"),
