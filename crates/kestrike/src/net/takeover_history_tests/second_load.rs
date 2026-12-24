@@ -1071,3 +1071,6 @@ fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_
         );
     }
 }
+
+#[path = "second_load_points.rs"]
+mod points;
