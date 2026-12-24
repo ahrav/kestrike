@@ -356,7 +356,7 @@ fn a_request_its_session_ends_behind_an_accepted_datagram(
     });
 }
 
-/// The put's twin of a get its session ended, behind an accepted datagram, over a spent send sequence and over a withdrawn route. The put ends `Unknown` with no endpoint, which names no decider: it shows the policy no lost session, and no silence, since the client accepted a datagram since its admission. In the turn of the ending, and through the silence floor and two opening times behind it, the record stays up with no silence deadline, the generation stays 1 and no HELLO leaves, with no get in flight and nothing more submitted. The next put then ends `OwnerUnavailable` with no admission, and its refusal opens: in its own turn behind the refusal for no session that a spent send sequence leaves, and one opening time later behind the refusal as unrouted that a withdrawn route leaves; neither refusal counts a failed opening. Behind the withdrawn route the record stands down through that opening time and the turn at the next-open time opens. The turn that opens leaves the engine's state `Opening` with no HELLO sent, the opening's one HELLO leaves in the round behind it, and from the refused put's submit to that round the link carries no BEGIN and no CANCEL of a put toward the owner, counted by a tap that sees each send, so a frame that the link carried ahead of the window counts when it is sent again.
+/// The put's twin of a get its session ended, behind an accepted datagram, over a spent send sequence and over a withdrawn route. The put ends `Unknown` with no endpoint, which names no decider: it shows the policy no lost session, and no silence, since the client accepted a datagram since its admission. In the turn of the ending, and through the silence floor and two opening times behind it, the record stays up with no silence deadline, the generation stays 1 and no HELLO leaves, with no get in flight and nothing more submitted. The next put then ends `OwnerUnavailable` with no admission, and its refusal opens: in its own turn behind the refusal for no session that a spent send sequence leaves, and one opening time later behind the refusal as unrouted that a withdrawn route leaves; neither refusal counts a failed opening. Behind the withdrawn route the record stands down through that opening time and the turn at the next-open time opens. The turn that opens leaves the engine's state `Opening` with no HELLO sent, and the opening's one HELLO leaves in the round behind it. From the refused put's submit through the turn that takes the replacing READY, which starts the second generation, and four rounds behind that turn, the link carries no BEGIN and no CANCEL of a put toward the owner, counted by a tap that sees each send, so a frame that the link carried ahead of the window counts when it is sent again: the refused put ended with no send call that took a frame of it, and the session its refusal opens sends none.
 #[test]
 fn a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_next_refusal_opens() {
     for ending in [Ended::SpentSequence, Ended::WithdrawnRoute] {
@@ -443,6 +443,18 @@ fn a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_nex
                         .map(|kind| carried(&scene, kind)),
                     [1, 0, 0],
                     "from the refused put's submit to the round behind the opening the link carries one HELLO, sent once, and no BEGIN and no CANCEL of a put toward the owner under {ending:?}"
+                );
+                // A client that kept the refused put would send its BEGIN once the opening's session is active: admitted in the offers of the turn that takes the READY, it leaves in the next turn's poll, and admitted one turn later, in the poll behind that.
+                rounds_until(&mut scene, OPEN_US / ROUND_US, |scene| {
+                    scene.driver.session_generation(0) == 2
+                });
+                for _ in 0..4 {
+                    scene.round();
+                }
+                assert_eq!(
+                    [Kind::PutBegin, Kind::PutCancel].map(|kind| carried(&scene, kind)),
+                    [0, 0],
+                    "a put that ended `OwnerUnavailable` left a frame under the session its refusal opened: from its submit through the turn that takes the replacing READY and four rounds behind it the link carries no BEGIN and no CANCEL of a put toward the owner under {ending:?}"
                 );
             },
         );
