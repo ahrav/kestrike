@@ -1223,8 +1223,8 @@ pub fn held_status(
 /// entry's tenure is the `(g, 2E)` of that tenure's session, and it carries metadata `unloadable`, the refusal and
 /// the retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
-/// a read, a target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status
-/// [`held_status`] builds.
+/// a read, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a target at `E = 0`, and a
+/// `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
@@ -1252,6 +1252,7 @@ pub fn held_load_status(
         metadata: Some(Metadata::Unloadable),
         load_refusal: Some(load.refusal),
         load_cause: load.cause,
+        clock_class: load.class,
         retention: load.retention,
         recovery: recovery.recovery(now_us),
         served: Some(load.served),

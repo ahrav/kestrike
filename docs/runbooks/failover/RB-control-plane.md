@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -64,7 +64,8 @@
   `directory file {directory_file}: ...` at each tick, or the shard rows read `Unobserved` with source `Directory`
   or `Succession`, or `directory_version` reads null: the loop refuses the directory file it rereads at each
   tick (`fn read_directory` in
-  `crates/kestrike-reconciler/src/run.rs`). Such a tick reads no source, so every `complete` flag reads false
+  `crates/kestrike-reconciler/src/run.rs`); a line whose text behind the path begins with `admitted` is an
+  admission and no refusal. Such a tick reads no source, so every `complete` flag reads false
   and `sources-unread`, `instances-unread` and `volumes-unread` fire with no provider fault. Step 2 does not apply: go to step 3's
   repair of the directory file. A document shows this of the running unit only where the unit's process
   published it. In steps 1 and 2 take `ActiveState`, `InvocationID` and `ExecMainStartTimestamp` together in
@@ -370,7 +371,8 @@
   succession a directory file that a run accepts, a run can refuse a status key file or a `{config}` that
   changed after the unit read it at its start, and where both refuse a directory file, neither line shows
   that the file and the failed check are the same. Where the unit refuses its directory file as well (its
-  journal prints a line `directory file {directory_file}: ...` at each tick, or its documents read
+  journal prints a line `directory file {directory_file}: ...` at each tick, other than a line of an admission,
+  `admitted ...`, or its documents read
   `directory_version` null or `Unobserved` with source `Directory` or `Succession`), step 1's directory
   branch applies, with step 3's repair for a running unit, its approval and its target proof, on the unit's
   own journal error. It applies beside the routing of the run's line and not in its place, for a
@@ -528,8 +530,10 @@
       the line. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`. `Zero(<field>)`, `FreshPeriods`,
-      `LossTicks`, `DetachSettle`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
-      field; `PairCap` is the owners' `registrant_max` below 3. `Name` and `Directory` name the fields `name`
+      `LossTicks`, `TickFloor`, `DetachSettle`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
+      field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
+      period written in another unit than microseconds, whose repair writes the intended period in
+      microseconds and never the bound's own value. `Name` and `Directory` name the fields `name`
       and `directory`, whose change is no repair of this step. `Zero(PopulationCap)` names a field of
       `{config}` only where the file holds `population_cap`: with the field absent the cap is the directory
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
@@ -547,7 +551,12 @@
       and `status_key` at another directory file or key file. `writer` is the number under which a verifier
       looks up the status key and keeps its replay state
       ([the reconciler guide](../../agents/reconciler.md#status-output)), and nothing on this host but `{config}`
-      states it. Keep the unit stopped and escalate to `{escalation_owner}`. A `{config}` that another user owns
+      states it. Keep the unit stopped and escalate to `{escalation_owner}`. A line
+      `configuration field "directory": its file stands in the state directory ...`, the same line for
+      `"status_key"`, or `configuration file: it stands in the state directory ...` comes from `init` or `run`
+      behind the state directory's lock and carries no path of `{config}` ahead of it: an input file stands in
+      `{state_dir}`, no change of `directory`, `status_key` or `state` is a repair of this step, and no file of
+      `{state_dir}` is moved here. Keep the unit stopped and escalate to `{escalation_owner}` with the line. A `{config}` that another user owns
       (`it belongs to a user other than root and this process's user`) or that its group or others may write
       (`its group or others may write it`) has no repair in this step either: another writer can have set any
       of those fields, and a change of the file's owner or mode would start the service on them. Read its owner,
@@ -563,7 +572,9 @@
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write and compare the new file, and rename it over the
         old one; the previous content at a higher version undoes it. The rules' status proof needs a running
-        tick, which a unit stopped on exit 2 does not give, so the approver's check stands in its place. Then
+        tick, which a unit stopped on exit 2 does not give, so the approver's check stands in its place. The
+        rules' `check` exits 2 there with `uncompared`, since the configured file fails its check: that line,
+        naming `{directory_file}` and the journal's error, stands in place of its exit 0, as the rules state. Then
         start.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
@@ -666,8 +677,8 @@
     The rules' status proof cannot hold here
     either: the refusal gives the `Unobserved` rows that proof excludes, and the last admitted status can be
     older than the bad file. In its place `{approver}` checks the change against the journal's error and the last
-    content the loop admitted, which is the previous file where an edit broke it (the rules' last line: restore
-    the previous content at a version above both). With no copy of an admitted content the repair has no
+    content the loop admitted, which is the previous file where an edit broke it (the rules' words: restore
+    the previous content at a version above both, by their repair with `--prior` and the kept copy). With no copy of an admitted content the repair has no
     target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
     document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
     `complete.store` read true again where no listing or store read fails. `complete.reports` stays false
