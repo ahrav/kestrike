@@ -1018,6 +1018,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         }
         #[cfg(test)]
         behind(Admission::Listed);
+        // `private()` catches removal or a change to group access after the listing and before sync.
         private()?;
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;

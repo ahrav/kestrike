@@ -535,8 +535,15 @@ fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_by
 }
 
 #[test]
-fn the_output_thread_reads_its_descriptor_s_kind_at_the_first_record_and_not_where_the_sink_is_made()
+fn a_sink_whose_descriptor_names_a_pipe_once_the_sink_is_made_empties_nothing_and_writes_its_record()
  {
+    child(
+        "a_sink_whose_descriptor_names_a_pipe_once_the_sink_is_made_empties_nothing_and_writes_its_record",
+        a_pipe_behind_the_sink,
+    );
+}
+
+fn a_pipe_behind_the_sink() {
     use std::os::fd::FromRawFd;
     // SAFETY: the name is a NUL-terminated literal, and `memfd_create` returns a new descriptor or -1.
     let stood = unsafe { libc::memfd_create(c"receipt".as_ptr(), libc::MFD_CLOEXEC) };

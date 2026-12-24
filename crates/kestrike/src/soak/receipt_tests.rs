@@ -2499,55 +2499,37 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
     let outside = state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
     let link = outside.join("receipt");
+    let ordinary = outside.join("absent");
+    let targets = (reserved_names().into_iter())
+        .map(|name| (state.join(&name), name))
+        .chain([(ordinary.clone(), "a name beside the link".to_owned())]);
     let mut results = Vec::new();
-    for name in reserved_names() {
-        std::os::unix::fs::symlink(state.join(&name), &link).unwrap();
-        let refusal = open(&link, &state).err();
+    for (target, name) in targets {
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let (refusal, stages) = staging(|| open(&link, &state).err());
         let entries = records(&state);
+        let absent = lookup(&target);
         let still_link = fs::symlink_metadata(&link).map(|entry| entry.file_type().is_symlink());
         still_link.is_ok().then(|| fs::remove_file(&link).unwrap());
-        results.push((name, refusal, entries, still_link.ok()));
+        results.push((name, refusal, stages, entries, absent, still_link.ok()));
     }
+    let _ = fs::remove_file(&ordinary);
     fs::remove_dir(&outside).unwrap();
     remove(&state);
     let expected = cannot(&link, libc::EEXIST);
-    for (name, refusal, entries, still_link) in results {
+    for (name, refusal, stages, entries, absent, still_link) in results {
         assert_eq!(
-            refusal,
-            Some(expected.clone()),
-            "a receipt at a dangling link to the absent name {name} is refused"
+            (refusal, stages),
+            (Some(expected.clone()), 0),
+            "a receipt at a dangling link to the absent name {name}: (the refusal, the files the open staged)"
         );
-        assert_eq!(entries, 0, "{name}: the link's target stays absent");
+        assert_eq!(
+            (entries, absent),
+            (0, Some(std::io::ErrorKind::NotFound)),
+            "{name}: (the state directory's records, the lookup of the link's target)"
+        );
         assert_eq!(still_link, Some(true), "{name}: the link is still a link");
     }
-}
-
-#[test]
-fn a_receipt_at_a_link_whose_target_is_absent_is_refused_at_its_name_and_stages_no_file() {
-    let state = state("receipt-dangling-link");
-    let outside = state.with_extension("receipts");
-    fs::create_dir(&outside).unwrap();
-    let (link, target) = (outside.join("receipt"), outside.join("absent"));
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    let (refusal, stages) = staging(|| open(&link, &state).err());
-    let still_link = fs::symlink_metadata(&link).map(|entry| entry.file_type().is_symlink());
-    let left = (
-        still_link.ok(),
-        lookup(&target),
-        fs::read_dir(&outside).unwrap().count(),
-    );
-    fs::remove_dir_all(&outside).unwrap();
-    remove(&state);
-    assert_eq!(
-        (refusal, stages),
-        (Some(cannot(&link, libc::EEXIST)), 0),
-        "(the refusal, the files the open staged)"
-    );
-    assert_eq!(
-        left,
-        (Some(true), Some(std::io::ErrorKind::NotFound), 1),
-        "(the link is still a link, the lookup of its target, the entries of the receipt's directory)"
-    );
 }
 
 /// The state directory's path is re-pointed behind the owner lock: the locked directory moves aside and an empty
