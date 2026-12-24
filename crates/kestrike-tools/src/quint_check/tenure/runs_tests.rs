@@ -337,3 +337,16 @@ fn the_38_runs_are_the_recorded_rows_in_order() {
         .count();
     assert_eq!(unmutated, 29);
 }
+
+#[test]
+fn each_reclaim_rooted_run_is_a_run_and_each_run_on_the_reused_key_recipe_is_listed() {
+    for name in RECLAIM_ROOTED_RUNS {
+        assert!(RUNS.iter().any(|run| run.0 == name), "{name} names no run");
+    }
+    let on_reused_key: Vec<&str> = RUNS
+        .iter()
+        .filter(|(_, recipe, _)| recipe.starts_with(&REUSED_KEY))
+        .map(|(name, _, _)| *name)
+        .collect();
+    assert_eq!(on_reused_key, RECLAIM_ROOTED_RUNS);
+}

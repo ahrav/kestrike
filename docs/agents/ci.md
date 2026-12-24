@@ -35,19 +35,47 @@ Pull requests and pushes to `main` run, in dependency order:
    lacks the line is refused. Cargo starts each test binary of the suite
    through the tool `peak-rss`, by the path of the tools' binary that
    the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
-   and its `run` records the binary's peak resident
-   memory in `peak-rss.txt` in the evidence. The workspace receipt binds
-   that file as well, and credit holds the library's test process to the
-   lane's bound again in the bytes it binds, so a completed receipt whose
-   record does not show that process within the bound is refused. The
-   lane fails when the
+   and its `run` records two figures of the binary's peak resident
+   memory in `peak-rss.txt` in the evidence. The first is the runner's
+   wait's: the largest resident set among the binary and the descendants
+   it waited for, so a compiler that a test case starts and waits for
+   reads there. The second is the binary's own, which counts no child:
+   a test executable of the `kestrike` crate writes it from an exit
+   handler to a file the runner names, as
+   [The tool peak-rss](tools.md#the-tool-peak-rss) states. The workspace
+   receipt binds that file as well, and credit holds the library's test
+   process to the lane's two bounds again in the bytes it binds, so a
+   completed receipt whose record does not show that process within
+   them is refused. The lane fails when the
    library's test process, `kestrike-<hash>`, or `net_unit-<hash>`,
    `failover_unit-<hash>`, `storage_unit-<hash>` or `cell_unit-<hash>`,
    which run the library's unit tests of `net`, of `failover` and `host`,
-   of `storage` and of the measurement cell's trees, peaked above
+   of `storage` and of the measurement cell's trees, peaked itself above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
-   threads), or when the record holds no row of one of the five, and the
-   message names that process's figure; credit refuses the same records.
+   threads), when the largest process of its tree peaked above
+   `LIBRARY_TREE_PEAK_MIB` (7168 MiB), when its row holds no own figure,
+   as the row of a process that a signal ended or that ran no exit
+   handler does, or when the record holds no row of one of the five, and
+   the message names that process's figures; credit refuses the same
+   records, and a lane script that declares no `LIBRARY_TREE_PEAK_MIB`
+   is a gap of a completed workspace receipt. The two bounds sum to
+   11264 MiB, 1024 MiB under the 12288 MiB at which a build runner's
+   service ends a step, so a full test process and the largest process
+   it starts fit a runner together. The tree's figure also holds each
+   case that a test runs in a fresh process of its own executable: such
+   a process is a waited child, so it is held to the tree's bound and
+   not to the process's.
+   Cases of `net_unit` start the launcher's fresh build of the tools
+   binary, whose compiler of the tools crate's library read 4,432 MiB on
+   an aarch64 host on 2026-12-22, where the test process itself read
+   2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
+   "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
+   A test executable of the `kestrike` crate that the runner started
+   fixes glibc's trim threshold at 128 KiB at its start, behind which
+   the process of `net_unit` read 2,257 and 2,357 MiB in two runs of
+   the whole executable and 2,517 MiB in one whole run of the lane on
+   2026-12-23, 1,579 MiB under the bound; the entry of the same date
+   under "Tests" holds that measurement.
    Where
    `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
@@ -3832,7 +3860,7 @@ are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
 --job <lane>`, then `--module <module>` for the jobs `loom`, `genmc`,
 `kani` and `tlc`, whose records and receipts a module keys, and for no
 other job, and a selection, `--record <record id>` or, for the
-`workspace` lane, `--package <package> --target <target>` with
+`workspace` and `loom` lanes, `--package <package> --target <target>` with
 `--test <test id>` once or more. The module's word amends the clause of
 the verification contract's specification by which a judge string keeps
 its form: the judge of a keyed job names its record's own module, and the
@@ -3840,8 +3868,9 @@ judge of any other job names none. `row` refuses a keyed job with no
 module or an empty one, another job with a module and a second `--module`
 at exit 2 with no receipt, and hands the module to the read-only path of
 `credit`; `admit` refuses a row whose judge's module misfits its job or
-is not its record's own. No arm of `row` serves a keyed job, so `row`
-ends on a row of one at exit 2, and `admit` reads no link of a row to a
+is not its record's own. An arm of `row` serves each of the jobs `loom`
+and `tlc`, and none serves `genmc` or `kani`, so `row` ends on a row of
+one of those two at exit 2, and `admit` reads no link of a row to a
 record of one. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
@@ -3936,6 +3965,77 @@ scratch copies; a run the
 system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
 `git worktree remove --force --force <directory>/tree` and the directory's
 removal clear.
+
+A row of the Loom lane names its module and selects one record of that
+module, or exact tests of the library that holds the module as
+`--package <package> --target lib`: the package is the one whose targets in
+`scripts/test-inventory.json` hold the module's declared target, and
+`admit` and `row` refuse another package or target. A run of exact tests
+and a mutant run read the judged commit's targets from Cargo's metadata
+and are exit 2 where the package's library reports its tests under another
+name than the module's declared target. A credited or a mismatched detail
+states what the run shows of Loom's search, ahead of the records the row
+assumes: `search loom v<version>: no LOOM_ variable in the lane's
+environment`, and then what was read of Cargo's `env` table. The version
+is the `- loom v` line of the lane's pins, and the rest is what
+`loom-env.txt` of the evidence records, the file in which the lane lists
+the `LOOM_` variables that its environment kept behind their clearing.
+Evidence with no such file, or with a variable listed there, and a
+receipt whose pins name no one version of Loom, are exit 2: a run that
+states no search gives no verdict. A run from a clean tree reads the
+Cargo configuration in effect for its scratch copy ahead of the lane's
+first step and again behind its steps, and is exit 2 where its `env`
+table sets a `LOOM_` name at either reading, which Cargo would give each
+test it starts; its detail ends `and none in Cargo's env table ahead of
+and behind the lane's steps`. The two readings bound the time between
+them and prove nothing of it: an entry that is set and taken out between
+them is not seen, and neither is a variable that a Cargo target runner
+sets. The detail of a stored run ends `Cargo's env table unread`, and no
+file of its evidence changes that. Neither detail states the bounds a
+model ran under: Loom takes them from the model's builder in the source
+at the judged commit wherever no `LOOM_` variable reaches the test. The
+recipe is the hosted `loom` job's two steps under the
+workflow's `STABLE`, `NIGHTLY`, `LOOM`, `CARGO_BUILD_JOBS` and
+`RUST_TEST_THREADS`, and then the lane's receipt step. `--mutant` applies
+the row's line and reruns each test of the selection through
+`reproduce-test --release` under `RUSTFLAGS="--cfg loom"`, with no
+`LOOM_` variable in the rerun's environment and a watchdog of 3,600
+seconds a test; the reproducer starts the test executable itself, so no
+`env` table of Cargo reaches a rerun.
+
+A row of the TLC lane names its profile as its module and selects one
+record of that profile; exact tests, a record of another profile and a
+record of another job are exit 2 ahead of the lane's judgment, though
+`credit` itself credits a `pr` record from a `scheduled` run. `row` judges
+the row from the lane run's evidence, the lane's directory or an intact
+copy of it, through the read-only path of `credit`, which starts
+`judge-tlc derive` on the evidence and compares the receipt that the
+lane's own judge saved there, so a run with no saved receipt is exit 2.
+The lane's receipt lists no case of a profile that its judge refused, so
+such a run attributes its refusal to no case: `row` ends it at exit 2
+with the lane's reason, and a live run of the lane gives no exit 1.
+The judged commit holds `verification/tlc/expected.json` as a regular
+file. A case's entry in a detail line is `<case>: ok` for a check that
+completes and `<case>:` with the outcome line the case declares for
+every other, as `Error: Invariant Capacity is violated.`. With no
+`EVIDENCE`, `row` runs the hosted `tlc` job's two steps in a clean
+scratch copy under the workflow's `STABLE` and `NIGHTLY`, and judges the
+receipt that the lane's judge wrote. That run keeps the caller's home
+directory: the lane holds the pinned JDK and the TLA+ tools jar in its
+cache there, installs them on a cold cache where `GH_TOKEN` grants the
+fetch, and checks both against the digests of
+`verification/tlc/expected.json` on every run. The run takes the lane's
+whole time, up to 215 minutes. `--mutant` reruns nothing: the lane ran
+each control of the record on a copy of its model with the control's
+mutation made, and a credited record is one whose controls each ended in
+their declared outcome. Of the record's controls `row` takes the one
+whose case declares the mutant's old and new text as its mutation of the
+model at the mutant's path under `tla/`, read less one final line feed
+where both texts end in one; no such control, or two, is exit 2, and so
+is a control whose declared outcome is no violation of an invariant or
+of an action property. Exit 1 names that control
+with its declared outcome, where the row's expected text ends that line
+and holds the outcome whole; with another expected text it is exit 2.
 
 ## Pre-push checks
 
