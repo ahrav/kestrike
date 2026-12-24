@@ -1223,6 +1223,8 @@ fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_ze
             on_own_thread("a nonzero word", nonzero_word_row);
             on_own_thread("pidfd_open", pidfd_open_row);
             on_own_thread("pidfd_send_signal", pidfd_send_signal_row);
+            on_own_thread("waitid", waitid_row);
+            on_own_thread("ppoll", ppoll_row);
             on_own_thread("getdents64", getdents64_row);
             on_own_thread("kcmp", kcmp_row);
             assert_eq!(
@@ -1491,6 +1493,73 @@ fn pidfd_send_signal_row() {
     // stays open across the call. It names the socket the row created, and
     // `pidfd_send_signal` rejects that descriptor as an invalid pidfd.
     unsafe { assert_unmatched(libc::SYS_pidfd_send_signal, words) };
+}
+
+fn waitid_row() {
+    let child = spawn_sh("read line");
+    let pid = libc::pid_t::try_from(child.id()).expect("a PID");
+    let options = tool::Word::from(libc::WEXITED | libc::WNOHANG);
+    let by_pid = tool::Word::from(libc::P_PID);
+    answer_compared_words(
+        libc::SYS_waitid,
+        [
+            Some(by_pid),
+            Some(tool::Word::from(pid)),
+            None,
+            Some(options),
+            Some(0),
+            Some(0),
+        ],
+        MATCHED,
+    );
+    let running = Running::new(child);
+    assert_eq!(
+        tool::acts(),
+        [OPENED, polled(By::Pid, Found::Failed(Some(MATCHED)))],
+        "the wait's record"
+    );
+    drop(running);
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let record = info.as_mut_ptr().expose_provenance() as tool::Word;
+    let words = [by_pid, tool::Word::from(pid), record, options, 0, 0];
+    // SAFETY: the third word is the address of `info`, storage for one
+    // `siginfo_t` that outlives the call, and the fifth is a null usage
+    // record. `waitid` takes the other words by value.
+    unsafe { assert_unmatched(libc::SYS_waitid, words) };
+    // SAFETY: `kill` and `waitpid` take the PID by value, and `waitpid`
+    // reads a null status pointer as absent.
+    let reaped = unsafe {
+        libc::kill(pid, libc::SIGKILL);
+        libc::waitpid(pid, std::ptr::null_mut(), 0)
+    };
+    assert_eq!(reaped, pid, "reap the row's child");
+}
+
+fn ppoll_row() {
+    answer_compared_words(
+        libc::SYS_ppoll,
+        [None, Some(0), None, Some(0), Some(0), Some(0)],
+        MATCHED,
+    );
+    let error = tool::idle(Duration::from_millis(1)).expect_err("ppoll under the filter");
+    assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
+    let mut none: [libc::pollfd; 0] = [];
+    let mut timeout = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let words = [
+        none.as_mut_ptr().expose_provenance() as tool::Word,
+        0,
+        (&raw mut timeout).expose_provenance() as tool::Word,
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: the second word gives `ppoll` no record to read through the
+    // first, the third is the address of `timeout`, which outlives the
+    // call, and the fourth is a null signal mask.
+    unsafe { assert_unmatched(libc::SYS_ppoll, words) };
 }
 
 fn getdents64_row() {
@@ -2489,10 +2558,57 @@ fn stale(errno: libc::c_int) {
     unsafe { *libc::__errno_location() = errno };
 }
 
-#[cfg(target_arch = "x86_64")]
-const POLL: libc::c_long = libc::SYS_poll;
-#[cfg(not(target_arch = "x86_64"))]
 const POLL: libc::c_long = libc::SYS_ppoll;
+
+/// A wrapper that returns a C `int` narrows `WIDE` to 0, the result of a
+/// `waitid` that reported no change and of a `ppoll` that timed out.
+const WIDE: i64 = 1 << 32;
+
+#[test]
+fn a_wait_and_a_poll_answered_with_a_multiple_of_two_to_the_32_fail() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_and_a_poll_answered_with_a_multiple_of_two_to_the_32_fail",
+        CHILD_DEADLINE,
+        || {
+            let tool = spawn_sh("read line");
+            let replies = Mutex::new(Replies::default());
+            let waited = scripted(&replies, &[libc::SYS_waitid], || {
+                Replies::set(&replies, &[(libc::SYS_waitid, Ok(WIDE))]);
+                let mut running = Running::new(tool);
+                let confirmed = tool::acts();
+                running.feed("go\n");
+                let ran = running.run();
+                (
+                    confirmed,
+                    ran.map_err(|error| (error.kind(), error.to_string())),
+                )
+            });
+            let polled_once = scripted(&replies, &[POLL], || {
+                Replies::set(&replies, &[(POLL, Ok(WIDE)), (POLL, Err(libc::EIO))]);
+                let idled = tool::idle(CHILD_DEADLINE);
+                (
+                    idled.map_err(|error| (error.kind(), error.to_string())),
+                    Replies::seen(&replies, POLL),
+                )
+            });
+            let unwaited = format!("`waitid` returned {WIDE}, and its one success result is 0");
+            let unpolled = format!("`ppoll` returned {WIDE} for 0 descriptors");
+            assert_eq!(
+                (waited, polled_once),
+                (
+                    (
+                        vec![OPENED, polled(By::Pid, Found::Failed(None))],
+                        Err((ErrorKind::InvalidData, unwaited))
+                    ),
+                    (Err((ErrorKind::InvalidData, unpolled)), 1)
+                ),
+                "a tool whose confirming wait was answered {WIDE}, which an `int` holds as 0, \
+                 with its run, and a wait whose polls were answered {WIDE} and then `EIO`, with \
+                 its count of polls"
+            );
+        },
+    );
+}
 
 #[test]
 fn a_tool_settles_as_released_only_on_an_echild_of_its_own_wait() {
@@ -2535,8 +2651,8 @@ fn a_tool_settles_as_released_only_on_an_echild_of_its_own_wait() {
                         None,
                         ErrorKind::InvalidData,
                         format!(
-                            "tool {pid} passed its standard-output bound: `waitid` returned -1 \
-                             beside no error number of the kernel's; its host effect is unknown"
+                            "tool {pid} passed its standard-output bound: `waitid` returned \
+                             {NARROWED}, and its one success result is 0; its host effect is unknown"
                         ),
                     ),
                     "a running tool whose confirming wait was answered with {NARROWED} beside a \
@@ -2789,10 +2905,10 @@ fn a_poll_repeats_only_behind_an_eintr_of_its_own() {
         CHILD_DEADLINE,
         || {
             let ended = std::io::Error::from_raw_os_error(libc::EIO);
-            let undecoded = "`poll` returned -1 beside no error number of the kernel's";
+            let undecoded = "`ppoll` returned -4096 beside no error number of the kernel's";
             let rows = [
                 (
-                    Ok(NARROWED),
+                    Ok(-4096),
                     (ErrorKind::InvalidData, None, undecoded.to_owned()),
                     1,
                 ),
@@ -2803,11 +2919,7 @@ fn a_poll_repeats_only_behind_an_eintr_of_its_own() {
                 ),
             ];
             let replies = Mutex::new(Replies::default());
-            #[cfg(target_arch = "x86_64")]
-            let reported = [libc::SYS_poll, libc::SYS_ppoll];
-            #[cfg(not(target_arch = "x86_64"))]
-            let reported = [libc::SYS_ppoll];
-            scripted(&replies, &reported, || {
+            scripted(&replies, &[POLL], || {
                 for (answer, error, polls) in rows {
                     Replies::set(&replies, &[(POLL, answer), (POLL, Err(libc::EIO))]);
                     stale(libc::EINTR);
