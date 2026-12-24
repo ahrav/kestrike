@@ -30,17 +30,23 @@ fn hashed(path: &std::path::Path) -> String {
     line.split(' ').next().unwrap().to_owned()
 }
 
-/// A new, empty directory of the helper's own, closed to other users, under the directory for temporary files:
-/// its name holds this process's ID and the clock's reading, and the creation fails where the name stands.
+/// A new, empty directory of the helper's own, closed to other users, under the directory for temporary files,
+/// by a name `mkdtemp` chooses, so no reading of a clock and no count names it.
 fn working_directory() -> std::path::PathBuf {
-    use std::os::unix::fs::DirBuilderExt;
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    let name = format!("build-word-{}-{}", std::process::id(), since.as_nanos());
-    let dir = std::env::temp_dir().join(name);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    dir
+    use std::os::unix::ffi::OsStringExt;
+    let template = std::env::temp_dir().join("build-word-XXXXXX");
+    let mut template = template.into_os_string().into_vec();
+    template.push(0);
+    // SAFETY: `template` is this function's own buffer and ends with a NUL byte; `mkdtemp` writes the chosen
+    // name over its last six letters and keeps its length.
+    let made = unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) };
+    assert!(
+        !made.is_null(),
+        "premise: a new directory under the directory for temporary files: {}",
+        std::io::Error::last_os_error()
+    );
+    template.pop();
+    std::ffi::OsString::from_vec(template).into()
 }
 
 /// Starts `program` with the one word `build`, an empty environment and no standard input, and holds the run
