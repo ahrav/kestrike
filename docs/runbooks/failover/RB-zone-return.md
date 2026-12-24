@@ -107,7 +107,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   A restore of a refused edit after which the run goes on is not the run's end and ends no claim; record that
   run's end only where the execution goes no further.
 - **Evidence:** the version, and the three things the Action records; where this run goes on under an inherited
-  hold, also its execution, the `zone` read and that it relies on the hold from that read on, recorded before
+  hold, also its execution, the `zone` read, the time of that read under the lock,
+  and that it relies on the hold from that read on, recorded before
   this run releases the directory
   lock, and, at this step's rollback (not a restore of a refused edit after which the run goes on),
   this run's end; where this run set the hold, also its own reason for

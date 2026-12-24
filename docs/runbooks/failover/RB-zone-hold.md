@@ -16,7 +16,7 @@
 | Verification | `holds.operator` in `status.json` reads the value set or, for a run stopped at step 1 on a failed read-back of its claim, true at the `directory_version` the run found. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
-| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, naming its execution. For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. |
+| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, giving the time of that read under the lock and naming its execution. For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. |
 
 ## What the code does
 
@@ -133,7 +133,9 @@ hold.
   A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
   under it. A recorded stop that names no point of resumption is none of the three either: only the three
   records end a claim. If a record shows that after a recorded end the same execution made a claim or went on,
-  the two persons about to clear the hold leave it set.
+  the two persons about to clear the hold leave it set until a record shows that, after both its last claim
+  and its last work, that execution ended with one of the three recorded dispositions this Action states: its
+  completion, its rollback or its abandonment.
   Where the write records for the set or attempted set leave the starting `version`
   unknown, that search in
   `{evidence_store}` cannot be
@@ -185,7 +187,8 @@ hold.
   own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
   what showed that the reason's event had ended.
   A run that relies on an inherited hold records here that it relies on the hold from its read on, with its
-  execution and the `zone` and `version` it read, and later its end: its completion or its rollback (not a
+  execution, the time of that read under the lock,
+  and the `zone` and `version` it read, and later its end: its completion or its rollback (not a
   restore of a refused edit after which the run goes on), naming
   the same execution. Before it
   releases the lock, that run uses the Action's search in `{evidence_store}` to read back only the claim for
