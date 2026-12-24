@@ -97,6 +97,72 @@ fn a_first_extent_resealed_at_the_second_extent_s_offset_fails_the_scan_at_its_o
     );
     assert_eq!((report.candidates, report.valid), (1, 0));
     assert!(!report.whole() && !report.verified());
+    assert_eq!(
+        (
+            findings[0].identity,
+            findings[0].lengths,
+            findings[0].record_len,
+            findings[0].header_crc.is_some(),
+        ),
+        (
+            Some(IDENTITY),
+            Some((10, 3 * CHUNK)),
+            Some(record.layout.record_len()),
+            true,
+        ),
+        "the line of a record that fails at its offset keeps what its header verified"
+    );
+
+    let mut image = record.bytes.clone();
+    let inner = super::vector_tests::vector("empty").bytes;
+    image[UNIT..UNIT + inner.len()].copy_from_slice(inner);
+    let (report, findings) = scanned(&image);
+    assert!(
+        findings[0].record_len > Some(UNIT as u64),
+        "premise: the refused record claims the unit the inner record stands in"
+    );
+    assert_eq!(
+        findings
+            .iter()
+            .map(|finding| (finding.offset, finding.verdict))
+            .collect::<Vec<_>>(),
+        [(0, offset(0, 253_952)), (UNIT as u64, Verdict::Valid)],
+        "the scan steps one unit past the refused record: a scan that steps over its claimed units \
+         loses the record inside them"
+    );
+    assert_eq!((report.candidates, report.valid), (2, 1));
+}
+
+#[test]
+fn a_record_behind_one_that_fails_at_its_offset_is_still_found() {
+    let crc = Crc32c::detect();
+    let mut first = extent_record(&config(), 10, 3 * CHUNK, ExtentPosition::FIRST, 5);
+    encode_header(
+        crc,
+        &first.layout,
+        &IDENTITY,
+        WRONG_OFFSET,
+        &mut first.bytes,
+    )
+    .expect("room for the header");
+    let second = extent_record(&config(), 10, CHUNK, ExtentPosition::FIRST, 6);
+    let behind = first.bytes.len() as u64;
+    assert_eq!(
+        behind % UNIT as u64,
+        0,
+        "premise: a record fills whole units"
+    );
+    let image = [first.bytes, second.bytes].concat();
+    let (report, findings) = scanned(&image);
+    assert_eq!(
+        findings
+            .iter()
+            .map(|finding| (finding.offset, finding.verdict))
+            .collect::<Vec<_>>(),
+        [(0, offset(0, 253_952)), (behind, Verdict::Valid)],
+        "the scan steps one unit past the failed record and reaches the record behind it"
+    );
+    assert_eq!((report.candidates, report.valid), (2, 1));
 }
 
 #[test]
@@ -126,6 +192,19 @@ fn a_later_extent_scans_valid_at_its_index_s_offset_and_fails_at_another() {
         let (report, findings) = scanned(&record.bytes);
         assert_eq!(findings[0].verdict, offset(253_952, found), "{stored}");
         assert_eq!((report.candidates, report.valid), (1, 0), "{stored}");
+        let mut image = record.bytes.clone();
+        let inner = super::vector_tests::vector("empty").bytes;
+        image[UNIT..UNIT + inner.len()].copy_from_slice(inner);
+        let (report, findings) = scanned(&image);
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.offset, finding.verdict))
+                .collect::<Vec<_>>(),
+            [(0, offset(253_952, found)), (UNIT as u64, Verdict::Valid)],
+            "{stored}: the record one unit inside the refused extent is found"
+        );
+        assert_eq!((report.candidates, report.valid), (2, 1), "{stored}");
     }
 }
 

@@ -44,11 +44,11 @@ fn unread(_: u64) -> std::io::Result<Sha256Value> {
 }
 
 fn serial(stated: &str) -> Stated {
-    Stated::Serial(stated.to_owned())
+    Stated::serial(stated).expect("a serial in its form")
 }
 
 fn sha256(digits: &str) -> Stated {
-    Stated::Sha256(Sha256Value::stated(digits).expect("64 digits"))
+    Stated::sha256(digits).expect("64 digits")
 }
 
 #[test]
@@ -254,8 +254,33 @@ fn a_digest_over_several_reads_is_the_digest_of_the_whole_file() {
     let bytes: Vec<u8> = (0..(2 << 20) + 3).map(|at| (at % 251) as u8).collect();
     let (path, opened) = opened("long", &bytes);
     let whole = Sha256Value(Sha256::digest(&bytes).into());
-    assert_eq!(opened.differs(&Stated::Sha256(whole)).expect("read"), None);
+    assert_eq!(
+        opened.differs(&sha256(&whole.to_string())).expect("read"),
+        None
+    );
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
+}
+
+#[test]
+fn sizing_an_image_leaves_its_descriptor_at_the_offset_it_had() {
+    use std::io::{Read, Seek, SeekFrom};
+    let dir = scratch("offset");
+    let path = dir.join("image");
+    fs::write(&path, b"abcdef").expect("the image");
+    let mut file = File::open(&path).expect("the image opens");
+    file.seek(SeekFrom::Start(2)).expect("a seek");
+    let opened = Opened::of(file, &Host::system()).expect("a regular file");
+    assert_eq!(opened.identity().bytes(), 6);
+    let mut rest = String::new();
+    opened
+        .file()
+        .read_to_string(&mut rest)
+        .expect("a sequential read");
+    assert_eq!(
+        rest, "cdef",
+        "a read behind the sizing starts at the offset the descriptor had, 2, and not at its end"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -311,6 +336,20 @@ fn a_stated_value_prints_its_kind_and_its_value() {
         "serial vol0123456789abcdef0"
     );
     assert_eq!(sha256(ABC).to_string(), format!("sha256 {ABC}"));
+}
+
+#[test]
+fn a_stated_value_is_built_in_its_form_alone() {
+    let long = "a".repeat(21);
+    for refused in ["", "vol 0", "vol=0", "vol0\n", long.as_str(), "vol0\u{e9}"] {
+        assert_eq!(Stated::serial(refused), None, "{refused:?}");
+    }
+    assert!(Stated::serial(&"a".repeat(20)).is_some_and(|stated| !stated.is_digest()));
+    let upper = ABC.to_uppercase();
+    for refused in [&ABC[1..], upper.as_str(), ""] {
+        assert_eq!(Stated::sha256(refused), None, "{refused:?}");
+    }
+    assert!(sha256(ABC).is_digest());
 }
 
 #[test]

@@ -38,10 +38,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-use kestrike::bind::{Host, is_serial};
+use kestrike::bind::Host;
 use kestrike::failover::rollout::Family;
 use kestrike::storage::{
-    Crc32c, Node, Opened, Sha256Value, Stated, Target, Window, Withheld, inspect, withheld,
+    Crc32c, Node, Opened, Stated, Target, Window, Withheld, inspect, withheld,
 };
 use kestrike::version::{self, Access, Format};
 
@@ -816,6 +816,7 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial 
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
+  a file must stay unwritten while a scan with --sha256 runs: the scan holds its length and its modification and change times at its end, which is no snapshot of its bytes
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
   exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared";
@@ -882,36 +883,37 @@ fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
     let stated = match (serial, sha256) {
         (Some(_), Some(_)) => return Err("--serial and --sha256 are given together".to_owned()),
         (Some(serial), None) => {
-            let serial = serial.to_str().filter(|serial| is_serial(serial));
-            let serial =
-                serial.ok_or("--serial needs 1 to 20 printable characters, no space or =")?;
-            Some(Stated::Serial(serial.to_owned()))
+            let serial = serial.to_str().and_then(Stated::serial);
+            Some(serial.ok_or("--serial needs 1 to 20 printable characters, no space or =")?)
         }
         (None, Some(digest)) => {
-            let digest = digest.to_str().and_then(Sha256Value::stated);
-            Some(Stated::Sha256(digest.ok_or(
-                "--sha256 needs 64 hexadecimal digits in lowercase",
-            )?))
+            let digest = digest.to_str().and_then(Stated::sha256);
+            Some(digest.ok_or("--sha256 needs 64 hexadecimal digits in lowercase")?)
         }
         (None, None) => None,
     };
-    if range.is_some() && matches!(stated, Some(Stated::Sha256(_))) {
+    if range.is_some() && stated.as_ref().is_some_and(Stated::is_digest) {
         return Err("--sha256 and --range are given together".to_owned());
     }
     Ok(Words { range, stated })
 }
 
-fn apart(named: Target, shown: &str) -> Result<(), ExitCode> {
+fn apart(named: &[(String, Target)]) -> Result<(), ExitCode> {
     let reason = |name: &str, stream: io::Result<OwnedFd>| {
         let node = stream
             .and_then(|stream| File::from(stream).metadata())
             .map(|stream| Node::of(&stream));
-        match node.map(|node| withheld(named, node)) {
+        let held = |node| {
+            named
+                .iter()
+                .find_map(|(shown, target)| Some((shown, withheld(*target, node)?)))
+        };
+        match node.map(held) {
             Ok(None) => None,
-            Ok(Some(Withheld::Image)) => Some(format!(
+            Ok(Some((shown, Withheld::Image))) => Some(format!(
                 "{name} is the image {shown}: the scan writes no line to its image"
             )),
-            Ok(Some(why)) => Some(format!(
+            Ok(Some((shown, why))) => Some(format!(
                 "{name} {why} {shown}: the scan writes no line to it"
             )),
             Err(error) => Some(format!("{name}: {error}")),
@@ -938,7 +940,7 @@ fn apart(named: Target, shown: &str) -> Result<(), ExitCode> {
 type Read = Result<Opened, (&'static str, io::Error)>;
 
 fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
-    let mut image = None;
+    let (mut image, mut named) = (None, Vec::new());
     for (at, word) in args.iter().enumerate() {
         let Some(path) = args.get(at + 1).filter(|_| word == "--image") else {
             continue;
@@ -954,11 +956,11 @@ fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path);
-        let named = Target::of(match &file {
+        let target = Target::of(match &file {
             Ok(file) => file.metadata(),
             Err(_) => std::fs::metadata(path),
         });
-        apart(named, &shown)?;
+        named.push((shown.clone(), target));
         if at % 2 == 0 && image.is_none() {
             let opened = file.map_err(|error| ("opening", error)).and_then(|file| {
                 Opened::of(file, &Host::system()).map_err(|error| ("sizing", error))
@@ -966,6 +968,7 @@ fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
             image = Some((shown, opened));
         }
     }
+    apart(&named)?;
     Ok(image)
 }
 
@@ -1014,9 +1017,9 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
     let identity = opened.identity();
     let result = emit(&format_args!("image {shown}: {identity}; {compared}"))
         .and_then(|()| inspect(opened.file(), window, Crc32c::detect(), |f| emit(&f)))
-        .and_then(|report| match words.stated {
-            Some(Stated::Sha256(_)) => Ok((report, opened.moved()?)),
-            _ => Ok((report, None)),
+        .and_then(|report| match &words.stated {
+            Some(_) => Ok((report, opened.moved()?)),
+            None => Ok((report, None)),
         });
     let result = match result {
         Ok((_, Some(differs))) => return refused(format_args!("{shown}: {differs}")),

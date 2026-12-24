@@ -8,7 +8,7 @@ use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 
 use sha2::{Digest, Sha256};
 
-use crate::bind::{Host, Part};
+use crate::bind::{Host, Part, is_serial};
 
 const DIGEST_READ: usize = 1 << 20;
 
@@ -80,16 +80,33 @@ pub struct Opened {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Stated {
+pub struct Stated(Value);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Value {
     Serial(String),
     Sha256(Sha256Value),
 }
 
+impl Stated {
+    pub fn serial(text: &str) -> Option<Self> {
+        is_serial(text).then(|| Self(Value::Serial(text.to_owned())))
+    }
+
+    pub fn sha256(text: &str) -> Option<Self> {
+        Sha256Value::stated(text).map(|digest| Self(Value::Sha256(digest)))
+    }
+
+    pub fn is_digest(&self) -> bool {
+        matches!(self.0, Value::Sha256(_))
+    }
+}
+
 impl fmt::Display for Stated {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Serial(serial) => write!(f, "serial {serial}"),
-            Self::Sha256(digest) => write!(f, "sha256 {digest}"),
+        match &self.0 {
+            Value::Serial(serial) => write!(f, "serial {serial}"),
+            Value::Sha256(digest) => write!(f, "sha256 {digest}"),
         }
     }
 }
@@ -163,10 +180,10 @@ impl Identity {
         stated: &Stated,
         digest: impl FnOnce(u64) -> io::Result<Sha256Value>,
     ) -> io::Result<Option<Differs>> {
-        Ok(match (self, stated) {
-            (Self::File { .. }, Stated::Serial(_)) => Some(Differs::SerialOfFile),
-            (Self::Device { .. }, Stated::Sha256(_)) => Some(Differs::DigestOfDevice),
-            (Self::Device { part, serial, .. }, Stated::Serial(stated)) => match (part, serial) {
+        Ok(match (self, &stated.0) {
+            (Self::File { .. }, Value::Serial(_)) => Some(Differs::SerialOfFile),
+            (Self::Device { .. }, Value::Sha256(_)) => Some(Differs::DigestOfDevice),
+            (Self::Device { part, serial, .. }, Value::Serial(stated)) => match (part, serial) {
                 (Err(cause), _) | (Ok(Part::Whole), Err(cause)) => {
                     Some(Differs::SerialUnread(cause))
                 }
@@ -176,7 +193,7 @@ impl Identity {
                     stated: stated.clone(),
                 }),
             },
-            (Self::File { len, .. }, Stated::Sha256(stated)) => {
+            (Self::File { len, .. }, Value::Sha256(stated)) => {
                 let read = digest(*len)?;
                 (read != *stated).then_some(Differs::Digest {
                     read,
@@ -197,7 +214,10 @@ impl Opened {
                 "not a regular file or block device",
             ));
         }
-        let len = (&file).seek(SeekFrom::End(0))?;
+        let mut cursor = &file;
+        let at = cursor.stream_position()?;
+        let len = cursor.seek(SeekFrom::End(0))?;
+        cursor.seek(SeekFrom::Start(at))?;
         let identity = if kind.is_file() {
             Identity::File {
                 device: meta.dev(),
@@ -206,7 +226,8 @@ impl Opened {
             }
         } else {
             let number = meta.rdev();
-            let (part, serial) = host.block_device((libc::major(number), libc::minor(number)));
+            let numbers = (libc::major(number), libc::minor(number));
+            let (part, serial) = host.block_device(numbers);
             Identity::Device {
                 number,
                 part,
@@ -234,8 +255,9 @@ impl Opened {
     }
 
     pub fn moved(&self) -> io::Result<Option<Differs>> {
-        let Identity::File { len: at_open, .. } = self.identity else {
-            return Ok(None);
+        let at_open = match self.identity {
+            Identity::Device { .. } => return Ok(None),
+            Identity::File { len, .. } => len,
         };
         let meta = self.file.metadata()?;
         let now = meta.len();

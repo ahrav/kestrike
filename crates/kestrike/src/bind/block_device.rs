@@ -107,17 +107,44 @@ impl Host {
                 ),
             ));
         }
-        let serial = shown(&class.join("serial"))
-            .and_then(|serial| Self::bounded(Self::regular(&serial).ok()?, SERIAL_BYTES))
-            .map(|mut field| {
-                if field.ends_with('\n') {
-                    field.pop();
-                }
-                field.truncate(field.trim_end_matches(' ').len());
-                field
-            })
-            .filter(|serial| is_serial(serial))
-            .ok_or("the controller's serial attribute is unreadable or outside a serial's form");
+        let field = |controller: &Path| {
+            let serial = shown(&controller.join("serial"))?;
+            let mut field = Self::bounded(Self::regular(&serial).ok()?, SERIAL_BYTES)?;
+            if field.ends_with('\n') {
+                field.pop();
+            }
+            field.truncate(field.trim_end_matches(' ').len());
+            Some(field)
+        };
+        let Some(serial) = field(&class).filter(|serial| is_serial(serial)) else {
+            let cause =
+                "the controller's serial attribute is unreadable or outside a serial's form";
+            return Ok((Ok(part), Err(cause)));
+        };
+        let all = self.sys.join("class/nvme");
+        let others = shown(&all)
+            .and_then(|all| fs::read_dir(all).ok())
+            .and_then(|entries| {
+                entries
+                    .map(|entry| Some(entry.ok()?.file_name()))
+                    .collect::<Option<Vec<_>>>()
+            });
+        let alone = others.and_then(|others| {
+            others
+                .iter()
+                .filter(|other| other.to_str() != Some(controller))
+                .map(|other| field(&all.join(other)))
+                .collect::<Option<Vec<String>>>()
+        });
+        let serial = match alone {
+            None => Err(
+                "another controller's serial is unreadable, so the serial is not shown to be one controller's",
+            ),
+            Some(others) if others.contains(&serial) => {
+                Err("another controller reports the same serial")
+            }
+            Some(_) => Ok(serial),
+        };
         Ok((Ok(part), serial))
     }
 }
