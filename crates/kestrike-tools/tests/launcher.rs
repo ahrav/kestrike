@@ -4029,6 +4029,16 @@ fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
             format!("{} is not a directory", at("link")),
         ),
         (
+            "a link to an empty directory with a slash behind it",
+            vec![format!("{}/", at("link"))],
+            format!("{}/ is not a directory", at("link")),
+        ),
+        (
+            "a link to an empty directory with two slashes behind it",
+            vec![format!("{}//", at("link"))],
+            format!("{}// is not a directory", at("link")),
+        ),
+        (
             "a directory that holds an entry",
             vec![at("held")],
             format!("{} is not an empty directory", at("held")),

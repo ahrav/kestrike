@@ -150,7 +150,8 @@ prepare() {
   # rejects the directory if the subshell cannot verify that it is empty: a directory without read
   # permission and a glob setting the subshell cannot make can each hide an entry.
   if [[ -n $output ]]; then
-    [[ -d $output && ! -L $output ]] || fail "$output is not a directory"
+    # A trailing slash forces path resolution to follow the final symlink.
+    [[ -d $output && ! -L ${output%"${output##*[!/]}"} ]] || fail "$output is not a directory"
     ([[ -r $output ]] && GLOBIGNORE= && set +f && shopt -u failglob && shopt -s nullglob dotglob &&
       set -- "$output"/* && (($# == 0))) 2>/dev/null || fail "$output is not an empty directory"
   fi
