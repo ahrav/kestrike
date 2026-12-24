@@ -54,10 +54,13 @@
 //! are not seen; an
 //! unterminated string literal; a first line that opens with `#!` and is
 //! no inner attribute's `#![`, which the compiler drops and behind which
-//! the tokens can open a comment over the file's code; and, in a source
-//! under no `src` tree, a macro's definition and a macro's call in the
-//! place of an item at module scope, either of which can declare a module
-//! that the tokens do not name. Two findings stand
+//! the tokens can open a comment over the file's code; and a macro's
+//! definition and a macro's call in the place of an item at module scope,
+//! either of which can declare a module that the tokens do not name, in a
+//! source that a followed attribute names, wherever it stands, in each
+//! source that the declarations of such a source reach below it, and in a
+//! source under no `src` tree. A source under `src` that plain
+//! declarations alone reach from a root is not held to that. Two findings stand
 //! for a file that the walk reads: a followed attribute whose FILE names a
 //! file under a member's `src/bin`, and a file reached under the `benches`
 //! of a crate whose `benches` the closed-gates rule does not read. The
@@ -498,7 +501,9 @@ pub(crate) const DROPPED_LINE: &str =
 /// The finding for a declaration of the raw name `mod`.
 const RAW_MOD: &str = "`mod r#mod;`, whose file's children the guard does not resolve";
 
-/// The finding for a macro in a source outside every `src` tree.
+/// The finding for a macro in a source that stands outside every `src`
+/// tree, that a followed attribute names or that the declarations of such a
+/// source reach.
 const MACRO: &str = "a macro's definition or a macro's call at module scope, which can declare a module the guard does not read";
 
 /// Whether `source` opens with a line that the compiler drops and the
@@ -612,7 +617,9 @@ pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
 /// Each `mod NAME;` that `source` declares, as the names of the inline
 /// modules enclosing the declaration, NAME and the FILE of its `path`
 /// attribute where it has one in the form the walk follows, in file order.
-/// `outside` says that `source` stands under no `src` tree.
+/// `outside` says that `source` is read by the rule for a source under no
+/// `src` tree: it stands under none, a followed attribute names it, or the
+/// declarations of a source read so reach it.
 ///
 /// # Errors
 ///
@@ -727,12 +734,15 @@ fn attributed(declaring: &str, file: &str) -> Option<String> {
 /// `NAME.rs` or `NAME/mod.rs`, and to both is a finding. A declaration
 /// with a followed `path` attribute resolves to the file [`attributed`]
 /// gives, which is walked as a root is: the compiler reads each such file
-/// as one that owns its directory. A followed attribute whose FILE names a
+/// as one that owns its directory. Such a file, and each file that its
+/// declarations reach below it, is read by the rule for a source under no
+/// `src` tree, wherever it stands ([`MACRO`]): a macro there can declare a
+/// module that no token names. A followed attribute whose FILE names a
 /// file under a member's `src/bin` is a finding, and the file is walked:
 /// the closed-gates rule tells one binary's own sources by that place. A
 /// file is walked once for each directory
-/// it owns. Every file under a member's `src/bin/` is a binary source,
-/// reached or not.
+/// it owns and each rule it is read by. Every file under a member's
+/// `src/bin/` is a binary source, reached or not.
 pub(crate) fn binary_sources(
     files: &Files,
     members: &BTreeMap<String, String>,
@@ -743,7 +753,7 @@ pub(crate) fn binary_sources(
     for dir in members.values() {
         let main = format!("{dir}/src/main.rs");
         if files.contains_key(&main) {
-            pending.push((main, true));
+            pending.push((main, true, false));
         }
         let bin = format!("{dir}/src/bin/");
         for path in files.keys().filter(|path| path.starts_with(&bin)) {
@@ -754,14 +764,14 @@ pub(crate) fn binary_sources(
                     .split_once('/')
                     .is_some_and(|(_, file)| file == "main.rs")
             {
-                pending.push((path.clone(), true));
+                pending.push((path.clone(), true, false));
             }
         }
         let manifest = format!("{dir}/Cargo.toml");
         for path in string_fields(&files[&manifest], "[[bin]]", "path") {
             let path = format!("{dir}/{}", path.trim_start_matches("./"));
             if files.contains_key(&path) {
-                pending.push((path, true));
+                pending.push((path, true, false));
             } else {
                 findings.push(format!(
                     "{manifest}: binary source {path}, which the guard does not read"
@@ -770,14 +780,19 @@ pub(crate) fn binary_sources(
         }
     }
     let mut walked = BTreeSet::new();
-    while let Some((path, owns)) = pending.pop() {
+    while let Some((path, owns, stricter)) = pending.pop() {
         reached.insert(path.clone());
         let base = if owns || path.ends_with("/mod.rs") {
             path.rsplit_once('/').map_or("", |(dir, _)| dir)
         } else {
             path.strip_suffix(".rs").unwrap_or(&path)
         };
-        if !walked.insert((path.clone(), base.to_owned())) {
+        // A file that a followed attribute names, and each file below it, is
+        // read as a source under no `src` tree is. The visited state holds the
+        // rule a file is read by, so a file walked first below a plain
+        // declaration is walked again where a followed attribute reaches it.
+        let outside = stricter || path.split('/').nth(2) != Some("src");
+        if !walked.insert((path.clone(), base.to_owned(), outside)) {
             continue;
         }
         let mut finding = |finding: String| {
@@ -786,7 +801,6 @@ pub(crate) fn binary_sources(
                 findings.push(finding);
             }
         };
-        let outside = path.split('/').nth(2) != Some("src");
         let modules = match declared_modules(&files[&path], outside) {
             Ok(modules) => modules,
             Err(found) => {
@@ -804,7 +818,7 @@ pub(crate) fn binary_sources(
                                 "mod {name}: its `path` names {target}, a binary's own source under `src/bin`"
                             ));
                         }
-                        pending.push((target, true));
+                        pending.push((target, true, true));
                     }
                     Some(target) => finding(format!(
                         "mod {name}: its `path` names {target}, which the guard does not read"
@@ -827,7 +841,7 @@ pub(crate) fn binary_sources(
                 1 => {}
                 _ => finding(format!("mod {name} resolves to two files")),
             }
-            pending.extend(named.into_iter().map(|found| (found, false)));
+            pending.extend(named.into_iter().map(|found| (found, false, outside)));
         }
     }
     (reached, findings)
@@ -1258,6 +1272,10 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
     );
 }
 
+/// A row of the trees in which a followed attribute reaches a macro: the
+/// files planted, and each source at which the macro's finding stands.
+type Reached<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
+
 /// A binary source whose compiled text the walk cannot resolve fails the
 /// adapter rule under an empty list, each with its own finding: a `mod`
 /// declaration with no file or with two; a followed `path` attribute whose
@@ -1269,7 +1287,8 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 /// map; a declaration `mod r#mod;`; an `include!` call; an import that renames `include`, in a
 /// root under `src` and in a followed file; an unterminated string literal; a first line
 /// `#!` that opens no inner attribute; a macro's definition and a macro's
-/// call in the place of an item at module scope, in a file under no `src`; and a
+/// call in the place of an item at module scope, in a file under no `src`, in a
+/// file under `src` that a followed attribute names and in a file below one; and a
 /// `[[bin]]` path outside the files the guard reads. A root manifest with
 /// another member list fails both rules.
 #[test]
@@ -1538,6 +1557,73 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     assert_eq!(
         adapter_findings(&below_benches, &[]),
         [format!("{deep}: {MACRO}")]
+    );
+    // A file that a followed attribute names is read by that rule wherever it
+    // stands, and so is each file that its declarations reach. A root under
+    // `src` takes `shared.rs` beside it by the attribute; the macro there, or
+    // in the module `deep` that `shared.rs` declares by its name, writes a
+    // `mod` whose file names the listed adapter, and that file is not read.
+    // A walk that told the rule by the file's place passes both trees, and
+    // one that held the followed file alone to it passes the second. Reached
+    // by a plain `mod shared;` alone, `shared.rs` keeps the reading of a
+    // source under `src` and records no finding. In the last two trees one
+    // root reaches `shared/mod.rs` by its name and the other by a followed
+    // attribute, and the file owns the same directory either way. Whichever
+    // root the walk takes first, the file is walked by the stricter rule: a
+    // walk whose visited state held the file and its directory alone, and so
+    // kept the first visit's rule, passes the tree in which the plain
+    // declaration comes first.
+    let shared = "crates/kestrike-aws/src/shared.rs";
+    let lower = "crates/kestrike-aws/src/deep.rs";
+    let owner = "crates/kestrike-aws/src/shared/mod.rs";
+    let tool = "crates/kestrike-aws/src/tool.rs";
+    let table = "\n[[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\n";
+    let takes = "#[path = \"shared.rs\"]\nmod shared;\nfn main() {}";
+    let by_path = "#[path = \"shared/mod.rs\"]\nmod shared;\nfn main() {}";
+    let by_name = "mod shared;\nfn main() {}";
+    let idle = "fn main() {}";
+    let declares = format!("{defined}\nm!(hidden);");
+    let unread = [
+        "crates/kestrike-aws/src/hidden.rs",
+        "crates/kestrike-aws/src/shared/hidden.rs",
+        "crates/kestrike-aws/src/deep/hidden.rs",
+    ]
+    .map(|file| (file, "use kestrike_aws::VolumeActions;"));
+    let held: [Reached<'_>; 5] = [
+        (
+            &[(MAIN, takes), (tool, idle), (shared, &declares)],
+            &[shared],
+        ),
+        (
+            &[
+                (MAIN, takes),
+                (tool, idle),
+                (shared, "mod deep;"),
+                (lower, &declares),
+            ],
+            &[lower],
+        ),
+        (&[(MAIN, by_name), (tool, idle), (shared, &declares)], &[]),
+        (
+            &[(MAIN, by_name), (tool, by_path), (owner, &declares)],
+            &[owner],
+        ),
+        (
+            &[(MAIN, by_path), (tool, by_name), (owner, &declares)],
+            &[owner],
+        ),
+    ];
+    let stricter = held.map(|(plants, _)| {
+        let tree = planted(files.clone(), &[plants, &unread[..]].concat());
+        let tree = edited(tree, "crates/kestrike-aws/Cargo.toml", |text| {
+            format!("{text}{table}")
+        });
+        adapter_findings(&tree, MUTATING_ADAPTERS)
+    });
+    let at = |source: &&str| format!("{source}: {MACRO}");
+    assert_eq!(
+        stricter,
+        held.map(|(_, sources)| sources.iter().map(at).collect::<Vec<_>>())
     );
     let ambiguous = planted(
         files.clone(),
