@@ -3738,7 +3738,7 @@ fn an_exit_the_owner_reports_ended_for_the_operation_stops_the_resend() {
 #[test]
 fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
     use crate::failover::report::form_tests::sealed_7;
-    for (above, copies) in [(0, 1), (1, 2)] {
+    for (above, copies) in [(0, 1), (1, 4)] {
         let mut zone = Zone::new();
         zone.open(100);
         zone.rebuild(Vec::new());

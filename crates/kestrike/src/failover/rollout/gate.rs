@@ -1552,6 +1552,7 @@ pub struct Members {
 pub enum Against {
     Refused,
     Taken,
+    Displaced { halted: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2109,6 +2110,7 @@ impl Gate {
             row.latched = match reading.against.filter(|_| transfer) {
                 Some(Against::Taken) => Latched::Taken,
                 Some(Against::Refused) => Latched::Refused,
+                Some(Against::Displaced { halted }) => Latched::Displaced { halted },
                 None => row.latched,
             };
             if reading.resumed {
@@ -2678,7 +2680,8 @@ impl Gate {
                 let against = match admitted.latched {
                     Latched::Taken => Some(Against::Taken),
                     Latched::Refused => Some(Against::Refused),
-                    _ => None,
+                    Latched::Displaced { halted } => Some(Against::Displaced { halted }),
+                    Latched::Shown(_) => None,
                 };
                 let resumed = admitted.resumed_us.is_some();
                 let id = admitted.action.id;

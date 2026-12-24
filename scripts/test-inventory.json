@@ -437,6 +437,8 @@
             "failover::rollout::tests::ended::a_gate_reopened_over_a_displacement_s_halt_latches_none_behind_a_resume_that_read_stale_reports",
             "failover::rollout::tests::ended::a_takeover_grade_read_under_another_halt_owes_its_halt_behind_that_halt_s_resume",
             "failover::rollout::tests::ended::an_owner_s_present_exit_that_reads_overtaken_halts_takeover_and_keeps_the_slot",
+            "failover::rollout::tests::ended::a_successor_of_a_gate_whose_displacement_halted_and_was_resumed_raises_no_second_halt",
+            "failover::rollout::tests::ended::a_successor_of_a_gate_whose_displacement_owes_its_halt_raises_it_once",
             "failover::zone_loop::tests::deploy::an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone",
             "failover::add_spare_tests::an_unused_volume_whose_record_names_another_shard_or_none_is_refused_foreign_with_no_shard_write",
             "failover::admission_tests::admission_refuses_in_instance_volume_deletion_az_order",
