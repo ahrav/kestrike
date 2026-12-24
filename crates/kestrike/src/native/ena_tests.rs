@@ -94,25 +94,46 @@ fn close_requires_the_leasing_registrations_undo_proof() {
     assert!(port.close(&own_undone).is_ok());
 }
 
-/// A stopped port's close returns the status of its driver's close: a non-zero status comes back as the stopped port and a native error that names the step `close` and the status, and zero as `Ok`.
+/// A stopped port's close returns the status of its driver's close: a non-zero status comes back as the stopped port and a native error that names the step `close` and the status, and zero as `Ok`. A port that is not stopped refuses with `State` whatever its driver's close would return.
 #[test]
 fn close_returns_its_driver_s_failure_with_the_port() {
     let (env, arena) = (Environment::detached(), new_arena());
-    let mut registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
-    registration.map().unwrap();
-    registration.verify().unwrap();
+    let registration = ready(&env, &arena);
     let id = registration.id();
     let dir = Dir::new(0x0402, None);
-    let stopped = || {
+    let port = |stopped| {
         let function = Function::file_backed(&dir.0).unwrap();
-        EnaPort::detached(function, None, id, true, Arc::new(Quiet))
+        EnaPort::detached(function, None, id, stopped, Arc::new(Quiet))
     };
     let undone = registration.unregister(&watchdog()).unwrap();
-    let failing = stopped().driver_close(-libc::EIO);
-    let (port, error) = *failing.close(&undone).unwrap_err();
-    assert_eq!(error, PortError::Native("close", -libc::EIO));
-    assert!(port.is_stopped(), "the port comes back stopped");
-    assert!(stopped().driver_close(0).close(&undone).is_ok());
+    let status = -libc::ENXIO;
+    let failing = port(true).driver_close(status);
+    let (back, error) = *failing.close(&undone).unwrap_err();
+    assert_eq!(error, PortError::Native("close", status));
+    assert!(back.is_stopped(), "the port comes back stopped");
+    assert!(port(true).driver_close(0).close(&undone).is_ok());
+    let unstopped = port(false).driver_close(status);
+    let (_, error) = *unstopped.close(&undone).unwrap_err();
+    assert_eq!(
+        error,
+        PortError::State,
+        "the port refuses ahead of its driver"
+    );
+}
+
+/// The native driver's close returns the native close's own status. A detached port's ID names no port of the native layer, and the pinned ethdev library's source states both returns for such an ID: `rte_eth_dev_callback_unregister` returns `-EINVAL` and `rte_eth_dev_close` returns `-ENODEV`. So the stopped port comes back with a native error that names the step `close` and `-ENODEV`: the close's status, and neither the unregistration's nor zero. No environment starts and no device is reached.
+#[test]
+fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let dir = Dir::new(0x0402, None);
+    let function = Function::file_backed(&dir.0).unwrap();
+    let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet));
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let refused = port.native_driver().close(&undone);
+    let (back, error) = *refused.expect_err("the native close refuses the ID");
+    assert_eq!(error, PortError::Native("close", -libc::ENODEV));
+    assert!(back.is_stopped(), "the port comes back stopped");
 }
 
 fn leased_port(

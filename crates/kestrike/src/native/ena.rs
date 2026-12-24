@@ -840,15 +840,14 @@ impl<'e> EnaPort<'e> {
     /// # Errors
     ///
     /// `State`, with the port back, unless its stop was proven and `undone` undid its registration.
-    /// `Native` with the step `close` and the status, with the port back, where the driver's close returns a non-zero status: the port stays stopped, and the status does not say whether the native port was released.
+    /// `Native` with the step `close` and the status, with the port back, where the driver's close returns a non-zero status: the port stays stopped, and the status does not say whether the native port was released. The caller holds or drops that port: its drop makes no native call, and a second close repeats the unregistration and the driver's close.
     pub fn close(self, undone: &Unregistered<'_>) -> Result<(), Box<(Self, PortError)>> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
             return Err(Box::new((self, PortError::State)));
         }
-        match native("close", self.close_driver()) {
-            Ok(()) => Ok(()),
-            Err(error) => Err(Box::new((self, error))),
-        }
+        // SAFETY: the check above found the port's stop proven, and the port drops here behind a close that returns zero.
+        let closed = unsafe { self.close_driver() };
+        native("close", closed).map_err(|error| Box::new((self, error)))
     }
 }
 
@@ -1113,19 +1112,29 @@ impl EnaPort<'_> {
 
     /// Unregisters the reset callback and runs the driver's close over the
     /// stopped port, and returns the close's result.
-    fn close_driver(&self) -> c_int {
+    ///
+    /// # Safety
+    ///
+    /// The port's stop must be proven, so that the driver frees its queues
+    /// with bus mastering off, and the caller must drop the port behind a
+    /// close that returns zero, since its ID then names no port. A call
+    /// repeated behind a failed close is the native library's to check: it
+    /// refuses an ID that names no port, and the driver returns at once for
+    /// a port it closed.
+    unsafe fn close_driver(&self) -> c_int {
         match &self.driver {
             // The unregistration's status is dropped. The pinned ethdev
             // library fails it for an ID that names no port, which the close
             // then reports as its own failure, and for a callback that is
-            // executing at that moment, which it leaves registered. Neither
-            // leaves a callback a freed context, since the flag is leaked,
-            // and the close that follows ends the device's events: the
-            // driver raises the reset event from its watchdog timer alone,
-            // which its start arms and its stop ends, waiting out a run in
-            // progress, and the close refuses a started device and releases
-            // the port behind the driver's own close.
-            // SAFETY: the port is stopped; the flag stays allocated whatever the unregister returns.
+            // executing at that moment, which it leaves in the ID's list.
+            // No callback of a stopped port is executing: the driver raises
+            // the reset event from its watchdog timer alone, which its start
+            // arms and its stop ends, waiting out a run in progress. A
+            // callback left in the list would hold no freed context either,
+            // since the flag is leaked. Behind the unregistration the close
+            // ends the device's events: the driver closes, and the library
+            // releases the port.
+            // SAFETY: the port is stopped, as the caller guarantees; the flag stays allocated whatever the unregister returns.
             Driver::Native => unsafe {
                 sys::rte_eth_dev_callback_unregister(
                     self.id,
@@ -1232,6 +1241,15 @@ impl EnaPort<'_> {
             unreachable!("a detached port's driver is scripted");
         };
         *close = rc;
+        self
+    }
+
+    /// Gives the port the native driver in the scripted one's place. The
+    /// port's ID names no port of the native layer, which checks the ID at
+    /// the head of each call the driver makes and refuses it there, so those
+    /// calls reach no device.
+    pub(crate) fn native_driver(mut self) -> Self {
+        self.driver = Driver::Native;
         self
     }
 

@@ -1934,10 +1934,14 @@ fn held_at_the_failed_close(plant: Option<Plant>) {
     let ran: Vec<_> = DOWN[..at].iter().map(|(down, _)| *down).collect();
     let held = match ended.release {
         Err(held) => held,
-        Ok(report) => panic!(
-            "the release names the port's close among the stages that ran: {:?}",
-            report.stages
-        ),
+        Ok(report) => {
+            let stages = report.stages;
+            assert!(
+                stages.contains(&stage),
+                "a complete release closed the port"
+            );
+            panic!("the release names the port's close among the stages that ran: {stages:?}")
+        }
     };
     let called: Vec<_> = ran.iter().copied().chain([stage]).collect();
     let cause = Cause::Port(PortError::Native("close", CLOSE_STATUS));
