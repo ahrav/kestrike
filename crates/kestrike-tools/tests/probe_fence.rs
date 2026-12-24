@@ -1060,48 +1060,42 @@ fn ahead(ran: &Output, top: &Path, row: &str) {
 }
 
 /// A string of the row that can never start ends the tool ahead of its removal and of both
-/// commands. A string that ends inside a quotation, and one with a word that holds a lone
-/// surrogate, which no byte encodes, stand once as the identity's string and once as the
-/// probe's. Each ends the tool with status 2 and one line that names the cause, the quotation
-/// or the encoding; the earlier receipt holds its bytes, and neither stand-in made its file. A
-/// tool that splits and encodes a string where it starts it has removed the earlier receipt by
-/// then, and has started the identity ahead of a probe's string.
+/// commands. A string that ends inside a quotation, one with a word that holds a lone
+/// surrogate, which no byte encodes, and one with a word that holds a NUL stand once as the
+/// identity's string and once as the probe's. Each ends the tool with status 2 and one line
+/// that names the cause: the quotation, the encoding, the NUL. The earlier receipt holds its
+/// bytes, and neither stand-in made its file. A tool that splits and encodes a string where it
+/// starts it has removed the earlier receipt by then, and has started the identity ahead of a
+/// probe's string.
 #[test]
 fn a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal() {
-    let (open, lone) = ("/bin/sh  'never closed", r"/bin/sh  \ud800");
-    let rows = [
+    let strings = [
         (
-            "an identity that ends inside a quotation",
-            open,
-            REFUSED,
+            "a string that ends inside a quotation",
+            "/bin/sh  'never closed",
             "quotation",
         ),
         (
-            "a probe that ends inside a quotation",
-            IDENTITY,
-            open,
-            "quotation",
-        ),
-        (
-            "an identity with a word that does not encode",
-            lone,
-            REFUSED,
+            "a word with a lone surrogate",
+            r"/bin/sh  \ud800",
             "encoded",
         ),
-        (
-            "a probe with a word that does not encode",
-            IDENTITY,
-            lone,
-            "encoded",
-        ),
+        ("a word with a NUL", r"/bin/sh  a\u0000b", "NUL"),
     ];
-    for (row, identity, command, named) in rows {
-        let tree = tree(identity, command, EXPECT);
-        earlier(&tree.0);
-        let ran = probed(&tree.0, FENCE);
-        ahead(&ran, &tree.0, row);
-        let cause = text(&ran.stderr);
-        assert!(cause.contains(named), "{row}: {cause}");
+    for (what, string, named) in strings {
+        let places = [
+            ("the identity's", string, REFUSED),
+            ("the probe's", IDENTITY, string),
+        ];
+        for (whose, identity, command) in places {
+            let row = format!("{what} as {whose} string");
+            let tree = tree(identity, command, EXPECT);
+            earlier(&tree.0);
+            let ran = probed(&tree.0, FENCE);
+            ahead(&ran, &tree.0, &row);
+            let cause = text(&ran.stderr);
+            assert!(cause.contains(named), "{row}: {cause}");
+        }
     }
 }
 
