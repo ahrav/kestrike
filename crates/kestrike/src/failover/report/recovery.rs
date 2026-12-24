@@ -426,7 +426,6 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Acquire(_) => (R::Acquire, None),
         C::Report(_) => (R::Report, None),
         C::NotSole(_) => (R::NotSole, None),
-        C::Hold(_) => (R::Hold, None),
         C::Write(_) => (R::Write, None),
         C::Read(_) => (R::Read, None),
         C::Activation(_) => (R::Activation, None),
@@ -437,7 +436,6 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::PageCap | C::Fencing(_) => (R::Fencing, None),
         C::Fence(withdraw) => (R::Fence, withdraw_store(withdraw)),
         C::UnresolvedPage { .. } => (R::UnresolvedPage, None),
-        C::Release(_) => (R::Release, None),
         C::Retention { original, .. } => (R::Retention, fresh_check(original).1),
     }
 }

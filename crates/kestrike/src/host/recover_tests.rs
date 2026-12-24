@@ -1296,7 +1296,7 @@ fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a
 /// record that does not decode and a fence that is no activated session park as `Refused`, and a later tenure's
-/// session deposes. The fresh path at `E = 0` refuses after its bump with the retention released, and the restart at
+/// session deposes. The fresh path at `E = 0` refuses after its bump with nothing retained, and the restart at
 /// `E = 1`, over the same host-local records, refuses after its bump; each leaves the page as it was, issues no
 /// medium command after the refusal, and returns its driver.
 #[test]
@@ -1403,7 +1403,7 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
              as the restart role the record names"
         );
         assert!(matches!(device, Release::Driver(_)));
-        assert!(!local.refused, "{parked:?}: the retention released");
+        assert!(!local.refused, "{parked:?}: nothing is retained");
         assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
 
         let medium = registry.borrow().medium;
@@ -1510,10 +1510,6 @@ impl LocalRecords for Unreadable {
 
     fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         unreachable!("the restart retains no refusal")
-    }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        unreachable!("the restart releases no refusal")
     }
 }
 

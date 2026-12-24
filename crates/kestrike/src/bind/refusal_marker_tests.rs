@@ -391,13 +391,6 @@ impl LocalRecords for Desk<'_> {
         }
         retained
     }
-
-    fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        if !self.life.effect("local release") {
-            return Err(AdmissionError::DurableWrite);
-        }
-        self.inner.release_refusal(record)
-    }
 }
 
 impl LocalSource for Desk<'_> {

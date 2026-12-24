@@ -365,14 +365,6 @@ impl LocalRecords for FreshLocal {
         self.1 = true;
         Ok(())
     }
-
-    fn release_refusal(
-        &mut self,
-        _: &LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        self.1 = false;
-        Ok(())
-    }
 }
 
 impl crate::failover::single_reach::HoldSource for FreshLocal {

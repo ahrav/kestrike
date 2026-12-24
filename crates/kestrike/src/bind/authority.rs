@@ -1005,31 +1005,6 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         }
         retained
     }
-
-    fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        if record.binding() != &self.binding
-            || record.pair().key.incarnation() != self.key.incarnation()
-        {
-            return Err(AdmissionError::Binding);
-        }
-        let owner = self.lock.check_authority_directory()?;
-        let name = refusal_name(record.binding(), record.pair().key.incarnation());
-        if Mappings::remove_in(self.lock.directory(), OsStr::new(&name)).is_err() {
-            // `remove_in` also fails after its unlink, at the directory open or sync. The caller requests a
-            // flip on this error and RetainedRefusal keeps the retention behind that refusal, so a marker
-            // that is gone is recorded again; `retain_refusal` removes the local record when it cannot be.
-            let kept = self.lock.retained_refusal(
-                owner,
-                record.binding(),
-                record.pair().key.incarnation(),
-            );
-            if !matches!(kept, Ok(true)) {
-                let _ = self.retain_refusal(record);
-            }
-            return Err(AdmissionError::DurableWrite);
-        }
-        Ok(())
-    }
 }
 
 impl crate::failover::single_reach::HoldRecords for FreshRecords<'_> {

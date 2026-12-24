@@ -144,10 +144,7 @@ pub(crate) struct Records {
     crash: bool,
     pub(crate) refused: bool,
     retain_fails: bool,
-    release_fails: bool,
     after_bump: Option<Box<dyn FnOnce()>>,
-    /// The log's length when the last successful release ran.
-    released_at: Option<usize>,
 }
 
 impl restart::LocalSource for Records {
@@ -200,16 +197,6 @@ impl LocalRecords for Records {
             return Err(AdmissionError::DurableWrite);
         }
         self.refused = true;
-        Ok(())
-    }
-
-    fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        assert_eq!(record.binding(), self.record.as_ref().unwrap().binding());
-        if self.release_fails {
-            return Err(AdmissionError::DurableWrite);
-        }
-        self.refused = false;
-        self.released_at = Some(self.log.borrow().len());
         Ok(())
     }
 }
@@ -390,9 +377,7 @@ pub(crate) fn records(log: &Log) -> Records {
         crash: false,
         refused: false,
         retain_fails: false,
-        release_fails: false,
         after_bump: None,
-        released_at: None,
     }
 }
 
@@ -438,7 +423,7 @@ const FULL: [&str; 8] = [
 
 /// A refused coverage fence refuses the fresh attempt with no flip, whatever its cause: a page past the tenure's
 /// interval bound, entry bytes short of one entry, or a page record that does not decode. A replacement volume
-/// reads the same pages, so the retention releases, no retirement is requested and the bump committed `E = 1`. The
+/// reads the same pages, so nothing is retained, no retirement is requested and the bump committed `E = 1`. The
 /// next start takes the restart sequence on the same volume, which holds at its coverage check with the bumped
 /// tenure as its recovery hint, and the page stays as it was.
 #[test]
@@ -492,7 +477,7 @@ fn a_refused_coverage_fence_requests_no_replacement() {
             None,
             "{withdraw:?}: no replacement is requested"
         );
-        assert!(!local.refused, "{withdraw:?}: the retention released");
+        assert!(!local.refused, "{withdraw:?}: nothing is retained");
         assert_eq!(shard_now(&store).attempts, 1);
         let held = restart_run(&store, &local, &mut card).unwrap_err();
         assert_eq!(
@@ -517,7 +502,7 @@ fn a_refused_coverage_fence_requests_no_replacement() {
 }
 
 /// A predecessor's activation record or another volume's landing over the own activation-unit write, a crc-valid record that
-/// `encode` never writes, or two torn read-backs, refuse the attempt with no flip: the retention releases, no
+/// `encode` never writes, or two torn read-backs, refuse the attempt with no flip: nothing is retained, no
 /// retirement is requested, the bump committed `E = 1`, and the next start takes the restart sequence on the same
 /// volume, which activates at `E = 2` with no activation-unit command and leaves the volume active.
 #[test]
@@ -563,7 +548,7 @@ fn a_foreign_activation_read_back_requests_no_replacement() {
             None,
             "no replacement is requested"
         );
-        assert!(!local.refused, "the retention released");
+        assert!(!local.refused, "nothing is retained");
         assert_eq!(shard_now(&store).attempts, 1);
         assert_eq!(
             run(&store, &mut plane(), &mut local, &mut card)
@@ -861,47 +846,6 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
                 .state,
             VolumeState::Retired
         );
-    }
-}
-
-#[test]
-fn a_failed_release_keeps_the_retention_and_restart_refusing() {
-    for fenced in [true, false] {
-        let store = store(shard_record(0), volume_record());
-        let log = Log::default();
-        let mut local = records(&log);
-        local.release_fails = true;
-        let mut card = Card::new(&log);
-        let status = DeviceStatus::Nvme(0x83 << 1);
-        if !fenced {
-            card.read_status = Some(status);
-        }
-        let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
-        let expected = if fenced {
-            Refused {
-                check: Check::Release(AdmissionError::DurableWrite),
-                flip: Some(own_target()),
-            }
-        } else {
-            Refused {
-                check: Check::Retention {
-                    original: Box::new(Check::Read(Failed(Some(status)))),
-                    error: AdmissionError::DurableWrite,
-                },
-                flip: None,
-            }
-        };
-        assert_eq!(refused, expected);
-        assert!(local.refused);
-        let before = log.borrow().clone();
-        assert_eq!(
-            restart_run(&store, &local, &mut card)
-                .map(drop)
-                .unwrap_err()
-                .check,
-            restart::Check::Local(Local::Retained)
-        );
-        assert_eq!(*log.borrow(), before);
     }
 }
 
@@ -2734,11 +2678,7 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
         "the local record's write, with no bump and no device command behind it"
     );
     assert_eq!(local.record, Some(local_record()));
-    assert_eq!(
-        (local.refused, local.released_at),
-        (false, None),
-        "the refusal retains no marker and releases none"
-    );
+    assert!(!local.refused, "the refusal retains no marker");
     assert_eq!(shard_now(&store).attempts, 0);
     assert_eq!(
         store.0.borrow().commit_count(&Key::Volume(volume_id())),
@@ -2825,11 +2765,7 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
         1,
         "the enrollment is the one volume-record write"
     );
-    assert_eq!(
-        local.released_at,
-        Some(log.borrow().len()),
-        "the retention is released after every logged step"
-    );
+    assert!(!local.refused, "the activation retains no marker");
     let enrolled = |store: &Shared| {
         client(store)
             .read::<VolumeRecord>(Key::Volume(volume_id()))
@@ -3170,7 +3106,7 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     let activated = run(&store, &mut plane(), &mut local, &mut Card::new(&log)).unwrap();
     assert_eq!(*log.borrow(), FULL);
     assert_eq!(activated.session().get(), (4 << 32) | 2);
-    assert!(!local.refused, "the activation released its retention");
+    assert!(!local.refused, "the activation retains nothing");
     let confirmed = ShardRecord {
         attempts: 1,
         ..unnamed

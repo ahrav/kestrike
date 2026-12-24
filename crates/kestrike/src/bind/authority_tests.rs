@@ -207,37 +207,6 @@ fn fresh_records_retain_refusal_across_adapter_recreation() {
     assert_eq!(local.local(), Err(Local::Binding));
 }
 
-#[test]
-fn fresh_records_release_refusal_removes_only_the_own_marker() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
-    let setup = Setup::new();
-    let path = marker_path(&setup, &record());
-    let mut local = fresh_records(&setup);
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    local.retain_refusal(&record()).unwrap();
-    assert_eq!(
-        local.release_refusal(&other_record()),
-        Err(AdmissionError::Binding)
-    );
-    assert!(path.exists());
-    for step in [RecordStep::Unlink, RecordStep::DirectorySync] {
-        SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
-            reached: vec![],
-            observe: Box::new(|_| {}),
-        }));
-        let released = local.release_refusal(&record());
-        SCRIPT.take().unwrap();
-        assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
-        assert!(path.exists(), "{step:?}");
-    }
-    assert_eq!(local.local(), Err(Local::Retained));
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    assert!(!path.exists());
-    assert_eq!(local.local(), Ok(record()));
-}
-
 /// Each mismatch of the holder, the binding, the instance metadata or the mappings file refuses `persist` with its
 /// own error, and the authority file remains unchanged.
 #[test]
@@ -3029,39 +2998,6 @@ fn a_fresh_preparation_under_another_key_refuses_before_any_write() {
     );
 }
 
-/// A release whose marker unlink succeeds and whose directory sync fails returns `DurableWrite`, which
-/// `Fresh::run` reports as `Check::Release` with a flip request. The RetainedRefusal rule keeps the retention
-/// behind a refusal that requests a flip, so the release records the marker again and the restart local-record
-/// read still refuses with `Retained`; when the marker cannot be recorded again, the local record is removed and
-/// that read refuses with `Absent`.
-#[test]
-fn a_release_that_fails_at_the_directory_sync_keeps_the_retention() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
-    for (rerecord, restart) in [(None, Local::Retained), (Some(libc::EIO), Local::Absent)] {
-        let setup = Setup::new();
-        let mut local = fresh_records(&setup);
-        local.retain_refusal(&record()).unwrap();
-        assert_eq!(local.local(), Err(Local::Retained));
-        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-        outcomes.extend(rerecord.map(|errno| (RecordStep::Create, Scripted::Errno(errno))));
-        SCRIPT.set(Some(Script {
-            outcomes,
-            reached: vec![],
-            observe: Box::new(|_| {}),
-        }));
-        let released = local.release_refusal(&record());
-        let script = SCRIPT.take().unwrap();
-        assert!(script.outcomes.is_empty(), "{rerecord:?}");
-        assert_eq!(released, Err(AdmissionError::DurableWrite), "{rerecord:?}");
-        assert_eq!(
-            local.local(),
-            Err(restart),
-            "a failed release left the attachment unretained"
-        );
-    }
-}
-
 /// The standby's persist writes the record it returns on every call. It keeps the key and host ID of a valid
 /// record of the assignment's binding and key, and draws a record over an absent file, a sector that fails
 /// decoding and a record bound to another attachment; a retry keeps the record the first call wrote. A key other
@@ -5001,9 +4937,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
         "the restart's store requests and device commands"
     );
     assert_eq!(
-        steps,
-        [&WRITE[..], &WRITE[..], &REMOVAL[..]].concat(),
-        "the local record's write, the marker's write and the marker's removal, and no step of the restart"
+        steps, WRITE,
+        "the local record's write, and no step of the restart"
     );
 }
 
@@ -6507,42 +6442,6 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_each_record_act_in_
             "{row}: a restart on the restored path reads the retention"
         );
 
-        for matching in [true, false] {
-            let setup = Setup::new();
-            fresh_records(&setup).retain_refusal(&record()).unwrap();
-            let stand_in = StandIn::new(&setup, link);
-            if matching {
-                private(
-                    &stand_in.stand_in.join(&marker),
-                    &fs::read(setup.state.join(&marker)).unwrap(),
-                );
-            }
-            let ahead = stand_in.behind_the_check();
-            let released = fresh_records(&setup).release_refusal(&record());
-            drop(ahead);
-            let planted = stand_in.names();
-            let locked = fs::symlink_metadata(stand_in.aside.join(&marker))
-                .err()
-                .map(|error| error.kind());
-            stand_in.restore();
-            assert_eq!(released, Ok(()), "{row}, {matching}");
-            assert_eq!(
-                locked,
-                Some(io::ErrorKind::NotFound),
-                "{row}, {matching}: the locked directory's marker is removed"
-            );
-            assert_eq!(
-                planted,
-                if matching {
-                    vec![marker.clone()]
-                } else {
-                    vec![]
-                },
-                "{row}, {matching}: the stand-in keeps its entries"
-            );
-            assert_eq!(setup.lock.local(), Ok(record()), "{row}, {matching}");
-        }
-
         let setup = Setup::new();
         let stand_in = StandIn::new(&setup, link);
         private(
@@ -6674,34 +6573,6 @@ fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked
             "{step:?}: the retry, with the record absent, reaches the sync"
         );
     }
-
-    let setup = Setup::new();
-    let mut local = fresh_records(&setup);
-    assert_eq!(
-        scripted(vec![], || local.release_refusal(&record())),
-        (Ok(()), REMOVAL.to_vec()),
-        "an absent marker counts as released behind the sync"
-    );
-    let (released, _) = scripted(
-        vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
-        || local.release_refusal(&record()),
-    );
-    assert_eq!(
-        (released, local.local()),
-        (Err(AdmissionError::DurableWrite), Err(Local::Retained)),
-        "an absent marker whose directory sync fails"
-    );
-    let (released, _) = scripted(
-        vec![(RecordStep::DirectoryOpen, Scripted::Errno(libc::ENOENT))],
-        || local.release_refusal(&record()),
-    );
-    assert_eq!(
-        (released, local.local()),
-        (Err(AdmissionError::DurableWrite), Err(Local::Retained)),
-        "ENOENT at the directory open behind the marker's unlink"
-    );
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    assert_eq!(local.local(), Ok(record()));
 }
 
 /// The lock reads the mappings record of the directory it holds. The state path is re-pointed, as a link and as a

@@ -956,15 +956,6 @@ impl crate::failover::fresh::LocalRecords for SimLocal {
         self.refused = true;
         Ok(())
     }
-
-    fn release_refusal(
-        &mut self,
-        record: &crate::failover::record::LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        assert_eq!(record.binding().volume, self.holder.volume.as_str());
-        self.refused = false;
-        Ok(())
-    }
 }
 
 struct Listing<'w> {

@@ -497,22 +497,15 @@ line of form 1.
 
 Two states stand in the cycle's first `start`, whose owner issues their write ahead of its open:
 `activation-write` and `root-slot-write` (with `root-slot-landed`, which this kind refuses). Over the
-simulated disk the cycle's second `start` opens cold behind `root-slot-write`, and the cell's rules pass that
-open. Behind `activation-write` the second open is refused with the code `local` and the reason `Retained`:
-the cache's fresh sequence lays its retained refusal, the entry `authority-refused-*` of the state directory,
-ahead of the activation write and releases it on activation, so an interruption at that state leaves it, and
-the next start refuses at its local-record step (the rule RetainedRefusal at the head of
-`crates/kestrike/src/failover/fresh.rs`). The open record of that start states the code; the reason stands in
-the owner unit's error stream. The cell's rules read a refused open as the failed rule `open`, so on a cell
-a cycle of `activation-write` is cut at its second `start`. By the definition of the exercise
-`power-interruption` at its version 2, such a cycle ends at that refusal and counts by it: the second `start`
-is refused with `local` and `Retained`, the held unit's reading ahead of the bind is judged as in every
-other cycle, and no other rule of the verdict fails. At this tree no command prints that count: the check
-behind the refused start prints the cell's failed rule, `check:open`, whatever the held unit read as, and
-the unit's reading stands in the report `cell-reading`, which the check prints as its `READING` line
-where the report stands, whatever the cell's `ok`. The commands' stated end for that cycle comes
-with the change on top of this one. The
-retention does not outlive the cycle: the step `wipe` removes it with the directory's other entries.
+simulated disk the cycle's second `start` opens cold behind each of the two, and the cell's rules pass that
+open. Behind `activation-write` the state directory holds no retained refusal. The cache's fresh sequence
+writes that entry, `authority-refused-*`, when it refuses with a request to replace the volume (the rule
+RetainedRefusal at the head of `crates/kestrike/src/failover/fresh.rs`). A tenure that is interrupted at its
+activation write has refused nothing, so the next start takes the cache's restart sequence and opens cold.
+The definition of the exercise `power-interruption` at its version 2 states a cycle of `activation-write` as
+one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree:
+such a cycle runs through its `check` as every other cycle does, with the held unit's reading judged as in
+every other cycle.
 
 ### What the device must hold ahead of a cycle
 

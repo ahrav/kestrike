@@ -22,6 +22,7 @@ use crate::failover::identity::Exhid;
 use crate::failover::records::ACTIVATION_UNIT;
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::{Failed, LocalSource};
+use crate::failover::retire::Target;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::activation::{Activation, RECORD_LEN};
 use crate::storage::device::Operation;
@@ -329,7 +330,6 @@ fn a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_
             let stage = staged.unwrap_or_else(|short| panic!("{faulting:?}: {short:?}"));
             (serve_one_fill(stage, None), census.borrow().clone())
         });
-        println!("{faulting:?}: {served:?} {census:?}");
         assert_eq!(
             served,
             Served {
@@ -359,17 +359,23 @@ fn a_restart_s_first_write_meets_a_fault_of_every_write() {
     let (short, census) = second_start(&volume, Faulting::EveryWrite, |staged, census| {
         (staged.err(), census.borrow().clone())
     });
-    println!("every write: {short:?} {census:?}");
-    let (exit, outcome) = short.expect("the bring-up ends short of Live");
-    assert_eq!(fresh_tests::shard_now(&volume.store).attempts, 2);
+    let restarted = Target::of(&fresh_tests::shard_now(&volume.store));
+    assert_eq!(restarted.attempts, 2);
+    assert_eq!(
+        short,
+        Some((
+            Exit::Held {
+                recovery: restarted
+            },
+            Some(MetadataOutcome::MetadataFailed)
+        ))
+    );
     assert_eq!(
         (census.faulted, census.at_activation_unit),
         (census.written.len() as u64, 0)
     );
     assert!(!census.written.is_empty());
     assert!(volume.media.borrow().iter().all(|byte| *byte == 0));
-    println!("every write: exit {exit:?} outcome {outcome:?}");
-    let _: Option<MetadataOutcome> = outcome;
 }
 
 #[test]
@@ -391,7 +397,6 @@ fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart
             census.borrow().clone(),
         )
     });
-    println!("late landing: {served:?} {census:?}");
     assert_eq!(
         served,
         Served {
