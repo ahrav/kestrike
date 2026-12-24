@@ -34,6 +34,8 @@ pub(crate) mod activation;
 mod activation_tests;
 #[cfg(test)]
 mod ahead_tests;
+#[cfg(test)]
+mod arm_tests;
 mod attach;
 #[cfg(test)]
 mod attach_claim_order_tests;
@@ -210,6 +212,8 @@ pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
+mod suffix_failed_tail_tests;
+#[cfg(test)]
 mod suffix_remove_tests;
 #[cfg(test)]
 mod suffix_retry_tests;
@@ -228,6 +232,8 @@ mod unit_command_failure_tests;
 mod unit_staging_tests;
 #[cfg(test)]
 mod unwound_submit_tests;
+#[cfg(test)]
+mod unwritten_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
