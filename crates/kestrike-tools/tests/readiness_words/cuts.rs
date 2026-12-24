@@ -404,9 +404,11 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
             reading.slice(start..start + line_at(text, start).len())
         }
         Cut::Cells { id, cell } => {
+            let lead = format!("| `{id}` |");
+            let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();
             let lines: Vec<&str> = table_lines(text)
                 .into_iter()
-                .filter(|(found, _)| found == id)
+                .filter(|(found, line)| found == id && reading.holds(at(line), &lead))
                 .map(|(_, line)| line)
                 .collect();
             let [line] = lines[..] else {

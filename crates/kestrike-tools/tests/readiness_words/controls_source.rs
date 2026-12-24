@@ -616,3 +616,22 @@ fn a_member_cut_refuses_a_region_that_holds_a_literal_s_content() {
     let whole = format!(r#"[{{"written": true}}, {cuts}]"#);
     assert_eq!(tree.row(&row_on("record.rs", &whole, &within(GUARD))), NONE);
 }
+
+#[test]
+fn a_cells_cut_takes_no_decision_row_from_inside_a_literal_s_content() {
+    let tree = Tree::new();
+    let text = "const TABLE: &str = \"\n| `one` | a | b | c | d\"; const The_gate_holds: u8 = 1;\n";
+    tree.write("table.rs", text.as_bytes());
+    let cell = r#"[{"cells": "one", "cell": 4}]"#;
+    failed_on(
+        "table.rs",
+        tree.row(&row_on("table.rs", cell, &within("The_gate_holds"))),
+        &["cut cells \"one\" cell 4: 0 decision rows lead with it"],
+    );
+    let written = r#"[{"written": true}, {"cells": "one", "cell": 4}]"#;
+    let read = tree.row(&row_on("table.rs", written, &within("The_gate_holds")));
+    assert_eq!(read, NONE);
+    tree.write("code.rs", b"| `one` | a | b | c | \"d\" The_gate_holds\n");
+    let read = tree.row(&row_on("code.rs", cell, &within("The_gate_holds")));
+    assert_eq!(read, NONE);
+}
