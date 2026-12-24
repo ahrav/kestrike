@@ -402,7 +402,7 @@ fn on_a_pipe(body: impl FnOnce()) -> String {
     text
 }
 
-/// The child selects `other` as DPDK's log stream before each capture and echo. Before the first hold opens the shim's stream, capture restores standard error and echo writes once to descriptor 2. After the stream opens, capture restores the shim's stream even on unwind. During the hold, echo writes only to the shim's stream, and the hold buffers the echoed bytes. `other` stays empty.
+/// The child selects `other` as DPDK's log stream before each capture and echo. Before the first hold opens the shim's stream, capture restores standard error and echo, with no stream standing, writes nothing. After the stream opens, capture restores the shim's stream even on unwind. During the hold, echo writes only to the shim's stream, and the hold buffers the echoed bytes. `other` stays empty.
 #[test]
 fn a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone() {
     crate::exact_child::run(ROUTED, Duration::from_secs(120), || {
@@ -438,8 +438,8 @@ fn a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone() {
         let printed = on_a_pipe(|| super::env::echo("unheld\n"));
         assert_eq!(
             (printed.as_str(), in_other()),
-            ("unheld\n", 0),
-            "the echo with no hold"
+            ("", 0),
+            "the echo with no stream standing"
         );
 
         // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
@@ -509,171 +509,6 @@ fn an_echo_starts_its_first_line_behind_another_writer_s_unfinished_line() {
             super::env::echo("third\n");
         });
         assert_eq!(printed, "partial\nthird\n", "the echo outside a hold");
-    });
-}
-
-const PARTED: &str =
-    "native::env_tests::an_echo_with_no_shim_stream_reaches_a_datagram_standard_error_in_parts";
-
-#[test]
-fn an_echo_with_no_shim_stream_reaches_a_datagram_standard_error_in_parts() {
-    use std::os::fd::{AsFd, AsRawFd};
-    crate::exact_child::run(PARTED, Duration::from_secs(120), || {
-        // SAFETY: `spdk_sys_log_stream` reads the shim's own state.
-        let opened = unsafe { spdk_sys::spdk_sys_log_stream() };
-        assert!(opened.is_null(), "premise: the shim has opened no stream");
-        let lines = (0..762).map(|line| format!("e{line:04}\n"));
-        let log: String = lines.chain([String::from("tail\n")]).collect();
-        assert_eq!(log.len(), 4_577);
-        let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
-        let smallest: libc::c_int = 1;
-        // SAFETY: `smallest` is a live four-byte `c_int`, and the call reads it alone.
-        let sized = unsafe {
-            libc::setsockopt(
-                write.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_SNDBUF,
-                (&raw const smallest).cast(),
-                4,
-            )
-        };
-        assert_eq!(sized, 0, "premise: the send buffer takes its smallest size");
-        let whole = write
-            .send(log.as_bytes())
-            .map_err(|error| error.raw_os_error());
-        assert_eq!(
-            whole,
-            Err(Some(libc::EMSGSIZE)),
-            "premise: the socket refuses the log in one datagram"
-        );
-        let reader = std::thread::spawn(move || {
-            let (mut parts, mut part) = (Vec::new(), vec![0u8; 8192]);
-            loop {
-                let len = read.recv(&mut part).unwrap();
-                if &part[..len] == b"end" {
-                    return parts;
-                }
-                parts.push(part[..len].to_vec());
-            }
-        });
-        let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
-        // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
-        assert_eq!(unsafe { libc::dup2(write.as_raw_fd(), 2) }, 2);
-        super::env::echo(&log);
-        // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
-        assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
-        write.send(b"end").unwrap();
-        let parts = reader.join().unwrap();
-        let sizes: Vec<usize> = parts.iter().map(Vec::len).collect();
-        assert_eq!(
-            sizes,
-            [libc::PIPE_BUF, log.len() - libc::PIPE_BUF],
-            "the parts"
-        );
-        assert_eq!(parts.concat(), log.as_bytes(), "the parts joined");
-    });
-}
-
-const APART: &str =
-    "native::env_tests::a_c_writer_s_line_follows_the_last_part_of_an_echo_with_no_shim_stream";
-
-/// When `spdk_sys_log_stream()` returns null, `echo` holds the C library's `stderr` lock across all parts. The small send buffer keeps `echo` from finishing while the writer waits for a readable datagram and probes the lock. The reader then drains the socket; datagram boundaries distinguish each echo part from the writer's trailing line.
-#[test]
-fn a_c_writer_s_line_follows_the_last_part_of_an_echo_with_no_shim_stream() {
-    use std::os::fd::{AsFd, AsRawFd};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    unsafe extern "C" {
-        fn ftrylockfile(stream: *mut libc::FILE) -> libc::c_int;
-        fn flockfile(stream: *mut libc::FILE);
-        fn funlockfile(stream: *mut libc::FILE);
-    }
-    crate::exact_child::run(APART, Duration::from_secs(120), || {
-        // SAFETY: `spdk_sys_log_stream` reads the shim's own state.
-        let opened = unsafe { spdk_sys::spdk_sys_log_stream() };
-        assert!(opened.is_null(), "premise: the shim has opened no stream");
-        let log: String = (0..2500).map(|line| format!("e{line:04}\n")).collect();
-        let line = format!("{}\n", "w".repeat(999));
-        let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
-        read.set_read_timeout(Some(Duration::from_millis(50)))
-            .unwrap();
-        let smallest: libc::c_int = 1;
-        // SAFETY: `smallest` is a live four-byte `c_int`, and the call reads it alone.
-        let sized = unsafe {
-            libc::setsockopt(
-                write.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_SNDBUF,
-                (&raw const smallest).cast(),
-                4,
-            )
-        };
-        assert_eq!(sized, 0, "premise: the send buffer takes its smallest size");
-        let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
-        let (found, drain) = std::sync::mpsc::channel::<()>();
-        let (echoed, finished) = (AtomicBool::new(false), AtomicBool::new(false));
-        // SAFETY: Both descriptors are open. Rust borrows descriptor 2; `dup2` preserves its descriptor number while changing its destination.
-        assert_eq!(unsafe { libc::dup2(write.as_raw_fd(), 2) }, 2);
-        drop(write);
-        let ((arrived, met, early), parts) = std::thread::scope(|scope| {
-            let (read, finished) = (&read, &finished);
-            let reader = scope.spawn(move || {
-                let _ = drain.recv();
-                let (mut parts, mut part) = (Vec::new(), vec![0u8; 8192]);
-                loop {
-                    let done = finished.load(Ordering::Acquire);
-                    match read.recv(&mut part) {
-                        Ok(len) => parts.push(part[..len].to_vec()),
-                        Err(error) if done && error.kind() == std::io::ErrorKind::WouldBlock => {
-                            return parts;
-                        }
-                        Err(_) => {}
-                    }
-                }
-            });
-            let writer = scope.spawn(|| {
-                let mut unread = libc::pollfd {
-                    fd: read.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: `unread` is one live `pollfd`, and the socket stays open through the call.
-                let arrived = unsafe { libc::poll(&raw mut unread, 1, 60_000) };
-                // SAFETY: The C library initializes `stderr` before `main`. This thread releases each lock it takes, and `line` provides `line.len()` readable bytes to `fwrite`.
-                let (met, early) = unsafe {
-                    let error = stderr();
-                    let met = ftrylockfile(error) != 0;
-                    if !met {
-                        funlockfile(error);
-                    }
-                    let early = echoed.load(Ordering::Acquire);
-                    let _ = found.send(());
-                    flockfile(error);
-                    libc::fwrite(line.as_ptr().cast(), 1, line.len(), error);
-                    funlockfile(error);
-                    (met, early)
-                };
-                (arrived, met, early)
-            });
-            super::env::echo(&log);
-            echoed.store(true, Ordering::Release);
-            let probed = writer.join().unwrap();
-            finished.store(true, Ordering::Release);
-            (probed, reader.join().unwrap())
-        });
-        // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
-        assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
-        assert_eq!(
-            arrived, 1,
-            "premise: the echo's first part reaches the socket"
-        );
-        assert!(!early, "premise: the echo blocks on the unread socket");
-        assert!(met, "the lock while the echo stands between two parts");
-        let sent = log.as_bytes().chunks(libc::PIPE_BUF);
-        let sent: Vec<&[u8]> = sent.chain([line.as_bytes()]).collect();
-        assert!(
-            parts.iter().map(Vec::as_slice).eq(sent),
-            "each part whole, and the writer's line behind the last"
-        );
     });
 }
 
