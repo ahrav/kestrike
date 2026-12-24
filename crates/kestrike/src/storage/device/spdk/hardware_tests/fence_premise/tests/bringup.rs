@@ -171,39 +171,48 @@ fn an_attach_whose_rollback_leaves_its_stop_unproven_parks_in_the_hold_with_its_
     in_child(
         "an_attach_whose_rollback_leaves_its_stop_unproven_parks_in_the_hold_with_its_lease_counted",
         || {
-            const KEPT: &str = "0000:ab:12.0";
             let failure = format!("attach: {}", SpdkAttachError::Capture);
-            let (holding, held) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-                let registration = registration_tests::registered(&env, &arena);
-                SCRIPT.take();
-                script(KEPT, SERIAL, 9);
-                SCRIPT.with_borrow_mut(|script| {
-                    script.namespace_data = None;
-                    script.registers.extend(std::iter::repeat_n(masks(), 4096));
-                });
-                let attach = |registration: &mut ArenaRegistration<'_>| -> Attached {
-                    let brief = SpdkConfig {
-                        timeout_admin_us: 1,
-                        ..CONFIG
-                    };
-                    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
-                    configure_with(KEPT, registration, brief, limits)
-                };
-                let parking = holding.clone();
-                connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let detached = calls().contains(&Call::Detach);
-                    parking.send(Some((why.to_owned(), detached))).unwrap();
-                })));
-                drop(readied(attach, registration, Refused::Stops(WITHIN)));
-                holding.send(None).unwrap();
-            });
             let kept = format!(
                 "{failure}\nkestrike: the refused attach kept the controller attached with its stop unproven"
             );
-            assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(Some((kept, false))));
-            assert!(attached().contains(KEPT));
+            let rows = [
+                (Refused::Stops(WITHIN), "0000:ab:12.0"),
+                (Refused::Unwinds, "0000:ab:12.1"),
+            ];
+            for (refused, bdf) in rows {
+                let (holding, held) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    let registration = registration_tests::registered(&env, &arena);
+                    SCRIPT.take();
+                    script(bdf, SERIAL, 9);
+                    SCRIPT.with_borrow_mut(|script| {
+                        script.namespace_data = None;
+                        script.registers.extend(std::iter::repeat_n(masks(), 4096));
+                    });
+                    let attach = |registration: &mut ArenaRegistration<'_>| -> Attached {
+                        let brief = SpdkConfig {
+                            timeout_admin_us: 1,
+                            ..CONFIG
+                        };
+                        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+                        configure_with(bdf, registration, brief, limits)
+                    };
+                    let parking = holding.clone();
+                    connect::HELD.set(Some(Box::new(move |why: &str| {
+                        let detached = calls().contains(&Call::Detach);
+                        parking.send(Some((why.to_owned(), detached))).unwrap();
+                    })));
+                    drop(readied(attach, registration, refused));
+                    holding.send(None).unwrap();
+                });
+                assert_eq!(
+                    held.recv_timeout(DEADLINE / 4),
+                    Ok(Some((kept.clone(), false))),
+                    "{bdf}"
+                );
+                assert!(attached().contains(bdf), "{bdf}");
+            }
         },
     );
 }

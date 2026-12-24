@@ -38,12 +38,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::super::checks::{IdentityPart, recorded_identity};
+use super::super::super::connect;
 use super::super::super::disk::{BoundClaim, SpdkAttachError, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::super::withheld::{Handed, Pending, Unproven};
 use super::super::cell::tools::hex;
-use super::super::{PATIENCE, Unreachable, masks, stop, teardown};
+use super::super::{PATIENCE, Unreachable, masks};
 use super::command::{Untabled, awaited, tabled};
+use super::ending::{detached, disabled};
 use super::found::Found;
 use super::inputs::{End, Form, Run};
 use super::lines::{Recorded, ending, register_fields, status_field};
@@ -152,11 +154,6 @@ fn verdict(console: &mut Console<'_>, judged: Result<(), String>) -> Result<(), 
 ///
 /// [`Unstopped`] where the stop stayed unproven and the wait behind it returned: behind the `stop` line that
 /// says so, the `held` line and `park`, which on a device does not return.
-///
-/// # Panics
-///
-/// Where the attach refuses, the registration does not map, verify or undo, the check refuses, or the stopped
-/// controller's detach is refused. A caller on a device aborts on such an unwind.
 pub(super) fn withheld<'a, 'l, N: Native>(
     station: Station<'_, 'a, 'l>,
     found: &Found,
@@ -177,21 +174,26 @@ pub(super) fn withheld<'a, 'l, N: Native>(
     seam::open(Counts::default());
     let inventory = opened(Run::Withheld(form, end), found, lock, console);
     let claimed = (limits, claim);
-    let mut pending =
-        super::super::super::connect::attach_or_hold(&mut registration, |registration| {
-            Pending::<Seam<N>>::attach(host, lock, registration, config, &inventory, claimed)
-        })
-        .unwrap_or_else(|error| panic!("the withheld attach refused: {error}"));
+    let mut pending = connect::attach_or_hold(&mut registration, |registration| {
+        Pending::<Seam<N>>::attach(host, lock, registration, config, &inventory, claimed)
+    })
+    .unwrap_or_else(|error| panic!("the withheld attach refused: {error}"));
     let at = console.ms();
     let attached = attached_fields(pending.acceptance().identity());
     console.say(format!("non-holder attached: at-ms {at} {attached}"));
-    registration.map().expect("the registration maps its arena");
-    registration
-        .verify()
-        .expect("the registration verifies its pages");
-    pending
-        .check(&registration)
-        .expect("the stage's check passes over the verified registration");
+    let readied = registration
+        .map()
+        .and_then(|()| registration.verify())
+        .map_err(|error| format!("the registration did not map and verify its arena: {error:?}"))
+        .and_then(|_| {
+            pending
+                .check(&registration)
+                .map_err(|refusal| format!("the stage's check refused: {refusal:?}"))
+        });
+    if let Err(refused) = readied {
+        let disk = pending.into_disk();
+        return Ok(failed(refused, (registration, disk), patience, console));
+    }
     let at = console.ms();
     console.say(format!("non-holder checked: at-ms {at}"));
     counted(console);
@@ -309,15 +311,11 @@ pub(super) const REGISTRATION: Counts = Counts {
 /// Register of the pair's key through a command table, then the driver's proven stop, the registration's undo and
 /// the detach. The verdict comes back behind the detach (STOPS-BEFORE-IT-JUDGES): the Register ended in a success
 /// status, and the seam counted exactly [`REGISTRATION`] with nothing refused.
-///
-/// # Panics
-///
-/// Where the attach refuses, the registration does not map or verify, the table stays unquiesced, or the stop or
-/// the teardown fails. A caller on a device aborts on such an unwind.
 pub(super) fn register<N: Native>(
     station: Station<'_, '_, '_>,
     found: &Found,
     metadata: &dyn Metadata,
+    patience: Duration,
     console: &mut Console<'_>,
 ) -> Result<(), String> {
     let Station {
@@ -330,17 +328,22 @@ pub(super) fn register<N: Native>(
     } = station;
     seam::open(REGISTRATION);
     opened(Run::Register, found, lock, console);
-    let mut disk =
-        super::super::super::connect::attach_or_hold(&mut registration, |registration| {
-            SpdkDisk::<Seam<N>>::attach(host, lock, metadata, registration, config, limits)
-        })
-        .unwrap_or_else(|error| panic!("the registration's attach refused: {error}"));
-    registration.map().expect("the registration maps its arena");
-    registration
-        .verify()
-        .expect("the registration verifies its pages");
-    disk.enable_reservations(&registration)
-        .expect("the verified registration enables the reservation commands");
+    let mut disk = connect::attach_or_hold(&mut registration, |registration| {
+        SpdkDisk::<Seam<N>>::attach(host, lock, metadata, registration, config, limits)
+    })
+    .unwrap_or_else(|error| panic!("the registration's attach refused: {error}"));
+    let readied = registration
+        .map()
+        .and_then(|()| registration.verify())
+        .map_err(|error| format!("the registration did not map and verify its arena: {error:?}"))
+        .and_then(|_| {
+            disk.enable_reservations(&registration).map_err(|refusal| {
+                format!("the driver enabled no reservation commands: {refusal:?}")
+            })
+        });
+    if let Err(refused) = readied {
+        return failed(refused, (registration, disk), patience, console);
+    }
     let own = disk.own();
     let at = console.ms();
     console.say(format!(
@@ -353,10 +356,8 @@ pub(super) fn register<N: Native>(
         Ok(table) => table,
         Err(refused) => {
             let Untabled { error, disk } = *refused;
-            // The driver came back with the refusal, attached: it stops and detaches before the run fails.
-            released(registration, disk, console);
             let refused = format!("the command table refused the attached driver: {error:?}");
-            return verdict(console, Err(refused));
+            return failed(refused, (registration, disk), patience, console);
         }
     };
     let depth = table.report().depth;
@@ -396,15 +397,16 @@ pub(super) fn register<N: Native>(
         if matches!(progress, QuiesceProgress::Quiesced(_)) {
             break;
         }
-        assert!(
-            (console.clock)().saturating_sub(started) <= PATIENCE,
-            "the registration's table stayed unquiesced: {progress:?}"
-        );
+        if (console.clock)().saturating_sub(started) > PATIENCE {
+            connect::hold(&format!(
+                "the registration's table stayed unquiesced: {progress:?}"
+            ));
+        }
     }
     let Ok(disk) = table.release_idle() else {
-        panic!("a quiesced table holds no command");
+        connect::hold("the registration's quiesced table still owned a command");
     };
-    released(registration, disk, console);
+    released(registration, disk, patience, console);
     console.say(format!(
         "non-holder left: host {} key {:#018x} as the Register's end shows; the run acquired nothing, read no \
          Report and wrote nothing to the medium",
@@ -420,15 +422,28 @@ pub(super) fn register<N: Native>(
 fn released<N: Native>(
     registration: ArenaRegistration<'_>,
     mut disk: SpdkDisk<'_, Seam<N>>,
+    patience: Duration,
     console: &mut Console<'_>,
 ) {
-    stop(&mut disk);
+    disabled(&mut disk, patience);
     let at = console.ms();
     console.say(format!("non-holder stop: at-ms {at} {}", stop_fields(true)));
-    teardown(registration, disk);
+    detached(disk, registration, patience);
     let at = console.ms();
     console.say(format!("non-holder detached: at-ms {at}"));
     counted(console);
+}
+
+fn failed<N: Native>(
+    refused: String,
+    (registration, disk): (ArenaRegistration<'_>, SpdkDisk<'_, Seam<N>>),
+    patience: Duration,
+    console: &mut Console<'_>,
+) -> Result<(), String> {
+    let at = console.ms();
+    console.say(format!("non-holder refused: at-ms {at} {refused}"));
+    released(registration, disk, patience, console);
+    verdict(console, Err(refused))
 }
 
 /// The line of the registration's one Register at its end: its raw status and the word it ended under, or
@@ -559,7 +574,7 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     let (judged, dropped) = on_stderr(&started, |console| match run {
         Run::Register => {
             let metadata = Imds::connect(60).unwrap();
-            register::<Spdk>(station, &found, &metadata, console)
+            register::<Spdk>(station, &found, &metadata, PATIENCE, console)
         }
         Run::Withheld(form, end) => {
             let run = (form, end);

@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use super::super::super::attach_tests::CONFIG;
 use super::super::super::connect_tests::{bound, reservation_calls};
-use super::super::super::disk::attached;
-use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls, facts};
+use super::super::super::disk::{SpdkAttachError, SpdkConfig, attached};
+use super::super::super::disk_tests::{Call, SCRIPT, Script, Scripted, calls, facts};
 use super::super::super::limits::NamespaceFacts;
+use super::super::{PATIENCE, masks};
 use super::holder::{LANES, SPAN, Summary, hold, report_fields};
-use super::station::{Console, STEP, Station, UNIX_MS, limits, scripted};
+use super::station::{Console, Ended, STEP, Station, UNIX_MS, ended, limits, scripted};
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::restart::LocalSource;
@@ -67,7 +68,7 @@ fn ran_over(
     };
     let bound = Duration::from_secs(seconds);
     let (lines, summary) = scripted(at, |console| {
-        hold::<Scripted>(station, &Placement, bound, console)
+        hold::<Scripted>(station, &Placement, bound, PATIENCE, console)
     });
     assert!(!attached().contains(bdf), "the run ends detached");
     Ran {
@@ -802,7 +803,7 @@ fn ran_across(bdf: &str, seconds: u64, (from, lost): (u32, Duration)) -> (Vec<St
         say: &mut say,
     };
     let bound = Duration::from_secs(seconds);
-    let summary = hold::<Scripted>(station, &Placement, bound, &mut console);
+    let summary = hold::<Scripted>(station, &Placement, bound, PATIENCE, &mut console);
     assert!(!attached().contains(bdf), "the run ends detached");
     (lines, summary)
 }
@@ -1157,52 +1158,156 @@ fn a_run_that_stalls_takes_no_last_report_and_its_stop_ends_what_is_in_flight() 
     assert!(ran.summary.judged().is_err());
 }
 
+/// `Left` contains the holder's output lines, summary, and count of scripted `Call::Detach` calls.
+type Left = (Vec<String>, Summary, usize);
+
+/// With `mapped`, the run receives a registration that is already mapped, so its map after the attach fails.
+fn ended_at(
+    bdf: &'static str,
+    (mapped, config, patience): (bool, SpdkConfig, Duration),
+    plant: fn(&mut Script),
+) -> Ended<Left> {
+    ended(move || {
+        let setup = bound(bdf);
+        SCRIPT.with_borrow_mut(plant);
+        let (env, arena) = (Environment::detached(), arena());
+        let registration = if mapped {
+            registration_tests::ready(&env, &arena)
+        } else {
+            registration_tests::registered(&env, &arena)
+        };
+        let station = Station {
+            host: setup.host(),
+            lock: &setup.lock,
+            arena: &arena,
+            registration,
+            config,
+            limits: limits(),
+        };
+        let bound = Duration::from_secs(1);
+        let (lines, summary) = scripted(
+            |_| {},
+            |console| hold::<Scripted>(station, &Placement, bound, patience, console),
+        );
+        let detaches = calls().iter().filter(|&&call| call == Call::Detach).count();
+        (lines, summary, detaches)
+    })
+}
+
+const BRIEF: SpdkConfig = SpdkConfig {
+    timeout_admin_us: 1,
+    ..CONFIG
+};
+
+fn uncaptured(script: &mut Script) {
+    script.namespace_data = None;
+}
+
+fn enabled(script: &mut Script) {
+    script.registers.extend([masks(); 4096]);
+}
+
+fn undetachable(script: &mut Script) {
+    script.detach.push_back(-libc::ENOMEM);
+}
+
+fn kept_notice(kept: &str) -> String {
+    format!(
+        "attach: {}\nkestrike: the refused attach kept the controller attached{kept}",
+        SpdkAttachError::Capture
+    )
+}
+
+/// When a refused attach retains the controller, the holder parks and its notice identifies the reason. A refused
+/// attach that detached its controller unwinds with the refusal and leaves the address free.
 #[test]
-fn a_holder_whose_attach_keeps_its_controller_parks_with_its_custody() {
+fn a_holder_parks_behind_a_refused_attach_only_where_the_attach_kept_its_controller() {
     crate::storage::device::isolated(
-        "storage::device::spdk::hardware_tests::pair::holder_tests::a_holder_whose_attach_keeps_its_controller_parks_with_its_custody",
+        "storage::device::spdk::hardware_tests::pair::holder_tests::a_holder_parks_behind_a_refused_attach_only_where_the_attach_kept_its_controller",
         || {
-            const BDF: &str = "0000:d1:1f.3";
-            let (holding, held) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let setup = bound(BDF);
-                SCRIPT.with_borrow_mut(|script| {
-                    script.namespace_data = None;
-                    let enabled = super::super::masks();
-                    script.registers.extend([enabled; 4096]);
-                });
-                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let detached = calls().contains(&Call::Detach);
-                    holding.send((why.to_owned(), detached)).unwrap();
-                })));
-                let (env, arena) = (Environment::detached(), arena());
-                let config = super::super::super::disk::SpdkConfig {
-                    timeout_admin_us: 1,
-                    ..CONFIG
-                };
-                let station = Station {
-                    host: setup.host(),
-                    lock: &setup.lock,
-                    arena: &arena,
-                    registration: registration_tests::registered(&env, &arena),
-                    config,
-                    limits: limits(),
-                };
-                let bound = Duration::from_secs(1);
-                scripted(
-                    |_| {},
-                    |console| hold::<Scripted>(station, &Placement, bound, console),
-                );
+            let unproven = ended_at("0000:d1:1f.3", (false, BRIEF, PATIENCE), |script| {
+                uncaptured(script);
+                enabled(script);
             });
-            let notice = format!(
-                "attach: {}\nkestrike: the refused attach kept the controller attached with its stop unproven",
-                crate::storage::SpdkAttachError::Capture
+            let why = kept_notice(" with its stop unproven");
+            assert_eq!(unproven, Ended::Parked { why, detaches: 0 });
+            assert!(attached().contains("0000:d1:1f.3"));
+
+            let undetached = ended_at("0000:d1:1f.4", (false, CONFIG, PATIENCE), |script| {
+                uncaptured(script);
+                undetachable(script);
+            });
+            let why = kept_notice(" behind a refused detach");
+            assert_eq!(undetached, Ended::Parked { why, detaches: 1 });
+            assert!(attached().contains("0000:d1:1f.4"));
+
+            let released = ended_at("0000:d1:1f.5", (false, CONFIG, PATIENCE), uncaptured);
+            let refused = format!("the holder's attach refused: {}", SpdkAttachError::Capture);
+            assert_eq!(released, Ended::Panicked(refused));
+            assert!(!attached().contains("0000:d1:1f.5"));
+        },
+    );
+}
+
+/// After a post-attach step fails, the holder attempts one detach if the registers show the controller disabled. A
+/// successful detach returns the step's refusal; a refused detach causes the holder to unwind. If the registers
+/// stay enabled, the holder parks before attempting a detach.
+#[test]
+fn a_holder_s_step_behind_the_attach_parks_only_where_no_register_read_shows_the_controller_disabled()
+ {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::holder_tests::a_holder_s_step_behind_the_attach_parks_only_where_no_register_read_shows_the_controller_disabled",
+        || {
+            let unproven = "the controller's stop stayed unproven".to_owned();
+            let stopped = ended_at("0000:d1:1e.0", (true, CONFIG, PATIENCE), |_| {});
+            let Ended::Returned((lines, summary, detaches)) = stopped else {
+                panic!("a refused map behind a proven stop returns: {stopped:?}");
+            };
+            let refused = "the registration did not map and verify its arena: ";
+            assert!(
+                lines[1].starts_with(&format!("holder gate: at-ms 100 refused: {refused}")),
+                "{lines:?}"
             );
             assert_eq!(
-                held.recv_timeout(Duration::from_secs(30)),
-                Ok((notice, false))
+                lines[2..],
+                [
+                    "holder stop: at-ms 200 proven 1 cc 0x00000000 csts 0x00000000",
+                    "holder detached: at-ms 300",
+                    "holder left: the run took no Report of the pair's registration and reservation, and the run \
+                     wrote nothing to the medium",
+                ]
             );
-            assert!(attached().contains(BDF));
+            let judged = summary.judged().unwrap_err();
+            assert!(
+                judged.starts_with(&format!("the holder's gate refused: {refused}")),
+                "{judged}"
+            );
+            assert_eq!(detaches, 1);
+            assert!(!attached().contains("0000:d1:1e.0"));
+
+            let held = ended_at("0000:d1:1e.1", (true, CONFIG, Duration::ZERO), enabled);
+            let why = unproven.clone();
+            assert_eq!(held, Ended::Parked { why, detaches: 0 });
+            assert!(attached().contains("0000:d1:1e.1"));
+
+            let undetached = ended_at("0000:d1:1e.2", (true, CONFIG, PATIENCE), undetachable);
+            let stayed = "behind the proven disable, the controller stayed attached".to_owned();
+            assert_eq!(undetached, Ended::Panicked(stayed));
+            assert!(attached().contains("0000:d1:1e.2"));
+
+            let served = ended_at("0000:d1:1e.3", (false, CONFIG, Duration::ZERO), enabled);
+            let why = unproven;
+            assert_eq!(served, Ended::Parked { why, detaches: 0 });
+            assert!(attached().contains("0000:d1:1e.3"));
+
+            let stalled = ended_at("0000:d1:1e.4", (false, CONFIG, PATIENCE), |script| {
+                enabled(script);
+                script.finished.extend([0; 4000]);
+            });
+            let why =
+                "the holder's table stayed unquiesced: Draining { outstanding: 1 }".to_owned();
+            assert_eq!(stalled, Ended::Parked { why, detaches: 0 });
+            assert!(attached().contains("0000:d1:1e.4"));
         },
     );
 }

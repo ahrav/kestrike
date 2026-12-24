@@ -156,6 +156,45 @@ pub(super) fn scripted<T>(
     (lines, ran)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Ended<T> {
+    /// The thread entered the connect module's hold with the notice `why` after `detaches` scripted detach calls.
+    Parked {
+        why: String,
+        detaches: usize,
+    },
+    Returned(T),
+    Panicked(String),
+}
+
+/// `ended` reports the worker's first hold notification, return, or unwind.
+pub(super) fn ended<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Ended<T> {
+    use super::super::super::disk_tests::{Call, calls};
+    let (ending, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let parking = ending.clone();
+        super::super::super::connect::HELD.set(Some(Box::new(move |why: &str| {
+            let detaches = calls().iter().filter(|&&call| call == Call::Detach).count();
+            let why = why.to_owned();
+            parking.send(Ended::Parked { why, detaches }).unwrap();
+        })));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        let ran = ran.map_or_else(
+            |payload| {
+                let message = payload.downcast_ref::<String>().cloned();
+                let message =
+                    message.or_else(|| payload.downcast_ref::<&str>().map(|&text| text.to_owned()));
+                Ended::Panicked(message.unwrap_or_default())
+            },
+            Ended::Returned,
+        );
+        ending.send(ran).unwrap();
+    });
+    ended
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the run parks, returns or unwinds within a minute")
+}
+
 /// A stream that takes whole lines until it is full and then fails each write as a write at the file-size limit
 /// fails once SIGXFSZ is blocked.
 struct Full<'k> {

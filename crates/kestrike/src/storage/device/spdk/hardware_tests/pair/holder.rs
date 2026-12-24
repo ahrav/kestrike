@@ -27,12 +27,14 @@
 
 use std::time::Duration;
 
+use super::super::super::connect;
 use super::super::super::disk::SpdkDisk;
 use super::super::super::native::Native;
+use super::super::PATIENCE;
 use super::super::cell::tools::hex;
 use super::super::fence_premise::reserve::Table;
-use super::super::{PATIENCE, stop, teardown};
 use super::command::{Untabled, awaited, tabled};
+use super::ending::{detached, disabled};
 use super::lines::{Recorded, ending, event_field, register_fields, status_field};
 use super::station::{Console, Station};
 use crate::bind::{Mappings, Metadata};
@@ -628,17 +630,18 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
             if matches!(progress, QuiesceProgress::Quiesced(_)) {
                 break;
             }
-            assert!(
-                now.saturating_sub(started) <= PATIENCE,
-                "the holder's table stayed unquiesced: {progress:?}"
-            );
+            if now.saturating_sub(started) > PATIENCE {
+                connect::hold(&format!(
+                    "the holder's table stayed unquiesced: {progress:?}"
+                ));
+            }
         }
         let (at, fields) = (self.console.ms(), self.summary.fields());
         self.console
             .say(format!("holder summary: at-ms {at} {fields}"));
         let Self { table, summary, .. } = self;
         let Ok(disk) = table.release_idle() else {
-            panic!("a quiesced table holds no command");
+            connect::hold("the holder's quiesced table still owned a command");
         };
         (disk, summary)
     }
@@ -675,14 +678,17 @@ fn identity<N: Native>(
 /// each second, the last Report, and then the driver's proven stop, the registration's undo and the detach. The
 /// summary comes back behind the detach, so the caller judges with no controller attached.
 ///
+/// A registration that does not map or verify, failure to enable reservation commands, and a refused command
+/// table end the run through the same stop and detach, with the failed step as the summary's refusal.
+///
 /// # Panics
 ///
-/// Where the attach refuses, the registration does not map or verify, the table stays unquiesced, or the stop or
-/// the teardown fails. A caller on a device aborts on such an unwind, since the controller may still be attached.
+/// `hold` propagates panics from [`detached`].
 pub(super) fn hold<N: Native>(
     station: Station<'_, '_, '_>,
     metadata: &dyn Metadata,
     bound: Duration,
+    patience: Duration,
     console: &mut Console<'_>,
 ) -> Summary {
     let Station {
@@ -705,31 +711,29 @@ pub(super) fn hold<N: Native>(
         .expect("the owner lock's mappings file reads");
     let entry = (mappings.nvme.as_ref()).expect("the mappings record a volume");
     let admitted = (Some(limits), entry, None);
-    let mut disk =
-        super::super::super::connect::attach_or_hold(&mut registration, |registration| {
-            SpdkDisk::<N>::attach_mapped(host, lock, metadata, registration, config, admitted)
-        })
-        .unwrap_or_else(|error| panic!("the holder's attach refused: {error}"));
-    registration.map().expect("the registration maps its arena");
-    registration
-        .verify()
-        .expect("the registration verifies its pages");
-    disk.enable_reservations(&registration)
-        .expect("the verified registration enables the reservation commands");
+    let mut disk = connect::attach_or_hold(&mut registration, |registration| {
+        SpdkDisk::<N>::attach_mapped(host, lock, metadata, registration, config, admitted)
+    })
+    .unwrap_or_else(|error| panic!("the holder's attach refused: {error}"));
+    let readied = registration
+        .map()
+        .and_then(|()| registration.verify())
+        .map_err(|error| format!("the registration did not map and verify its arena: {error:?}"))
+        .and_then(|_| {
+            disk.enable_reservations(&registration).map_err(|refusal| {
+                format!("the driver enabled no reservation commands: {refusal:?}")
+            })
+        });
+    if let Err(refused) = readied {
+        return unserved(refused, (registration, disk), patience, console);
+    }
     let own = disk.own();
     let table = match tabled(disk, arena) {
         Ok(table) => table,
         Err(refused) => {
             let Untabled { error, disk } = *refused;
-            // The driver came back with the refusal, attached: it stops and detaches as a run's driver does.
             let refused = format!("the command table refused the attached driver: {error:?}");
-            let at = console.ms();
-            console.say(format!("holder gate: at-ms {at} refused: {refused}"));
-            let summary = Summary {
-                refused: Some(refused),
-                ..Summary::default()
-            };
-            return ended(registration, disk, summary, console);
+            return unserved(refused, (registration, disk), patience, console);
         }
     };
     let depth = table.report().depth;
@@ -775,7 +779,22 @@ pub(super) fn hold<N: Native>(
         }
     }
     let (disk, summary) = serving.stopped();
-    ended(registration, disk, summary, console)
+    ended(registration, disk, summary, patience, console)
+}
+
+fn unserved<N: Native>(
+    refused: String,
+    (registration, disk): (ArenaRegistration<'_>, SpdkDisk<'_, N>),
+    patience: Duration,
+    console: &mut Console<'_>,
+) -> Summary {
+    let at = console.ms();
+    console.say(format!("holder gate: at-ms {at} refused: {refused}"));
+    let summary = Summary {
+        refused: Some(refused),
+        ..Summary::default()
+    };
+    ended(registration, disk, summary, patience, console)
 }
 
 /// The end of a holder's run behind its table: the driver's proven stop, the registration's undo and the detach,
@@ -784,9 +803,10 @@ fn ended<N: Native>(
     registration: ArenaRegistration<'_>,
     mut disk: SpdkDisk<'_, N>,
     summary: Summary,
+    patience: Duration,
     console: &mut Console<'_>,
 ) -> Summary {
-    stop(&mut disk);
+    disabled(&mut disk, patience);
     let read = disk.witness().stop.map_or("unread".to_owned(), |report| {
         format!(
             "proven {} {}",
@@ -796,7 +816,7 @@ fn ended<N: Native>(
     });
     let at = console.ms();
     console.say(format!("holder stop: at-ms {at} {read}"));
-    teardown(registration, disk);
+    detached(disk, registration, patience);
     let at = console.ms();
     console.say(format!("holder detached: at-ms {at}"));
     let reservation = match summary.reports {
@@ -863,7 +883,7 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         limits: limits(),
     };
     let (summary, dropped) = on_stderr(&started, |console| {
-        hold::<Spdk>(station, &metadata, seconds, console)
+        hold::<Spdk>(station, &metadata, seconds, PATIENCE, console)
     });
     drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();

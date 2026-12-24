@@ -54,6 +54,7 @@
 //! to print on a pair of hosts.
 
 mod command;
+mod ending;
 mod found;
 mod found_tests;
 mod holder;
