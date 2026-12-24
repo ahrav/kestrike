@@ -3255,8 +3255,8 @@ only where the source's tokens hold the name `Quiet`, at any depth, in these
 places alone: once as the name of a top-level struct with one field, named
 `_spawn_guard`, of inherited visibility, an empty generics list and no
 attribute but `doc` attributes, a doc comment among them; in one top-level
-function named `spawn_quiet`, as its return type and in its body, whose one
-statement is the tail expression
+function named `spawn_quiet`, `async` excepted, as its return type and in its
+body, whose one statement is the tail expression
 `Quiet { _spawn_guard: bind::fixture::spawn_quiet() }` under no
 attribute; and as the type of such parameters. So it credits no start under a
 parameter typed by an alias of the type, by `MutexGuard`, by `&Quiet` or by
