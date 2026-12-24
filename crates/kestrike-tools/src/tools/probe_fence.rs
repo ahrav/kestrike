@@ -91,7 +91,12 @@
 //! error. The line of exit 1 holds the probe's output, and the line of an identity command that
 //! fails or prints nothing the identity's, each cut as a receipt keeps it and written as
 //! `Text::repr` of the crate's module `text` writes a text, with each line end as its escape,
-//! so that the line stays one line. A write that fails can leave its new file,
+//! so that the line stays one line. Each line the tool builds then passes through `escaped` of
+//! that module ahead of its line feed, which writes each code point that ends a line or that
+//! does not print as its escape: an id that ends in a line feed, which the ledger's form of an
+//! id admits, a path and an error's words so leave the line one line. The id stands as it is in
+//! the lookup of the row, in the receipt's name and in the receipt. A write that fails can
+//! leave its new file,
 //! `.<fence-id>.json.new`, in the receipts' directory; where it fails behind the rename, at the
 //! directory's sync, the receipt stands whole behind exit 2. An ending whose own line cannot be
 //! written exits 120, behind a receipt where the tool wrote one.
@@ -125,6 +130,7 @@ mod recorder {
         refuse_ignored_sigchld,
     };
     use crate::shell;
+    use crate::text::escaped;
     use crate::tools::json_field::document::{Stop, finish};
 
     const USAGE: &str = "usage: probe-fence LEDGER FENCE";
@@ -240,6 +246,8 @@ mod recorder {
         Ok(chaos.join("ledger.json"))
     }
 
+    /// `record` is one run of the tool: behind a written receipt its line for standard output,
+    /// with no line feed at its end, and else its ending.
     fn record(top: &Path, args: &[OsString]) -> Result<String, Stop> {
         let [ledger, fence] = args else {
             return Err(Stop::exit(2, USAGE));
@@ -362,14 +370,23 @@ mod recorder {
         replace_file(&receipt, &written)
             .map_err(|fault| unrecorded(format!("cannot write {shown}: {}", fault.words())))?;
         Ok(format!(
-            "{fence}: refused as {} (exit {status})\n",
+            "{fence}: refused as {} (exit {status})",
             who.repr()
         ))
     }
 
-    /// `run` ends as [`finish`] ends the record of `args` under `top`.
+    /// `run` ends as [`finish`] ends the record of `args` under `top`, with each line the record
+    /// builds in its escaped form ahead of its line feed: an id that ends in a line feed, a
+    /// path or an error's words that hold one leave the line one line.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
-        finish(NAME, || record(top, args))
+        finish(NAME, || match record(top, args) {
+            Ok(line) => Ok(escaped(&line) + "\n"),
+            Err(stop) if stop.named => Err(Stop {
+                stderr: escaped(&stop.stderr),
+                ..stop
+            }),
+            Err(stop) => Err(stop),
+        })
     }
 }
 
