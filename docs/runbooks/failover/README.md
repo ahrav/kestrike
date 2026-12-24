@@ -471,12 +471,20 @@ names a value in the form of the field it reads.
 
 Read the unit's state and its journal ahead of the reads below, as
 [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-does. Where the unit's last run exited 2, no status line of a later run
-stands behind that exit, and the program's line ahead of it reads
-`... stands in the state directory ...` or cannot be read, make no read of
-`status.json` or of any other name in `{state_dir}`, and go by that step.
-The reads below follow a symbolic link, and an input file that `init` and
-`run` refused under that name holds the keys of every listed host.
+does. Where the unit's last run exited 2 or 4 and no status line of a later
+run stands behind that exit, make no read of `status.json` or of any other
+name in `{state_dir}`, whatever the program's line ahead of that exit reads,
+and go by
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service),
+whose reads for the exit print no content of a file.
+The reads below follow a symbolic link, and a directory file that stands at
+the name `status.json`, or that a link there names, holds the keys of every
+listed host. `init` and `run` refuse such an input by a line of their own
+only where the load passed every earlier check and the state directory
+opened: a start that exits 2 on an earlier check, or 4 on the state
+directory, compared nothing and prints no line on it. The `jq` filters
+below choose what a read prints and bound no access: the sudo rule allows
+the file whole.
 
 ```sh
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq .
@@ -863,13 +871,13 @@ its last line. Run each numbered part by itself and go on only as its comment
 says; write each path parameter as one shell-quoted word:
 
 ```sh
-# 1. The names and the lock. Go on only where this prints "locked".
-unset kept new
+# 1. The names and the lock, in bash. Go on only where the first line prints "reset" and the second "locked".
+unset -n kept new && unset -v kept new && [ -z "${kept+set}${new+set}" ] && echo reset
 exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
-# 2. The target proof's readings. Go on only where the proof below holds and both zones read the same; for a unit stopped on exit 2 over a directory file that fails a check, where the approver's check of RB-control-plane step 3 stands in the proof's place.
+# 2. The target proof's readings. Go on only where the proof below holds and both zones read the same; for a unit stopped on exit 2 over a directory file that fails a check, run the first command alone, which reads no status.json, and go on where the approver's check of RB-control-plane step 3 stands in the proof's place.
 sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" then . else "not a number" end' -- {directory_file} &&
-  stat -c '%F %Y' -- {directory_file} && stat -L -c %Y -- {directory_file} &&
-  systemctl show -p InvocationID --value kestrike-reconciler &&
+  stat -c '%F %Y' -- {directory_file} && stat -L -c %Y -- {directory_file}
+systemctl show -p InvocationID --value kestrike-reconciler &&
   sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.observed_at_us / 1000000 | floor, todate), .directory_version, ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" "))'
 # 3. The kept copy and the candidate, each a new name of mode 0600. Go on only where this prints "prepared".
 kept=$(sudo -u {reconciler_user} mktemp -- {directory_file}.kept.XXXXXXXX) &&
@@ -880,10 +888,10 @@ kept=$(sudo -u {reconciler_user} mktemp -- {directory_file}.kept.XXXXXXXX) &&
 refusal=$(mktemp) &&
   sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal"
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
-# 5. The rename, the directory's sync and the baseline: the clock, the unit's InvocationID and the document's tick. Go on only where this prints a count of seconds, an InvocationID and a tick; for a unit stopped on exit 2, a count of seconds.
+# 5. The rename, the directory's sync and the baseline: the clock, the unit's InvocationID and the document's tick. Go on only where this prints a count of seconds, an InvocationID and a tick; for a unit stopped on exit 2, run the first command alone, which reads no status.json, and go on where it prints a count of seconds.
 sudo -u {reconciler_user} mv -T -- "$new" {directory_file} &&
-  sudo -u {reconciler_user} sync -- "$(dirname -- {directory_file})" && date -u +%s &&
-  systemctl show -p InvocationID --value kestrike-reconciler &&
+  sudo -u {reconciler_user} sync -- "$(dirname -- {directory_file})" && date -u +%s
+systemctl show -p InvocationID --value kestrike-reconciler &&
   sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick'
 # 6. The release, behind the expected result, its timeout or a stop.
 exec 9>&-
@@ -897,16 +905,22 @@ carries it, and the step removes the file behind the rename.
 The rules below state what each part shows and where the edit stops:
 
 - Hold the zone's directory lock `{directory_lock}` for the whole edit, so two
-  operators never edit one zone's file at once. Part 1 takes it:
-  `flock --nonblock` exits 1 at once and prints nothing while another holds
-  the lock, and the edit then stops. A caller that already holds the lock on
-  descriptor 9 of this shell runs the `unset` line of part 1 alone and starts
-  at part 2. Part 1's `unset` empties `kept` and `new`, which an earlier edit
-  in this shell can have left set: behind it each holds a name only where part
-  3 of this edit made it, and that part's `prepared` line prints both. A
-  repair keeps `$kept` past its own end, so without the `unset` a stop of a
-  later edit in the same shell could remove, through the stale name, the file
-  that the repair kept. Part 6 releases the lock, behind the wait for the
+  operators never edit one zone's file at once. Run the block in bash. Part
+  1's first line is the reset of the names `kept` and `new`, which an earlier
+  edit in this shell can have left set: it drops a name reference under
+  either name, then the variable, and prints `reset` only where both names
+  then read unset. Behind `reset` each holds a name only where part 3 of this
+  edit made it, and that part's `prepared` line prints both. Where the line
+  prints no `reset`, as over a read-only `kept`, a name can still hold the
+  file of an earlier edit: remove no file, release the lock where the second
+  line took it, and stop. A repair keeps `$kept` past its own end, so without
+  the reset a stop of a later edit in the same shell could remove, through
+  the stale name, the file that the repair kept. Part 1's second line takes
+  the lock: `flock --nonblock` exits 1 at once and prints nothing while
+  another holds the lock, and the edit then stops. A caller that already
+  holds the lock on descriptor 9 of this shell runs the reset line of part 1
+  alone and starts at part 2 only behind its `reset`. Part 6 releases the
+  lock, behind the wait for the
   expected result; a stop ahead of the rename removes each name that part 3
   of this edit made, and no other file, and then releases it, unless the
   calling procedure still needs it.
@@ -949,7 +963,9 @@ The rules below state what each part shows and where the edit stops:
   value that stands in the wrong place can be one. Under such a reading, or
   an error of `jq` in its place, the proof is unmet: stop. For a unit stopped
   on exit 2 over a directory file that fails a check, no tick gives this
-  proof, and the document that part 2 reads is an ended run's: the approver's
+  proof and part 2 reads no document, since behind that exit no name of
+  `{state_dir}` is read ([reading the reconciler status](#reading-the-reconciler-status)):
+  the approver's
   check of the change against the journal's error and the file as found
   stands in the proof's place, for the repair that
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
@@ -961,7 +977,8 @@ The rules below state what each part shows and where the edit stops:
   written, `cp` writes into the name it is given and leaves that mode, and
   `jq`'s own messages, which can quote a key, go nowhere: where
   part 3 prints no `prepared`, remove each name that `echo "$kept" "$new"`
-  then prints, which this edit's `mktemp` made, and stop. The `sh -c` of part
+  then prints, and stop. Behind part 1's `reset` this edit's `mktemp` made
+  each of those names; where part 1 printed no `reset`, remove none. The `sh -c` of part
   3 takes its four files as arguments in this order: `"$1"` is
   `{directory_file}`, `"$2"` is `$kept`, `"$3"` is `{directory_edit}` and
   `"$4"` is `$new`. `$kept` holds the
@@ -1047,7 +1064,9 @@ The rules below state what each part shows and where the edit stops:
   With no kept copy, with a refused version that cannot be read,
   or where the journal names a failed read, stop and escalate to the contact
   that the runbook's Escalation row names. A repair has its own stop, in place
-  of the stops of the rules above: at every stop of a repair remove the
+  of the stops of every rule of this section, the stop behind a count of 0
+  and the stop where `mktemp` gives no `$refusal` file among them: at every
+  stop of a repair remove the
   candidate that the repair's own run of part 3 made, and no other file, and
   keep `$kept` until part 5 has printed its count and a status document reads
   the repaired version.
@@ -1061,12 +1080,20 @@ The rules below state what each part shows and where the edit stops:
   of 1: read `$refusal`, record the line and remove the file. The journal
   prints such a line behind `directory file`, for a tick and for a start
   alike. A line that names `configuration file:` behind a path is another
-  kind: it carries the parser's own message for the file that `--config`
-  names, as it stands, and that message can quote a value of that file. Where
+  kind: it carries the loader's reading of the file that `--config` names.
+  From this build on it quotes no value of that file: it states a data error
+  by its kind and its place, and names an unknown field by the name the file
+  gives it, which is text of the file. A line that an earlier build printed
+  carries the parser's own message, which can quote a value, as the words
+  `invalid type`, `invalid value` and `unknown variant` show, and part 4 does
+  not show which build printed its line. Where
   the word written for `{config}` names another file, one that holds a key,
-  the value can be key material. So where part 4 prints exit 2 and a count of
-  0, leave `$refusal` unread and stop, with the names of part 3 removed as on
-  every exit 2: record the exit status and the fixed label
+  a quoted value or a field's name can be key material. So where part 4
+  prints exit 2 and a count of 0, leave `$refusal` unread and stop. At such a
+  stop of an edit whose part 3 made both names, remove both, as on every exit
+  2; at such a stop of a repair keep `$kept`, the only copy of the content
+  the loop last admitted, and remove the repair's own candidate alone. Record
+  the exit status and the fixed label
   `diagnostic withheld`, and send the file whole to `{escalation_security}`
   alone, by a protected channel, or withhold it where none is at hand, as
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)

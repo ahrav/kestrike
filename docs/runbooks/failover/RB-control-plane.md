@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -68,18 +68,22 @@
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
   `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. Where the
-  journal's last `Main process exited` line reads `status=2/INVALIDARGUMENT` and no status line of a later
-  run stands behind it (`journalctl -u kestrike-reconciler -n 50`), read the program's line ahead of that
-  exit. Where it reads `configuration field "directory": its file stands in the state directory ...`, the
-  same line for `"status_key"`, or `configuration file: it stands in the state directory ...`, or the
-  journal holds no program line for that exit, make no read of `status.json` or of any other name in
-  `{state_dir}`, in this step, in a later one or for the Verification row. Go to step 3's passage on that
-  line; where no line was read, start and repair nothing and escalate to `{escalation_owner}` with the
-  unit's state. `init` and `run` print the line where the path of an input file, of `{config}` or of a file
-  it names, looks a name up in `{state_dir}`; the shared read of `status.json` follows a symbolic link, and
+  journal's last `Main process exited` line reads `status=2/INVALIDARGUMENT` or `status=4/NOPERMISSION` and
+  no status line of a later run stands behind it (`journalctl -u kestrike-reconciler -n 50`), make no read
+  of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the
+  Verification row, whatever the program's line ahead of that exit reads. Read that line and go to step 3's
+  branch for the exit and the line; where no line was read, start and repair nothing and escalate to
+  `{escalation_owner}` with the unit's state. The reads that a branch of step 3 names for the exit stand:
+  each prints an owner, a mode, a link count, a name, a mount or the holder of a lock, and none the content of a
+  file. `init` and `run` print `configuration field "directory": its file stands in the state directory ...`,
+  the same line for `"status_key"`, or `configuration file: it stands in the state directory ...` only where
+  the load passed every earlier check, the state directory opened under its lock and the comparison ran. A
+  start that exits 2 on an earlier check of the load, as on `zone configuration refused: TickFloor`, or 4
+  on the state directory, compared nothing: it prints no such line, also where an input file stands in
+  `{state_dir}`. The shared read of `status.json` follows a symbolic link, and
   where the directory file stands under that name, or a link to it does, the read prints the report key and
   the planned-request key of every listed host. The rule ends at a status line of a later run: that run
-  passed the same check at its start and replaced the name `status.json` by the rename of its publish. In
+  passed the comparison at its start and replaced the name `status.json` by the rename of its publish. In
   every other case read the last status line and the last `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)).
 - **Expected invariant:** one of: the unit runs, prints a line every tick and admits its directory file (a
@@ -632,11 +636,15 @@
       `format`. Such a file was written for another build, and a changed `format` leads to errors that each
       name one more field to add or take out. Keep the unit stopped and escalate to `{escalation_owner}` with
       the line. A `configuration file: ...` line whose text is the parser's is held apart: a line that names
-      a line and a column, as an `invalid type`, an unknown field, a missing or repeated field and a syntax
-      error do. It carries the parser's own message for the file that `--config` of the unit names, as it
-      stands, and that message can quote a value of that file, as
-      `invalid type: string "...", expected u16`; where that path names a file that holds a key, the value
-      can be key material. Read no more of such a line than its classification and the approver's check of a
+      a line and a column, as a value of the wrong type, an unknown field, a missing or repeated field and a
+      syntax error do. From this build on such a line quotes no value of the file that `--config` of the unit
+      names: it states a data error by its kind and its place, as
+      `a value of the wrong type at line L column C`, and names an unknown field by the name the file gives
+      it, which is text of the file. A line that an earlier build wrote carries the parser's own message,
+      which can quote a value, as `invalid type: string "...", expected u16`, and the journal can hold such
+      lines; where that path names a file that holds a key, the value can be key material. So for a line that
+      carries the words `invalid type`, `invalid value` or `unknown variant`, and for a line whose build is
+      not known, read no more than its classification and the approver's check of a
       repair take, and copy no word of it: the record, the evidence and the escalation to
       `{escalation_owner}` carry the exit status, the opening words `configuration file:` and the fixed label
       `diagnostic withheld` in the line's place, and the line itself goes to `{escalation_security}` alone
@@ -1065,7 +1073,8 @@ directory and the host disagree on, after a key change on one side, or a report 
   `part.events.refused.tag`, and the service prints one status line per tick and
   no line for a refused report (`serve` in `crates/kestrike-reconciler/src/run.rs`).
 - **Action:** first read the unit's state and journal as step 1's Action does, ahead of any read of
-  `status.json` in this step and in step F2: where that Action allows no read of `status.json`, make none,
+  `status.json` in this step and in step F2: where that Action allows no read of `status.json`, as behind an
+  exit 2 or 4 of the unit's last run with no status line of a later run, make none,
   of it or of any other name in `{state_dir}`, and go where that Action sends. Then compare
   the host's entry in `report_keys` of `{directory_file}` with the key the host derives
   (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a
