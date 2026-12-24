@@ -6248,8 +6248,13 @@ equals `4294967295`.
 The scan compares nothing and passes where the head holds no file at that
 path, where the file declares no `TABLE`, as at a tip older than the table,
 and where no parent of the last change declares one, as at the commit that
-first wrote it. It refuses, exit 2, with a line that names the file and the
-head:
+first wrote it. Where one parent of the last change declares a `TABLE` and
+another declares none, as where a branch that holds the table merges one that
+does not, the table ahead of the change cannot be read on that side. The scan
+then compares nothing, passes, and writes one line to standard error that
+names the head, the last change and each parent that declares none. Where
+each parent of the last change declares a `TABLE`, it refuses, exit 2, with a
+line that names the file and the head:
 
 - a `LANDED` that equals the `TABLE` of no parent of the last change, with the
   rows `LANDED` lacks and the rows it holds beside them, parent by parent;
@@ -6264,6 +6269,7 @@ head:
 - a walk that a shallow clone ends ahead of the last change, which the whole
   history cures.
 
+The second and the three later refusals hold whatever the parents declare.
 Each of these exits before the acknowledgements are read, so no `Weakens-Test`
 line clears it. A range whose head holds no commit of its own judges no table.
 

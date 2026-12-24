@@ -3854,3 +3854,34 @@ fn a_landed_table_other_than_the_table_ahead_of_the_last_change_exits_two_from_e
         repo.refused(base, &stale, &line);
     }
 }
+
+#[test]
+fn a_last_change_with_a_parent_that_declares_no_table_prints_a_notice_and_exits_zero() {
+    let repo = Repo::new("landed-unread");
+    let landing = repo.change(&[("src/other.rs", "fn other() {}\n")]);
+    repo.reset(&repo.base);
+    let branch = repo.change(&[(LANDED_SOURCE, &tables(3, 2))]);
+    repo.write(LANDED_SOURCE, tables(4, 9).as_bytes());
+    repo.git(&["add", "--", LANDED_SOURCE]);
+    let tree = repo.git(&["write-tree"]);
+    let joined = repo.git(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &branch,
+        "-p",
+        &landing,
+        "-m",
+        "join",
+    ]);
+    let run = repo.scan(&["--base", &repo.base, "--head", &joined]);
+    assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
+    let notice = format!(
+        "scan-weakened-tests: {LANDED_SOURCE} at {}: LANDED is compared with no TABLE, because {} ahead of \
+         {}, the last change of TABLE, declares none\n",
+        &joined[..12],
+        &landing[..12],
+        &joined[..12]
+    );
+    assert_eq!(run.stderr, notice);
+}

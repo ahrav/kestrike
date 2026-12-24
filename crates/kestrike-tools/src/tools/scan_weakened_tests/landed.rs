@@ -7,8 +7,9 @@
 //! last change. The walk starts at the head and steps from a commit to the commit's first parent whose
 //! `TABLE` equals the commit's `TABLE`, so a merge that carries one parent's table forward continues the
 //! walk at that parent. The last change is the first commit of the walk whose `TABLE` differs from the
-//! `TABLE` of every parent. [`held`] reads the head's history alone, so every caller gets the same verdict
-//! for the same head.
+//! `TABLE` of every parent. Where one parent of the last change declares a `TABLE` and another declares
+//! none, [`held`] skips the `LANDED` comparison and returns a notice naming that parent. [`held`] reads
+//! the head's history alone, so every caller gets the same verdict for the same head.
 //!
 //! Two tables are equal when both name the same families and give each family the same four bounds as
 //! numbers, in any order of rows.
@@ -278,22 +279,23 @@ fn shown((name, [read_low, read_high, write_low, write_high]): &Row) -> String {
 
 /// `held` checks LANDED-PARENT at `head`, a full commit id. It passes without a comparison where `head`
 /// has no entry at [`SOURCE`], where the file has no `TABLE` declaration, and where every parent of the
-/// last change lacks a `TABLE`.
+/// last change lacks a `TABLE`. Where some parents of the last change declare a `TABLE` and others lack
+/// one, it passes without a comparison and returns a notice naming each parent without a `TABLE`.
 ///
 /// # Errors
 ///
-/// When at least one parent of the last change has a `TABLE`, `held` requires `LANDED` to match one
+/// When every parent of the last change has a `TABLE`, `held` requires `LANDED` to match one
 /// parent's `TABLE`. `held` also returns an error for a file that declares `TABLE` without `LANDED`, for a
 /// table that [`table`] refuses at the head or at a commit of the walk, for an entry at [`SOURCE`] that
 /// [`files`] refuses, for a last change that Git walks as parentless in a shallow repository, and for a
 /// failed Git read.
-pub(super) fn held(environ: &Environ, head: &str) -> Result<(), Failure> {
+pub(super) fn held(environ: &Environ, head: &str) -> Result<Option<String>, Failure> {
     let Some(text) = source(environ, head)? else {
-        return Ok(());
+        return Ok(None);
     };
     let read = |name: &str| table(&text, name).map_err(|reason| refusal(head, &reason));
     let Some(table) = read("TABLE")? else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(landed) = read("LANDED")? else {
         return Err(refusal(head, "it declares TABLE and no LANDED"));
@@ -332,13 +334,27 @@ pub(super) fn held(environ: &Environ, head: &str) -> Result<(), Failure> {
         ));
     }
     let mut others = Vec::new();
+    let mut unread = Vec::new();
     for parent in &ahead {
-        if let Some(rows) = built(environ, parent)? {
-            others.push((parent.as_str(), rows));
+        match built(environ, parent)? {
+            Some(rows) => others.push((parent.as_str(), rows)),
+            None => unread.push(short(parent)),
         }
     }
-    if others.is_empty() || others.iter().any(|(_, rows)| *rows == landed) {
-        return Ok(());
+    if others.is_empty() {
+        return Ok(None);
+    }
+    if !unread.is_empty() {
+        return Ok(Some(format!(
+            "{SOURCE} at {}: LANDED is compared with no TABLE, because {} ahead of {}, the last change of \
+             TABLE, declares none",
+            short(head),
+            unread.join(" and "),
+            short(at)
+        )));
+    }
+    if others.iter().any(|(_, rows)| *rows == landed) {
+        return Ok(None);
     }
     let mut reason = format!(
         "LANDED differs from each TABLE ahead of {}, the last change of TABLE",

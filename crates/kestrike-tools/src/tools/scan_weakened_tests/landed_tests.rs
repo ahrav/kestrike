@@ -89,7 +89,8 @@ impl History {
     }
 
     fn judged(&self, head: &str) -> Result<(), String> {
-        held(&self.environ, head).map_err(|failure| failure.to_string())
+        let judged = held(&self.environ, head).map(drop);
+        judged.map_err(|failure| failure.to_string())
     }
 }
 
@@ -291,7 +292,7 @@ fn a_shallow_clone_that_ends_ahead_of_the_last_change_is_refused_as_unread() {
         let mut args = args.to_vec();
         args.extend(["--branch", "tip", &url, "copy"]);
         git(&clone.0, &args);
-        let judged = held(&reads(&clone.0.join("copy")), &head);
+        let judged = held(&reads(&clone.0.join("copy")), &head).map(drop);
         assert_eq!(
             judged.map_err(|failure| failure.to_string()),
             expected,
@@ -402,4 +403,38 @@ fn the_refusal_names_the_parent_of_the_last_change_where_that_parent_left_the_fi
     assert_eq!(history.judged(&moved), refused(&moved, &expected));
     let held = history.commit(Some(&file(T2, T1)), &[&idle]);
     assert_eq!(history.judged(&held), Ok(()));
+}
+
+#[test]
+fn a_last_change_with_a_parent_that_declares_no_table_compares_nothing_and_names_that_parent() {
+    let history = History::new("landed-unread");
+    let start = history.commit(None, &[]);
+    let older = "const LANDED: &[Row] = &[(\"Link\", (1, 2), (3, 4))];\n";
+    let landing = history.commit(Some(older), &[&start]);
+    let branch = history.commit(Some(&file(T0, OTHER)), &[&start]);
+    let noticed = |head: &str, unread: &str| {
+        let notice = format!(
+            "{SOURCE} at {}: LANDED is compared with no TABLE, because {} ahead of {}, the last change of \
+             TABLE, declares none",
+            short(head),
+            short(unread),
+            short(head)
+        );
+        let judged = held(&history.environ, head);
+        assert_eq!(
+            judged.map_err(|failure| failure.to_string()),
+            Ok(Some(notice))
+        );
+    };
+    for landed in [T0, T1, OTHER] {
+        let joined = history.commit(Some(&file(T2, landed)), &[&branch, &landing]);
+        noticed(&joined, &landing);
+    }
+    let joined = history.commit(Some(&file(T2, T1)), &[&start, &branch]);
+    noticed(&joined, &start);
+    let held_head = history.commit(Some(&file(T2, T0)), &[&branch]);
+    assert_eq!(
+        held(&history.environ, &held_head).map_err(|failure| failure.to_string()),
+        Ok(None)
+    );
 }
