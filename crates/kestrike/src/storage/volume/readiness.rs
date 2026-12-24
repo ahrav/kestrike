@@ -48,6 +48,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
+    /// `complete_replay` checks for latched device loss before applying `CompleteReplay`. A latched loss yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`.
     /// `NotReady` before replay began, `AlreadyLive` once live, `Ended` once withheld or closed.
     pub fn complete_replay(&mut self) -> Result<State, ReadinessError> {
         self.observe_loss_between_ticks();

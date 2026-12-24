@@ -11,7 +11,7 @@
    "words": ["wave-halted"]},
   {"case": "the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links",
    "hand": "counts",
-   "words": {"alarms": 12, "pairs": 16}},
+   "words": {"alarms": 12, "pairs": 17}},
   {"case": "a_committed_store_runbook_lists_each_alarm_a_guide_sends_to_it_and_covers_its_log_steps",
    "hand": "sent",
    "words": {"runbook": "RB-store-degraded.md", "row": "Entry points",
