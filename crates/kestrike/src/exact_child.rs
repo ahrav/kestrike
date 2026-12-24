@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child;
 pub(crate) use kept_threads::child::{
-    DRAINS, GRACE, Outcome, SETUP, credited, entered, is_child, report, signals_sent,
+    DRAINS, Outcome, credited, entered, is_child, report, signals_sent,
 };
 use kept_threads::child::{Launch, Launched};
 

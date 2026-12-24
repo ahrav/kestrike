@@ -205,16 +205,28 @@ fn property<'w>(words: &'w [String], name: &str) -> Option<&'w str> {
 }
 
 /// `Owner` attempts to kill and reap the main process on drop, including during unwinding. If `tools::stopped` reports a failure, `Owner` closes the child's input, polls for exit with a `PATIENCE` deadline, and reports both outcomes. On reader refusal, `Manager::launched` returns the `Owner` to the caller.
-struct Owner(Child);
+struct Owner(Child, bool);
 
 impl Owner {
     fn ended(&mut self) -> String {
+        if std::mem::replace(&mut self.1, true) {
+            let _ = self.0.try_wait();
+            return String::new();
+        }
         let input = self.0.stdin.take();
         ended_over(&mut self.0, || drop(input), PATIENCE)
     }
 }
 
 const END: &str = "the owner's end";
+
+fn refusal(error: &std::io::Error, left: &str) -> String {
+    let refused = format!("the owner's reader: {:?}", error.kind());
+    match left {
+        "" => refused,
+        left => format!("{refused}; {left}"),
+    }
+}
 
 struct Reaping<'c> {
     child: &'c mut dyn Watched,
@@ -310,12 +322,9 @@ impl Manager {
         owner.stdin(Stdio::piped()).stderr(Stdio::piped());
         let spawned = super::binding::spawned(&mut quiet, owner.stdout(Stdio::piped()));
         drop(quiet);
-        let mut main = Owner(spawned.unwrap());
-        let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Child| {
-            read(pipe).map_err(|error| {
-                let refused = format!("the owner's reader: {:?}", error.kind());
-                super::tools::stopped(refused, main)
-            })
+        let mut main = Owner(spawned.unwrap(), false);
+        let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Owner| {
+            read(pipe).map_err(|error| refusal(&error, &main.ended()))
         };
         let said = match over(Box::new(main.stdout.take().unwrap()), &mut main) {
             Ok(said) => said,
@@ -371,7 +380,10 @@ impl Drop for Manager {
             let _ = self.erred.read(TICK);
         }
         let erred = String::from_utf8_lossy(&self.erred.text);
-        super::said::written(&format_args!("{left}\nthe owner's error stream: {erred}"));
+        if !left.is_empty() {
+            super::said::written(&left);
+        }
+        super::said::written(&format_args!("the owner's error stream: {erred}"));
     }
 }
 
@@ -889,4 +901,25 @@ fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_
         assert_eq!(ended, left, "a kill refused with {refused:?}");
         assert_eq!(trace.into_inner(), calls, "the calls behind {left:?}");
     }
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let trace = std::cell::RefCell::new(Vec::new());
+    let child = super::tools_tests::Scripted::new(vec![running(), running()]);
+    let mut child = super::tools_tests::Traced(child, &trace);
+    let left = ended_over(
+        &mut child,
+        || trace.borrow_mut().push("close"),
+        Duration::ZERO,
+    );
+    let unreaped = "the owner's reader: PermissionDenied; the owner's end; its wait behind the kill: TimedOut; unreaped behind its closed input: TimedOut";
+    assert_eq!(
+        refusal(&denied, &left),
+        unreaped,
+        "a refused reader over an owner that stays unreaped"
+    );
+    let reaped = "the owner's reader: PermissionDenied";
+    assert_eq!(
+        refusal(&denied, ""),
+        reaped,
+        "a refused reader over a reaped owner"
+    );
 }

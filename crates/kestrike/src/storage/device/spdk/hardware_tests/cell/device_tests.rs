@@ -143,7 +143,10 @@ impl Chain<'_> {
     fn entered(&mut self, name: &std::ffi::OsStr, dir: std::fs::File) -> Result<(), String> {
         plain_name(name)?;
         let admitted = BuildScratch::identity(&dir);
-        if self.kept.is_some() && admitted.as_ref().ok() == self.kept.as_ref() {
+        if admitted
+            .as_ref()
+            .is_ok_and(|found| Some(*found) == self.kept)
+        {
             return Err(Self::KEEPS.to_owned());
         }
         let inside = BuildScratch::boundary(&dir, self.device, self.mounted);
@@ -7997,16 +8000,20 @@ impl<'p> View<'p> {
     }
 
     fn bind(&self, source: &Path) -> std::io::Result<()> {
+        if self.bound.get() {
+            return Err(std::io::Error::other("the view holds a bind mount"));
+        }
         bind(source, self.over)?;
         self.bound.set(true);
         Ok(())
     }
 
     fn unbind(&self) -> std::io::Result<()> {
-        match self.bound.replace(false) {
-            true => unbind(self.over),
-            false => Ok(()),
+        if self.bound.get() {
+            unbind(self.over)?;
+            self.bound.set(false);
         }
+        Ok(())
     }
 }
 

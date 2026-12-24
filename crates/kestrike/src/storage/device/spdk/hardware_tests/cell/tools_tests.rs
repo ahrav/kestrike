@@ -310,12 +310,13 @@ fn this_process_reaps() {
 /// After spawning a one-case child, a helper of this file waits up to `CHILD_WAIT` for it to exit.
 pub(crate) const CHILD_WAIT: Duration = Duration::from_secs(60);
 
+const LAUNCH: Duration = Duration::from_secs(60);
+const REAP: Duration = Duration::from_secs(5);
 const SLACK: Duration = Duration::from_secs(15);
 
-/// The starter's timeout exceeds the combined `crate::exact_child` bounds for launch, the `wait` for exit, forced termination and reaping, and both pipe drains by `SLACK`.
+/// `outlasting` budgets time for a starter to spawn its child, wait up to `wait` for it to exit, and still have time to kill it, reap it, and drain its pipes.
 pub(crate) fn outlasting(wait: Duration) -> Duration {
-    use crate::exact_child::{DRAINS, GRACE, SETUP};
-    SLACK + SETUP + wait + GRACE + DRAINS
+    SLACK + LAUNCH + wait + REAP + crate::exact_child::DRAINS
 }
 
 pub(super) fn waitable(
@@ -332,11 +333,15 @@ pub(super) fn waitable(
 }
 
 /// The child detects the starter's exit by polling its parent process ID.
-fn stalled(starter: u32, most: Duration) {
+fn stalled(starter: u32, most: Duration) -> bool {
     let began = Instant::now();
-    while began.elapsed() < most && std::os::unix::process::parent_id() == starter {
+    while began.elapsed() < most {
+        if std::os::unix::process::parent_id() != starter {
+            return true;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
+    false
 }
 
 /// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
@@ -803,10 +808,9 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
 
 #[test]
 fn a_starter_s_limit_covers_its_child_s_launch_its_wait_the_reap_and_both_pipe_drains() {
-    use crate::exact_child::{DRAINS, GRACE, SETUP};
     for wait_s in [2, 5, 60] {
-        let wait = Duration::from_secs(wait_s);
-        let (bounds, limit) = (SETUP + wait + GRACE + DRAINS, outlasting(wait));
+        let bounds = Duration::from_secs(60 + wait_s + 5 + 2 * 5);
+        let limit = outlasting(Duration::from_secs(wait_s));
         assert!(
             limit > bounds,
             "a wait of {wait_s} s: {limit:?} against {bounds:?}"
@@ -826,7 +830,8 @@ fn a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_o
     if crate::exact_child::is_child(NAME) {
         let starter = std::os::unix::process::parent_id();
         crate::exact_child::report(&crate::exact_child::entered(NAME));
-        return stalled(starter, 4 * outlasting(WAIT));
+        let _ = stalled(starter, 4 * outlasting(WAIT));
+        return;
     }
     if std::env::var_os(STALLS).is_some() {
         this_process_reaps();
@@ -861,14 +866,20 @@ fn a_stalled_child_ends_once_the_process_that_started_it_has_ended() {
     const ABANDONED: &str = "KESTRIKE_CELL_CASE_ABANDONED";
     const STALLS_UNDER: &str = "the child read its starter's process ID";
     const ENDED: &str = "the stalled child ended behind its starter";
+    const BESIDE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "a_starter_s_limit_covers_its_child_s_launch_its_wait_the_reap_and_both_pipe_drains",
+    );
     match std::env::var(ABANDONED).ok().as_deref() {
         Some("child") => {
             let starter = std::os::unix::process::parent_id();
             eprintln!("{STALLS_UNDER}");
-            stalled(starter, Duration::from_secs(30));
-            return crate::exact_child::report(ENDED);
+            if stalled(starter, Duration::from_secs(30)) {
+                crate::exact_child::report(ENDED);
+            }
+            return;
         }
-        Some(_) => {
+        Some("starter") => {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", NAME, "--nocapture", "--test-threads=1"]);
             child.env(ABANDONED, "child").stdin(Stdio::null());
@@ -880,8 +891,9 @@ fn a_stalled_child_ends_once_the_process_that_started_it_has_ended() {
             let mut entered = String::new();
             let read = io::BufReader::new(erred).read_line(&mut entered);
             assert!(read.is_ok() && entered.trim_end() == STALLS_UNDER);
-            std::process::exit(0);
+            return;
         }
+        Some(other) => panic!("the case takes no role {other:?}"),
         None => {}
     }
     assert_eq!(children_awaited(), Ok(()));
@@ -889,12 +901,23 @@ fn a_stalled_child_ends_once_the_process_that_started_it_has_ended() {
     let said = scratch.path().join("stderr");
     let mut starter = launcher(NAME, &said);
     starter.arg("--nocapture").env(ABANDONED, "starter");
-    let limit = Duration::from_secs(10);
-    let ran = super::units_tests::ran_within(NAME, starter, true, limit);
+    let ran = super::units_tests::ran_within(NAME, starter, true, CHILD_WAIT);
     let said = error_stream(&said);
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
     let ended = status.success() && printed.contains(ENDED);
     assert!(ended, "{status:?}\n{printed}\n{said}");
+    let said = scratch.path().join("shared");
+    let mut shared = fresh(&said);
+    shared.args(["--exact", NAME, BESIDE, "--test-threads=1"]);
+    shared.env(ABANDONED, "another role");
+    let ran = super::units_tests::ran_within("a shared harness", shared, true, CHILD_WAIT);
+    let said = error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let whole = printed.contains("test result: FAILED. 1 passed; 1 failed");
+    assert!(
+        status.code() == Some(101) && whole,
+        "a harness of two cases under an unknown role: {status:?}\n{printed}\n{said}"
+    );
 }
 
 #[test]
