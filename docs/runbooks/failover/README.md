@@ -937,6 +937,19 @@ The rules below state what each part shows and where the edit stops:
   the read of the value and the first reading of the start. Where `{config}`
   changed since the start, or the
   change or the resolution of its path cannot be shown as that step asks, stop.
+  That comparison counts only where no parent directory of `{config}` changed
+  since the unit's start, and an edit changes the directory of
+  `{directory_file}`: parts 3 and 5 make two names there and rename one over
+  the file, and the edit removes the other. So `{directory_file}` stands in a
+  directory of its own, which is no parent directory of `{config}`
+  ([the reconciler guide](../../agents/reconciler.md#directory-file) gives the
+  layout), and the operator file names `{directory_edit}`, which a step makes
+  and removes, and a `{directory_lock}` that part 1 creates, outside every
+  parent directory of `{config}` as well. Where `{directory_file}` stands in a
+  parent directory of `{config}`, the first edit behind a start of the unit
+  leaves the comparison unmet until the unit starts again, for the next edit's
+  proof and for every other step that takes it: stop there, and move the file
+  as that guide states ahead of a further edit.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)). Parts 3

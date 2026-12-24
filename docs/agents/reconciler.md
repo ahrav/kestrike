@@ -16,8 +16,8 @@ where given, of a kept copy to compare it with:
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
-kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new
-kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept
+kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new
+kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --prior /etc/kestrike-reconciler/directory/directory.json.kept
 ```
 
 - `init` validates the configuration and every file it names, creates the
@@ -126,8 +126,8 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   that the candidate repeats the compared file:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0; host 11 report key replaced; shard 3 removed
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: it repeats version 7, with the same listing and keys
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0; host 11 report key replaced; shard 3 removed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
 
   A phrase names the version, `zone_hold`, `host_roles_max`, a host added
@@ -591,6 +591,61 @@ service's user, sync it, run `check` on it, rename it over the old one and
 sync its directory, so no reader sees it half written and the rename
 outlasts a crash on a file system that honors the syncs
 ([the edit's commands](../runbooks/failover/README.md#editing-the-directory-file)).
+
+Keep the file in a directory of its own, which is no parent directory of
+the configuration file and which the service's user owns with mode 0700:
+`/etc/kestrike-reconciler/directory/directory.json` beside
+`/etc/kestrike-reconciler/config.json`. An edit makes two names beside the
+file, renames one over it and removes the other, and each of those acts
+changes the directory that holds the file. A runbook takes a value of the
+configuration file as the running service's only where no parent directory
+of that file changed since the service's start
+([RB-control-plane step 2](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)).
+With both files in one directory, the first edit behind a start therefore
+leaves that comparison unmet until the service starts again, and the target
+proof of the next edit stops on it.
+
+On a host whose directory file stands in a parent directory of the
+configuration file, move the file once, under the zone's directory lock as
+an edit takes it
+([the edit's commands](../runbooks/failover/README.md#editing-the-directory-file)).
+Run each part by itself and go on only as its comment says:
+
+```sh
+# 1. The directory and the copy. Go on only behind exit 0 and a line that reads "it repeats version".
+install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /etc/kestrike-reconciler/directory &&
+  sudo -u kestrike-reconciler cp -p -- /etc/kestrike-reconciler/directory.json /etc/kestrike-reconciler/directory/directory.json &&
+  sudo -u kestrike-reconciler sync -- /etc/kestrike-reconciler/directory/directory.json /etc/kestrike-reconciler/directory &&
+  sudo -u kestrike-reconciler kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json
+# 2. Behind the change of `directory` in the configuration file to the new path, the same check. Go on only behind exit 0 and a line that names the new path twice.
+sudo -u kestrike-reconciler kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json
+# 3. The stop, the removal of the old file and the start.
+systemctl stop kestrike-reconciler
+rm -- /etc/kestrike-reconciler/directory.json && sync -- /etc/kestrike-reconciler
+systemctl start kestrike-reconciler
+```
+
+Part 1's `check` compares the copy with the file at the old path, which the
+configuration still names. Its line
+`it repeats version 7, with the same listing and keys` shows a copy that
+passes the directory file's checks, its owner and mode among them, and holds
+the old file's listing and keys at its version. Part 2's line names the new
+path as the candidate and as the compared file, so the configuration file
+parses whole and its `directory` is the new path. Where either `check` exits
+above 0 or prints another line, stop: set `directory` back where part 2
+changed it, remove the copy and its directory, and leave the service running
+on the old path. Part 3 stops the unit across the removal, since a run
+rereads at each tick the path it loaded at its start, and removes the old
+file ahead of the start, since the removal changes a parent directory of
+the configuration file. The move is shown where the unit reads `active`
+under a new `InvocationID`, the first directory line of that run names the
+new path with the version of both `check` lines, as
+`directory file /etc/kestrike-reconciler/directory/directory.json: admitted version 7 as this run's first directory, compared with no earlier directory`,
+and a `status.json` of that run reads that `directory_version`. A start
+that ends with exit 2 names the refused file and its check, and
+[RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+holds the repair. Behind the move, name the new path as the directory file
+in the runbooks' operator file.
 
 ## Status key file
 
