@@ -2757,7 +2757,7 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
             "            #[cfg(not(test))]\n",
             "            (),\n",
             "            #[cfg(test)]\n",
-            "            Held::Ebs,\n",
+            "            Held::Serving,\n",
             "        )\n",
             "    }\n",
         );
@@ -3852,7 +3852,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const SCRIPT: &str = "crates/kestrike/build.rs";
     const CONFIGURED: &str = ".cargo/config.toml";
     const QUALIFIED: &str = "    pub fn qualified() -> Self {\n        Self(Held::Fixture)\n";
-    const LAB_BODY: &str = "    pub fn lab(_qualification: &LabQualification) -> Self {\n        Self(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Ebs,\n        )\n";
+    const LAB_BODY: &str = "    pub fn lab(_qualification: &LabQualification) -> Self {\n        Self(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Serving,\n        )\n";
     const VERIFIED_DECLARED: &str = "pub struct AuthenticatedAssignment(Assignment);";
     const STANDBY_QUALIFIED: &str = "    pub fn qualified() -> Self {\n        Self(())\n";
     const OPENED: &str = "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in HostGate::opened, which is no listed constructor";
@@ -3903,7 +3903,7 @@ fn each_planted_opening_fails_its_own_clause() {
     // behind the first three hold the name behind `&` as a field's value, as a list's last element with no
     // comma behind it, `Self` as a field's value and the name behind `&` as a list's one element; the
     // function of each holds no other place the reader counts.
-    const CALLED: &str = "(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Ebs,\n        )\n    }\n";
+    const CALLED: &str = "(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Serving,\n        )\n    }\n";
     const MADE: &str = "struct Made<F> {\n    make: F,\n}\n\n";
     let borrowed = format!(
         "{HOST}    pub fn opened() -> Self {{\n        let open = &HostGate;\n        open{CALLED}"
@@ -4345,7 +4345,7 @@ const STANDING: [(&str, &str, &str); 14] = [
             "\n",
             "    #[cfg(test)]\n",
             "    pub fn serving() -> Self {\n",
-            "        Self(Held::Ebs)\n",
+            "        Self(Held::Serving)\n",
             "    }\n",
         ),
     ),
@@ -4521,14 +4521,15 @@ const HOST_LAB: &str = concat!(
     "    /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one\n",
     "    /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has\n",
     "    /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of\n",
-    "    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to `AttachShape::EBS`.\n",
+    "    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to the shape the device's grant\n",
+    "    /// selects.\n",
     "    #[cfg(kestrike_lab)]\n",
     "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
     "        Self(\n",
     "            #[cfg(not(test))]\n",
     "            (),\n",
     "            #[cfg(test)]\n",
-    "            Held::Ebs,\n",
+    "            Held::Serving,\n",
     "        )\n",
     "    }\n",
 );
@@ -4540,7 +4541,7 @@ const HOST_VALUE: &str = concat!(
     "\n",
     "#[cfg(test)]\n",
     "enum Held {\n",
-    "    Ebs,\n",
+    "    Serving,\n",
     "    Fixture,\n",
     "}\n",
     "\n",
@@ -4581,7 +4582,7 @@ fn value_findings(files: &Files) -> Vec<String> {
 
 /// A lab gate holds the value of `HostGate::serving` in a test build and the unit in a build without `test`,
 /// never the value of `HostGate::qualified`, the one value for which `HostGate::admit` returns ahead of
-/// `AttachShape::EBS`. The case holds the value type and the lab constructor to their texts, [`HOST_VALUE`] and
+/// `AttachShape::admit_granted`. The case holds the value type and the lab constructor to their texts, [`HOST_VALUE`] and
 /// [`HOST_LAB`], each standing once in the gate's file, and holds that file to two places that name the
 /// fixture's value: its one construction, in `HostGate::qualified`, which [`STANDING`] pins, and the comparison
 /// in `HostGate::admit`. The controls: the lab gate given the fixture's value, `HostGate::serving` given it, a
@@ -4595,7 +4596,7 @@ fn the_host_gate_s_lab_constructor_makes_the_serving_gate_s_value_and_never_the_
     assert_eq!(value_findings(files), [""; 0]);
     let plants = [
         (
-            "            #[cfg(test)]\n            Held::Ebs,\n",
+            "            #[cfg(test)]\n            Held::Serving,\n",
             "            #[cfg(test)]\n            Held::Fixture,\n",
             &[
                 "crates/kestrike/src/host/gate.rs: HostGate::lab stands with another text than the rule holds",
@@ -4603,7 +4604,7 @@ fn the_host_gate_s_lab_constructor_makes_the_serving_gate_s_value_and_never_the_
             ][..],
         ),
         (
-            "        Self(Held::Ebs)\n",
+            "        Self(Held::Serving)\n",
             "        Self(Held::Fixture)\n",
             &[
                 "crates/kestrike/src/host/gate.rs constructs the fixture's value in 2 places, where the rule lists 1",
