@@ -2,6 +2,8 @@
 //! ratchet, with a base the catalog's contract against that base, and the ledgers the pointer rule
 //! reads, and prints one report. The catalog's admission and the census also stand ahead of every
 //! credit.
+//! With `--base`, `admit` also checks the catalog's contract. If `TABLE` changes, `admit` requires `LANDED`
+//! to match the merge base's `TABLE`.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -620,6 +622,11 @@ fn judged(
         notices.push_str(notice);
         notices.push('\n');
     }
+    let (landed, unheld) = super::landed::landed_command(top, environ, base)?;
+    if let Some(notice) = unheld {
+        notices.push_str(notice);
+        notices.push('\n');
+    }
     let joined = saved_join_only(top, &checkout.declaration, catalog, &checkout.fuzz)?;
     if !joined.is_empty() {
         notices.push_str(&format!(
@@ -632,6 +639,7 @@ fn judged(
     refusals.extend(ratchet);
     refusals.extend(compared.refusals);
     refusals.extend(pointed.refusals);
+    refusals.extend(landed);
     let mut extra = Object::new();
     let records = members(catalog)?
         .get("records")

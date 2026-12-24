@@ -158,7 +158,12 @@ Beside the section, three rules hold:
   state. After a change to an `invariant` of the catalog, name the base:
   `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
-  [the intake rules](docs/agents/ci.md#intake) state.
+  [the intake rules](docs/agents/ci.md#intake) state. Name the base as well
+  after a change to a format version or to
+  `crates/kestrike/src/failover/rollout_tests/landed.rs`: where the change
+  moves that file's `TABLE`, the command refuses a `LANDED` that differs from
+  the merge base's `TABLE`, as
+  [the landed format table](docs/agents/ci.md#the-landed-format-table) states.
 - Before pushing a change to a verification ledger or the formal ledger, to
   the `project.yaml` beside a verification ledger or a file under its
   `frozen_paths`, to the list of ledgers `verification/ledgers.txt`, to the

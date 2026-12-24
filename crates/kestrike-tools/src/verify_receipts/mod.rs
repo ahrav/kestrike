@@ -43,6 +43,8 @@ mod histories;
 mod ingest;
 mod intake;
 mod items;
+#[cfg(target_os = "linux")]
+mod landed;
 mod lane;
 #[cfg(target_os = "linux")]
 mod lane_evidence;
@@ -227,6 +229,8 @@ mod histories_tests;
 mod intake_tests;
 #[cfg(test)]
 mod items_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod landed_tests;
 #[cfg(test)]
 mod lane_listings_tests;
 #[cfg(all(test, target_os = "linux"))]

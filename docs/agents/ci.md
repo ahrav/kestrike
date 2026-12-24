@@ -6253,6 +6253,37 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `origin/main`. `admit` compares no rule text, model or cited item with a
   base: a reviewer reports one of those changed without its row.
 
+### The landed format table
+
+`crates/kestrike/src/failover/rollout_tests/landed.rs` holds two tables of
+rows. `TABLE` is the build's format table: a case of that file compares it
+with `FormatSet::current()`, so a change to a format version changes `TABLE`
+in the same change. `LANDED` is the table of the last landed build: a change
+that moves `TABLE` writes into `LANDED` the rows `TABLE` held before it.
+
+`bash scripts/tool.sh verify-receipts admit --base REF` holds `LANDED` to
+that rule. Where the tree's `TABLE` differs from the `TABLE` at the merge
+base of REF and `HEAD`, it refuses, under the code `landed-table`, a `LANDED`
+whose rows differ from the merge base's `TABLE`, and lists the rows `LANDED`
+lacks and the rows it holds beside them. The two tables compare as sets of
+rows, whatever their order. A `TABLE` that stands as the merge base holds it
+moves no rule over `LANDED`, so a correction of `LANDED` alone is admitted,
+and review reads it. A tree whose file lacks one of the two tables, names one
+twice or holds between a table's brackets a text that is no row
+`("Name", (a, b), (c, d))` is refused under the same code, and so is a merge
+base whose `TABLE` is such a text. A merge base whose file holds no `TABLE`,
+and one that holds no such file, compare nothing: `admit` says so on standard
+error and refuses nothing. A call that names no base runs no comparison, and
+a tree that holds no such file is judged by none. The base's file is read as
+the base's catalog is, from a regular file of the merge base's tree as the
+one blob its path names.
+
+The pre-push tool starts `admit` for the paths
+[the pre-push checks](#pre-push-checks) list, and this file is none of them.
+Before pushing a change to it or to a format version, run the command with
+`--base origin/main`. The `Obligation catalog admission` step of CI names a
+base on every pull request, as [Intake](#intake) states.
+
 ## Mutation runs on kestrike changes
 
 The author of a kestrike change who cites a mutation report, and any
