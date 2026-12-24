@@ -5198,6 +5198,8 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
     serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
         let mut get = c.ask(1, &[first(1)]);
+        let wire = c.client.get_wire(get.id).expect("a live GET");
+        let received = c.owner.report().received;
         let (mut starts, mut data) = (Vec::new(), Vec::new());
         for _ in 0..4_000 {
             if starts.len() == 2 {
@@ -5206,7 +5208,8 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
             c.step();
             assert_eq!(c.observe(world, &mut get), None);
             let (queued, held) = hold_replies(c, |_, _| true);
-            for ((kind, _), datagram) in queued.into_iter().zip(held) {
+            for ((kind, request), datagram) in queued.into_iter().zip(held) {
+                assert_eq!(request, wire, "premise: each reply frame names the GET");
                 match kind {
                     Kind::Start => starts.push(datagram),
                     Kind::Data => data.push(datagram),
@@ -5216,7 +5219,12 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
         }
         assert!(
             starts.len() == 2 && !data.is_empty(),
-            "premise: C answered the GET and its resend, a START and a DATA each"
+            "premise: C sent the reply's START and DATA twice"
+        );
+        assert_eq!(
+            c.owner.report().received,
+            received + 1,
+            "premise: C received the GET once and sent its START again unasked"
         );
         let mut admit = |world: &mut World, c: &mut Serving<'_>, start: &[u8], planted: bool| {
             c.net.borrow_mut().inject(0, start);
