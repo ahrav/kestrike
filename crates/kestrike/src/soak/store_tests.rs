@@ -5231,6 +5231,41 @@ fn a_watermark_of_an_unread_version_is_no_guard_of_a_reset_s_plan() {
     }
 }
 
+#[test]
+fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_stage_that_holds_bytes()
+ {
+    let unmarked = Watermark::default().encode().unwrap();
+    for (case, version, stage, refuses) in [
+        ("reset-unread-stage", 4, &unmarked[..], true),
+        ("reset-unread-empty-stage", 4, &b""[..], false),
+        ("reset-read-stage", 2, &unmarked[..], false),
+    ] {
+        let (state, mut lock) = shardless(case);
+        let store = state.join(STORE_DIR);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let watermark = store.join("watermark");
+        let planted = under_version(&fs::read(&watermark).unwrap(), version);
+        fs::write(&watermark, &planted).unwrap();
+        staged(&store.join("watermark.tmp"), stage);
+        let stood = [contents(&store), contents(&state)];
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        let told = ended.is_err_and(|line| {
+            line.contains("the staging entry \"watermark.tmp\"")
+                && line.contains("so nothing is removed")
+                && line.contains("run the binary that wrote the watermark")
+        });
+        let stands = [contents(&store), contents(&state)] == stood;
+        drop(lock);
+        remove(&state);
+        assert_eq!(
+            (told, removal, stands),
+            (refuses, !refuses, refuses),
+            "{case}: (the look refuses the plan for the stage with the writer's step, the reset reached a \
+             removal, every entry holds its bytes)"
+        );
+    }
+}
+
 /// For the watermark's staging entry the reset's look restates the rule by which the sweep of an open keeps
 /// or removes it (`staging_kept` of `unguarded`), and this case holds the two to each other on ten images
 /// of the store directory. On nine, the look over the store's own listing, with the load it makes of the log

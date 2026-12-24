@@ -1864,6 +1864,7 @@ fn reset_order(
 /// own, so where such an error lasts the look errs toward refusing a plan.
 /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 /// The look preserves all entries and refuses the plan when the watermark's pin, its load, or a staged watermark's judgment returns a placement failure.
+/// The look refuses the plan when the load returns [`UnreadFormat`] and the watermark's staging entry holds bytes.
 ///
 /// The watermark's writer stages under one exact name, which the directory resolves, so the look resolves
 /// that name through the held directory as well. Where it resolves to an entry that the listing does not
@@ -1928,6 +1929,11 @@ fn unguarded(
                 Ok(!judged.is_ok_and(|judged| judged.is_some_and(|log| log.is_none() || loads)))
             }
         }
+    }
+
+    fn staging_holds(store: &LocalStore, name: &str) -> bool {
+        name.strip_suffix(STAGING_SUFFIX) == Some("watermark")
+            && std::fs::symlink_metadata(store.dir.at(name)).map_or(true, |entry| entry.len() > 0)
     }
 
     /// The staging name of the store record `record`, where the store directory holds an entry under it that
@@ -2037,9 +2043,15 @@ fn unguarded(
         return Ok(());
     }
     let loads = matches!(loaded, Some(Ok(_)));
+    let unread = matches!(&loaded, Some(Err(error)) if UnreadFormat::of(error).is_some());
     for name in stored.0 {
         match staging_kept(store, name, loads) {
             Err(error) => return Err(unplaced(&error)),
+            Ok(false) if unread && staging_holds(store, name) => {
+                return Err(format!(
+                    "soak store: with no shard record the watermark states a format version that this build does not read, and the staging entry {name:?} of the watermark holds bytes that the build that wrote the watermark judges; {stopped}: run the binary that wrote the watermark, and run the reset again"
+                ));
+            }
             Ok(false) => {}
             Ok(true) => {
                 return Err(format!(
