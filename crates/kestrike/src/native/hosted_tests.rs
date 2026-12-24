@@ -23,7 +23,9 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use super::bringup::{Native, ReleaseStage, Stage, Stages};
-use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
+use super::bringup_tests::{
+    self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started, run_in_scratch,
+};
 use super::dataplane_tests::mappings;
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
@@ -1161,7 +1163,7 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
 )]
 #[test]
 fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() {
-    crate::exact_child::run_in_scratch(CONTAINED, DEADLINE, || {
+    run_in_scratch(CONTAINED, DEADLINE, || {
         let state = scratch("contained");
         let (kind, words) = start_of("start-fail", &state, UNROUTED);
         // The program's own supervisor, which parks the thread that asks it to contain.

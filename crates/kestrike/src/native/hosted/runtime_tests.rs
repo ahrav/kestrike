@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
-use super::super::bringup_tests::{self, hosted_public_start, hosted_start, process_latch};
+use super::super::bringup_tests::{
+    self, hosted_public_start, hosted_start, process_latch, run_in_scratch,
+};
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
@@ -1128,7 +1130,7 @@ fn a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_st
 )]
 #[test]
 fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_its_lock() {
-    crate::exact_child::run_in_scratch(IN_REACH, Duration::from_secs(120), || {
+    run_in_scratch(IN_REACH, Duration::from_secs(120), || {
         let attach = Some(bringup::Stage::PortAttach);
         // The scripted stages a start refused at its port's attach calls: four acquisitions and, with no port to stop, the undo, the environment's finish and the arena's release.
         let released = (4, 3);

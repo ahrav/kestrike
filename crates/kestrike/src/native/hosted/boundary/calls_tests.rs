@@ -22,7 +22,9 @@ use super::abi::{
 use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
-use crate::native::bringup_tests::{Plant, Script, UP, hosted_start, process_latch};
+use crate::native::bringup_tests::{
+    Plant, Script, UP, hosted_start, process_latch, run_in_scratch,
+};
 use crate::native::hosted_tests::QUIET;
 use crate::net::driver::table::{Table, Work};
 use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
@@ -911,7 +913,7 @@ const IN_REACH: &str = "native::hosted::boundary::calls_tests::a_start_whose_net
 )]
 #[test]
 fn a_start_whose_network_function_is_in_reach_does_not_return() {
-    crate::exact_child::run_in_scratch(IN_REACH, PROMPT, || {
+    run_in_scratch(IN_REACH, PROMPT, || {
         use std::io::Read as _;
         // KESTRIKE_START_STAGE_PORT_ATTACH.
         let shown = refused_at_the_attach(None);
@@ -939,7 +941,7 @@ const RETAINED: &str = "native::hosted::boundary::calls_tests::a_start_refused_a
 )]
 #[test]
 fn a_start_refused_at_its_registration_returns_203_only_behind_a_clear_that_read_back() {
-    crate::exact_child::run_in_scratch(RETAINED, PROMPT, || {
+    run_in_scratch(RETAINED, PROMPT, || {
         let register = Arc::new(Mutex::new(None));
         let left = Arc::clone(&register);
         let shown = launched(move |script| {
@@ -967,7 +969,7 @@ const IN_REACH_ON_A_CLOSED_PIPE: &str = "native::hosted::boundary::calls_tests::
 )]
 #[test]
 fn a_start_in_reach_outlives_its_notice_on_a_pipe_nobody_reads() {
-    crate::exact_child::run_in_scratch(IN_REACH_ON_A_CLOSED_PIPE, PROMPT, || {
+    run_in_scratch(IN_REACH_ON_A_CLOSED_PIPE, PROMPT, || {
         let (read, write) = std::io::pipe().expect("a pipe");
         drop(read);
         let signal = crate::net::serving::only(libc::SIGPIPE);

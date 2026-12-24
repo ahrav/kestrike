@@ -39,30 +39,6 @@ pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
     child::run_through(quiet, id, deadline, body);
 }
 
-/// Runs `body` as [`run`] does, in a child whose scratch base is a directory of its own. The parent makes that directory under its own checked scratch base, gives it to the child as its `TMPDIR`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
-///
-/// # Panics
-///
-/// As [`run`], and where the scratch directory cannot be removed.
-pub(crate) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) {
-    let caller = std::thread::current();
-    let declared = "the test on this thread declares another ID";
-    assert_eq!(caller.name(), Some(id), "{declared}");
-    if is_child(id) {
-        report(&entered(id));
-        return body();
-    }
-    let base = crate::bind::fixture::temp_base();
-    let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
-    let scratch = root.to_str().expect("the scratch base is UTF-8");
-    let spawned = ExactChild::spawn(id, &[("TMPDIR", scratch)]);
-    let outcome = spawned.map(|child| child.finish(Instant::now() + deadline));
-    let removed = std::fs::remove_dir_all(&root);
-    let outcome = outcome.unwrap_or_else(|error| panic!("spawn {id}: {error}"));
-    assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
-    removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
-}
-
 /// One supervised child of this crate running one test ID: a
 /// [`child::ExactChild`] that spawned through [`spawn_quiet`]. Dropping an
 /// unsettled supervisor attempts to kill and reap its child.
