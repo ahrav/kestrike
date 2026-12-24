@@ -1439,6 +1439,20 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
                 "{} leaves a slot free from {freed}, ahead of its second's end at {cutoff}",
                 part.name
             );
+            // The loop starts no row behind its second: a turn starts a row only where its first clock read
+            // stands below the second's end, and the first turn behind an end at or past the second's end reads
+            // its clock at or past it. So no row starts behind the earliest end that stands at or past the
+            // second's end. A loop that goes on starting for some milliseconds more starts rows behind it.
+            if let Some(&late) = ends.iter().find(|&&end| end >= cutoff) {
+                for (n, row) in part.rows.iter().enumerate() {
+                    assert!(
+                        row.1 <= late,
+                        "{} row {n} starts at {}, behind the end at {late} at or past its second's end",
+                        part.name,
+                        row.1
+                    );
+                }
+            }
         }
         // FLOW: the responder answers a request of slot 1 under that slot, so each kind of answer leaves from
         // the port of its request's slot.
