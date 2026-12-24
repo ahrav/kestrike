@@ -807,7 +807,9 @@ that is alive keeps its tenure and its own poll judges the same listing: it with
 which pages `enumeration-foreign` and `retirement-requested`, and steps 1 to 7 serve it. A lost or paused owner
 polls no listing, and its shard stays at the stopped fence, with no flip committed, until the stray instance
 leaves the listing. A fence whose detach does not settle within its bound, `FENCE_PERIODS` detach settle times
-past its start, alarms `Fence`, and so does a fence whose volume listing stays unread past that bound. Two other
+past its start, alarms `Fence`, and so does a fence whose volume listing stays unread past that bound. Ahead of the
+end the same bound runs from the first survey that held the standby's nomination over the owner's live entry: past
+it the loop alarms `Fence` for the end, whatever holds the end back (`ZoneLoop::held_ends`). Two other
 parts of the loop give the same two reasons: the fence of a loss flip, over the volume that the flip displaces, and
 the check of a replacement volume (`failover/zone_loop/replace.rs`). `ZoneLoop::count` in
 `failover/zone_loop/actuate.rs` reads no source: it counts each step alarm of either reason in the zone's status
@@ -835,6 +837,12 @@ status whose count rose.
     With a pending receipt it stops the flip's fence, whose rule also admits the instance of a gone entry.
   - `fence-foreign`, a replacement: the replacement volume lists an instance other than its attaching host's, or that
     one twice, or its record reads retired under a receipt at `Created`.
+  - `fence-overdue`, an end that is held back: the owner's latest entry reads live, and the named standby's last
+    report holds an entry for the shard whose recovery reads kind `takeover`, outcome `refused` and check
+    `unfenced`. One of five things holds the end: the listing shows the owner's instance and omits the standby's; the
+    volume record holds its most entries with no gone entry the fence can shed; the owner's entry binds no instance
+    and the directory lists none for it that is free; another entry of the record holds the owner's instance; or the
+    listing stays unread.
   - `fence-overdue`, the owner's fence: the owner's latest entry reads ended with no mark behind it, and the listing
     still shows the instance that entry binds, or the volume listing stayed unread. `complete.volumes` of
     `status.json` reads false on a tick with no volume listing.
@@ -854,7 +862,16 @@ status whose count rose.
   record and its listing. No source of `fence-foreign` in any of the records and listings: the instance left the
   listing after the loop's read. That holds only where every active volume and every replacement volume of the zone
   read clean, the replacement records included; read them again after one tick of the zone loop, and the count stops
-  rising. `fence-overdue` with an instance still listed: the loop has requested its detach and the listing keeps it;
+  rising. `fence-overdue` with the end held back: the owner keeps its attachment, the standby's takeover waits, and the
+  loop sends the end on the first tick behind the cause. The standby's instance missing: its attachment is gone while
+  its entry reads live, and the loop attaches no enrolled standby again; attaching it is `TBD - BLOCKS EXECUTION` (no
+  production command sends `AttachVolume`), so escalate to `{escalation_owner}` with the listing and the volume
+  record. A full record: go to [RB-attach-slots](RB-attach-slots.md), the case `EntryCap`, whose entries turn gone
+  only behind the owner's drop of their pairs; where the owner is lost, escalate to `{escalation_owner}` with the
+  volume record. No instance to bind: escalate to `{escalation_owner}` with the owner's directory row and the entry
+  that binds its instance. A shared instance: the fence cannot part two hosts on one instance; escalate to
+  `{escalation_owner}` with the volume record, and detach nothing. The listing unread: as below. `fence-overdue` with
+  an instance still listed: the loop has requested its detach and the listing keeps it;
   escalate to `{escalation_provider}` with the listing and the volume record, and leave the instance to the loop's own
   detach. `fence-overdue` with the listing unread: go to
   [RB-route-control-plane](RB-route-control-plane.md) for `volumes-unread`; the fence goes on once the listing

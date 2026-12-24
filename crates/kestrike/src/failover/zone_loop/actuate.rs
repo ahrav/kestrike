@@ -872,8 +872,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, and an `Alarm(Fence)` for each
-    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`).
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(Fence)` for each
+    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`), and an
+    /// `Alarm(Fence)` for each owner in `Plan::nominated` whose held `End` reaches or exceeds its fence deadline
+    /// (`ZoneLoop::held_ends`).
     ///
     /// # Errors
     ///
@@ -1047,20 +1049,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced: None,
             });
         }
-        for &step in &survey.plan().unlisted {
-            let Step::ReleaseAttach { shard, host } = step else {
-                continue;
-            };
-            if let Some(verdict) = self.unlisted(&tick, shard, host) {
-                self.count(step, verdict, None, None);
-                lines.push(Outcome {
-                    step,
-                    verdict,
-                    reply: None,
-                    reclaim: None,
-                    replaced: None,
-                });
-            }
+        let unlisted = survey.plan().unlisted.iter().copied();
+        let mut overdue: Vec<Step> = unlisted
+            .filter(|&step| self.unlisted(&tick, step))
+            .collect();
+        let ended = |step| {
+            let mut done = outcomes.iter().flatten();
+            done.any(|outcome| outcome.step == step && outcome.verdict == Verdict::Advance)
+        };
+        let held = self.held_ends(&tick, &survey.plan().nominated);
+        overdue.extend(held.into_iter().filter(|&step| !ended(step)));
+        for step in overdue {
+            let verdict = Verdict::Alarm(Reason::Fence);
+            self.count(step, verdict, None, None);
+            lines.push(Outcome {
+                step,
+                verdict,
+                reply: None,
+                reclaim: None,
+                replaced: None,
+            });
         }
         Ok(outcomes.into_iter().flatten().chain(lines).collect())
     }

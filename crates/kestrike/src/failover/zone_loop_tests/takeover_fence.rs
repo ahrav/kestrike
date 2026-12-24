@@ -2653,3 +2653,255 @@ fn a_fence_reads_the_directory_row_of_an_unbound_entry_s_host_in_another_zone() 
         cell.clean();
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Lost,
+    Silent,
+    NoEntry,
+    Serving,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    StandbyUnlisted,
+    FullRecord,
+    BoundElsewhere,
+    SharedInstance,
+    ListingUnread,
+}
+
+impl Cause {
+    fn verdict(self) -> Option<Reason> {
+        match self {
+            Self::StandbyUnlisted | Self::ListingUnread => None,
+            Self::FullRecord => Some(Reason::EntryCap),
+            Self::BoundElsewhere | Self::SharedInstance => Some(Reason::Binding),
+        }
+    }
+
+    fn set(self, cell: &mut Cell, held: bool) {
+        let (record, third) = (cell.shard(1), bystander(cell));
+        let (owner, standby) = (record.owner, record.standby.unwrap());
+        let own = instance(standby.get()).as_str().to_owned();
+        let bind = |volume: &mut VolumeRecord, host: Host, to| {
+            let seq = volume.live(host).unwrap();
+            let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = to;
+        };
+        match self {
+            Self::StandbyUnlisted => {
+                attachments(cell).retain(|id| *id != own);
+                if !held {
+                    attachments(cell).push(own);
+                }
+            }
+            Self::ListingUnread => cell.fixture.world.faults.volumes = held,
+            Self::FullRecord if held => fill(cell, third),
+            Self::FullRecord => {
+                plant_volume(cell, 1, |volume| volume.events.retain(|e| e.host != third));
+            }
+            Self::BoundElsewhere => plant_volume(cell, 1, |volume| {
+                volume.events.retain(|event| event.host != third);
+                bind(volume, owner, None);
+                if held {
+                    let era = crate::failover::records::ERA;
+                    volume.push(EventKind::Ended, third, era).unwrap();
+                    let entry = volume.events.last_mut();
+                    entry.unwrap().instance = Some(instance(owner.get()));
+                }
+            }),
+            Self::SharedInstance => plant_volume(cell, 1, |volume| {
+                let bound = if held { standby } else { owner };
+                bind(volume, owner, Some(instance(bound.get())));
+                let kept = (!held).then(|| instance(standby.get()));
+                bind(volume, standby, kept);
+            }),
+        }
+    }
+}
+
+struct Held {
+    cell: Cell,
+    owner: Host,
+    standby: Host,
+    is: Owner,
+    parts: Vec<crate::failover::report::status::ZonePart>,
+}
+
+impl Held {
+    fn new(is: Owner) -> Self {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        match is {
+            Owner::Lost => cell.lose(owner.get()),
+            Owner::Silent => cell.silent.push(owner.get()),
+            Owner::NoEntry | Owner::Serving => {}
+        }
+        Self {
+            cell,
+            owner,
+            standby,
+            is,
+            parts: Vec::new(),
+        }
+    }
+
+    fn tick(&mut self, nominates: bool) -> (u64, bool, Vec<Outcome>) {
+        let cell = &mut self.cell;
+        let record = cell.shard(1);
+        let waiting = nominates.then(|| nomination(cell, FRESH_US));
+        let serving = (self.is == Owner::Serving).then(|| VolumeEntry {
+            shard: record.shard,
+            tenure: held_tenure(Target::of(&record)),
+            phase: Some(OwnerPhase::Serving),
+            serving: Some(crate::failover::serving::State::Serving),
+            ..bare(record.active.as_str(), RecordedRole::Owner)
+        });
+        for number in 1..=cell.fixture.hosts {
+            let entry = match number {
+                _ if number == self.standby.get() => waiting,
+                _ if number == self.owner.get() => serving,
+                _ => None,
+            };
+            if !cell.silent.contains(&number) {
+                cell.fixture.publish(number, entry.as_slice());
+            }
+        }
+        let (at, directory) = (cell.now_us, Ok(cell.fixture.directory()));
+        let tick = (cell.zone).tick(directory, &mut cell.fixture.world, at);
+        let nominated = !tick.survey.plan().nominated.is_empty();
+        let outcomes = cell.actuate(&tick.survey);
+        cell.after_actuate();
+        self.parts.push(tick.part);
+        (at, nominated, outcomes)
+    }
+
+    fn paged(&self) -> usize {
+        crate::failover::report::alarm_tests::fired_on_parts("fence-overdue", &self.parts)
+    }
+}
+
+fn overdue_end(owner: Host) -> impl Fn(&Outcome) -> bool {
+    end_alarmed(owner, Reason::Fence)
+}
+
+#[test]
+fn a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_out_behind_it() {
+    let table = [
+        (Owner::Lost, Cause::StandbyUnlisted),
+        (Owner::Silent, Cause::StandbyUnlisted),
+        (Owner::NoEntry, Cause::StandbyUnlisted),
+        (Owner::Serving, Cause::StandbyUnlisted),
+        (Owner::Lost, Cause::FullRecord),
+        (Owner::Serving, Cause::FullRecord),
+        (Owner::Lost, Cause::BoundElsewhere),
+        (Owner::Serving, Cause::BoundElsewhere),
+        (Owner::Lost, Cause::SharedInstance),
+        (Owner::Lost, Cause::ListingUnread),
+        (Owner::Serving, Cause::ListingUnread),
+    ];
+    for (is, cause) in table {
+        let row = format!("{is:?} {cause:?}");
+        let mut held = Held::new(is);
+        let owner = held.owner;
+        let fence_us = held.cell.bounds.fence_us();
+        cause.set(&mut held.cell, true);
+        let before = held.cell.volume(1);
+        let (mut from, mut alarm, mut named) = (None, None, false);
+        while alarm.is_none() {
+            let (at, nominated, outcomes) = held.tick(true);
+            let from = *from.get_or_insert(at);
+            assert!(nominated, "{row}: the nomination stands at {at}");
+            assert!(!outcomes.iter().any(advanced_end(owner)), "{row}");
+            named |= (cause.verdict())
+                .is_none_or(|reason| outcomes.iter().any(end_alarmed(owner, reason)));
+            match outcomes.iter().any(overdue_end(owner)) {
+                true => {
+                    assert!(at >= from + fence_us, "{row}: {at} from {from}");
+                    alarm = Some(at);
+                }
+                false => assert!(at < from + fence_us, "{row}: silent at {at} from {from}"),
+            }
+            assert_eq!(held.paged(), 0, "{row}: a page ahead of the alarm");
+            if cause == Cause::StandbyUnlisted {
+                cause.set(&mut held.cell, true);
+            }
+        }
+        assert!(named, "{row}: the cause keeps its own verdict");
+        held.tick(true);
+        assert_eq!(held.paged(), 1, "{row}: fence-overdue");
+        assert_eq!(held.cell.volume(1), before, "{row}: no volume write");
+        assert_eq!(detach_calls(&held.cell, owner), 0, "{row}");
+        cause.set(&mut held.cell, false);
+        let gone = (0..TICKS).any(|_| {
+            let (.., outcomes) = held.tick(true);
+            outcomes.iter().any(advanced_end(owner))
+        });
+        assert!(gone, "{row}: no End behind the cause");
+        held.cell.clean();
+    }
+}
+
+#[test]
+fn a_nomination_that_lapses_starts_the_held_end_s_clock_anew() {
+    let mut held = Held::new(Owner::Lost);
+    let (owner, cause) = (held.owner, Cause::FullRecord);
+    let (fence_us, tick_us) = (
+        held.cell.bounds.fence_us(),
+        held.cell.bounds.config().tick_us,
+    );
+    cause.set(&mut held.cell, true);
+    let (first, ..) = held.tick(true);
+    while held.cell.now_us < first + fence_us {
+        let (at, nominated, outcomes) = held.tick(true);
+        assert!(
+            nominated && !outcomes.iter().any(overdue_end(owner)),
+            "{at}"
+        );
+    }
+    let (_, nominated, outcomes) = held.tick(false);
+    assert!(!nominated && !outcomes.iter().any(overdue_end(owner)));
+    let (again, nominated, _) = held.tick(true);
+    assert!(nominated);
+    let alarm = loop {
+        let (at, _, outcomes) = held.tick(true);
+        if outcomes.iter().any(overdue_end(owner)) {
+            break at;
+        }
+        assert!(at < again + fence_us, "silent at {at} from {again}");
+    };
+    assert!(alarm >= again + fence_us && alarm < again + fence_us + tick_us);
+    held.cell.clean();
+}
+
+#[test]
+fn the_fence_of_an_ended_entry_counts_from_its_own_start_behind_a_long_held_end() {
+    let mut held = Held::new(Owner::Lost);
+    let (owner, cause) = (held.owner, Cause::FullRecord);
+    let fence_us = held.cell.bounds.fence_us();
+    (held.cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 64]);
+    cause.set(&mut held.cell, true);
+    let (first, ..) = held.tick(true);
+    while held.cell.now_us < first + fence_us {
+        held.tick(true);
+    }
+    cause.set(&mut held.cell, false);
+    let mut sent = None;
+    let alarm = loop {
+        let (at, _, outcomes) = held.tick(true);
+        if outcomes.iter().any(requested(owner)) {
+            sent.get_or_insert(at);
+        }
+        if outcomes.iter().any(alarmed(owner, Reason::Fence)) {
+            break at;
+        }
+        assert!(at < first + 4 * fence_us, "no alarm by {at}");
+    };
+    let sent = sent.expect("the detach");
+    assert!(
+        alarm >= sent + fence_us,
+        "the alarm at {alarm}, sent at {sent}"
+    );
+    held.cell.clean();
+}
