@@ -350,13 +350,14 @@ static int32_t lent_put(kestrike_handle_token handle, const uint8_t *key, const 
  */
 static int again(kestrike_handle_token handle, uint64_t deadline_us)
 {
-	const struct timespec wait = { 0, AGAIN_US * 1000 };
+	struct timespec wait = { 0, AGAIN_US * 1000 };
 	uint64_t now_us;
 
 	if (kestrike_now_us(handle, &now_us) != KESTRIKE_OK || deadline_us < AGAIN_US ||
 	    now_us >= deadline_us - AGAIN_US)
 		return 0;
-	nanosleep(&wait, NULL);
+	while (nanosleep(&wait, &wait) != 0 && errno == EINTR)
+		;
 	return kestrike_now_us(handle, &now_us) == KESTRIKE_OK && now_us < deadline_us;
 }
 
@@ -397,12 +398,18 @@ static void settled(kestrike_handle_token handle, struct object object, int put,
 			return;
 		if (submitted.ticket_present != KESTRIKE_PRESENT) {
 			ended->cause = submitted.cause;
-		} else if (kestrike_wait(handle, submitted.ticket, &taken) != KESTRIKE_OK ||
-			   taken.state != KESTRIKE_TAKEN_DONE) {
+		} else if (kestrike_wait(handle, submitted.ticket, &taken) != KESTRIKE_OK) {
+			/* A wait with no answer left its entry: cancelled, and released if kept. */
+			(void)kestrike_cancel(handle, submitted.ticket, &at);
+			(void)kestrike_completion_release(handle, submitted.ticket);
+			return;
+		} else if (taken.state != KESTRIKE_TAKEN_DONE) {
 			return;
 		} else {
 			completed(&taken.completion, object, stream, ended);
-			(void)kestrike_completion_release(handle, submitted.ticket);
+			/* A completion the library did not release reads as none: the step fails. */
+			if (kestrike_completion_release(handle, submitted.ticket) != KESTRIKE_OK)
+				*ended = (struct ended){ .digest = "-" };
 		}
 	} while ((ended->cause == KESTRIKE_CAUSE_BUSY ||
 		  ended->outcome == KESTRIKE_OUTCOME_OWNER_UNAVAILABLE) &&
@@ -540,7 +547,9 @@ static uint64_t deadline(kestrike_handle_token handle, uint64_t limit_ms)
 	uint64_t limit_us = limit_ms > UINT64_MAX / 1000 ? UINT64_MAX : limit_ms * 1000;
 	uint64_t now_us = 0;
 
-	(void)kestrike_now_us(handle, &now_us);
+	/* A clock that does not answer gives the instant 0, which has passed. */
+	if (kestrike_now_us(handle, &now_us) != KESTRIKE_OK)
+		return 0;
 	return now_us > UINT64_MAX - limit_us ? UINT64_MAX : now_us + limit_us;
 }
 
@@ -734,7 +743,8 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 			passed &= ran(handle, filled(seed, at), step, deadline_us, &text, &us).outcome ==
 				  KESTRIKE_OUTCOME_PUBLISHED;
 		answered(reply, passed, FILLED, &text, &us);
-	} else if (step == PUT_ONE && facts[PUTS].over) {
+	} else if (step == PUT_ONE &&
+		   (facts[PUTS].over || publishes == sizeof published / sizeof *published)) {
 		reply->over = 1;
 	} else if (step == PUT_ONE) {
 		object.number = (uint8_t)(PUT_FIRST + value[PLACE]);
