@@ -647,8 +647,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn bootstrap_shut_out(&self) -> bool {
         let metadata = &self.metadata;
-        !self.authority.machine.can_renew(self.authority.now)
-            && metadata.running()
+        metadata.running()
+            && !self.authority.machine.can_renew(self.authority.now)
             && metadata.fenced.is_some()
             && !(metadata.commands.iter().flatten()).any(Command::outstanding)
             && !self.metadata_staging_admitted()
