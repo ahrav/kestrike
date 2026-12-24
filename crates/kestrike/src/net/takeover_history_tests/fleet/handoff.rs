@@ -256,7 +256,7 @@ impl<'c> Fleet<'c> {
         (client.replace(&read, next)).expect("the attach end commits");
     }
 
-    fn end_former(&self, record: &ShardRecord, standby: Host) {
+    pub(super) fn end_former(&self, record: &ShardRecord, standby: Host) {
         use crate::failover::attachments::Peer;
         use crate::failover::reconcile::{Reconciler, StandbyGate};
         use crate::storage::store::Client;

@@ -1726,32 +1726,97 @@ fn no_handoff_scenario_and_no_fault_cell_drops_a_waiting_target_for_the_record_s
     );
 }
 
-fn seeded_handoff<'c>(config: &'c Config, draws: &mut Draws) -> Fleet<'c> {
-    let seeded = Fleet::seeded(config, draws, WAIT_ROUNDS);
-    seeded.expect("a recorded topology")
-}
-
 #[test]
 fn a_fence_end_inside_the_transfer_holds_the_target_and_a_third_host_takes_the_shard_over() {
+    use crate::failover::records::Host;
+    use crate::failover::zone_loop::plan::Step;
+    const H2: u64 = 1003;
     let config = Config::handoff(1);
     let mut draws = Draws::record(config.root);
-    let mut fleet = seeded_handoff(&config, &mut draws);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
     fleet.former_ends = true;
     let _inline = Inline::set();
     let report = fleet.play_script(draws).expect("a run inside the limits");
-    let transfer = handed(&report).round;
-    let holds = report.hosts.held.iter();
-    let held: Vec<(u64, u64)> = holds
+    let transferred = handed(&report).round;
+    let shard = &report.shards[HANDOFF_CELL];
+    assert_eq!(shard.blockers, ["RecordedHolder"], "the target's restart");
+    let held: Vec<(u64, u64)> = (report.hosts.held.iter())
         .filter(|&&(_, _, shard)| shard == S6)
         .map(|&(round, host, _)| (round, host))
         .collect();
-    println!(
-        "transfer {transfer}, holds {held:?}, summary {}",
-        report.summary()
+    let [(held, H1)] = held[..] else {
+        panic!("the target holds once: {held:?}");
+    };
+    let designated = (report.recon.designations.iter())
+        .find(|designation| designation.shard == S6)
+        .expect("a third host designated for s6");
+    assert_eq!((designated.host, designated.attached), (H2, false));
+    let nominated = (report.hosts.addressed_witnesses.iter())
+        .find(|witness| witness.2 == S6)
+        .expect("the held target nominated");
+    assert_eq!((nominated.1, nominated.3.owner.get()), (H2, H1));
+    let advanced = |of: &dyn Fn(Step) -> Option<Host>| {
+        let rows = report.recon.outcomes.iter().filter(|row| row.advanced());
+        rows.filter(|row| row.step.shard().get() == S6)
+            .find(|row| of(row.step).is_some_and(|host| host.get() == H1))
+            .map(|row| row.round)
+    };
+    let ended = advanced(&|step| match step {
+        Step::End { host, .. } => Some(host),
+        _ => None,
+    });
+    let marked = advanced(&|step| match step {
+        Step::ReleaseAttach { host, .. } => Some(host),
+        _ => None,
+    });
+    let taken: Vec<(u64, u64)> = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == S6 && attempt.refused.is_none())
+        .map(|attempt| (attempt.round, attempt.host))
+        .collect();
+    let [(taken, H2)] = taken[..] else {
+        panic!("the third host takes s6 over once: {taken:?}");
+    };
+    let rounds = [
+        transferred,
+        held,
+        designated.round,
+        nominated.0,
+        ended.expect("the fence's End of the held target"),
+        marked.expect("the fence's mark of the held target"),
+        taken,
+    ];
+    assert!(rounds.is_sorted(), "{rounds:?}");
+    println!("fleet: a fence End inside the transfer: rounds {rounds:?}");
+    let last = shard.recoveries.last().expect("H2's load");
+    let (requested, served) = last.sweep.expect("H2's sweep");
+    assert_eq!(last.host.get(), H2);
+    assert!(requested > 0 && requested == served, "{:?}", last.sweep);
+    let hosts: Vec<u64> = shard.activated.iter().map(|(_, host)| host.get()).collect();
+    assert_eq!(hosts, [H4, H2], "the held target activates no tenure");
+    let verdicts = &report.verdicts;
+    assert_eq!(verdicts.one_owner, Verdict::Pass, "{}", report.summary());
+    assert_eq!(verdicts.settles, Verdict::Pass, "{}", report.summary());
+    let (first, now) = (
+        from_transfer(&report)[0],
+        *from_transfer(&report).last().unwrap(),
     );
-    println!("designations {:?}", report.recon.designations);
-    println!("takeovers {:?}", report.hosts.takeovers);
-    println!("reclaims {:?}", report.recon.reclaims);
-    println!("blockers {:?}", report.recon.blockers);
-    println!("nominations {:?}", report.hosts.addressed_witnesses);
+    assert_eq!(
+        (now.generation, now.active),
+        (first.generation, first.active)
+    );
+}
+
+#[test]
+fn a_handoff_over_a_record_the_lane_refuses_issues_no_transfer() {
+    at_the_handoff(&Config::handoff(1), |fleet, live, _| {
+        let record = fleet.record_now(HANDOFF_CELL);
+        fleet.end_former(&record, record.standby.expect("the target"));
+        let handed = fleet.hand_off(live, HANDOFF_CELL, false);
+        handed.expect("an episode inside the limits");
+        let handed = unissued(fleet);
+        assert_eq!(handed.refused.as_deref(), Some(handoff::NOT_TRANSFERABLE));
+        assert_eq!(fleet.record_now(HANDOFF_CELL), record);
+        assert!(live[HANDOFF_CELL].is_some(), "the outgoing owner stays");
+    });
 }
