@@ -6166,7 +6166,14 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
                 "{answer:?}: the unsent terminal left the slot bound"
             );
             let again = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
-            assert_eq!(error(&scene.one(1, &again)), Some(answer));
+            let replay = scene.one(1, &again);
+            assert_eq!(error(&replay), Some(answer));
+            if answer == Status::Cancelled {
+                assert_eq!(
+                    replay.allocation, again.allocation,
+                    "the replayed terminal names the serial its CANCEL carried"
+                );
+            }
             reused_while_draining(&mut scene, &writes, &format!("{answer:?}"));
         });
     }
@@ -11028,10 +11035,10 @@ fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
         let sent = scene.sent_of(1, Kind::Invalidated);
         assert_eq!(
             sent.iter()
-                .map(|header| (header.request, header.key))
+                .map(|header| (header.request, header.key, header.allocation, header.offset))
                 .collect::<Vec<_>>(),
-            [(request(3, 1), key(dropped))],
-            "the resend is acknowledged under its own request"
+            [(request(3, 1), key(dropped), 3, 5)],
+            "the resend is acknowledged under its own request and interval"
         );
     });
 }

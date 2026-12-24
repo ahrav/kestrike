@@ -262,10 +262,15 @@ fn a_changed_prepare_to_a_draining_failed_row_conflicts_and_keeps_the_binding() 
             NAME,
             prepare(serial, object.len() as u32, TTL_MS),
         );
+        let replay = scene.one(1, &original);
         assert_eq!(
-            error(&scene.one(1, &original)),
+            error(&replay),
             Some(Status::Cancelled),
             "the matching duplicate recovers the original terminal"
+        );
+        assert_eq!(
+            replay.allocation, original.allocation,
+            "the replayed terminal names the serial its PREPARE carried"
         );
         assert!(
             !slot_bound(&scene, 1),
