@@ -848,8 +848,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.clean.remove(&(volume, seq));
             return (Verdict::Alarm(Reason::Foreign), None);
         }
-        let sheds =
-            |listings: &[&[String]]| mark_sheds(held, host, Some(instance), listings).next();
+        let sheds = |listings: &[&[String]]| mark_sheds(held, host, Some(instance), listings);
         let blocks = |kept: &Kept| {
             let full = held.events.len() >= MAX_EVENTS;
             full && sheds(&[survey]).is_some() && sheds(&[&kept.ids, survey]).is_none()
