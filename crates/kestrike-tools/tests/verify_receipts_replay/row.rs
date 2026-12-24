@@ -227,6 +227,10 @@ const MODELLED: [&str; 5] = [
     MODEL_DOUBLED,
     MODEL_REACH,
 ];
+const CHECKED_ROW: &str = "e-identity-gates-every-owner-mutation";
+const CHECKED: &str = "exact-identity-gates-every-owner-mutation";
+const CHECKED_FILES: [&str; 2] = ["tla/Identity.tla", "verification/tlc/expected.json"];
+const CHECKED_JOB: &str = "  tlc:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh tlc pr\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job tlc --module pr --receipt evidence/receipt.json --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
 const BINDER: &str = "binder-unlink-only-after-restores-model";
 const COVERAGE: &str = "coverage-fence-and-acknowledgment-model";
 const HANDSHAKE: &str = "q1-handshake-reachable-actions-and-outcomes";
@@ -455,6 +459,8 @@ fn ledger(mutant: [&str; 2]) -> String {
         ),
         plain(MODEL_EXACT, tests(MODEL_EXACT, "--test unit::one"))
             .replace("--job workspace", "--job quint"),
+        plain(CHECKED_ROW, record(CHECKED_ROW, CHECKED))
+            .replace("--job workspace", "--job tlc --module pr"),
     ];
     format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(",\n"))
 }
@@ -525,6 +531,10 @@ case "${1-}:${ROW_STANDIN-}" in
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
     sleep 600 ;;
+  tlc:stray-model)
+    printf 'a model that no commit holds\n' > "${PWD%/tmp/verify-receipts-row-*/tree}/checkout/tla/Stray.tla" || exit 1
+    kill -KILL "$$" ;;
+  tlc:kill-tlc) kill -KILL "$$" ;;
   workspace:*)
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
     [ "$TMPDIR" = "${PWD%/tree}/tmp" ] && [ -d "$TMPDIR" ] || exit 1
@@ -1156,28 +1166,7 @@ fn modelled(top: &Path) {
         }
     }
     write(EXPECTED, &own(EXPECTED));
-    let read = |text: &str| json::parse(text).expect("a catalog is JSON");
-    let (mut catalog, real) = (read(&stands(CATALOG)), read(&own(CATALOG)));
-    let Value::Array(records) = member(&real, "records") else {
-        panic!("the checkout's catalog holds its records");
-    };
-    let Value::Object(members) = &mut catalog else {
-        panic!("the recorded catalog is an object");
-    };
-    let Some(Value::Array(held)) = members.get_mut("records") else {
-        panic!("the recorded catalog holds its records");
-    };
-    for id in [BINDER, COVERAGE, HANDSHAKE] {
-        let record = records
-            .iter()
-            .find(|record| text(member(record, "id")) == id);
-        held.push(
-            record
-                .expect("the checkout's catalog holds the record")
-                .clone(),
-        );
-    }
-    write(CATALOG, &json::line(&catalog));
+    adopted(top, &[BINDER, COVERAGE, HANDSHAKE]);
     let workflow = stands(WORKFLOW);
     let with_job = workflow.replace("  quint:\n    steps:\n", QUINT_JOB);
     let gated = with_job.replace("asan, qemu]", "asan, qemu, quint]");
@@ -1187,6 +1176,39 @@ fn modelled(top: &Path) {
     );
     assert_ne!(gated, with_job, "the recorded gate lists its needs");
     write(WORKFLOW, &gated);
+}
+
+fn adopted(top: &Path, ids: &[&str]) {
+    let read = |path: &Path| {
+        let text = fs::read_to_string(path).expect("a catalog reads");
+        json::parse(&text).expect("a catalog is JSON")
+    };
+    let real = read(&Path::new(REAL).join(CATALOG));
+    let mut catalog = read(&beneath(top, CATALOG, true));
+    let Value::Array(records) = member(&real, "records") else {
+        panic!("the checkout's catalog holds its records");
+    };
+    let Value::Object(members) = &mut catalog else {
+        panic!("the recorded catalog is an object");
+    };
+    let Some(Value::Array(held)) = members.get_mut("records") else {
+        panic!("the recorded catalog holds its records");
+    };
+    for id in ids {
+        let record = records
+            .iter()
+            .find(|record| text(member(record, "id")) == *id);
+        held.push(
+            record
+                .expect("the checkout's catalog holds the record")
+                .clone(),
+        );
+    }
+    planted(
+        top,
+        CATALOG,
+        Value::String(json::line(&catalog).as_str().into()),
+    );
 }
 
 /// `built` writes the case's checkout under `top` over the recorded `checkout` and commits it,
@@ -1250,6 +1272,19 @@ fn built(
     }
     if let Some(shared) = row_selection::shared(case.standin) {
         row_selection::workspace(top, shared);
+    }
+    if case.row == CHECKED_ROW {
+        for path in CHECKED_FILES {
+            let own = fs::read_to_string(Path::new(REAL).join(path));
+            write(path, &own.expect("the checkout holds the file"));
+        }
+        adopted(top, &[CHECKED]);
+        let jobs = fs::read_to_string(beneath(top, WORKFLOW, true)).expect("the workflow reads");
+        let with_job = jobs.replace("  rust-gate:\n", &format!("{CHECKED_JOB}  rust-gate:\n"));
+        let gated = with_job.replace("asan, qemu]", "asan, qemu, tlc]");
+        assert_ne!(with_job, jobs, "the recorded workflow holds its gate");
+        assert_ne!(gated, with_job, "the recorded gate lists its needs");
+        write(WORKFLOW, &gated);
     }
     if MODELLED.contains(&case.row) {
         modelled(top);
@@ -1800,6 +1835,9 @@ pub(super) fn ran(case: &Case) -> Ran {
         fs::remove_file(&out).expect("the link is taken away");
         fs::rename(inside.join("out"), &out).expect("the directory is put back");
         fs::remove_dir(inside).expect("the directory of the checkout is taken away");
+    }
+    if case.standin == "stray-model" {
+        fs::remove_file(top.join("tla/Stray.tla")).expect("the lane added its model");
     }
     let after = stands();
     assert!(
@@ -3036,6 +3074,18 @@ const QUINT: &[Case] = &[
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
 ];
 
+#[rustfmt::skip]
+const TLC: &[Case] = &[
+    Case { name: "a lane step of the TLC lane that a signal ends",
+        shows: "the TLC arm's plan passes over the judged commit's own model, and a lane step that a signal ended is an interruption; exit 3",
+        row: CHECKED_ROW, stored: false, standin: "kill-tlc", exit: 3,
+        said: "exact-identity-gates-every-owner-mutation: tlc interrupted: a signal ended the lane's step lane-0", leaves: "incomplete", ..GOOD },
+    Case { name: "a model added to the checkout behind a passed plan",
+        shows: "one full commit: the lane adds a model that no commit holds to the checkout's models behind the arm's plan; the command's closing call of the arm refuses it, so the run that would end as the interruption above leaves no receipt; exit 2",
+        row: CHECKED_ROW, stored: false, standin: "stray-model",
+        said: "the checkout holds \"tla/Stray.tla\", which is no regular file of the judged commit, among the models under tla", ..REFUSED },
+];
+
 fn differing(cases: &[Case]) -> Vec<String> {
     let ended = cases.iter().filter_map(|case| difference(case, &ran(case)));
     ended.collect()
@@ -3056,6 +3106,12 @@ fn each_run_in_a_scratch_copy_ends_as_it_states_and_leaves_no_copy() {
 #[test]
 fn each_row_of_the_quint_lane_ends_as_it_states() {
     let differing = differing(QUINT);
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+#[test]
+fn a_model_added_behind_a_passed_plan_of_the_tlc_arm_leaves_no_receipt() {
+    let differing = differing(TLC);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
