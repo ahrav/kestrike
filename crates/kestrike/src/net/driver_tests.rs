@@ -3735,16 +3735,48 @@ fn end_noting(
     panic!("the operation ends within {rounds} rounds");
 }
 
-/// Sets whether the owner's log stands required with its admission closed, by the hold that a capture pass in flight lays on a log nothing else required, and requires both readings of the log behind the call: required and unopened under the hold, unrequired and still unopened behind its lift, since lifting the hold withdraws the requirement and nothing opens this scene's log. A warm install leaves a log as the hold does, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
-fn hold_log(scene: &Scene<'_, '_>, held: bool) {
-    (scene.storage)
-        .with_suffix(|log| log.hold(held))
-        .expect("the capture mutex is free between two rounds");
-    let read = (scene.storage).with_suffix(|log| (log.required(), log.is_open()));
+/// Lays on the owner's log the hold that a capture pass in flight lays on a log nothing else required, which leaves the log required with its admission closed, and requires both readings of the log behind the call. A warm install leaves a log as the hold does, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
+fn hold_log(scene: &Scene<'_, '_>) {
+    let read = (scene.storage).with_suffix(|log| {
+        log.hold(true);
+        (log.required(), log.is_open())
+    });
     assert_eq!(
         read,
-        Ok((held, false)),
-        "the log is required while it is held, and nothing opens it"
+        Ok((true, false)),
+        "under the hold the log is required and closed"
+    );
+}
+
+/// Lifts the hold and opens the owner's log by the storage's own call, the one that ends a tenure's open: under the owner's own shard and session, over a suffix of its own, and with limits under which no flush comes due inside a scene, so each record a case writes behind the call stands in the log's open block and no block is sealed or written. Requires behind the call that the log opened and reads required and open.
+fn open_log(scene: &Scene<'_, '_>) {
+    use crate::failover::records::Suffix;
+    use crate::storage::checkpoint::SuffixLimits;
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    let tenure = owner.tenure();
+    let identity = (crate::storage::Crc32c::detect(), tenure.shard());
+    let own = Suffix {
+        session: tenure.get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let limits = SuffixLimits {
+        flush_ns: 1 << 40,
+        queue_blocks: 8,
+        oldest_ns: 1 << 41,
+        uncertified: 16,
+    };
+    let layout = crate::failover::sim::layout();
+    let read = (scene.storage).with_suffix(|log| {
+        log.hold(false);
+        let opened = log.open(identity, (limits, &layout), own, 0);
+        (opened, log.required(), log.is_open())
+    });
+    assert_eq!(
+        read,
+        Ok((true, true, true)),
+        "behind the lift the log is open under the owner's tenure, and required"
     );
 }
 
@@ -3761,13 +3793,13 @@ fn refused_publications(scene: &Scene<'_, '_>) -> u64 {
     owner.put_report().failed_publish
 }
 
-/// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is free from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner acknowledges it.
+/// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is open from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner, its log open, records the removal and acknowledges it.
 #[test]
 fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline() {
     let stored = payload(100, 8);
     scene_with(0x34A, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
         scene.open(1);
-        hold_log(&scene, true);
+        hold_log(&scene);
         let asked = Request::Invalidate { low: 0, high: 9 };
         let submitted_us = scene.now();
         let deadline_us = submitted_us + 20_000;
@@ -3800,7 +3832,7 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             seen.iter().all(|frame| frame.key != key(1)),
             "no frame of the owner names the key under the hold"
         );
-        hold_log(&scene, false);
+        open_log(&scene);
         // From here the owner would remove the key, and no INVALIDATE reaches it: the key stays a hit.
         let got = scene.submit(key(1), Request::Get, &[], 10_000);
         let hit = end_noting(&mut scene, got, 100, &mut seen);
@@ -3831,19 +3863,24 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
         assert_eq!(
             (later.outcome, later.admitted_us),
             (Outcome::Acknowledged, Some(ended.decided_us)),
-            "the invalidate behind it leaves in the turn that ends it, and the owner, its log free, acknowledges it"
+            "the invalidate behind it leaves in the turn that ends it, and the owner, its log open, acknowledges it"
+        );
+        let recorded = (scene.storage).with_suffix(|log| log.next_seq());
+        assert!(
+            matches!(recorded, Ok(records) if records > 0),
+            "the open log took the removal's record: {recorded:?}"
         );
         scene.drain();
     });
 }
 
-/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The refusal publishes nothing: behind the lift a get of the refused key is a miss. The control: with the log free, a put of the same bytes publishes.
+/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The refusal publishes nothing: behind the lift a get of the refused key is a miss. The control: with the log open, a put of the same bytes publishes, and the log takes its record.
 #[test]
 fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index() {
     let (put, sent) = sessions::put_of(20_000, 4);
     scene(0x34B, |mut scene| {
         scene.open(1);
-        hold_log(&scene, true);
+        hold_log(&scene);
         let refusals = refused_publications(&scene);
         let refused = scene.submit(key(2), put, &sent, 80_000);
         let mut seen = Vec::new();
@@ -3906,7 +3943,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
             Some(Status::ObjectPressure as u16),
             "the refusal on the wire"
         );
-        hold_log(&scene, false);
+        open_log(&scene);
         let absent = scene.submit(key(2), Request::Get, &[], 10_000);
         let missed = scene.end(absent, 100);
         assert_eq!(
@@ -3916,6 +3953,11 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
         );
         let published = scene.submit(key(3), put, &sent, 80_000);
         assert_eq!(scene.end(published, 700).outcome, Outcome::Published);
+        let recorded = (scene.storage).with_suffix(|log| log.next_seq());
+        assert!(
+            matches!(recorded, Ok(records) if records > 0),
+            "the open log took the publication's record: {recorded:?}"
+        );
         scene.drain();
     });
 }
