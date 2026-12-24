@@ -143,6 +143,51 @@ fn one_read_that_fails_two_units_is_requested_whole_and_each_unit_that_then_open
 }
 
 #[test]
+fn a_repeat_of_a_waiting_window_is_dropped_and_the_issued_reread_decides_the_unit() {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let torn = chunk_torn(&units[2]);
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 0, &units[..2]);
+    land(&mut decode, 3, &units[3..]);
+    land(&mut decode, 2, std::slice::from_ref(&torn));
+    land(&mut decode, 2, std::slice::from_ref(&torn));
+    assert!(!decode.done(), "the window waits for its second read");
+    let again = Reread::Units { first: 2, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(&mut decode, 2, &units[2..3]);
+    assert_eq!(decode.take_reread(|_, _| true), None);
+    assert!(decode.done());
+    let (damage, load) = damaged(decode.finish().expect("no helper failed"));
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..], damage.alarm()),
+        (&[][..], &[2][..], LoadRefusal::Unreadable)
+    );
+    assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
+}
+
+#[test]
+fn a_repeat_of_a_suffix_read_is_dropped_and_the_issued_reread_decides_the_block() {
+    let (_, units, written) = removals(1);
+    let wrong = misread(&written[0][..]);
+    let mut decode = suffix_decode(&units, (0, 1));
+    feed(&mut decode, 0, &wrong);
+    feed(&mut decode, 0, &wrong);
+    assert!(!decode.done(), "the block waits for its second read");
+    let again = Reread::Blocks { lsn: 0, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    feed(&mut decode, 0, &written[0][..]);
+    assert_eq!(decode.take_reread(|_, _| true), None);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert_eq!(
+        (&load.suffix.unread[..], &load.suffix.disputed[..]),
+        (&[0][..], &[0][..])
+    );
+    assert!(!load.installable());
+}
+
+#[test]
 fn a_unit_that_its_first_read_verified_and_its_second_read_fails_is_unread() {
     let entries = entries(100);
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();

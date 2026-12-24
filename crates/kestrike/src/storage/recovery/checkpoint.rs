@@ -2400,6 +2400,8 @@ pub struct SlotDecode {
     unread: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
+    /// Rereads that [`take_reread`](Self::take_reread) returned and whose second read has yet to arrive.
+    issued: Vec<Reread>,
     firsts: Reads,
     disputed: u32,
     /// The whole entries the stitched windows routed.
@@ -2516,6 +2518,7 @@ impl SlotDecode {
             unread: Vec::new(),
             confirming: BTreeMap::new(),
             rereads: VecDeque::new(),
+            issued: Vec::new(),
             firsts: BTreeMap::new(),
             disputed: 0,
             found: 0,
@@ -2634,10 +2637,17 @@ impl SlotDecode {
     /// The decode job of units `[first, first + count)`, clipped to the named units, from `bytes`, the whole units a
     /// read returned in a buffer the job takes; the units past them count as unread. The job classifies its entries
     /// under the patch once the replay landed.
-    pub(in crate::storage) fn window(&self, first: u32, count: u32, mut bytes: Vec<u8>) -> Work {
+    pub(in crate::storage) fn window(
+        &mut self,
+        first: u32,
+        count: u32,
+        mut bytes: Vec<u8>,
+    ) -> Work {
         let count = count.min(self.context.named.saturating_sub(first));
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
+        let second = self
+            .second(|reread| matches!(*reread, Reread::Units { first: unit, .. } if unit == first));
         Work::Window(Box::new(Window {
             context: Arc::clone(&self.context),
             first,
@@ -2646,21 +2656,31 @@ impl SlotDecode {
             patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
             room: count as usize * ROWS,
             rest: None,
-            confirms: self.confirming.get(&first).cloned(),
+            confirms: self.confirming.get(&first).filter(|_| second).cloned(),
             undecoded: Vec::new(),
         }))
     }
 
+    fn second(&mut self, wanted: impl Fn(&Reread) -> bool) -> bool {
+        let at = self.issued.iter().position(wanted);
+        at.map(|at| self.issued.swap_remove(at)).is_some()
+    }
+
     /// Takes `bytes`, a read of the `count` suffix LSNs from `lsn`, empty when the read failed; the replay reads a
     /// unit the bytes do not hold whole as unread.
+    /// After the replay, `blocks` compares `bytes` as the second read of `lsn` only when it consumes that LSN's
+    /// issued reread.
     pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, mut bytes: Vec<u8>) {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
-        match &mut self.replay {
-            Some(replay) => {
-                bytes.shrink_to_fit();
-                replay.blocks.insert(lsn, (count, bytes));
-            }
-            None => self.compare(lsn, &bytes),
+        if let Some(replay) = &mut self.replay {
+            bytes.shrink_to_fit();
+            replay.blocks.insert(lsn, (count, bytes));
+        } else if self
+            .second(|reread| matches!(*reread, Reread::Blocks { lsn: read, .. } if read == lsn))
+        {
+            self.compare(lsn, &bytes);
+        } else {
+            return;
         }
         self.left = self.left.saturating_sub(count);
         self.reads += 1;
@@ -2883,7 +2903,9 @@ impl SlotDecode {
             Reread::Blocks { lsn, count } => suffix(lsn, count),
         };
         let at = self.rereads.iter().position(issuable)?;
-        self.rereads.remove(at)
+        let reread = self.rereads.remove(at)?;
+        self.issued.push(reread);
+        Some(reread)
     }
 
     /// Returns a queued reread request and leaves the queue unchanged.
