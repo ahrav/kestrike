@@ -13914,8 +13914,14 @@ fn a_plain_root_is_kept_only_where_its_path_is_text_and_its_state_socket_fits() 
     let text = scratch.path().join("text");
     super::owner_tests::private(&text);
     assert!(plain_root_kept(&text), "premise: a text root is kept");
-    let long = deep(&text);
-    assert!(chained(&text).is_ok() && !plain_root_kept(&rooted(&long, NARROWEST)));
+    let long = rooted(&deep(&text), NARROWEST);
+    made_private(&text, &long);
+    assert_eq!(
+        chained(&long),
+        Ok(()),
+        "premise: the path rule passes the long root"
+    );
+    assert!(!plain_root_kept(&long), "a root without room goes on");
     let bytes = scratch
         .path()
         .join(std::ffi::OsStr::from_bytes(b"byte\xff"));
@@ -13926,8 +13932,11 @@ fn a_plain_root_is_kept_only_where_its_path_is_text_and_its_state_socket_fits() 
     std::fs::set_permissions(&bytes, Permissions::from_mode(0o700)).unwrap();
     assert_eq!(state_socket_room(&bytes), Ok(()), "premise");
     assert!(!plain_root_kept(&bytes), "a root outside UTF-8 goes on");
-    let other = private_scratch_from(Ok(Scratch::under(&bytes)));
-    assert_ne!(other.path().parent(), Some(bytes.as_path()));
+    let base = scratch.path().parent().unwrap();
+    let beside = || Ok(base.to_owned());
+    let other = selected(Ok(Scratch::under(&bytes)), &[("beside", &beside)]);
+    let other = other.expect("the next base takes the root");
+    assert_eq!(other.path().parent(), Some(base));
     let none = Vec::<std::ffi::OsString>::new();
     assert_eq!(listed(&bytes), none, "the refused candidate is gone");
 }
@@ -14323,6 +14332,15 @@ fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_ea
         "HOME is not made again"
     );
     assert_eq!(listed(&left), [".tmp"], "the held directory takes the base");
+    let (swapped, aside) = (home("swapped", 0o700), root.join("aside"));
+    let swaps = |tmp: &Path| {
+        std::fs::rename(&swapped, &aside)?;
+        super::owner_tests::private(&swapped);
+        super::owner_tests::private(&swapped.join(".tmp"));
+        tmp_made(tmp)
+    };
+    let another = format!("{} names another directory", swapped.display());
+    assert_eq!(home_base_by(Some(swapped.clone()), &swaps), Err(another));
 }
 
 #[test]
