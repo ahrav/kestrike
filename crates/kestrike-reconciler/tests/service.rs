@@ -617,6 +617,44 @@ mod init {
         }
     }
 
+    #[test]
+    fn init_refuses_an_input_that_a_link_at_status_json_names_and_leaves_the_link() {
+        let inputs = [
+            ("directory", "directory.json"),
+            ("status_key", "status.key"),
+        ];
+        for (field, input) in inputs {
+            for relative in [false, true] {
+                let scratch = Scratch::new("aliased-link-init");
+                let state = scratch.path().join("state");
+                let config = scratch.config(|_| {});
+                fs::create_dir(&state).unwrap();
+                let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+                fs::set_permissions(&state, mode).unwrap();
+                let target = match relative {
+                    true => Path::new("..").join(input),
+                    false => scratch.path().join(input),
+                };
+                let link = state.join("status.json");
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+                let output = command("init", &config);
+                let line = format!(
+                    "kestrike-reconciler: configuration field {field:?}: its file stands in the state directory \
+                     {} or is reached through it, which the service writes\n",
+                    state.display()
+                );
+                assert_eq!(
+                    (output.status.code(), stderr(&output)),
+                    (Some(2), line),
+                    "{input}, relative {relative}"
+                );
+                assert_eq!(fs::read_link(&link).unwrap(), target, "{input}");
+                let entries = fs::read_dir(&state).unwrap().count();
+                assert_eq!(entries, 1, "{input}: the link is the directory's one entry");
+            }
+        }
+    }
+
     /// `init` and `run` reject an input file inside the state directory before the staging sweep. The staged
     /// watermark ends each command with exit 4 while every input is outside the state directory.
     #[test]
@@ -1877,6 +1915,39 @@ mod runs {
             "a watermark under two names that fails its decode exits with the decode's error: {exit}"
         );
         assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    #[test]
+    fn run_refuses_an_input_that_a_link_at_status_json_names_before_the_table_opens() {
+        let inputs = [
+            ("directory", "directory.json"),
+            ("status_key", "status.key"),
+        ];
+        for (field, input) in inputs {
+            for relative in [false, true] {
+                let scratch = Scratch::new("aliased-link-run");
+                let config = configure(&scratch);
+                let init = command("init", &config);
+                assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+                let state = scratch.path().join("state");
+                let target = match relative {
+                    true => Path::new("..").join(input),
+                    false => scratch.path().join(input),
+                };
+                let link = state.join("status.json");
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+                let mut child = start(&scratch, "regression");
+                let code = exit_code(&mut child);
+                let (exit, calls) = calls(&scratch);
+                let refused = format!("Config(InState(Some({field:?}), {state:?}))");
+                assert_eq!(
+                    (code, exit, calls),
+                    (Some(2), json!(refused), Vec::new()),
+                    "{input}, relative {relative}"
+                );
+                assert_eq!(fs::read_link(&link).unwrap(), target, "{input}");
+            }
+        }
     }
 
     #[test]

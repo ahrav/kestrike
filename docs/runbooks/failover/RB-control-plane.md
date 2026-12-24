@@ -783,7 +783,9 @@
       behind the state directory's lock and carries no path of `{config}` ahead of it. The line reads so
       wherever the input's path, as the kernel resolves it, looks a name up in `{state_dir}`, at the load or
       behind the lock: for a file that stands in `{state_dir}` or in a directory below it, and for a file
-      outside it whose path reaches it through a symbolic link that stands in `{state_dir}`. Its words are
+      outside it whose path reaches it through a symbolic link that stands in `{state_dir}`. It reads so too
+      for an input that is the file at a name the service writes there, or the file that a symbolic link at
+      such a name, as `status.json`, leads to. Its words are
       "stands in the state directory" for each of them, so the line does not show which of them holds. For
       each of them no change of `directory`, `status_key` or `state` is a repair of this step, no file or
       link of `{state_dir}` is moved or removed here, and no name of `{state_dir}` is read, as step 1's
@@ -794,7 +796,12 @@
       the lock, prints its error in the load's words behind the path of `{config}`, as
       `kestrike-reconciler: {config}: directory file: <path>: No such file or directory (os error 2)`, and goes by
       the branch of the file its prefix names: the three lines above alone stand with no path of `{config}`
-      ahead of them. A `{config}` that another user owns
+      ahead of them. A line
+      ``{config}: the entry `<name>` of the state directory <path> could not be compared with the input files: <error>``
+      comes from the same check: its lookup of a name the service writes failed for another cause than a
+      missing entry or a link's missing target, as a loop of links at `status.json` gives. It has no repair in
+      this step, and no name of `{state_dir}` is read, moved or removed here: keep the unit stopped and
+      escalate to `{escalation_owner}` with the line. A `{config}` that another user owns
       (`it belongs to a user other than root and this process's user`) or that its group or others may write
       (`its group or others may write it`) has no repair in this step either: another writer can have set any
       of those fields, and a change of the file's owner or mode would start the service on them. Read its owner,

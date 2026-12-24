@@ -91,8 +91,10 @@ impl Service {
             ConfigError::Lookup(config.path.clone(), Box::new(refused))
         };
         let outside = |input: &Input, walk: &file::Walked| {
-            let written = (state.writes(walk.file.place()))
-                .map_err(|error| unread(input, FileError::Io(error)))?;
+            let written = state.writes(walk.file.place()).map_err(|(name, error)| {
+                let refused = ConfigError::Written(name, self.state.clone(), error);
+                ConfigError::Lookup(config.path.clone(), Box::new(refused))
+            })?;
             let passed = walk.passed.iter().any(|held| state.holds(held.place()));
             match written || passed {
                 true => Err(ConfigError::InState(input.field, self.state.clone())),
@@ -219,6 +221,8 @@ pub enum ConfigError {
     /// The walk of an input's path failed behind the state directory's lock. It displays as the binary prints
     /// a refusal of the load: the configuration file's path, then the error the load gives for that input.
     Lookup(PathBuf, Box<ConfigError>),
+    /// A failed lookup of the named entry in the state directory stops the comparison with the input files.
+    Written(String, PathBuf, std::io::Error),
 }
 
 fn named(
@@ -277,6 +281,11 @@ impl fmt::Display for ConfigError {
                 "the service holds no walk of its inputs from its load: load the configuration again",
             ),
             Self::Lookup(config, error) => write!(f, "{}: {error}", config.display()),
+            Self::Written(name, state, error) => write!(
+                f,
+                "the entry `{name}` of the state directory {} could not be compared with the input files: {error}",
+                state.display()
+            ),
         }
     }
 }

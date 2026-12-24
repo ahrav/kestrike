@@ -499,7 +499,11 @@ the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
 only where the load passed every earlier check and the state directory
 opened: a start that exits 2 on an earlier check, or 4 on the state
-directory, compared nothing and prints no line on it. The `jq` filters
+directory, compared nothing and prints no line on it. The comparison
+resolves a link at each name the service writes, so a start that made it
+refuses a link at `status.json` that leads to an input. A link placed
+while the unit stands stopped is compared by no start until the next one.
+The `jq` filters
 below choose what a read prints and bound no access: the sudo rule allows
 the file whole.
 

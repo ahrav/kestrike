@@ -945,7 +945,16 @@ line they refuse an input that is the same file, by device and inode
 number, as the entry at a name the service writes there, `watermark`,
 `watermark.tmp`, `status.json`, `status.sealed`, `.status.json.staged` or
 `.status.sealed.staged`, as a bind mount of `status.json` at the input's
-path or a hard link to it outside the directory is. They compare
+path or a hard link to it outside the directory is. They look each of
+those names up twice, as the entry there and as the file that its
+resolution ends at, so a symbolic link at `status.json` that leads to the
+directory file is refused as a hard link there is, with the same line and
+exit, and the link stands as it stood. A link whose target is missing
+leads to no file and passes. A lookup of such a name that fails for
+another cause, as a loop of links does, refuses the start with exit 2 and
+the line
+``/etc/kestrike-reconciler/config.json: the entry `status.json` of the state directory /var/lib/kestrike-reconciler could not be compared with the input files: Too many levels of symbolic links (os error 40)``.
+They compare
 the load's walks first: where the load's walk of an input passed the state
 directory, the line is the one above, also where a walk behind the lock
 fails. In every other case a walk that fails behind the lock prints the
