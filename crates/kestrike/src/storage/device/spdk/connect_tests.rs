@@ -1266,3 +1266,87 @@ fn a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_binding_be
         },
     );
 }
+
+#[test]
+fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_it() {
+    in_child(
+        "the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_it",
+        || {
+            use std::io::{Read, Seek};
+            use std::os::fd::AsFd;
+            const OPENING: &str = "kestrike: the refused attach kept the controller attached";
+            let refusal = format!("kestrike: attach: {}\n", SpdkAttachError::Connect);
+            let mut written = Vec::new();
+            for kept in [
+                Some(crate::native::Kept::Unproven),
+                Some(crate::native::Kept::Undetached),
+                None,
+            ] {
+                let dir = crate::scratch::own_dir(&std::env::temp_dir(), "kept-notice", 0o700);
+                let mut taken = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(dir.join("standard-error"))
+                    .unwrap();
+                let parked = crate::exact_child::on_standard_error(taken.as_fd(), || {
+                    let (holding, held) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        super::connect::HELD
+                            .set(Some(Box::new(move |_: &str| holding.send(()).unwrap())));
+                        let (env, arena) = (
+                            Environment::detached(),
+                            crate::storage::gate_fixture::arena(),
+                        );
+                        let mut registration = registration_tests::registered(&env, &arena);
+                        let attach = |registration: &mut ArenaRegistration<'_>| {
+                            let lease = registration.device_attached();
+                            match kept {
+                                Some(why) => registration.device_kept(lease, why),
+                                None => drop(lease),
+                            }
+                            Err::<(), _>(SpdkAttachError::Connect)
+                        };
+                        let refused = super::connect::attach_or_hold(&mut registration, attach);
+                        unreachable!("an attach that kept its controller parks: {refused:?}");
+                    });
+                    held.recv_timeout(ATTACHED_WITHIN)
+                });
+                assert_eq!(parked.ok(), Some(Ok(())), "{kept:?}");
+                taken.rewind().unwrap();
+                let mut text = String::new();
+                taken.read_to_string(&mut text).unwrap();
+                let notice = text
+                    .strip_prefix(&refusal)
+                    .and_then(|notice| notice.strip_suffix('\n'))
+                    .unwrap_or_else(|| panic!("{kept:?}: {text:?}"));
+                assert!(notice.starts_with(OPENING), "{kept:?}: {notice:?}");
+                written.push(notice.to_owned());
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+            written.sort();
+            let runbook = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/runbooks/failover/RB-bind-volume.md");
+            let runbook = std::fs::read_to_string(&runbook)
+                .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
+            let quoted = |whole: bool| {
+                let mut spans: Vec<&str> = runbook
+                    .split('`')
+                    .filter(|span| span.starts_with(OPENING) && (*span != OPENING) == whole)
+                    .collect();
+                spans.sort_unstable();
+                spans
+            };
+            assert_eq!(
+                quoted(true),
+                written,
+                "the runbook quotes each whole notice the park writes once, and no other"
+            );
+            assert_eq!(
+                quoted(false),
+                [OPENING; 3],
+                "the two Deviation items and the Rollback each name the notices' opening words once"
+            );
+        },
+    );
+}

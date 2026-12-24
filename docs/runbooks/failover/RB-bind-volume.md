@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. |
@@ -173,6 +173,11 @@ statements, and what does not:
 - What a miss costs: a reading of the kernel's source, as that section says. 0 runs on a controller.
 - What the count costs a holder: a reading of the kernel's source, as that section says. 0 runs: the count's
   one run as root, below, was on a device attached read-only, which takes no store.
+- The notices of a kept controller (step 3): the three lines are what the wrapper that holds custody writes to
+  standard error (`attach_or_hold` and `hold` in `storage/device/spdk/connect.rs`), which a case of the storage
+  tests compares with the lines this runbook quotes, over the scripted native layer. 0 runs on a controller
+  have printed one of the three lines. 0 runs have read what the kernel shows of a function behind a detach
+  that returned 0: such a detach does not show that `vfio-pci` has released the function.
 - That the check reads no mapping: the check's code, which reads descriptor tables and ring listings and no
   mapping, and one run of the walk a bind makes ahead of the driver move, over a fixture file. Beside a process
   that held the file by a shared mapping and no descriptor the walk answered that no process holds it, after it
@@ -1275,25 +1280,19 @@ What the read does not see:
   - Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
     attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands: the
     controller stays on `vfio-pci` until the release of this step's Rollback, with the same `--other-state-dir`
-    arguments as the bind, returns it to `nvme`. Where the owner also printed
-    `kestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained`,
-    `kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`
-    or
-    `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
-    the attach kept its controller. Under the first line the controller's registers did not show it disabled
-    within the attach's bound, so the controller can still reach the memory of that process. Under the second
-    the registers showed it disabled and the attach's own detach then failed. The third line names no cause
-    and does not show the controller disabled. Under each of the three lines that process
-    does not end by itself and keeps the controller. Leave the
-    process and the bind as they are, run no release, and escalate to `{escalation_owner}` at once, whatever
-    step 1's read had printed, with that read as recorded and the owner's lines. Where the owner printed no such
+    arguments as the bind, returns it to `nvme`. Where the owner's process also printed a notice of a kept
+    controller, a line that begins `kestrike: the refused attach kept the controller attached`, the item below
+    holds and no release is run. Where the owner printed no such
     notice, the controller is not shown detached: the attach returns the same refusal where its stop stayed
     unproven or its own detach
-    failed, and only an owner that attaches through the wrapper that holds custody (`attach_or_hold`) prints the
+    failed, and only an owner that attaches through the wrapper that holds custody (`attach_or_hold` in
+    `storage/device/spdk/connect.rs`) prints the
     notice, once, with a failed write dropped. Run that release only where the owner's operator confirms both:
     that the refused attach returned through a path that detached the controller, as that wrapper's return of
     the refusal to its caller shows, and that the owner's process then ended normally, by its own exit: while
-    that process runs, the release refuses and restores nothing. Where the owner's process ended by a panic or
+    that process runs, the release refuses and restores nothing. A detach that returned 0 is the native
+    library's answer and no read of the kernel: it does not show that `vfio-pci` has released the function, so
+    the release waits for the process's own exit as well. Where the owner's process ended by a panic or
     was killed, where the owner recorded a stop as unproven, where the owner attaches outside that wrapper, as a
     case of the hardware lane does, where the detach is not known, or where the two are not confirmed within
     `{bind_wait}`: run no release, start no new bind, leave the bind and a process that still runs as they are,
@@ -1304,6 +1303,27 @@ What the read does not see:
     Rollback. Behind a release that printed `released` and exited 0: where step 1's read had printed `io2` and
     `True`, escalate to `{escalation_owner}` with that read as recorded and the attach's refusal. Where it had
     not, the bind was made past step 1's stop: the release ends the procedure, and a new bind starts at step 1.
+  - Behind a bind that printed `bound`, an owner's attach that refused, whatever its refusal, and whose process
+    printed a notice of a kept controller: a line that begins
+    `kestrike: the refused attach kept the controller attached`. The wrapper that holds custody
+    (`attach_or_hold` in `storage/device/spdk/connect.rs`) prints the notice for every refusal of an attach that
+    kept its controller, behind a line `kestrike: attach: <refusal>`. Written whole, the notice is one of three
+    lines:
+    `kestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained`,
+    `kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`
+    and
+    `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`.
+    Under the first line no register read showed the controller disabled, within the attach's bound or, where
+    the connect returned no controller and the native library kept it, at the end of the library's own
+    shutdown, so the controller can still reach the memory of that process. Under the second
+    the registers showed it disabled and the attach's own detach then failed. The third line names no cause
+    and does not show the controller disabled. This item goes by the opening words alone: standard error can
+    cut a notice short, and a line that begins with those words and ends in any other way than one of the three
+    lines is read as the first line. Under each such line that process
+    does not end by itself and keeps the controller, and a controller that an attach kept is not released.
+    Leave the process and the bind as they are, run no release, start no new bind, and escalate to
+    `{escalation_owner}` at once, whatever
+    step 1's read had printed, with that read as recorded and the owner's lines.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`. A
@@ -1358,6 +1378,11 @@ What the read does not see:
   a write that the error stream took need not appear in the unit's journal, and a `start-fail` run
   in the foreground has no unit and no unit journal. So a journal that holds neither line shows
   nothing.
+  A notice of a kept controller in the output of an owner's attach behind the bind, which the Deviation
+  reads by its opening words `kestrike: the refused attach kept the controller attached`, bars every
+  release as well, the first among them: a controller that an attach kept is not
+  released. Leave that process and the bind as they are, run no release, and escalate to
+  `{escalation_owner}` with the owner's lines.
   A release that prints a kept staging entry's line beside its last line stands, or
   is refused, by that last line as this field reads it: the entry goes through the Deviation's item on a
   kept staging entry, and the kept line is no reason to run the release again.
