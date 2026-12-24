@@ -184,7 +184,11 @@ fn a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none
         (End::Unwound, false),
         (End::Quiesced, false),
     ] {
-        assert_eq!(marks_behind(end), [(mark, mark); 2], "{end:?}");
+        assert_eq!(
+            marks_behind(end),
+            [(mark, false); 2],
+            "{end:?}: a member of one extent records no range"
+        );
     }
 }
 
@@ -217,7 +221,7 @@ fn a_failed_command_marks_its_live_member_and_leaves_a_stale_member_s_slot_unmar
                 let member = &sets[index].0;
                 (marked(&storage, member), recorded(&storage, member))
             }),
-            [(false, false), (true, true)],
+            [(false, false), (true, false)],
             "{plant}"
         );
     }
