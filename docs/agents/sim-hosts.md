@@ -1020,7 +1020,9 @@ lock of the state directory. `STATE` is the runner's `--state` and
    sim-host retire --state "$STATE" --build "$BUILD"
    ```
 
-   It reads the instance id as `run` does, `state.json`, and the copy in
+   It requires a state directory that is private to the user who runs
+   it, by the check `run` makes on its own `--state`, and creates
+   nothing there. It reads the instance id as `run` does, `state.json`, and the copy in
    force that `state.json` names, which it holds to its digest. It
    checks `builds/<build>/` against the build's own `record.json`, as
    the runner does before it starts a build's binary; the check compares

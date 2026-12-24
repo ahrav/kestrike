@@ -1462,6 +1462,8 @@ impl Runner {
             confirming.child.terminate();
         }
         self.reap_confirm()?;
+        // `poll_docs` runs first so the store pass keeps the build that a
+        // returned read names.
         self.poll_docs()?;
         self.poll_pass()?;
         self.poll_fetch()?;
