@@ -60,6 +60,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
+use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -776,6 +777,121 @@ where
         panic!("the release held: {held:?}");
     }
     value
+}
+
+/// An owner case's SIGTERM outside its serving loop: ignored, from where
+/// the case takes this ahead of its start until this drops, which puts
+/// back the action it found.
+///
+/// The hardware lane asks an owner that printed its readiness to close by
+/// sending it SIGTERM. The body's serving guard ([`Serving`]) holds the
+/// close handler for its loop alone and puts back the action it found at
+/// the loop's end, ahead of the drain and the teardown. With the default
+/// action there, a SIGTERM that arrives behind the loop ends the process
+/// while its port may still run, or while the runner's thread is parked
+/// because the function's stop was not shown. Under this value the action
+/// the serving guard finds and puts back is ignore, so the drain, the
+/// teardown, the runner's reading of the function's stop and a hold all
+/// stand where the signal ends nothing. A runner that parks never returns
+/// to the case's frame, so the value is never dropped there. The lane then
+/// waits out the case's grace and contains the process's group itself.
+///
+/// A client case takes none: its manifest entry declares no close by
+/// SIGTERM, and there the signal is an operator's act.
+pub(super) struct OwnerTerm {
+    /// The action the value replaced, in the storage `sigaction` filled.
+    found: MaybeUninit<libc::sigaction>,
+}
+
+impl OwnerTerm {
+    /// Sets SIGTERM's action to ignore, under the serving module's claim,
+    /// which no serving guard holds ahead of the case's start.
+    ///
+    /// # Panics
+    ///
+    /// Where a serving guard or another claim holds SIGTERM, and where the
+    /// kernel refuses the action.
+    pub(super) fn ignored() -> Self {
+        let _claim = Serving::claimed().expect("no serving loop runs ahead of the owner's start");
+        let mut found = MaybeUninit::<libc::sigaction>::zeroed();
+        // SAFETY: a null new action reads the disposition and changes nothing, and `found` is writable storage for one `sigaction`.
+        let set = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), found.as_mut_ptr()) };
+        assert_eq!(set, 0, "SIGTERM accepts the ignore action");
+        Self { found }
+    }
+}
+
+impl Drop for OwnerTerm {
+    /// Puts back the action the value found, under the serving module's
+    /// claim. Where a serving guard still holds the signal, the action is
+    /// that guard's to put back, and nothing is written.
+    fn drop(&mut self) {
+        if let Ok(_claim) = Serving::claimed() {
+            // SAFETY: `found` is the storage `sigaction` filled when the value was made, and a null old action is valid.
+            unsafe { libc::sigaction(libc::SIGTERM, self.found.as_ptr(), std::ptr::null_mut()) };
+        }
+    }
+}
+
+/// The handler of the process's SIGTERM action.
+fn sigterm_handler() -> libc::sighandler_t {
+    // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition and changes nothing.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
+            0
+        );
+        action.sa_sigaction
+    }
+}
+
+const OWNER_TERM: &str = concat!(
+    "net::ena_hardware_tests::",
+    "an_owner_s_sigterm_ends_nothing_outside_its_serving_loop",
+);
+
+/// An owner case that holds [`OwnerTerm`] from ahead of its start has
+/// SIGTERM ignored on both sides of its serving loop and the close handler
+/// inside it: the action reads ignore ahead of the loop; inside the loop a
+/// raised SIGTERM sets the close request; behind the serving guard's drop
+/// the action reads ignore again, and a SIGTERM raised there leaves the
+/// process standing; behind the value's own drop the action is the one it
+/// found. The case runs in a process of its own, where it first plants
+/// the default action, the one that ends a process.
+///
+/// The case rejects an owner whose SIGTERM action is the default behind
+/// its serving loop, as it is with no such value: the signal raised there
+/// ends the case's process, and the hardware lane's close request ends an
+/// owner that drains, tears down or holds its function.
+#[test]
+fn an_owner_s_sigterm_ends_nothing_outside_its_serving_loop() {
+    crate::exact_child::run(OWNER_TERM, Duration::from_secs(30), || {
+        // SAFETY: `SIG_DFL` selects the kernel's default action for SIGTERM alone.
+        let planted = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
+        assert_ne!(planted, libc::SIG_ERR, "SIGTERM accepts the default action");
+        let owner = OwnerTerm::ignored();
+        assert_eq!(sigterm_handler(), libc::SIG_IGN, "ahead of the loop");
+        let mut serving = Serving::start(Duration::from_secs(600));
+        let inside = sigterm_handler();
+        assert!(
+            inside != libc::SIG_IGN && inside != libc::SIG_DFL,
+            "inside the loop the action is the close handler"
+        );
+        // SAFETY: raises SIGTERM on this thread, which the close handler takes.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        assert!(!serving.keep(), "the loop ends on the request");
+        drop(serving);
+        assert_eq!(sigterm_handler(), libc::SIG_IGN, "behind the loop");
+        // SAFETY: raises SIGTERM on this thread, where the action is ignore; the default action would end the process here.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        drop(owner);
+        assert_eq!(
+            sigterm_handler(),
+            libc::SIG_DFL,
+            "behind the value's drop the action is the one it found"
+        );
+    });
 }
 
 /// [`served`] for a role with no device beside the port, under a supervisor
@@ -1690,6 +1806,7 @@ fn the_outstanding_stop_schedule_holds_sources_over_the_mock_port() {
 #[test]
 #[ignore = "needs the host pair's dataplane ENIs bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves() {
+    let _term = OwnerTerm::ignored();
     let (mappings, lock) = mappings();
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(300, |text| text.parse().unwrap());
