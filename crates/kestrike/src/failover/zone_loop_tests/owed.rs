@@ -923,6 +923,43 @@ fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
     }
 }
 
+#[test]
+fn a_failing_latch_keeps_yielding_while_its_shard_record_s_spare_slot_alternates() {
+    let (mut cell, before) = two_shards_at_one_write();
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[0], layout, false);
+    cell.fixture.world.volume(before[0].active, error());
+    let replacement = attached(&mut cell);
+    let failing = Key::Replacement(shard(1));
+    cell.faults.borrow_mut().unwritten.push(failing);
+    open_with(&mut cell, &before[1], layout, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let marked = (0..40).any(|_| {
+        cell.tick();
+        replace_marked(&cell, 1)
+    });
+    assert!(marked, "the latch spends a write");
+    let host = record_of(&cell, replacement).events[0].host;
+    let flipped = before[1].generation.get() + 1;
+    let mut turns = Vec::new();
+    for tick in 0..16 + FENCE_TICKS {
+        if cell.shard(2).generation.get() == flipped {
+            break;
+        }
+        let spare = (tick % 2 == 0).then_some((replacement, host));
+        plant_shard(&cell, 1, |record| record.spare = spare);
+        turns.push(turn(&mut cell, replacement));
+    }
+    assert_eq!(starved_and_unmarked(&turns), NO_TICKS, "{turns:?}");
+    assert!(turns.len() >= 4, "{turns:?}");
+    assert_eq!(cell.shard(2).generation.get(), flipped, "{turns:?}");
+    let unknown = Some(Verdict::Wait(Reason::Unknown));
+    let failed = turns.iter().filter(|(steps, ..)| steps[0] == unknown);
+    assert_eq!(failed.count(), turns.len(), "{turns:?}");
+    let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase, held.held));
+    assert_eq!(kept, Some((1, Phase::Created(replacement), false)));
+}
+
 /// A survey ends an entry with no witness over a record short of retired, whatever the shard's step does. The
 /// retired-state write of shard 1's abandon returns unknown and commits nothing, and another reconciler then
 /// latches the hold. The next actuation reads the receipt held and ends the entry, and the receipt stays held.

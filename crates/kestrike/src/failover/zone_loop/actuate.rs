@@ -706,9 +706,18 @@ pub(crate) struct Staged {
 impl Staged {
     /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded`, `hold` and `kept` are equal, the
     /// two `landed` values are equal or one of them is `None`, and so are the two `health` values.
+    /// When both stages have `hold` set, `stands` compares the receipt's request, attempt, phase, `held` and
+    /// `released`.
     fn stands(&self, read: &Self) -> bool {
-        let records = (self.receipt, self.recorded, self.hold, self.kept)
-            == (read.receipt, read.recorded, read.hold, read.kept);
+        let (request, attempt, phase, [held, released, _]) = self.receipt;
+        let (of, at, in_phase, [was_held, was_released, _]) = read.receipt;
+        let latch = (request, attempt, phase, held, released, self.hold)
+            == (of, at, in_phase, was_held, was_released, read.hold);
+        if !latch || self.hold {
+            return latch;
+        }
+        let records =
+            (self.receipt, self.recorded, self.kept) == (read.receipt, read.recorded, read.kept);
         let landed = self.landed.is_none() || read.landed.is_none() || self.landed == read.landed;
         let health = self.health.is_none() || read.health.is_none() || self.health == read.health;
         records && landed && health
