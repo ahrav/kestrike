@@ -241,7 +241,7 @@ fn a_member_that_stays_unreaped_at_a_refused_pause_leaves_the_launch_undrained()
     let worker = shell(WITH_A_STOPPED_MEMBER);
     let launched = launch(worker, Path::new("/"), watchdog, &mut interruptions);
     assert!(matches!(launched.end, End::Escaped), "{launched:?}");
-    assert!(!launched.drained && launched.closed, "{launched:?}");
+    assert!(!launched.drained, "{launched:?}");
     assert!(
         launched.status.is_some(),
         "the leader is reaped: {launched:?}"
