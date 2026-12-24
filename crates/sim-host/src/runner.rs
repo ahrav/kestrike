@@ -398,10 +398,7 @@ fn start(options: Run) -> Result<(Runner, std::os::unix::net::UnixDatagram), Str
 impl Runner {
     fn serve(&mut self) -> u8 {
         let mut outcome = self.restore_assignment();
-        let after = deadline(
-            self.stint_seconds()
-                .map_or_else(|| self.read_stint(), Duration::from_secs),
-        );
+        let after = deadline(self.restart_wait());
         for (campaign, root) in &self.state.roots {
             if root.instance == self.instance
                 && (root.confirmation != Confirmation::Idle || root.pending)
@@ -447,6 +444,11 @@ impl Runner {
 
     fn stint_length(&self) -> Duration {
         self.stint_seconds().map_or(IDLE, Duration::from_secs)
+    }
+
+    fn restart_wait(&self) -> Duration {
+        self.stint_seconds()
+            .map_or_else(|| self.read_stint(), Duration::from_secs)
     }
 
     /// Fetch retries use the latest parsed document's stint even when an
@@ -3428,7 +3430,8 @@ mod tests {
         assert_eq!(in_force(&runner), Some(&commit));
         let (copy, digest) = (runner.assignment.clone(), runner.state.assignment.clone());
         std::fs::remove_dir_all(build::dir(&dir, &commit.build)).expect("the build leaves");
-        runner.latest = Some((document(vec!["b".into()]), commit.clone()));
+        let second = document(vec!["b".into()]);
+        runner.latest = Some((second.clone(), commit.clone()));
         assert_eq!(
             asked(&mut runner),
             None,
@@ -3436,11 +3439,13 @@ mod tests {
         );
         assert!(runner.probe_after.is_none(), "no retry wait is set");
         assert_eq!(runner.copy_error, None);
+        admit(&mut runner, &second, &commit);
         runner.compose().expect("the stint composes");
         assert_eq!(
             (&runner.assignment, &runner.state.assignment),
             (&copy, &digest),
-            "the copy in force stays with every field, under its recorded digest"
+            "the copy in force stays with every field, under its recorded digest, though \
+             the new document's pair is admitted"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
@@ -3847,6 +3852,36 @@ mod tests {
         assert!(runner.assignment.is_some(), "the copy is written again");
         runner.write_health();
         assert_eq!(health_record(&dir).assignment_error, None);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_restart_waits_the_stint_in_force_and_the_read_documents_stint_with_no_copy() {
+        let dir = crate::file::scratch("restart-wait");
+        let mut runner = runner(&dir);
+        assert_eq!(
+            runner.restart_wait(),
+            Duration::from_secs(60),
+            "no copy and no document"
+        );
+        let commit = Commit {
+            format: 1,
+            commit: "a".repeat(40),
+            build: crate::file::sha256(b"b"),
+            campaign: crate::file::sha256(b"c"),
+        };
+        runner.latest = Some((document(vec!["a".into()]), commit));
+        assert_eq!(
+            runner.restart_wait(),
+            Duration::from_secs(600),
+            "no copy in force: the stint of the document read at start"
+        );
+        assign(&mut runner, 2);
+        assert_eq!(
+            runner.restart_wait(),
+            Duration::from_secs(2),
+            "the stint of the copy in force, beside a read document of 600 s"
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

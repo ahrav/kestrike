@@ -31,13 +31,21 @@ pub fn unix_ms() -> u64 {
 }
 
 pub fn now_ms() -> u64 {
+    clock_ms(libc::CLOCK_MONOTONIC)
+}
+
+pub fn boot_ms() -> u64 {
+    clock_ms(libc::CLOCK_BOOTTIME)
+}
+
+fn clock_ms(clock: libc::clockid_t) -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: `now` is a valid `timespec` for the call to fill.
-    let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-    assert_eq!(read, 0, "the monotonic clock reads");
+    let read = unsafe { libc::clock_gettime(clock, &mut now) };
+    assert_eq!(read, 0, "the clock reads");
     u64::try_from(now.tv_sec).unwrap_or(0) * 1000
         + u64::try_from(now.tv_nsec).unwrap_or(0) / 1_000_000
 }
@@ -147,6 +155,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "start", "command": command, "index": index, "t": now_ms(),
+                "boot_ms": boot_ms(),
                 "args": args, "program": std::env::args().next(),
                 "pid": std::process::id(), "parent": std::os::unix::process::parent_id()}),
     );
@@ -533,6 +542,14 @@ fn aws(case: &Path, args: &[String]) -> u64 {
         format!("aws.fail.{op}.{}", key.replace('/', "_")),
     ];
     if failed.iter().any(|name| case.join(name).exists()) || under("aws.fail.prefix") {
+        if op == "put-object" && key == sim_host::publish::RECORD {
+            let body = flag(args, "--body").and_then(|path| fs::read(path).ok());
+            log(
+                case,
+                &json!({"event": "failed", "command": "aws", "key": key, "t": now_ms(),
+                        "body": body.and_then(|body| serde_json::from_slice::<Value>(&body).ok())}),
+            );
+        }
         eprintln!(
             "\nCould not connect to the endpoint URL: \"https://sims.s3.amazonaws.com/{key}\""
         );
@@ -608,6 +625,21 @@ fn aws(case: &Path, args: &[String]) -> u64 {
             0
         }
         "get-object" => {
+            // `aws.stamp.<key>` gives the object's age in seconds at the
+            // start of each `get-object`, whenever the case began.
+            let stamp = case.join(format!("aws.stamp.{}", key.replace('/', "_")));
+            if let Some(age) = fs::read_to_string(stamp)
+                .ok()
+                .and_then(|age| age.trim().parse::<u64>().ok())
+            {
+                let stored = fs::read(&object).expect("the stamped object reads");
+                let mut stored: Value =
+                    serde_json::from_slice(&stored).expect("the stamped object parses");
+                stored["written"] = json!(unix_ms() / 1_000 - age);
+                let stored = stored.to_string();
+                fs::write(&object, &stored).expect("the stamped object is written");
+                fs::write(&checksum, digest64(stored.as_bytes())).expect("its checksum");
+            }
             let delays = [
                 "aws.delay".to_owned(),
                 format!("aws.delay.{}", key.replace('/', "_")),

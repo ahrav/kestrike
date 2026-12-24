@@ -2269,6 +2269,7 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
     case.wait_for("the first stint", |case| {
         !case.events("sweep", "start").is_empty()
     });
+    let before = fake::boot_ms();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
@@ -2277,18 +2278,27 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
                 .as_str()
                 .is_some_and(|reason| reason.contains("did not start"))
     });
+    let until = case.current()["retry"]["until_ms"]
+        .as_u64()
+        .expect("the failed start's stored deadline");
+    let after = fake::boot_ms();
     let started = case.events("sweep", "start").len();
-    let restored = fake::now_ms();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
     case.wait_for("the retry", |case| {
         case.events("sweep", "start").len() > started
     });
     stop(runner);
-    let start = time(&case.events("sweep", "start")[started]);
     assert!(
-        start - restored >= 1_500,
-        "the retry came {} ms after the fake returned",
-        start - restored
+        (before + 2_000..=after + 2_000).contains(&until),
+        "the deadline stands one stint of 2 s behind the failed start, which came between \
+         {before} and {after} boot ms: {until}"
+    );
+    let retried = case.events("sweep", "start")[started]["boot_ms"]
+        .as_u64()
+        .expect("the retry's boot clock reading");
+    assert!(
+        retried >= until,
+        "the retry started at {retried} boot ms, ahead of the failed start's deadline {until}"
     );
 }
 
@@ -2702,11 +2712,17 @@ fn a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused() 
     case.assign(&build, &["x"], 40);
     let restarted = fake::now_ms();
     let mut runner = case.start();
-    case.wait_on(&mut runner, "the confirm retry", |case| {
-        case.events("confirm", "start").len() >= 2
+    let own = runner.id();
+    let retries = |case: &Case| -> Vec<Value> {
+        let mut confirms = case.events("confirm", "start");
+        confirms.retain(|confirm| confirm["parent"] == own);
+        confirms
+    };
+    case.wait_on(&mut runner, "the restarted runner's confirm", |case| {
+        !retries(case).is_empty()
     });
     stop(runner);
-    let waited = time(&case.events("confirm", "start")[1]) - restarted;
+    let waited = time(&retries(&case)[0]) - restarted;
     assert!(
         (2_000..20_000).contains(&waited),
         "the retry came {waited} ms after the restart, outside the 2 s stint in force"
@@ -3959,6 +3975,18 @@ fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
         .iter()
         .position(|entry| entry["command"] == "aws" && entry["event"] == "stored")
         .expect("a stored record");
+    let refused: Vec<&Value> = log[..stored]
+        .iter()
+        .filter(|entry| entry["command"] == "aws" && entry["event"] == "failed")
+        .map(|entry| &entry["body"])
+        .collect();
+    assert!(
+        refused
+            .iter()
+            .any(|body| body["outcome"] == "published" && body["head"] == head.as_str()),
+        "the first pass tried the put of its outcome beside the failing helper's puts: \
+         {refused:#?}"
+    );
     let failed = log[..stored]
         .iter()
         .filter(|entry| {
@@ -6406,42 +6434,25 @@ fn a_service_record_is_judged_at_the_reading_behind_its_own_download() {
     let latest = "reports/latest.json";
     for (delayed, flagged) in [(record, "publisher"), (latest, "watch")] {
         let case = Case::new(&format!("report-own-read-{flagged}"));
-        fs::write(
-            case.dir
-                .join(format!("aws.delay.{}", delayed.replace('/', "_"))),
-            "8000",
-        )
-        .expect("a slow download");
-        let mut judged = None;
-        for _ in 0..3 {
-            let now = sim_host::host::now_s();
-            let (published, reported) = (now - 117, now - 116);
-            let publishing = json!({"format": 1, "written": published, "interval": 1,
-                                    "head": null, "outcome": "current", "reason": null});
-            case.put(record, publishing.to_string().as_bytes());
-            if delayed == latest {
-                let watching = json!({"document": {}, "interval": 60, "previous_seconds": null,
-                                      "seconds": 1.5, "written": reported});
-                case.put(latest, watching.to_string().as_bytes());
-            }
-            let from = calls(&case, "aws").len();
-            let (code, _, output, stderr) = report(&case, &[]);
-            let began = |key: &str| {
-                calls(&case, "aws")[from..]
-                    .iter()
-                    .find(|call| call["op"] == "get-object" && call["key"] == key)
-                    .and_then(|call| call["unix_ms"].as_u64())
-                    .map(|at| at / 1_000)
-            };
-            let fresh = began(record).is_some_and(|at| at < published + 122)
-                && (delayed == record || began(latest).is_some_and(|at| at < reported + 121));
-            if fresh {
-                judged = Some((code, output, stderr));
-                break;
-            }
+        let control = |name: &str, key: &str, value: &str| {
+            fs::write(
+                case.dir.join(format!("{name}.{}", key.replace('/', "_"))),
+                value,
+            )
+            .expect("a control of the stand-in store");
+        };
+        control("aws.delay", delayed, "8000");
+        control("aws.stamp", record, "117");
+        let publishing = json!({"format": 1, "written": 0, "interval": 1,
+                                "head": null, "outcome": "current", "reason": null});
+        case.put(record, publishing.to_string().as_bytes());
+        if delayed == latest {
+            control("aws.stamp", latest, "116");
+            let watching = json!({"document": {}, "interval": 60, "previous_seconds": null,
+                                  "seconds": 1.5, "written": 0});
+            case.put(latest, watching.to_string().as_bytes());
         }
-        let (code, output, stderr) =
-            judged.expect("a report that began each download inside the record's bound");
+        let (code, _, output, stderr) = report(&case, &[]);
         let flags: Vec<&Value> = output["flags"]
             .as_array()
             .expect("flags")
@@ -6451,7 +6462,8 @@ fn a_service_record_is_judged_at_the_reading_behind_its_own_download() {
         assert_eq!(
             (code, &output["exit"], flags),
             (Some(2), &json!(2), vec![&json!(flagged)]),
-            "the record whose download passed its bound is flagged alone: {stderr}{output:#}"
+            "a record 5 seconds inside its bound at its download's start and 3 past it at \
+             the download's end is flagged alone: {stderr}{output:#}"
         );
         assert_eq!(output[flagged]["stale"], true, "{output:#}");
         if delayed == latest {
