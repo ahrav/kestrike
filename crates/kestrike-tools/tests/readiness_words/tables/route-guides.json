@@ -3441,5 +3441,20 @@
    "document": "crates/kestrike/src/storage/recovery/block.rs",
    "region": [{"written": true}, {"after": "impl std::fmt::Display for Roots {"}],
    "in": ["f.write_str(\"whole block format \")?;",
-          "\"version {version:#06x} of another encoding, crc holds\""]}
+          "\"version {version:#06x} of another encoding, crc holds\""]},
+  {"case": "the_committed_fence_step_names_each_cause_that_holds_the_owner_s_end_and_where_each_goes",
+   "document": "docs/runbooks/failover/RB-retirement.md",
+   "region": [{"step": "F1", "field": "Action"}],
+   "order": ["One of seven things holds the end: the listing shows the owner's instance and omits the standby's",
+             "the volume record holds its most entries and none that the fence's mark removes",
+             "the volume record's next sequence number is spent (it reads 4294967295)",
+             "the owner's entry binds no instance and the directory lists none for it that is free",
+             "another entry of the record holds the owner's instance",
+             "the listing stays unread",
+             "or the shard awaits a loss flip, where a receipt is pending at `Created` and the shard record names its volume spare"]},
+  {"case": "the_committed_fence_step_names_each_cause_that_holds_the_owner_s_end_and_where_each_goes",
+   "document": "docs/runbooks/failover/RB-retirement.md",
+   "region": [{"step": "F1", "field": "Deviation"}],
+   "order": ["an ended entry there whose pair is recorded turns gone only behind the owner's drop of that pair, and one of a host that never enrolled has no pair to drop",
+             "A spent sequence number: no removal frees it; escalate to `{escalation_owner}` with the volume record"]}
 ]}
