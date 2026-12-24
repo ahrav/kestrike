@@ -4664,6 +4664,31 @@ fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_
     assert_eq!((back.0, back.2.as_str()), (None, "\n"));
 }
 
+#[test]
+fn a_release_at_a_time_the_clock_cannot_add_refuses_a_first_miss_inside_a_window_of_0_ms() {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    handed.relinked(None);
+    let _late = Late::hidden(&handed);
+    let before = (handed.cell.record(), listing(&handed.cell.state));
+    let settles = std::cell::Cell::new(0);
+    let polled = |settle: u32| settles.set(settle);
+    let unaddable = || Duration::MAX;
+    let refused = {
+        let kernel = handed.settling(true, &polled);
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &unaddable))
+    };
+    let refused = refused.unwrap_err();
+    let named = format!("release: override failed: {UNSHOWN_BOUND}; device now");
+    assert!(refused.starts_with(&named), "{refused}");
+    assert_eq!(settles.get(), 0, "{refused}");
+    let after = (handed.cell.record(), listing(&handed.cell.state));
+    assert_eq!(after, before);
+    assert_eq!(handed.device().2, "nvme");
+}
+
 /// A record whose saved override is a text is released with that text as the function's override, and the guard over that record passes no other value for a function on the kernel driver.
 #[test]
 fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no_other_value() {
