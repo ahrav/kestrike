@@ -1950,9 +1950,11 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// file's 1,000 builds of that digest differs in it, so each verdict repeats the name twice and the
     /// report holds more than 500 MiB; a shell sets the address space limit of the run to 256 MiB and becomes
     /// the program. A `compare` that gathered its report ahead of the first write would end there by a failed
-    /// allocation, with no status. The premise shows that the program runs under that limit: `listed` prints
-    /// the listed file there and ends 0. Where it does not, the case judges nothing, and it fails where
-    /// `KESTRIKE_REQUIRE_BODY` is set, as a case whose body cannot run does.
+    /// allocation, with no status. The probe shows that the program runs under that limit, apart from what
+    /// the words make of the two files: its word `build`, which reads neither, prints there and ends 0. Where
+    /// it does not, the case judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a case
+    /// whose body cannot run does. Behind the probe every other end of `compare` fails the case, a refusal of
+    /// the long name among them.
     #[test]
     fn compare_writes_each_verdict_as_it_decides_it_and_holds_no_report() {
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
@@ -1974,10 +1976,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 .spawn()
                 .unwrap()
         };
-        let premise = limited(&["formats", "listed", "listed"])
-            .wait_with_output()
-            .unwrap();
-        if status(&premise) != Some(0) {
+        let probe = limited(&["build"]).wait_with_output().unwrap();
+        if status(&probe) != Some(0) || !probe.stdout.starts_with(b"build=") {
             let reason = "the program does not run under an address space limit of 256 MiB";
             assert!(
                 std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
