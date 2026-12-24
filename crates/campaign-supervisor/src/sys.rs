@@ -1404,6 +1404,52 @@ pub(crate) const STOP_SIGNALS: &[u64] = &[TERM_SIGNAL as u64, libc::SIGINT as u6
 pub(crate) const CPU_SIGNAL: i32 = libc::SIGXCPU;
 pub(crate) const OUTPUT_SIGNAL: i32 = libc::SIGXFSZ;
 
+fn output_signal() -> io::Result<libc::sigset_t> {
+    let mut set = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: `set` is a writable `sigset_t` that outlives each call, and
+    // `sigemptyset` initializes it before `sigaddset` reads it.
+    unsafe {
+        result(libc::sigemptyset(set.as_mut_ptr()))?;
+        result(libc::sigaddset(set.as_mut_ptr(), OUTPUT_SIGNAL))?;
+        Ok(set.assume_init())
+    }
+}
+
+pub(crate) struct OutputSignalHeld {
+    previous: libc::sigset_t,
+    thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+pub(crate) fn hold_output_signal() -> io::Result<OutputSignalHeld> {
+    let set = output_signal()?;
+    let mut previous = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: both signal sets outlive the call, which fills previous.
+    let code = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, previous.as_mut_ptr()) };
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    Ok(OutputSignalHeld {
+        // SAFETY: zeroed sigset_t is valid; pthread_sigmask supplies the previous bits.
+        previous: unsafe { previous.assume_init() },
+        thread: std::marker::PhantomData,
+    })
+}
+
+impl Drop for OutputSignalHeld {
+    fn drop(&mut self) {
+        if let Ok(set) = output_signal() {
+            let now = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: `set` and `now` outlive the call, and `sigtimedwait`
+            // accepts a null `siginfo_t` pointer.
+            unsafe { libc::sigtimedwait(&raw const set, std::ptr::null_mut(), &raw const now) };
+        }
+        let _ = mask(libc::SIG_SETMASK, &self.previous);
+    }
+}
+
 pub(crate) fn cpu_limit() -> io::Result<u64> {
     hard_limit(libc::RLIMIT_CPU as u64)
 }

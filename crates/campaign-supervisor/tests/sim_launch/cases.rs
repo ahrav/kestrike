@@ -586,6 +586,57 @@ pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
     );
 }
 
+pub(crate) fn a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_signal() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    const LIMIT: u64 = 64 << 20;
+    let case = Case::new("limit-unwritten");
+    let (archive, _) = archive();
+    let manifest = case.manifest();
+    let args = case.run_args(archive, &manifest, &["--run-id", "attempt-1"]);
+    let printed = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(case.dir.join("printed"))
+        .expect("the output file is made");
+    printed.set_len(LIMIT).expect("the file takes its length");
+    let limit = libc::rlimit {
+        rlim_cur: LIMIT,
+        rlim_max: LIMIT,
+    };
+    let mut command = case.command(&args);
+    // SAFETY: the hook runs in the forked child ahead of its exec. The
+    // closure owns `limit`, so its address stays valid through the
+    // `setrlimit` call. The call takes no lock and allocates nothing,
+    // and the hook builds its `io::Error` from `errno`, stored inline.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let ended = command
+        .stdout(printed)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("campaign starts");
+    assert_eq!(
+        (ended.status.signal(), ended.status.code()),
+        (Some(libc::SIGXFSZ), None),
+        "{}",
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    let dir = case.dir.join("artifacts/attempt-1");
+    let view = View::open(&dir).expect("the artifact directory opens");
+    let name = Name::new("artifact").expect("a name");
+    let stored = view
+        .read_record::<Artifact>(view.root(), &name)
+        .expect("the record reads")
+        .expect("the launch stored its record");
+    assert_eq!(stored.record().class.as_str(), "counts");
+}
+
 /// A summary claiming credit with no decision exits 4 although the
 /// worker exits 0.
 pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written() {

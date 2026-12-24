@@ -26,7 +26,7 @@ impl Told {
     }
 }
 
-pub fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
+fn emit(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
     STDOUT.write(&mut io::stdout().lock(), |out| {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         crate::sys::stdout_takes_writes()?;
@@ -34,12 +34,30 @@ pub fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
     });
 }
 
+pub fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    let _held = crate::sys::hold_output_signal();
+    emit(write);
+}
+
 pub fn line(text: impl Display) {
     print(|out| writeln!(out, "{text}"));
 }
 
+pub fn launch_line(text: impl Display) {
+    emit(|out| writeln!(out, "{text}"));
+}
+
 pub fn failure() -> Option<&'static str> {
-    STDOUT.line()
+    let line = STDOUT.line()?;
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    block_output_signal_through_the_exit_flush();
+    Some(line)
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn block_output_signal_through_the_exit_flush() {
+    std::mem::forget(crate::sys::hold_output_signal());
 }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

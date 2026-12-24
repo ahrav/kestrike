@@ -2462,7 +2462,7 @@ records and probes subtract from both, as step 3 states.
 | 2 | arguments or an input record were refused |
 | 3 | another controller holds the state directory, or another sweep holds the sweep's root, or another sweep or a fuzz run holds its cgroup root |
 | 4 | a record or the store is held, or `admit`, `calibrate`, `collect` or `dispatch` reached the scan bound or `backlog`, or `dispatch` exhausted an artifact limit after an empty completed collect pass; `dispatch` records the attempts it was running before it exits. Inspect before retrying |
-| 4 | the command would have exited 0 and its standard output could not be written: a full device, a pipe with no reader or another failed write. Standard error holds one line that names the stream and the system's error, as in `campaign: standard output: No space left on device (os error 28)`. What the command did stands: a sweep's totals are in `sweep.json`, and `sweep-status` prints them again. A command that ends with another code keeps it and prints that line too |
+| 4 | the command would have exited 0 and its standard output could not be written: a full device, a pipe with no reader, a file at the process's file-size limit or another failed write. Standard error holds one line that names the stream and the system's error, as in `campaign: standard output: No space left on device (os error 28)`. What the command did stands: a sweep's totals are in `sweep.json`, and `sweep-status` prints them again. A command that ends with another code keeps it and prints that line too |
 
 `campaign fuzz` has [its own table](#fuzz-the-archived-worker).
 
@@ -2475,6 +2475,6 @@ records and probes subtract from both, as step 3 states.
 | 2 | refused arguments or inputs |
 | 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
-| 4 | `sim archive` would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error. A launch that stored its artifact record keeps its class as its exit code, since the supervisor reads that code beside the record, and prints the same line |
+| 4 | `sim archive` would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error. A launch that stored its artifact record keeps its class as its exit code, since the supervisor reads that code beside the record, and prints the same line. A launch whose result line passes its file-size limit ends by `SIGXFSZ`, which the supervisor reads as an output-limit end |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |
