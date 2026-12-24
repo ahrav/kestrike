@@ -2301,6 +2301,218 @@ fn the_counts_accumulate_across_suffixes_of_two_sessions() {
     assert_eq!((report.overlong, report.missed), (2, 0));
 }
 
+fn closed_tail(
+    sessions: (u64, u64),
+    ancestry: impl Fn([Suffix; 2]) -> Vec<Suffix>,
+    readable: impl Fn(u64) -> bool,
+) -> (SuffixLoad, Vec<u64>, [CaptureEntry; 4]) {
+    closed_tail_from(0, sessions, ancestry, readable)
+}
+
+fn closed_tail_from(
+    cut: u64,
+    sessions: (u64, u64),
+    ancestry: impl Fn([Suffix; 2]) -> Vec<Suffix>,
+    readable: impl Fn(u64) -> bool,
+) -> (SuffixLoad, Vec<u64>, [CaptureEntry; 4]) {
+    let (a, b) = sessions;
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let p = of(a, owner(0, &[(2, 1)]));
+    let y = of(a, owner(1, &[(4, 1)]));
+    let x = of(a, owner(2, &[(6, 1)]));
+    let z = of(b, owner(3, &[(8, 1)]));
+    let records = [
+        Record::Insert(y.clone()),
+        Record::Insert(x.clone()),
+        remove(&p, Cause::Evict),
+    ];
+    let mut medium = Medium::default();
+    for (lsn, record) in (0..).zip(&records) {
+        let first = Block {
+            session: a,
+            ..block(lsn)
+        };
+        medium.write(lsn, packed_at(first, [(lsn, record)]));
+    }
+    let first = Block {
+        session: b,
+        ..block(3)
+    };
+    medium.write(3, packed_as(first, &[Record::Insert(z.clone())]));
+    let suffixes = [
+        Suffix {
+            session: a,
+            ..suffix(0, 1, 3)
+        },
+        Suffix {
+            session: b,
+            ..suffix(3, 4, 4)
+        },
+    ];
+    let mut asked = Vec::new();
+    let load = medium.replay_in(
+        1 << 20,
+        std::slice::from_ref(&p),
+        cut,
+        &ancestry(suffixes),
+        |lsn| {
+            asked.push(lsn);
+            readable(lsn)
+        },
+    );
+    (load, asked, [p, y, x, z])
+}
+
+#[test]
+fn a_replay_from_a_cut_past_a_closed_end_applies_no_record_of_the_suffix() {
+    let sessions = (SESSION - 2, SESSION);
+    let (load, asked, [p, _, _, z]) = closed_tail_from(2, sessions, Vec::from, |_| true);
+    assert_eq!(
+        load.entries,
+        vec![p, z],
+        "the REMOVE of P at the cut, above A's certified end, applies no record"
+    );
+    assert_eq!(asked, [3], "the replay asks for B's block alone");
+    let stop = Hole {
+        lsn: 2,
+        cause: BlockHole::Closed,
+    };
+    assert_eq!(
+        (&load.report.tails, &load.report.damage, &load.report.unread),
+        (&vec![stop], &vec![], &vec![]),
+        "the stop stands at the cut"
+    );
+    assert!(load.report.installable());
+}
+
+/// The failure `case` ends in under the replay's planted `OpenTail`, as its location and its message with each
+/// line break escaped. The plant is cleared when `case` ends, by its failure as by its return.
+///
+/// # Panics
+///
+/// When `case` returns.
+pub(crate) fn open_tail(case: impl FnOnce()) -> String {
+    let ended = crate::sim::unwind::caught(|| {
+        PLANT.with(|cell| cell.set(Some(Plant::OpenTail)));
+        case();
+    });
+    PLANT.with(|cell| cell.set(None));
+    ended.expect_err("the case passes under a replay that reads a followed suffix over its range")
+}
+
+fn stopped_at_the_certified_end() -> (SuffixLoad, Vec<u64>) {
+    let (load, asked, [p, y, _, z]) = closed_tail((SESSION - 2, SESSION), Vec::from, |_| true);
+    assert_eq!(
+        load.entries,
+        vec![p, y, z],
+        "the INSERT of X and the REMOVE of P above A's certified end apply no record (Plant::OpenTail fails \
+         here)"
+    );
+    (load, asked)
+}
+
+#[test]
+fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end() {
+    let older = SESSION - 2;
+    let (load, asked) = stopped_at_the_certified_end();
+    let failed = open_tail(|| _ = stopped_at_the_certified_end());
+    assert!(
+        failed.contains("certified end apply no record (Plant::OpenTail fails here)"),
+        "{failed}"
+    );
+    assert_eq!(
+        asked,
+        vec![0, 3],
+        "the replay reads A's suffix below its end"
+    );
+    let stop = Hole {
+        lsn: 1,
+        cause: BlockHole::Closed,
+    };
+    let closed = SuffixReport {
+        tails: vec![stop],
+        ..SuffixReport::default()
+    };
+    assert_eq!(load.report, closed, "the stop is the report's one finding");
+    assert!(load.installable(), "a load with the stop's tail installs");
+
+    let above = |lsn: u64| lsn != 1 && lsn != 2;
+    let (unreadable, asked, _) = closed_tail((older, SESSION), Vec::from, above);
+    assert_eq!(
+        (&unreadable, asked),
+        (&load, vec![0, 3]),
+        "unreadable blocks above A's certified end change no part of the load"
+    );
+    let (held, asked, [p, _, _, z]) = closed_tail((older, SESSION), Vec::from, |lsn| lsn != 0);
+    assert_eq!(asked, vec![0, 3]);
+    assert_eq!(held.entries, vec![p, z]);
+    let unread = Hole {
+        lsn: 0,
+        cause: BlockHole::Unread,
+    };
+    assert_eq!(
+        (&held.report.unread, &held.report.damage, held.report.missed),
+        (&vec![0], &vec![unread], 1),
+        "an unreadable block below A's certified end is unread damage"
+    );
+    assert!(held.report.tails.is_empty() && !held.installable());
+
+    let (load, asked, [p, y, x, z]) = closed_tail((SESSION, SESSION), Vec::from, |_| true);
+    assert_eq!(load.entries, vec![y.clone(), x.clone(), z]);
+    assert_eq!(asked, vec![0, 1, 2, 3]);
+    let whole = SuffixReport {
+        excluded: ids(std::slice::from_ref(&p)),
+        ..SuffixReport::default()
+    };
+    assert_eq!(
+        load.report, whole,
+        "a later suffix of A's session stops none"
+    );
+
+    let (load, asked, [p, y, x, _]) = closed_tail((older, SESSION), |[a, _]| vec![a], |_| true);
+    assert_eq!(load.entries, vec![y, x]);
+    assert_eq!(asked, vec![0, 1, 2]);
+    let whole = SuffixReport {
+        excluded: ids(std::slice::from_ref(&p)),
+        ..SuffixReport::default()
+    };
+    assert_eq!(
+        load.report, whole,
+        "A's suffix, the ancestry's last, reads whole"
+    );
+}
+
+#[test]
+fn a_suffix_is_closed_by_a_suffix_of_another_session_at_any_distance_behind_it() {
+    let (a, b) = (SESSION - 2, SESSION);
+    let rows: [([u64; 3], [bool; 3]); 3] = [
+        ([a, a, b], [true, true, false]),
+        ([a, b, b], [true, false, false]),
+        ([a, a, a], [false, false, false]),
+    ];
+    for (sessions, expected) in rows {
+        let chain: Vec<Suffix> = (0u64..)
+            .zip(sessions)
+            .map(|(at, session)| Suffix {
+                session,
+                start: 2 * at,
+                certified: 2 * at,
+                end: 2 * at + 2,
+            })
+            .collect();
+        let found: Vec<bool> = (0..chain.len())
+            .map(|level| closed(&chain, level))
+            .collect();
+        assert_eq!(
+            found, expected,
+            "sessions {sessions:?}: a suffix is closed exactly where a later suffix is of another session"
+        );
+    }
+}
+
 /// Pins what the replay does with a whole REMOVE that no correct writer produces: one in an earlier tenure's suffix
 /// whose identity carries a later tenure's session. Tenure A's suffix holds the REMOVE of X, whose identity carries the
 /// session of tenure B, the reader's; B's suffix holds the INSERT of X, whose expiry pair is present and well-formed;
