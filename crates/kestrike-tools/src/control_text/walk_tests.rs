@@ -441,8 +441,12 @@ fn a_strict_walk_opens_no_file_for_a_cooked_path_literal_with_an_escape() {
     assert!(text.contains("spelled()"), "{text}");
     let tests = top.0.join("crates/k/tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
-    let listed = listing_walk(first(), &["leaf"], &mut Declared::default());
-    assert_eq!(listed.unwrap(), [""]);
+    let refused = listing_walk(first(), &["leaf"], &mut Declared::default()).unwrap_err();
+    assert_eq!(refused.path(), tests.join("probe.rs"));
+    let words = refused.error().to_string();
+    let unread = "the module leaf on the way to the test is declared with a path attribute \
+                  the reader does not read: ";
+    assert!(words.starts_with(unread), "{words}");
     let read = walk(first(), &["leaf"], &mut Declared::default());
     assert_eq!(read.unwrap(), [spelled]);
 }
@@ -956,8 +960,14 @@ fn a_strict_walk_takes_a_path_from_one_whole_direct_attribute_alone() {
     let tests = top.0.join("crates/k/tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
     for name in ["nested", "cut", "twice"] {
-        let listed = listing_walk(first(), &[name], &mut Declared::default());
-        assert_eq!(listed.unwrap(), [""], "{name}");
+        let refused = listing_walk(first(), &[name], &mut Declared::default()).unwrap_err();
+        assert_eq!(refused.path(), tests.join("probe.rs"), "{name}");
+        let words = refused.error().to_string();
+        let unread = format!(
+            "the module {name} on the way to the test is declared with a path attribute the \
+             reader does not read: "
+        );
+        assert!(words.starts_with(&unread), "{name}: {words}");
     }
     let listed = listing_walk(first(), &["direct"], &mut Declared::default());
     assert_eq!(listed.unwrap(), std::slice::from_ref(&other));

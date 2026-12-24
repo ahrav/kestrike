@@ -269,12 +269,6 @@ pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
     header_spans(code, &INLINE)
 }
 
-/// The spans of [`inline_spans`] with those of the inline modules a raw identifier names: the
-/// spans a strict walk reads, since libtest lists a test below `mod r#name { ... }` too.
-fn listed_spans(code: &str) -> Vec<Range<usize>> {
-    header_spans(code, &LISTED_INLINE)
-}
-
 fn header_spans(code: &str, inline: &Regex) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
     let mut headers = inline.find_iter(code).peekable();
@@ -465,12 +459,10 @@ impl<'c> Depths<'c> {
 
 /// The masked code of one scope text with the spans of its closed inline modules and its
 /// outermost delimiter groups, which every name's lookup in that text shares. The first lookup
-/// that needs the groups computes them, and the first strict lookup the spans a strict walk
-/// reads.
+/// that needs the groups computes them.
 pub(super) struct Scan {
     code: String,
     spans: Vec<Range<usize>>,
-    listed: OnceCell<Vec<Range<usize>>>,
     groups: OnceCell<Vec<Range<usize>>>,
 }
 
@@ -495,24 +487,12 @@ impl Scan {
         Self {
             code,
             spans,
-            listed: OnceCell::new(),
             groups: OnceCell::new(),
         }
     }
 
     fn groups(&self) -> &[Range<usize>] {
         self.groups.get_or_init(|| nested(&self.code))
-    }
-
-    /// The spans of the text's closed inline modules as `walk` reads them: for a strict walk
-    /// with the modules a raw identifier names.
-    fn spans(&self, walk: Walk) -> &[Range<usize>] {
-        if walk.strict() {
-            self.listed
-                .get_or_init(|| increasing(listed_spans(&self.code)))
-        } else {
-            &self.spans
-        }
     }
 
     /// The span between the brace at `open`, which stands at the text's outer depth, and the
@@ -600,7 +580,8 @@ pub(super) fn declarations<'a>(
     walk: Walk,
 ) -> Vec<Gated<'a>> {
     let code = &scan.code;
-    let spans = scan.spans(walk);
+    let placed = walk.strict();
+    let spans = &scan.spans;
     let enclosing = |offset| {
         spans
             .get(spans.partition_point(|s| s.end <= offset))
@@ -611,7 +592,7 @@ pub(super) fn declarations<'a>(
     while let Some(c) = HEADER.captures_at(code, at) {
         let header = c.get_match();
         let tail = &code[header.end()..];
-        let rest = if walk.strict() {
+        let rest = if placed {
             after_listed(tail, name)
         } else {
             after_name(tail, &source[header.end()..], name)
@@ -626,7 +607,6 @@ pub(super) fn declarations<'a>(
         let delimiter = code.len() - rest.len();
         at = delimiter + 1;
         let attrs = c.get(1).expect("the header captures its attributes");
-        let placed = walk == Walk::Placed;
         // `cfg(any())` applies to the header when the match starts outside every delimiter
         // group in the run.
         let never = || {
@@ -634,14 +614,16 @@ pub(super) fn declarations<'a>(
             let mut found = NEVER.find_iter(attrs.as_str());
             found.any(|attribute| outermost(&groups, attribute.start()))
         };
-        if enclosing(header.start()).is_some_and(|r| r.start < header.start())
-            || !placed && never()
-            || placed && !outermost(scan.groups(), header.start())
-        {
+        let skipped = if placed {
+            !outermost(scan.groups(), header.start())
+        } else {
+            enclosing(header.start()).is_some_and(|r| r.start < header.start()) || never()
+        };
+        if skipped {
             continue;
         }
         let run = &source[attrs.range()];
-        let path = if walk.strict() {
+        let path = if placed {
             match owned_path(source, code, attrs.range(), header.start()) {
                 Override::Default => None,
                 Override::File(path) => Some(path),
@@ -671,7 +653,7 @@ pub(super) fn declarations<'a>(
             result.push((run, header.start(), Declaration::Unknown));
         } else if rest.starts_with(';') {
             result.push((run, header.start(), Declaration::File(path)));
-        } else if walk == Walk::Placed {
+        } else if placed {
             // The pattern of an inline module's span takes no decomposed name, so a placed
             // walk takes the module's text from the group its brace opens.
             if let Some(body) = scan.braced(delimiter) {
@@ -761,24 +743,19 @@ mod tests {
         assert_eq!(depths.at(offsets[1]), Some(1));
     }
 
-    /// `Walk::Placed` uses delimiter groups to skip `local` because `outer` encloses it.
-    /// `Walk::Roots` and `Walk::Listing` find `local` and defer group computation.
     #[test]
-    fn a_scan_computes_its_delimiter_groups_on_its_first_placed_lookup() {
+    fn a_scan_computes_its_delimiter_groups_on_its_first_strict_lookup() {
         let source = "fn outer() {\n    mod local;\n}\nmod direct;\n";
         let found = |scan: &Scan, name: &str, walk| declarations(source, scan, name, walk).len();
-        for first in [Walk::Roots, Walk::Listing] {
+        for strict in [Walk::Placed, Walk::Listing] {
             let scan = Scan::new(source);
-            assert_eq!(found(&scan, "local", first), 1);
-            assert_eq!(found(&scan, "direct", first), 1);
-            assert!(scan.groups.get().is_none(), "{first:?}");
-            assert_eq!(found(&scan, "local", Walk::Placed), 0);
-            assert!(scan.groups.get().is_some(), "{first:?}");
-            assert_eq!(found(&scan, "direct", Walk::Placed), 1);
-            assert_eq!(found(&scan, "local", first), 1);
+            assert_eq!(found(&scan, "local", Walk::Roots), 1);
+            assert_eq!(found(&scan, "direct", Walk::Roots), 1);
+            assert!(scan.groups.get().is_none(), "{strict:?}");
+            assert_eq!(found(&scan, "local", strict), 0);
+            assert!(scan.groups.get().is_some(), "{strict:?}");
+            assert_eq!(found(&scan, "direct", strict), 1);
+            assert_eq!(found(&scan, "local", Walk::Roots), 1);
         }
-        let scan = Scan::new(source);
-        assert_eq!(found(&scan, "local", Walk::Placed), 0);
-        assert_eq!(found(&scan, "local", Walk::Roots), 1);
     }
 }

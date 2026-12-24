@@ -51,8 +51,6 @@ pub(super) enum Walk {
     /// return as written.
     /// A module's default file and directory take the id's segment as written, `r#` included.
     Roots,
-    /// A listing walk follows every declaration of a name. It reads a file strictly: it drops
-    /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
     /// A strict walk follows the module whose name libtest lists as the id's segment, `probe`
     /// for `mod r#probe` and `r#type` for `mod r#type`, and names a module's default file and
     /// directory by the identifier's word without `r#`. It refuses a module declared with no
@@ -555,10 +553,6 @@ pub(super) fn walk(
     walk_with(first, names, declared, &mut |_| {})
 }
 
-/// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] with
-/// every declaration of a name followed, as a reader that asks for no build reads them: the
-/// walk's own cases.
-///
 /// # Errors
 ///
 /// The errors of [`gated_listing_walk`] but the gate's.
@@ -568,7 +562,15 @@ pub(super) fn listing_walk(
     names: &[&str],
     declared: &mut Declared,
 ) -> Result<Vec<String>, PathError> {
-    let walked = walked(first, names, declared, Walk::Listing, &mut |_| {}, None);
+    let gate: &mut Gate<'_> = &mut |_| Some(true);
+    let walked = walked(
+        first,
+        names,
+        declared,
+        Walk::Listing,
+        &mut |_| {},
+        Some(gate),
+    );
     walked.map(|(found, _)| texts(found))
 }
 
@@ -656,7 +658,7 @@ fn walked(
 ) -> Result<(Vec<(String, bool)>, usize), PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
-    let listing = walk == Walk::Listing && gate.is_some();
+    let listing = walk == Walk::Listing;
     let read = if listing { Walk::Placed } else { walk };
     // A state holds whether its text is the root's own: the root, or an inline module of the
     // root's own text, whose sibling includes the walk splices where it selects the module.
