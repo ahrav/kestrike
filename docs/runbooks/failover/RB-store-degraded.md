@@ -3,18 +3,18 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
-| Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); a shell on `{reconciler_host}` (steps 1 and H1); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
+| Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
 | Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 1). |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), for a host clock that reads wrong (step H1), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (steps 1 and H1). |
 | Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
@@ -63,7 +63,8 @@
   with `state` `Unobserved` and `source` `Store` and their `error`, and `client`. A running unit names a tick's
   failed store reads in its journal, one line a tick:
   `kestrike-reconciler: tick <n>: store: GetItem of <key> returned <fault>`, the key and the fault of the tick's
-  first failed read, with the count where more than one read failed
+  first failed read, with the count where more than one read failed and with the tick's first call that
+  ended before a complete reply, as `Fault { ..., stage: <stage>, step: <step>, kind: <kind>, ... }`
   ([the reconciler guide](../../agents/reconciler.md#failed-reads)); a row's `error` reads
   `Unavailable(<fault>)` where every failed read of its tick returned that fault. Tell the faults apart by
   the line. A code, such as `AccessDeniedException`, `ThrottlingException`,
@@ -106,10 +107,10 @@
     code, and every code this list does not name: escalate to `{escalation_store}` with the line and its
     count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired;
     escalate to `{escalation_owner}` with the line and the time `date -u` prints on `{reconciler_host}`
-    beside a reference clock's. `Unsent`: read the tick's `instances:` and `volumes:` lines. Where one reads `failed at Credentials`
+    beside a reference clock's. `Unsent`: where the line's lost call reads `stage: Credentials`
     ([the reconciler guide](../../agents/reconciler.md#credential-read)), escalate to `{escalation_owner}`
-    with the lines; such a line is another call's of the same tick, and its absence rules no credential
-    failure out. In both cases go on to step 2 for an outage that the hosts' entries or the provider's check
+    with the line; the line names one call of its tick, so another `stage` rules no credential failure
+    out. In both cases go on to step 2 for an outage that the hosts' entries or the provider's check
     show.
   - The reconciler's: `client` reads `ClientWithdrawn`, or the unit stopped on exit 3. Read its alarm in the last
     line `ClientWithdrawn: the store client's alarm reads ...` of that run
@@ -161,7 +162,8 @@
       `{reconciler_host}` by [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path).
       A `step` of `lookup`, or a lookup of a second or more or with no address, names the host's name service.
       A `step` of `unknown-issuer`, an issuer that is no public authority, or an `openssl` read that does not
-      connect names the host's network path. Escalate to `{escalation_network}` with the line and the two
+      connect names the host's network path. For a `step` that names a cause of the TLS handshake, follow
+      [step H1](#step-h1-read-the-hosts-resolver-clock-and-peer). Escalate to `{escalation_network}` with the line and the two
       readings, tell `{escalation_owner}`, and send `{escalation_store}` the provider's check alone: the store
       holds no act for it. Change no resolver file and no trust store under this runbook. Where the line names
       neither step and both readings are clean, take the branch for every other stopped state.
@@ -180,16 +182,13 @@
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 for the outage with the hosts' entries.
   - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the
-    provider's check of this step passes: make this step's two reads on `{reconciler_host}`. A lookup of a
-    second or more or with no address names the host's name service: a run's read fails at its lookup once no
-    lookup has answered for 30 s. An issuer that is no public authority, or an `openssl` read that does not
-    connect, names the host's network path. Under a run a failed read prints no line. Escalate to
-    `{escalation_network}` with the readings and the status lines, tell `{escalation_owner}`, and go on to
-    step 2 for the hosts. Change no resolver file and no trust store under this runbook. Where the readings
-    are clean, go on to step 2. Clean readings name no fault of the host's network path, and none of its
-    name service where the host holds an IPv6 address beyond its loopback's: `getent` asks for the address
-    families in which the host holds such an address and the run asks for both, so on a host with no IPv6
-    address the lookup can answer at once while the run waits for an IPv6 query that the name server drops.
+    provider's check of this step passes: read the `step` at the end of the ticks' `store:` lines, make this
+    step's two reads on `{reconciler_host}`, and read both as the exit 1 branch above does. Escalate to
+    `{escalation_network}` with the readings, the `store:` lines and the status lines, tell
+    `{escalation_owner}`, and go on to step 2 for the hosts. Where they name neither, go on to step 2. Clean
+    readings name no fault of the host's network path, and none of its name service where the host holds an
+    IPv6 address beyond its loopback's: on a host with none, `getent` can answer at once while the run waits
+    for an IPv6 query that the name server drops, and the line's `step` of `lookup` then names the fault.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit's state, the documents and entries, and the two readings on `{reconciler_host}`.
@@ -596,3 +595,35 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the escalation record.
+
+## A store call lost on the reconciler host's own path
+
+### Step H1: Read the host's resolver, clock and peer
+
+- **Effect:** READ-ONLY
+- **Precondition:** step 1 read, in a line of the unit, a `step` of `lookup` or a cause of the TLS handshake:
+  `expired`, `not-valid-yet`, `not-valid-for-name`, `bad-certificate` or `alert-<code>` (`Step` in
+  `crates/kestrike-aws/src/wire.rs`).
+- **Target proof:** the unit and `{reconciler_host}`; the line's `action`, `step` and `kind`.
+- **Action:** on `{reconciler_host}`, beside step 1's two reads, by the line's `step`:
+  - `lookup`: read which name servers the host asks, `cat /etc/resolv.conf`.
+  - `expired` or `not-valid-yet`: read the host's clock, `date -u`, against a trusted source. The service
+    holds a certificate's dates to the host's wall clock, so a host whose clock is wrong reads a sound
+    certificate so.
+  - Every cause of the handshake: read the dates and the names of the certificate the peer presents, with
+    `-dates -ext subjectAltName` added to the `openssl x509` of step 1's second read, run under
+    `timeout 10`. `not-valid-for-name`: the certificate names another host than the endpoint.
+    `bad-certificate`: it fails another check. `alert-<code>`: the peer ended the handshake with the fatal
+    alert of that code in the TLS alert registry; 40, `handshake_failure`, is a peer that shares no cipher
+    suite with the service.
+
+  Each read is made after the lost call, with a lookup and a connection of its own: it shows what the host
+  and the peer answer now. Escalate to `{escalation_network}` with the line and the reads, or to
+  `{escalation_owner}` where the host's clock reads wrong.
+- **Expected invariant:** the reads change nothing on the host, and the unit goes on as step 1 read it.
+- **Timeout:** 10 s for the read of the peer's certificate.
+- **Deviation:** a read's command is absent on the host, fails or reaches its 10 s: record that result as the
+  read's, and escalate with the line and the reads that were made.
+- **Retry or reconcile:** each read may repeat.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the line that names the `step`, and each read's command, output and time.
