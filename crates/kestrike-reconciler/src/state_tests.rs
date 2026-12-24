@@ -1,8 +1,13 @@
 use std::fs;
+use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 
 use kestrike::storage::store::{Watermark, WatermarkLog};
 
@@ -73,6 +78,126 @@ fn spawned_noting(
     let child = command.stdout(piped()).stderr(piped()).spawn();
     drop(spawning);
     child?.wait_with_output()
+}
+
+/// The byte on the gate that lets a child at its hook go on to its exec. Any other byte ends the child there.
+const GO: u8 = b'g';
+
+/// The next byte of the notes pipe, and the pipe's end where each writer has closed it with no byte left.
+fn noted(notes: &mut PipeReader) -> Result<char, ErrorKind> {
+    let mut note = [0];
+    notes.read_exact(&mut note).map_err(|error| error.kind())?;
+    Ok(char::from(note[0]))
+}
+
+/// The gate of the case below and the thread that spawns its child. The child stands at its hook until it
+/// reads a byte of the gate. [`Gated::ended`] writes that byte and joins the thread, whose spawn reaps the
+/// child, and the drop calls it with a byte other than [`GO`] where the case has not: the drop runs on the
+/// unwind of a failed assertion too, so the case leaves no child behind on a pass or on a failure. The gate's
+/// write end stays open until this value drops, behind the thread's end.
+struct Gated {
+    go: PipeWriter,
+    spawner: Option<JoinHandle<io::Result<Output>>>,
+}
+
+impl Gated {
+    /// Writes `word` on the gate, joins the spawning thread and returns the exit status of the child it
+    /// spawned. Returns a text where no status stands: the spawn's error, as it is for a child the gate ended
+    /// at its hook, a panic of the thread, or no thread. A write that finds no reader changes nothing: the
+    /// spawn has returned then. The caller holds no [`Counted`], since the thread's spawn waits for its drop.
+    fn ended(&mut self, word: u8) -> Result<ExitStatus, String> {
+        let Some(spawner) = self.spawner.take() else {
+            return Err("no thread spawned a child".to_owned());
+        };
+        let _ = self.go.write_all(&[word]);
+        match spawner.join() {
+            Ok(output) => output
+                .map(|output| output.status)
+                .map_err(|error| error.to_string()),
+            Err(_) => Err("the spawning thread panicked".to_owned()),
+        }
+    }
+}
+
+impl Drop for Gated {
+    fn drop(&mut self) {
+        let _ = self.ended(!GO);
+    }
+}
+
+/// A child started beside a hold of a state directory's lock is forked behind the hold and holds no copy of
+/// the lock. The case holds a [`Counted`], as each case of this file does that takes a lock, takes a state
+/// directory's lock, and starts a thread that spawns `true` through [`spawned_noting`]. The spawn writes `w`
+/// on the notes pipe ahead of its first wait. The child's hook, which runs behind its fork and ahead of its
+/// exec, writes `c` and stands at a read of the gate. The case reads one note under the lock, releases the
+/// lock, takes it again, and only then drops its `Counted`.
+///
+/// The expected values come from the rule. The second take of a released lock succeeds, and the note under
+/// the lock is `w`: the spawn waits for the hold's end. A spawn that waits for no hold, and finds no other
+/// spawn in flight, forks at once. The note under the lock is then `c`, the child stands at its hook with a
+/// copy of the lock's descriptor, and the second take is refused as busy. Beside another spawn in flight such
+/// a spawn writes `w` for its wait on that one, and the case can pass it: the case rejects it in a run of its
+/// own. No wait of the case is a pause: each is a read of a pipe that ends at a note or at the pipe's end.
+///
+/// Behind the hold the spawn goes on, so the next note is `c`, and the child let go runs `true` to its end. A
+/// spawn that writes `w` and forks no child fails there.
+#[test]
+fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_no_copy_of_it() {
+    let (mut notes, note) = io::pipe().unwrap();
+    let (gate, go) = io::pipe().unwrap();
+    let (note_fd, gate_fd, go_fd) = (note.as_raw_fd(), gate.as_raw_fd(), go.as_raw_fd());
+    let mut command = Command::new("true");
+    // SAFETY: the hook runs in the forked child ahead of its `execve`. `close`, `write` and `read` are
+    // async-signal-safe. The hook writes from the static byte string `b"c"` and reads into a stack buffer, on
+    // descriptors the child inherited; its error carries a raw number and allocates nothing. The spawning
+    // thread holds `note` and `gate` open until `spawned_noting` returns, and `gated` holds `go` open until it
+    // drops, behind that thread's end, so each number names an open pipe end at the fork. The hook closes its
+    // copy of the gate's write end first, so its read ends when this process exits with the gate unwritten.
+    unsafe {
+        command.pre_exec(move || {
+            let mut word = [0_u8];
+            let let_go = libc::close(go_fd) == 0
+                && libc::write(note_fd, b"c".as_ptr().cast(), 1) == 1
+                && libc::read(gate_fd, word.as_mut_ptr().cast(), 1) == 1
+                && word[0] == GO;
+            if let_go {
+                Ok(())
+            } else {
+                Err(io::Error::from_raw_os_error(libc::ECANCELED))
+            }
+        });
+    }
+    // `gated` stands ahead of the `Counted`, so an unwind drops the `Counted` before the drop joins the
+    // spawning thread, whose spawn waits for that drop.
+    let mut gated = Gated { go, spawner: None };
+    let scratch = Counted::new("beside-a-start");
+    let path = scratch.path().join("state");
+    let first = State::create(&path).unwrap();
+    gated.spawner = Some(thread::spawn(move || {
+        let output = spawned_noting(&mut command, || (&note).write_all(b"w").unwrap());
+        drop((note, gate));
+        output
+    }));
+    let under_the_lock = noted(&mut notes);
+    drop(first);
+    let again = State::open(&path)
+        .map(drop)
+        .map_err(|error| format!("{error:?}"));
+    drop(scratch);
+    assert_eq!(
+        (under_the_lock, again),
+        (Ok('w'), Ok(())),
+        "left: the note read under the lock, where `w` is a spawn that waits for the hold's end and `c` a \
+         child forked under the lock, and the second take of the lock behind its release"
+    );
+    let behind = noted(&mut notes);
+    let ran = gated.ended(GO).map(|status| status.success());
+    assert_eq!(
+        (behind, ran),
+        (Ok('c'), Ok(true)),
+        "left: the note behind the hold, where `c` is the child at its hook, and whether the child ran `true` \
+         to its end once the gate let it go"
+    );
 }
 
 #[test]
