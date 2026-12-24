@@ -38,7 +38,8 @@ fn ended(status: ExitStatus) -> EndedExit {
     }
 }
 
-pub(crate) fn sealed_7(
+pub(crate) fn sealed_as<const N: usize>(
+    schema: u16,
     (writer, host_key, boot): (Host, &[u8; 32], [u8; 16]),
     state: &HostState,
     entries: &[VolumeEntry],
@@ -50,7 +51,7 @@ pub(crate) fn sealed_7(
         sealed_at_us,
         next_due: 0,
     };
-    let mut bytes = writer.encode_as::<ENTRY_7>(7, state, entries, slot);
+    let mut bytes = writer.encode_as::<N>(schema, state, entries, slot);
     let tag = sha256::tag(&ReportKey::derive(host_key).0, DOMAIN, &bytes);
     bytes.extend_from_slice(&tag);
     bytes
@@ -64,9 +65,10 @@ fn a_reader_accepts_schema_6_and_schema_7_and_refuses_the_versions_beside_them()
         ended_exit: Some(ended(ExitStatus::Exited)),
         ..plain
     };
+    let six = sealed_as::<ENTRY_6>(6, (host(1), &KEY, [9; 16]), &state(), &[plain], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let six = writer.seal(&state(), &[plain], 0, 0).unwrap();
-    let seven = sealed_7((host(1), &KEY, [9; 16]), &state(), &[carrying], (2, 0));
+    writer.seal(&state(), &[plain], 0, 0).unwrap();
+    let seven = writer.seal(&state(), &[carrying], 0, 1_000).unwrap();
     assert_eq!((six.len(), seven.len()), (306 + 509, 306 + 535));
     let mut reader = Reader::default();
     let first = reader.accept(&six, key).unwrap();
@@ -128,8 +130,9 @@ fn a_schema_6_entry_refuses_what_schema_7_adds() {
         let bytes = entry.encode_as::<ENTRY_7>().expect("schema 7 carries it");
         assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry));
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-        let sealed = writer.seal(&state(), &[entry], 0, 0);
-        assert_eq!(sealed, Err(SealError::Field(refusal)), "{entry:?}");
+        let sealed = writer.seal(&state(), &[entry], 0, 0).unwrap();
+        let accepted = Reader::default().accept(&sealed, key).unwrap();
+        assert_eq!((accepted.schema, accepted.entries), (7, vec![entry]));
     }
     assert!(plain.encode_as::<ENTRY_6>().is_ok());
 }
@@ -361,9 +364,6 @@ fn a_schema_6_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness
         kept(Some(1), Some(1), Some(0)),
     ] {
         assert_eq!(unsealed.encode_as::<ENTRY_6>(), Err(ReportError::Field));
-        let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-        let sealed = writer.seal(&state(), &[unsealed], 0, 0);
-        assert_eq!(sealed, Err(SealError::Field(ReportError::Field)));
     }
 }
 
@@ -396,32 +396,9 @@ fn a_full_schema_7_report_is_max_len_bytes_and_accepts_to_its_entries() {
             ..bare(&format!("vol-{at:03x}"), RecordedRole::Owner)
         })
         .collect();
-    let bytes = sealed_7((host(1), &KEY, [9; 16]), &state(), &entries, (2, 0));
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    let bytes = writer.seal(&state(), &entries, 0, 0).unwrap();
     assert_eq!((bytes.len(), MAX_LEN), (68_786, 68_786));
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, report.entries), (7, entries));
-}
-
-#[test]
-fn a_writer_of_schema_6_seals_an_overtaken_exit_as_exited() {
-    let exit = |status| Exit {
-        operation: ExitOperation::new([7; 16]).unwrap(),
-        status,
-    };
-    let overtaken = VolumeEntry {
-        exit: Some(exit(ExitStatus::Overtaken)),
-        ..bare("vol-0a", RecordedRole::Owner)
-    };
-    let folded = overtaken.folded();
-    let expected = match SCHEMA {
-        6 => ExitStatus::Exited,
-        _ => ExitStatus::Overtaken,
-    };
-    assert_eq!(folded.exit, Some(exit(expected)));
-    assert_eq!(folded.encode().map(|_| ()), Ok(()));
-    let waiting = VolumeEntry {
-        exit: Some(exit(ExitStatus::Waiting)),
-        ..overtaken
-    };
-    assert_eq!(waiting.folded(), waiting);
 }

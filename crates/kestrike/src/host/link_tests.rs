@@ -207,7 +207,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     assert_eq!(with(&status, 2, 0), Err(LinkError::Kind));
     assert_eq!(with(&status, 3, 0), Err(LinkError::Field), "phase 0");
     assert_eq!(with(&status, 3, 9), Err(LinkError::Field), "phase 9");
-    assert_eq!(with(&status, 5, 9), Err(LinkError::Field), "exit 9");
+    assert_eq!(with(&status, 5, 11), Err(LinkError::Field), "exit 11");
     assert_eq!(with(&status, 4, 0xff), Err(LinkError::Field), "presence");
     let mut zero_shard = status.clone();
     zero_shard[6..10].fill(0);
@@ -531,7 +531,7 @@ fn each_message_kind_writes_its_kind_byte_after_the_version() {
             (bytes[..2].to_vec(), bytes[2])
         })
         .collect();
-    assert!(kinds.iter().all(|(version, _)| version == &[0, 5]));
+    assert!(kinds.iter().all(|(version, _)| version == &[0, 6]));
     let mut seen: Vec<u8> = kinds.iter().map(|(_, kind)| *kind).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -628,30 +628,29 @@ fn a_version_6_status_decodes_the_end_labels_of_schema_7_and_refuses_an_ended_ex
     };
     let status = full(Phase::Serving, Some(Ended::Rerun));
     let entry = status.entry.unwrap();
-    let old = encoded(&Message::Status(Box::new(status)));
-    let later = |entry: &VolumeEntry, ending: u8| {
-        let mut bytes = old[..old.len() - ENTRY_6].to_vec();
-        bytes[..2].copy_from_slice(&6_u16.to_be_bytes());
-        bytes[super::HEADER + 2] = ending;
-        bytes.extend(entry.encode_as::<ENTRY_7>().unwrap());
-        bytes
-    };
+    let sealed = encoded(&Message::Status(Box::new(status)));
+    assert_eq!(sealed[..2], 6_u16.to_be_bytes());
+    let mut former = sealed[..sealed.len() - ENTRY_7].to_vec();
+    former[..2].copy_from_slice(&5_u16.to_be_bytes());
+    former.extend(entry.encode_as::<ENTRY_6>().unwrap());
+    let same = Message::Status(Box::new(status));
+    assert_eq!(decode(&former), Ok(same.clone()));
+    let ending = super::HEADER + 2;
     for (code, label) in [(9, Ended::RoleChanged), (10, Ended::Takeover)] {
-        let expected = Status {
+        let labelled = Status {
             ended: Some(label),
             ..status
         };
-        let decoded = decode(&later(&entry, code));
-        assert_eq!(
-            decoded,
-            Ok(Message::Status(Box::new(expected))),
-            "{label:?}"
-        );
-        let mut former = old.clone();
-        former[super::HEADER + 2] = code;
-        assert_eq!(decode(&former), Err(LinkError::Field), "{label:?}");
+        let bytes = encoded(&Message::Status(Box::new(labelled)));
+        assert_eq!(bytes[ending], code, "{label:?}");
+        assert_eq!(decode(&bytes), Ok(Message::Status(Box::new(labelled))));
+        let mut refused = former.clone();
+        refused[ending] = code;
+        assert_eq!(decode(&refused), Err(LinkError::Field), "{label:?}");
     }
-    assert_eq!(decode(&later(&entry, 11)), Err(LinkError::Field));
+    let mut past = sealed.clone();
+    past[ending] = 11;
+    assert_eq!(decode(&past), Err(LinkError::Field));
     let kept = VolumeEntry {
         ended_exit: Some(EndedExit {
             exit: Exit {
@@ -663,8 +662,8 @@ fn a_version_6_status_decodes_the_end_labels_of_schema_7_and_refuses_an_ended_ex
         }),
         ..entry
     };
-    let ending = old[super::HEADER + 2];
-    assert_eq!(decode(&later(&kept, ending)), Err(LinkError::Field));
-    let same = Message::Status(Box::new(status));
-    assert_eq!(decode(&later(&entry, ending)), Ok(same));
+    let mut carrying = sealed[..sealed.len() - ENTRY_7].to_vec();
+    carrying.extend(kept.encode_as::<ENTRY_7>().unwrap());
+    assert_eq!(decode(&carrying), Err(LinkError::Field));
+    assert_eq!(decode(&sealed), Ok(same));
 }

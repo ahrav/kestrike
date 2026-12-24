@@ -60,11 +60,11 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-/// Link version 5 carries each status's [`Incarnation`] and a 509-byte schema-6 report entry. Changes to the report
+/// Link version 6 carries each status's [`Incarnation`] and a 535-byte schema-7 report entry. Changes to the report
 /// schema or `ENTRY_LEN` require a new link version. Readers return [`LinkError::Version`] on a version mismatch
 /// before decoding the remaining fields.
-pub const VERSION: u16 = 5;
-const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 5);
+pub const VERSION: u16 = 6;
+const _: () = assert!(crate::failover::report::SCHEMA == 7 && ENTRY_LEN == 535 && VERSION == 6);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -429,9 +429,6 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         .map(VolumeEntry::encode)
         .transpose()
         .map_err(LinkError::Entry)?;
-    if VERSION == 5 && usize::from(ended_code(status.ended)) > ENDINGS_5 {
-        return Err(LinkError::Field);
-    }
     let mut out = header(out, STATUS_LEN, Kind::Status)?;
     let present = [
         (status.tenure.is_some(), TENURE),

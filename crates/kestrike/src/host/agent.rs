@@ -672,12 +672,11 @@ impl Agent {
                     let age = own.recovery.age_us.zip(waited);
                     own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
                 }
-                let sealed = VolumeEntry {
+                let entry = VolumeEntry {
                     phase: Some(status.phase),
                     ended: status.ended,
                     ..own
                 };
-                let entry = sealed.folded();
                 entry.encode().is_ok().then_some(entry)
             })
             .take(MAX_ENTRIES)

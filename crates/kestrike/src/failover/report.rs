@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 6 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 7 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-6 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the schema-7 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -158,7 +158,7 @@ pub use headroom::{
 pub use observed::{Observed, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 6;
+pub const SCHEMA: u16 = 7;
 pub const READS: (u16, u16) = (6, 7);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
@@ -1626,34 +1626,6 @@ impl VolumeEntry {
             kept.installed.is_some() && kept.omitted.is_some() && kept.expired.is_none()
         };
         self.ended_exit.is_none() && self.witness.is_none() && self.retention.is_none_or(counted)
-    }
-
-    pub(crate) fn folded(self) -> Self {
-        if SCHEMA > 6 {
-            return self;
-        }
-        let exit = self.exit.map(|exit| match exit.status {
-            ExitStatus::Overtaken => Exit {
-                status: ExitStatus::Exited,
-                ..exit
-            },
-            _ => exit,
-        });
-        let ended = self.ended.map(|ended| match ended {
-            Ended::RoleChanged | Ended::Takeover => Ended::Rerun,
-            ended => ended,
-        });
-        let counted = |kept: &Retention| {
-            kept.installed.is_some() && kept.omitted.is_some() && kept.expired.is_none()
-        };
-        Self {
-            exit,
-            ended,
-            retention: self.retention.filter(counted),
-            ended_exit: None,
-            witness: None,
-            ..self
-        }
     }
 
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts

@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (5, 5), (5, 5)),
-    ("Report", (6, 6), (6, 6)),
+    ("Link", (5, 6), (5, 5)),
+    ("Report", (6, 7), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -316,34 +316,33 @@ fn the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_brea
 }
 
 #[test]
-fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_seals_the_next_forms()
- {
+fn this_build_admits_a_wave_with_the_readers_build_and_none_with_a_build_that_reads_one_form() {
     let current = FormatSet::current();
     let reads = |low: u32, writes: u32| Versions {
         reads: (low, low + 1),
         writes: (writes, writes),
     };
-    assert_eq!(current.versions(Family::Link), reads(5, 5));
-    assert_eq!(current.versions(Family::Report), reads(6, 6));
+    assert_eq!(current.versions(Family::Link), reads(5, 6));
+    assert_eq!(current.versions(Family::Report), reads(6, 7));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let landed = with(Versions::one(5), Versions::one(6));
-    let sealing = with(reads(5, 6), reads(6, 7));
+    let one_form = with(Versions::one(5), Versions::one(6));
+    let readers = with(reads(5, 5), reads(6, 6));
     for (present, target) in [
-        (&landed, &current),
-        (&current, &landed),
-        (&current, &sealing),
-        (&sealing, &current),
+        (&one_form, &readers),
+        (&readers, &one_form),
+        (&readers, &current),
+        (&current, &readers),
     ] {
         assert_eq!(compatible(present, target), Ok(()));
     }
     let direct = FormatRefusal::PresentReads(Family::Link);
-    assert_eq!(compatible(&landed, &sealing), Err(direct));
-    assert!(compatible(&sealing, &landed).is_err());
+    assert_eq!(compatible(&one_form, &current), Err(direct));
+    assert!(compatible(&current, &one_form).is_err());
 }
 
 #[test]

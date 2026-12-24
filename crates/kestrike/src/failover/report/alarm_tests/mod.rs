@@ -1943,6 +1943,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "resumed-cut",
             "resumed-standby",
             "resumed-store",
+            "overtaken",
         ],
     ),
     (
@@ -2008,7 +2009,16 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     (
         "report",
         "entries.ended",
-        &["stopped", "rerun", "held", "deposed", "refused", "retired"],
+        &[
+            "stopped",
+            "rerun",
+            "held",
+            "deposed",
+            "refused",
+            "retired",
+            "role-changed",
+            "takeover",
+        ],
     ),
     (
         "report",

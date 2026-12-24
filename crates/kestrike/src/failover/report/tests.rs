@@ -22,9 +22,6 @@ const PERIOD: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
 const SEALED: u64 = 1_750_000_000_000_000;
 const WRITER_HOST: u64 = 0x0102_0304_0506_0708;
 const CONTRACT: &str = include_str!("contract.json");
-const EXITS: &[ExitStatus] = super::EXITS.split_at(EXITS_6).0;
-const ENDINGS: &[Ended] = super::ENDINGS.split_at(ENDINGS_6).0;
-const SEALED_MAX: usize = report_len(MAX_ENTRIES, ENTRY_LEN);
 
 fn volume(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
@@ -189,6 +186,18 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             operation: operation(0x77),
             status: ExitStatus::Received,
         }),
+        ended_exit: Some(EndedExit {
+            exit: Exit {
+                operation: operation(0x55),
+                status: ExitStatus::Restarting(Restart::Planned),
+            },
+            tenure: (
+                ShardGeneration::new(3).unwrap(),
+                ActivatedEpoch::new(2).unwrap(),
+            ),
+            withdrawal: Some(Withdrawal::Planned),
+        }),
+        witness: Some(true),
         pressure: Pressure {
             frontier: known(10, 64),
             ancestry: known(2, 4),
@@ -225,7 +234,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             first_damage: Some(Damage::Chunk),
             installed: Some(37),
             omitted: Some(2),
-            expired: None,
+            expired: Some(1),
             held_units: 40,
             failed_units: 1,
             unread_units: 0,
@@ -579,6 +588,13 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "operation": hex(&exit.operation.bytes()),
             "status": exit_label(exit.status),
         })),
+        "ended_exit": e.ended_exit.map(|ended| json!({
+            "operation": hex(&ended.exit.operation.bytes()),
+            "status": exit_label(ended.exit.status),
+            "tenure": { "g": ended.tenure.0.get(), "a": ended.tenure.1.get() },
+            "withdrawal": ended.withdrawal.map(withdrawal_label),
+        })),
+        "witness": e.witness,
         "pressure": {
             "frontier": gauge(e.pressure.frontier),
             "ancestry": gauge(e.pressure.ancestry),
@@ -614,7 +630,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
     let retention = e.retention.map(|k| {
         json!({
             "first_damage": k.first_damage.map(kebab), "installed": k.installed, "omitted": k.omitted,
-            "held_units": k.held_units, "failed_units": k.failed_units, "unread_units": k.unread_units,
+            "expired": k.expired, "held_units": k.held_units, "failed_units": k.failed_units, "unread_units": k.unread_units,
             "suffix_damage": k.suffix_damage, "suffix_tails": k.suffix_tails,
             "suffix_dropped": k.suffix_dropped, "suffix_unread": k.suffix_unread,
             "slot_superseded": k.slot_superseded, "slot_withheld": k.slot_withheld,
@@ -1021,9 +1037,11 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     let field = row["field"].as_str().unwrap();
     let encoding = row["encoding"].as_str().unwrap();
     let width = match encoding {
-        "u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence" => Some(1),
+        "u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence" | "account" => {
+            Some(1)
+        }
         "u16" => Some(2),
-        "u32" | "magic" => Some(4),
+        "u32" | "known_u32" | "magic" => Some(4),
         "u64" => Some(8),
         "flagged_u32" => Some(5),
         "flagged_u64" => Some(9),
@@ -1039,8 +1057,10 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         let path = path.strip_prefix("entries.").unwrap_or(path);
         path.split('.').try_fold(scope, |value, key| value.get(key))
     };
-    let parent = field.rsplit_once('.').map(|(parent, _)| parent);
-    if parent.is_some_and(|parent| at(parent) == Some(&Value::Null)) {
+    let mut above = std::iter::successors(field.rsplit_once('.'), |(parent, _)| {
+        parent.rsplit_once('.')
+    });
+    if above.any(|(parent, _)| at(parent) == Some(&Value::Null)) {
         assert!(
             bytes.iter().all(|&byte| byte == 0),
             "{field} under a null field"
@@ -1063,6 +1083,20 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     let got = match encoding {
         "magic" => return assert_eq!(bytes, MAGIC),
         "zero" => return assert_eq!(bytes, [0]),
+        "zeros" => return assert!(bytes.iter().all(|&byte| byte == 0), "{field}"),
+        "account" => {
+            // Bit 0 is the account, bit 1 the witness the row names, and the six bits above them the label code 0.
+            let witness = row["witness"].as_str().unwrap();
+            assert_eq!(bytes[0] >> 2, 0, "{field}");
+            let present = bytes[0] & 1 == 1;
+            assert_eq!(at(field) != Some(&Value::Null), present, "{field}");
+            let set = (bytes[0] & 2 != 0).then_some(true);
+            return assert_eq!(at(witness), Some(&json!(set)), "{witness}");
+        }
+        "known_u32" => match be(bytes) {
+            unknown if unknown == u64::from(u32::MAX) => Value::Null,
+            count => json!(count),
+        },
         "count" => return assert_eq!(usize::from(bytes[0]), entries),
         "presence" => {
             return assert_eq!(
@@ -1229,6 +1263,9 @@ fn assert_wire_table(contract: &Value) {
         for bit in row["after"].as_array().into_iter().flatten() {
             named.insert(bit.as_str().unwrap().to_owned());
         }
+        if let Some(witness) = row["witness"].as_str() {
+            named.insert(witness.to_owned());
+        }
         for part in ["label", "class"] {
             if let Some(label) = row[part]["field"].as_str() {
                 named.insert(label.to_owned());
@@ -1345,9 +1382,10 @@ fn fields_and_fixtures() {
         ("entry", ENTRY_LEN),
         ("entry_authority", AUTHORITY_LEN),
         ("entry_recovery", RECOVERY_LEN),
+        ("entry_ended_exit", ENDED_EXIT),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
-        ("max_len", SEALED_MAX),
+        ("max_len", MAX_LEN),
     ] {
         assert_eq!(
             layout[name],
@@ -1544,6 +1582,7 @@ fn fields_and_fixtures() {
         distinct(),
         VolumeEntry {
             retention: None,
+            witness: None,
             ..distinct()
         },
     ];
@@ -2349,15 +2388,21 @@ mod field_by_field {
         if !(ordered && retained) {
             return Err(ReportError::Field);
         }
-        let retention = match (r.u8()?, r.take::<{ RETENTION - 1 }>()?) {
-            (0, rest) if rest == [0; RETENTION - 1] => None,
-            (1, rest) => {
+        let counted = |count: u32| (count != u32::MAX).then_some(u64::from(count));
+        let (retention, witness) = match (r.u8()?, r.take::<{ RETENTION - 1 }>()?) {
+            (0, rest) if rest == [0; RETENTION - 1] => (None, None),
+            (first @ (1 | 3), rest) => {
                 let mut rest = Bytes(&rest);
+                let first_damage = optional(&mut rest, DAMAGES)?;
+                let (installed, omitted, expired) = (rest.u32()?, rest.u32()?, rest.u32()?);
+                if rest.u32()? != 0 {
+                    return Err(ReportError::Flag);
+                }
                 let retention = Retention {
-                    first_damage: optional(&mut rest, DAMAGES)?,
-                    installed: Some(rest.u64()?),
-                    omitted: Some(rest.u64()?),
-                    expired: None,
+                    first_damage,
+                    installed: counted(installed),
+                    omitted: counted(omitted),
+                    expired: counted(expired),
                     held_units: rest.u64()?,
                     failed_units: rest.u32()?,
                     unread_units: rest.u32()?,
@@ -2378,7 +2423,7 @@ mod field_by_field {
                 if !consistent {
                     return Err(ReportError::Field);
                 }
-                Some(retention)
+                (Some(retention), (first == 3).then_some(true))
             }
             _ => return Err(ReportError::Flag),
         };
@@ -2407,6 +2452,7 @@ mod field_by_field {
         };
         let invalidations = take_gauge(r)?;
         let (read_defects, served) = (take_u64(r)?, take_u64(r)?);
+        let ended_exit = take_ended_exit(r)?;
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2428,8 +2474,8 @@ mod field_by_field {
             checkpoint_age_us,
             captures,
             exit,
-            ended_exit: None,
-            witness: None,
+            ended_exit,
+            witness,
             pressure,
             registrants,
             hold,
@@ -2468,6 +2514,34 @@ mod field_by_field {
             }
         }
     }
+    /// The ended exit: a status at or past the withdrawal, a nonzero operation, a tenure and a withdrawal label, or
+    /// 26 zero bytes.
+    fn take_ended_exit(r: &mut Bytes<'_>) -> Result<Option<EndedExit>, ReportError> {
+        let status = optional(r, EXITS)?;
+        let operation = r.take::<16>()?;
+        let (g, a) = (r.u32()?, r.u32()?);
+        let withdrawal = optional(r, WITHDRAWALS)?;
+        let Some(status) = status else {
+            let zero = operation == [0; 16] && (g, a) == (0, 0) && withdrawal.is_none();
+            return zero.then_some(None).ok_or(ReportError::Flag);
+        };
+        let operation = ExitOperation::new(operation).ok_or(ReportError::Field)?;
+        let tenure = ShardGeneration::new(g.into())
+            .zip(ActivatedEpoch::new(a))
+            .ok_or(ReportError::Field)?;
+        let ahead = matches!(
+            status,
+            ExitStatus::Received | ExitStatus::Draining | ExitStatus::Resumed(_)
+        );
+        if ahead {
+            return Err(ReportError::Field);
+        }
+        Ok(Some(EndedExit {
+            exit: Exit { operation, status },
+            tenure,
+            withdrawal,
+        }))
+    }
 }
 
 /// The offset of the first entry.
@@ -2482,10 +2556,10 @@ const HOST: [usize; 15] = [
 /// own-record count, checkpoint, checkpoint age and capture counts, the exit code and the four gauge flags; then the
 /// twelve label bytes and the second flags byte of the recovery part, the flags of the attempt count, the age and
 /// the five times, the retention flag and its first-damage label, and the flags of the remaining gauges and counts.
-const LABELS: [usize; 55] = [
+const LABELS: [usize; 57] = [
     26, 35, 36, 37, 38, 39, 40, 41, 42, 51, 56, 77, 86, 95, 104, 121, 138, 155, 172, 189, 190, 191,
     192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 207, 216, 225, 234, 243, 252, 261, 262,
-    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500,
+    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500, 509, 534,
 ];
 
 /// REPORT-AUTHENTICATED and REPORT-BOUNDED: a flipped bit refuses with `Magic`, `Schema` or `Length` in the header
@@ -2528,7 +2602,7 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x0106 },
+            4 => ReportError::Schema { found: 0x0107 },
             5 => ReportError::Length,
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
@@ -2591,7 +2665,7 @@ fn mac_and_bounds() {
         "the reader's entry cap"
     );
     let largest = w.seal(&state, &full[..MAX_ENTRIES], 0, 0).unwrap();
-    assert_eq!(largest.len(), SEALED_MAX);
+    assert_eq!(largest.len(), MAX_LEN);
     let mut reader = Reader::default();
     assert_eq!(
         reader.accept(&largest, key_of).unwrap().entries.len(),
@@ -2759,7 +2833,8 @@ fn mac_and_bounds() {
         assert_eq!(Reader::default().accept(&bytes, key_of), expected, "{case}");
     };
     let checked = LABELS.iter().chain(&[
-        0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 270, 343, 351, 412, 508,
+        0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 266, 270, 274, 275, 278,
+        343, 351, 412, 508, 510, 525, 529, 533,
     ]);
     // The four values every byte takes hold neither the flip bit nor the `unverified` withdrawal code, so two more
     // edits write them: each kind then pairs the label with every serving, flag and refusal byte, and the withdrawn
@@ -3747,8 +3822,18 @@ fn largest(at: usize) -> VolumeEntry {
             operation: operation(0xFF),
             status: *EXITS.last().unwrap(),
         }),
-        ended_exit: None,
-        witness: None,
+        ended_exit: Some(EndedExit {
+            exit: Exit {
+                operation: operation(0xFF),
+                status: *EXITS.last().unwrap(),
+            },
+            tenure: (
+                ShardGeneration::new(u32::MAX.into()).unwrap(),
+                ActivatedEpoch::new(ActivatedEpoch::MAX).unwrap(),
+            ),
+            withdrawal: last(WITHDRAWALS),
+        }),
+        witness: Some(true),
         pressure: Pressure {
             frontier: top,
             ancestry: top,
@@ -3786,9 +3871,9 @@ fn largest(at: usize) -> VolumeEntry {
         },
         retention: Some(Retention {
             first_damage: Some(Damage::Content),
-            installed: Some(u64::MAX),
-            omitted: Some(u64::MAX),
-            expired: None,
+            installed: Some(u64::from(u32::MAX - 1)),
+            omitted: Some(u64::from(u32::MAX - 1)),
+            expired: Some(u64::from(u32::MAX - 1)),
             held_units: u64::MAX,
             failed_units: u32::MAX,
             unread_units: u32::MAX,
@@ -3881,7 +3966,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
     let bytes = writer(u64::MAX - 1)
         .seal(&host, &entries, u64::MAX, 0)
         .unwrap();
-    assert_eq!(bytes.len(), SEALED_MAX);
+    assert_eq!(bytes.len(), MAX_LEN);
     let report = Reader::default().accept(&bytes, key_of).unwrap();
     let expected = HostReport {
         schema: SCHEMA,

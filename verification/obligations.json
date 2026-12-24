@@ -11721,9 +11721,9 @@
         "failover::report::form_tests::a_witness_is_bit_1_of_the_account_s_first_byte_in_schema_7_and_stands_beside_an_account_alone",
         "failover::report::form_tests::a_schema_6_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness",
         "failover::report::form_tests::the_end_labels_of_schema_7_take_the_codes_9_and_10_in_one_byte_of_the_entry",
-        "host::agent::tests::a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_other_volumes",
+        "host::agent::tests::a_status_s_schema_7_values_seal_as_the_status_carries_them",
         "host::link::tests::a_version_6_status_decodes_the_end_labels_of_schema_7_and_refuses_an_ended_exit",
-        "failover::rollout::tests::landed::the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_seals_the_next_forms"
+        "failover::rollout::tests::landed::this_build_admits_a_wave_with_the_readers_build_and_none_with_a_build_that_reads_one_form"
       ],
       "controls": [],
       "reference": "failover/report/contract.json with its schema-2, schema-3, schema-4 and schema-5 refusal fixtures, the store double's commit and reply counts and the owner's device command counters; the controls run inside their witnesses as in-test computations: a conversion that folds the recorded-holder hold into report fails the_hold_causes_read_their_own_withdrawal_labels, a planted source naming VolumeEntry outside the allowlist and an allowlist path that is absent or names a report type only in a comment each fail report_types_appear_only_in_the_allowed_readers, a standby listing of the other shard admits in report_claims_change_no_reservation where the replacement listing refuses, and one store write and one authority event each change the snapshot of report_grants_no_authority; no production caller seals, accepts or builds a report on this revision, so a pass establishes the codec and contract only; two promises that the record kept before are smaller at schema 4: a sealed schema-3 report, which the build before read, refuses ahead of the key lookup, and bit 5 of the first flags byte under a serving state, which refused before, reads spent; no case runs the zone loop over a report of schema 3"

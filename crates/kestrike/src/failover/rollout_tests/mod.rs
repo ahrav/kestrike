@@ -254,7 +254,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
-                    schema: crate::failover::report::SCHEMA,
+                    schema: 6,
                 };
                 (host(number), hosted)
             })

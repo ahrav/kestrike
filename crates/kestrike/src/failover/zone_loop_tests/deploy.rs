@@ -3647,13 +3647,15 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         (committed.owner, committed.standby, committed.attempts),
         (target, None, before.attempts + 2)
     );
-    // The target reports how it took the shard: by its own restart, completed through the lineage arm at its bump.
+    // The target reports how it took the shard: its waiting run ended on the changed role, and its restart
+    // completed through the lineage arm at its bump.
     let lineage = |owned: &mut VolumeEntry| {
         owned.recovery = Recovery {
             kind: Some(RecoveryKind::Lineage),
             outcome: Some(RecoveryOutcome::Completed),
             ..Recovery::UNAVAILABLE
         };
+        owned.ended = Some(crate::failover::report::Ended::RoleChanged);
     };
     let mut named = None;
     let mut released = None;
@@ -3711,7 +3713,7 @@ fn an_exit_the_owner_reports_ended_for_the_operation_stops_the_resend() {
 
 #[test]
 fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
-    use crate::failover::report::form_tests::sealed_7;
+    use crate::failover::report::{ENTRY_7, form_tests::sealed_as};
     for (above, copies) in [(0, 1), (1, 2)] {
         let mut zone = Zone::new();
         zone.open(100);
@@ -3743,7 +3745,8 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
             zone.publish();
             let writer = (host(OWNER), &host_key(OWNER), [0xEE; 16]);
             let state = super::observe::host_state();
-            let sealed = sealed_7(writer, &state, &[entry], (round, u64::MAX / 2 + round));
+            let slot = (round, u64::MAX / 2 + round);
+            let sealed = sealed_as::<ENTRY_7>(7, writer, &state, &[entry], slot);
             zone.fixture.world.reports.insert(host(OWNER), sealed);
             zone.surveyed();
         }
