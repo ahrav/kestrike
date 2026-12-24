@@ -94,14 +94,18 @@ usable transfer selects. The check returns its refusals in this order:
 `Table(Geometry(..))`, `HeaderFit { .. }` for a largest transfer whose
 buffer is below the record chunk, `Departs { .. }`, then
 `Table(DepthExceedsDevice { .. })` for an effective queue depth below the
-selected shape's table. After a proven controller stop, `kestrike-soak`
-reports the refusal on a line that starts `kestrike-soak: attach shape: `
-and exits 2. A stop error takes precedence; an unproven stop parks the
-process. Ahead of that check, the controller attach of a volume whose
-ownership is by NVMe reservations refuses a device whose effective limits
-do not hold the reservation share: a queue that grants 2 commands or fewer,
-or a largest transfer below the Report's bytes. That refusal reads
-`kestrike-soak: attach: SpdkAttachError::ReservationLimits`.
+selected shape's table. `kestrike-soak` reports the refusal on a line that
+starts `kestrike-soak: attach shape: ` and exits 2 once the controller's
+stop is proven and the teardown behind it has ended inside its 30 seconds.
+The process parks, and returns no exit status, where the stop stays
+unproven and where that teardown passes its 30 seconds. A stop error takes
+the refusal's place. Ahead of that check, the controller attach of a volume
+whose ownership is by NVMe reservations refuses a device whose effective
+limits do not hold the reservation share: a queue that grants 2 commands or
+fewer, or a largest transfer below the Report's bytes. That refusal reads
+`kestrike-soak: attach: SpdkAttachError::ReservationLimits` and exits 2
+once the attach's rollback has disabled and detached the controller; where
+the rollback leaves the controller attached, the process parks.
 
 The state directory must be a 0700 directory of the running user under
 ancestors only root or that user can write, outside `/run` and `/var/run`.

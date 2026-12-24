@@ -172,7 +172,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   or falling reading defers the step. A value outside its bound exits 2 ahead of the owner lock on a line that
   names the input and its bound. A second limit on `KESTRIKE_N_REG` is read later: the attach, behind
   the soak store's spent attempt, refuses a Report above the largest transfer the device grants, where that
-  is below 262,144 bytes. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
+  is below 262,144 bytes. That refusal reads `kestrike-soak: attach: SpdkAttachError::ReservationLimits`, as
+  does the refusal of a queue that grants 2 commands or fewer. The optional inputs and their defaults:
+  `KESTRIKE_SOAK_SECONDS` 60,
   `KESTRIKE_SOAK_SEED` 1, and `KESTRIKE_ALLOW_NO_IOMMU` off unless it reads `1`. The gated owner case's
   values are the starting values (`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a
   window of 10,000,000, a period of 100,000, a clock error of 0); no run on a device has measured a pass
@@ -207,8 +209,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   `{escalation_owner}` ahead of the first soak.
 - The pages: at every `KESTRIKE_N_REG` the run admits the soak's arena maps four 2 MiB hugepages on NUMA node 0;
   in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
-  it for the memory DPDK itself locks for the device. DPDK's own allocations draw from the same hugepage pool;
-  no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
+  it for the memory DPDK itself locks for the device. That limit is the soft `RLIMIT_MEMLOCK` of the running
+  thread, and a thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has none; the
+  capability in a child user namespace keeps the soft limit. DPDK's own allocations draw from the same
+  hugepage pool; no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
   `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
   unless it ends with `arena rollback retained` and a mapping, the act: reserve that many free pages of that
   size on those nodes beyond the environment's draw (behind the second, or raise the hugetlb limit of the
@@ -260,7 +264,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   the receipt's last line reads `concluded: failed`; a build that writes none ends its receipt at the lifecycle
   line. SIGINT and SIGHUP end a run where it stands. A parked soak, whose stop the device did not prove, holds
   its mappings and commands and ignores SIGTERM; a kill, a closed session or a unit's stop timeout ends its
-  custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
+  custody, so no timeout fences a park. A proven stop can end in a park as well: the unregistration, the detach
+  and the environment's finish run under one deadline of 30 seconds, and a teardown that passes it parks the
+  process, which returns no exit status. A refused attach whose rollback left the controller attached parks
+  the process as well. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
 - The verdict's reach: the device acceptance mode judges S1 and S2 and reads S3's `reservations=` and S4. Its
