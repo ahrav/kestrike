@@ -1337,9 +1337,8 @@ pub struct Gate {
     /// that its log leaves out ([`Gate::staged`]).
     unsupplied: bool,
     omitted: bool,
-    /// A fitting tick read the owner of a listed shard changed, with no transfer that explains it
-    /// ([`Gate::taken`]), while the engaged gate held a halt of another reason than `Takeover`. The latch behind the
-    /// `Resume` that ends that halt latches `Takeover` for it and clears it, and an install clears it.
+    /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
+    /// [`Gate::latch`] raises `Takeover` and clears `changed`. An install also clears `changed`.
     changed: bool,
 }
 
@@ -2514,21 +2513,21 @@ impl Gate {
         self.kept.remove(&shard)
     }
 
-    /// Notes an owner change that this tick's latch compared with no baseline: [`Gate::latch`] compares no owner
-    /// while a halt stands and stops at the halt it latches, and [`Gate::remember`] records the listed owner. A
-    /// kept baseline stands until a latch compares it, and a `Takeover` halt already states that owners changed,
-    /// so neither is noted.
+    /// `Gate::note` sets `changed` on the first qualifying takeover reading during a halt for a reason other than
+    /// `Takeover`.
     fn note(&mut self, observation: &Observation<'_>, taken: &BTreeSet<Shard>) {
         if self.changed {
             return;
         }
-        let under = (self.halt).is_some_and(|reason| reason != Reason::Takeover) && self.engaged();
+        let halted = (self.halt).is_some_and(|reason| reason != Reason::Takeover);
+        let engaged = self.engaged();
         let graded = |admitted: &Admitted| {
             let read = grade(&admitted.action, observation, &self.bounds);
             matches!(read, Grade::Unhealthy(Reason::Takeover))
         };
-        let moved = taken.iter().any(|shard| !self.kept.contains(shard));
-        self.changed = under && (moved || self.watched(observation).any(graded));
+        let mut moved = taken.iter();
+        let moved = moved.any(|shard| engaged || self.kept.contains(shard));
+        self.changed = halted && (moved || (engaged && self.watched(observation).any(graded)));
     }
 
     fn changes(&self, observation: &Observation<'_>) -> BTreeSet<Shard> {

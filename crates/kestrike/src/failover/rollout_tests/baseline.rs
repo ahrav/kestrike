@@ -1,5 +1,6 @@
 //! The gate keeps the takeover baseline of a shard its view omits until a tick compares the shard's owner with it.
 
+use super::complete::kept_shards;
 use super::gate::{admitted_pairs, solo, tick};
 use super::rules::{gate_with, handoff, logged, pairs};
 use super::*;
@@ -255,6 +256,86 @@ fn a_shard_listed_again_under_another_halt_keeps_its_baseline_for_the_resume() {
         world.later(1);
         let again = tick(&mut gate, &mut world, vec![Command::Resume]);
         assert_ne!(again.state, State::Halted, "{standing}");
+    }
+}
+
+/// The gate remembers a one-tick owner change for shard 2 while `StoreRegression` is latched, even after shard 2
+/// returns to its baseline owner.
+#[test]
+fn a_kept_baseline_s_shard_that_reads_another_owner_for_one_tick_under_a_halt_halts_behind_the_resume()
+ {
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    for engaged in [true, false] {
+        let mut world = solo();
+        let mut gate = gate();
+        let first = match engaged {
+            true => start(A, release(1, NEW)),
+            false => handoff(&world, 1, 7),
+        };
+        let admitted = tick(&mut gate, &mut world, vec![first]).admitted;
+        assert_eq!(
+            pairs(&admitted),
+            [(1, 1)],
+            "tick 1, engaged {engaged}: a start admits host 1's restart of shard 1, or a handoff its transfer"
+        );
+        world.later(1);
+        world.omitted.push(shard(2));
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            kept_shards(&gate),
+            [2],
+            "tick 2, engaged {engaged}: the view omits shard 2, and host 2 is its kept baseline"
+        );
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let alarmed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            read(&alarmed),
+            standing,
+            "tick 3, engaged {engaged}: the store client's alarm latches"
+        );
+        world.inputs.store_alarm = false;
+        if !engaged {
+            world.later(1);
+            let abandon = Command::Abandon { id: admitted[0].id };
+            let ended = tick(&mut gate, &mut world, vec![abandon]);
+            assert_eq!(
+                (ended.decisions, gate.unreleased().count()),
+                (vec![Decision::Accepted], 0),
+                "tick 3b: an abandon ends the handoff, and the gate with no wave is engaged no longer"
+            );
+        }
+        world.later(1);
+        world.omitted.clear();
+        take(&mut world, 2);
+        let under = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (read(&under), kept_shards(&gate)),
+            (standing, vec![2]),
+            "tick 4, engaged {engaged}: the view lists shard 2 under host 4, under the store halt"
+        );
+        world.later(1);
+        world.records.get_mut(&shard(2)).unwrap().owner = host(2);
+        let back = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            read(&back),
+            standing,
+            "tick 5, engaged {engaged}: the view lists shard 2 under host 2 again"
+        );
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (read(&resumed), admitted_pairs(&resumed)),
+            (TAKEOVER, vec![]),
+            "tick 6, engaged {engaged}: the resume reads the owner that shard 2 had on tick 4"
+        );
+        world.later(1);
+        let again = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (again.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "tick 7, engaged {engaged}: one further resume ends that halt"
+        );
     }
 }
 
