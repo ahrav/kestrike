@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crate::exact_child::{self, ExactChild};
 
-use super::fixture::{BDF, Fixture, data_opened, make_fifo, release, run_body};
+use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
 use super::fixture_tests::readable_within;
 use super::held_directory::{CALLS, opened_path};
 use super::lock::{DeviceLock, OwnerLock, overflow_uid};
@@ -84,6 +84,16 @@ const NO_WATCH: &str = "the kernel queues a watch's open event at an O_PATH pin,
 /// a pin that became an open for reading would, ends with its child at this bound and fails its case; on the
 /// suite's own thread it would hold the suite.
 const CHILD: Duration = Duration::from_secs(60);
+
+/// Runs the case `id` in a one-case child of the test executable, where the case makes its fixture, and fails
+/// it where that child does not pass within [`CHILD`].
+fn passed_in_a_child(id: &str) {
+    let outcome = ExactChild::spawn(id, &[])
+        .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
+        .finish(Instant::now() + CHILD);
+    let credited = exact_child::credited(id, &outcome);
+    assert!(credited, "{id} in a fresh child: {outcome:?}");
+}
 
 /// Places a link to `target` at `link`, runs `acquire` and reads the lock path and the target while the
 /// result of `acquire` is still held, so a lock taken through the link shows on the target.
@@ -433,13 +443,12 @@ fn a_device_lock_file_reads_mode_0600_as_made() {
 /// each writer the case opens.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
-    let id = "bind::lock_link_tests::a_fifo_at_a_lock_path_is_refused_with_no_open_for_data";
-    run_body(id, CHILD, fifo_refused_with_no_open_for_data);
-}
-
-/// The body of `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`, which makes its fixture in the
-/// case's child.
-fn fifo_refused_with_no_open_for_data() {
+    const ID: &str =
+        "bind::lock_link_tests::a_fifo_at_a_lock_path_is_refused_with_no_open_for_data";
+    if !exact_child::is_child(ID) {
+        return passed_in_a_child(ID);
+    }
+    exact_child::report(&exact_child::entered(ID));
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
@@ -528,13 +537,11 @@ struct Raced {
 /// lock alone, so an entry that stays at the name fails the case and makes no read of it wait.
 #[test]
 fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
-    let id = "bind::lock_link_tests::an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood";
-    run_body(id, CHILD, entry_made_ahead_of_the_create_judged);
-}
-
-/// The body of `an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood`, which makes its
-/// fixture in the case's child.
-fn entry_made_ahead_of_the_create_judged() {
+    const ID: &str = "bind::lock_link_tests::an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood";
+    if !exact_child::is_child(ID) {
+        return passed_in_a_child(ID);
+    }
+    exact_child::report(&exact_child::entered(ID));
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
