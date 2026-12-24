@@ -1340,8 +1340,8 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
             let (_, outcomes) = cell.tick();
             ticks += 1;
             assert!(ticks <= TICKS, "cycle {cycle}: no standby in {TICKS} ticks");
-            let capped = |outcome: &&Outcome| outcome.verdict == Verdict::Alarm(Reason::EntryCap);
-            assert_eq!(outcomes.iter().find(capped), None, "cycle {cycle}");
+            let alarm = |outcome: &&Outcome| matches!(outcome.verdict, Verdict::Alarm(_));
+            assert_eq!(outcomes.iter().find(alarm), None, "cycle {cycle}");
             let held = cell.volume(1);
             gone |= (held.event(seq)).is_none_or(|entry| entry.kind == EventKind::Gone);
             let hosts = (1..=6).filter_map(Host::new);
@@ -1365,7 +1365,6 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
 
 #[test]
 fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_one_sheds() {
-    use crate::failover::attachments::Peer;
     use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
     use crate::failover::records::{ERA, MAX_EVENTS};
     use crate::failover::standbys::Closed;
@@ -1375,22 +1374,13 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
         marked(&cell.volume(1), owner)
     });
     let (seq, _) = cell.volume(1).deposed(owner).unwrap();
-    plant_volume(&cell, 1, |held| {
-        while held.events.len() < MAX_EVENTS {
-            held.push(EventKind::Detach, Host::new(40).unwrap(), ERA)
-                .unwrap();
-        }
-    });
+    fill(&cell, Host::new(40).unwrap());
     take_over(&cell, 1);
     let before = cell.volume(1);
     let third = free_host(&cell, &[owner]);
     let bounds = *cell.bounds.bounds();
     assert_eq!(Closed::of(&before, third, &bounds), Some(Closed::EntryCap));
-    let peer_of = |host: Host| Peer {
-        host,
-        instance: instance(host.get()),
-    };
-    let peers: Vec<Peer> = (1..=6).filter_map(Host::new).map(peer_of).collect();
+    let peers = cell.fixture.directory().peers();
     let listed = cell.listed(1);
     let binding = Binding {
         instance: instance(third.get()),
@@ -1402,16 +1392,12 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
     let active = cell.shard(1).active;
     let shard = cell.shard(1).shard;
     assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    let written = volume_commits(&cell);
     let refused = peer.record_standby(&gate, shard, active, third, ERA, &bounds, &binding);
     assert_eq!(refused.err(), Some(ReconcileError::Conflict));
     assert_eq!(cell.volume(1), before, "the refused call wrote");
-    let mut seen = Vec::new();
-    let mut ticks = 0;
-    while !enrolled(&cell) {
-        seen.extend(cell.tick().1);
-        ticks += 1;
-        assert!(ticks <= TICKS, "no standby in {TICKS} ticks: {seen:?}");
-    }
+    assert_eq!(volume_commits(&cell), written, "the refused call wrote");
+    let seen = cell.run_until(TICKS, enrolled);
     let shed = |outcome: &&Outcome| {
         let record = matches!(outcome.step, Step::RecordAttach { .. });
         record && outcome.verdict == Verdict::Advance && outcome.reclaim == Some(Reclaim::Removed)
@@ -1425,8 +1411,8 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
 #[test]
 fn a_marked_owner_s_repeat_detach_takes_its_turn_behind_another_shard_s_older_request() {
     use super::config::config_of;
-    use super::observe::volume;
     use super::reclaim::spread_partitions;
+    use super::turns::calls_since;
     let mut config = config_of(8);
     config.detach_settle_us = config.tick_us;
     let bounds = config.validate_under_settle_floor(0).unwrap();
@@ -1451,22 +1437,14 @@ fn a_marked_owner_s_repeat_detach_takes_its_turn_behind_another_shard_s_older_re
     });
     (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
     cell.drops = true;
-    let detached = |cell: &Cell, from: usize| -> Vec<u32> {
-        let events = cell.fixture.world.events();
-        let of = |event: &Event| match event {
-            Event::Detach(on, _) => (1..=2).find(|number| volume(*number) == *on),
-            _ => None,
-        };
-        events[from..].iter().filter_map(of).collect()
-    };
     let from = cell.fixture.world.events().len();
-    cell.run_until(60, |cell| detached(cell, from) == [2]);
+    cell.run_until(60, |cell| calls_since(cell, from).0 == [2]);
     attachments(&mut cell).push(instance(owner.get()).as_str().to_owned());
     let mut turns = Vec::new();
     for _ in 0..8 {
         let from = cell.fixture.world.events().len();
         cell.tick();
-        turns.push(detached(&cell, from));
+        turns.push(calls_since(&cell, from).0);
     }
     let first = turns.iter().position(|sent| sent == &[1]);
     let first = first.expect("the marked owner's repeat detach");
@@ -1479,9 +1457,19 @@ fn a_marked_owner_s_repeat_detach_takes_its_turn_behind_another_shard_s_older_re
 
 type Planted = (EventKind, u64, bool);
 
-fn fronted_cell(front: &[Planted], behind: &[Planted], len: usize) -> (Cell, Host) {
-    use crate::failover::records::{AttachmentEvent, ERA, attachment_key};
+fn volume_commits(cell: &Cell) -> usize {
+    let key = Key::Volume(cell.shard(1).active);
+    cell.store().0.borrow().commit_count(&key)
+}
+
+fn fronted_cell(front: &[Planted], behind: &[Planted]) -> (Cell, Host) {
     let (mut cell, owner) = fenced_cell();
+    plant_front(&mut cell, front, behind);
+    (cell, owner)
+}
+
+fn plant_front(cell: &mut Cell, front: &[Planted], behind: &[Planted]) {
+    use crate::failover::records::{AttachmentEvent, ERA, attachment_key};
     let event = |&(kind, n, bound): &Planted| AttachmentEvent {
         seq: 0,
         kind,
@@ -1499,20 +1487,17 @@ fn fronted_cell(front: &[Planted], behind: &[Planted], len: usize) -> (Cell, Hos
         (held.events.iter_mut().zip(0..)).for_each(|(entry, seq)| entry.seq = seq);
         held.next = held.events.len() as u32;
         held.forced |= front.iter().any(|planted| planted.0 == EventKind::Force);
-        while held.events.len() < len {
-            held.push(EventKind::Detach, Host::new(40).unwrap(), ERA)
-                .unwrap();
-        }
     });
+    fill(cell, Host::new(40).unwrap());
     cell.restart();
-    (cell, owner)
 }
 
 #[test]
 fn a_front_that_no_writer_moves_keeps_the_one_entry_shed_and_then_refuses_the_end_by_name() {
     use crate::failover::records::MAX_EVENTS;
     use EventKind::{Attach, Detach, Ended, Force, Gone};
-    let fronts: [(&str, &[Planted]); 4] = [
+    let fronts: [(&str, &[Planted]); 5] = [
+        ("an attach that stays live", &[(Attach, 41, true)]),
         (
             "a detach-marked attach with no instance",
             &[(Attach, 41, false), (Detach, 41, false)],
@@ -1522,7 +1507,7 @@ fn a_front_that_no_writer_moves_keeps_the_one_entry_shed_and_then_refuses_the_en
         ("a gone entry with no instance", &[(Gone, 41, false)]),
     ];
     for (row, front) in fronts {
-        let (mut cell, owner) = fronted_cell(front, &[(Gone, 42, true)], MAX_EVENTS);
+        let (mut cell, owner) = fronted_cell(front, &[(Gone, 42, true)]);
         let standby = cell.shard(1).standby;
         let before = cell.volume(1);
         run(&mut cell, standby, TICKS, |cell| {
@@ -1542,9 +1527,9 @@ fn a_front_that_no_writer_moves_keeps_the_one_entry_shed_and_then_refuses_the_en
         );
         cell.clean();
 
-        let (mut cell, owner) = fronted_cell(front, &[], MAX_EVENTS);
+        let (mut cell, owner) = fronted_cell(front, &[]);
         let standby = cell.shard(1).standby;
-        let before = cell.volume(1);
+        let (before, written) = (cell.volume(1), volume_commits(&cell));
         let seen = run(&mut cell, standby, 40, |_| false);
         let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
         assert!(
@@ -1552,6 +1537,7 @@ fn a_front_that_no_writer_moves_keeps_the_one_entry_shed_and_then_refuses_the_en
             "{row}: {seen:?}"
         );
         assert_eq!(cell.volume(1), before, "{row}: a write");
+        assert_eq!(volume_commits(&cell), written, "{row}: a write");
         assert_eq!(detach_calls(&cell, owner), 0, "{row}");
         cell.clean();
     }
@@ -1561,9 +1547,13 @@ fn marked_past_a_bare_detach() -> (Cell, Host) {
     use crate::failover::records::MAX_EVENTS;
     use crate::failover::standbys::Closed;
     use EventKind::{Detach, Gone};
-    let third = bystander(&fenced_cell().0);
-    let front = [(Detach, third.get(), false), (Gone, 42, true)];
-    let (mut cell, owner) = fronted_cell(&front, &[], MAX_EVENTS);
+    let (mut cell, owner) = fenced_cell();
+    let third = bystander(&cell);
+    plant_front(
+        &mut cell,
+        &[(Detach, third.get(), false), (Gone, 42, true)],
+        &[],
+    );
     let standby = cell.shard(1).standby;
     let bounds = *cell.bounds.bounds();
     let closed = Closed::of(&cell.volume(1), third, &bounds);
@@ -1584,16 +1574,11 @@ fn marked_past_a_bare_detach() -> (Cell, Host) {
 
 #[test]
 fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap_removed_it() {
-    use crate::failover::attachments::Peer;
     use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
     use crate::failover::records::ERA;
     let (cell, third) = marked_past_a_bare_detach();
-    let before = cell.volume(1);
-    let peer_of = |host: Host| Peer {
-        host,
-        instance: instance(host.get()),
-    };
-    let peers: Vec<Peer> = (1..=6).filter_map(Host::new).map(peer_of).collect();
+    let (before, written) = (cell.volume(1), volume_commits(&cell));
+    let peers = cell.fixture.directory().peers();
     let omits = cell.listed(1);
     let mut shows = omits.clone();
     shows.push(instance(third.get()).as_str().to_owned());
@@ -1613,8 +1598,8 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
     };
     assert_eq!(record(&shows), Err(ReconcileError::Conflict));
     assert_eq!(
-        cell.volume(1),
-        before,
+        (cell.volume(1), volume_commits(&cell)),
+        (before.clone(), written),
         "a write under a listing of the instance"
     );
     assert_eq!(record(&omits), Ok(()));

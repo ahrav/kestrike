@@ -5625,6 +5625,7 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
         let mut volume = with_c();
         let front = [
             (EventKind::Detach, d_host(), None),
+            (EventKind::Detach, d_host(), None),
             (EventKind::Gone, b_host(), Some(instance_of(b_host()))),
             (EventKind::Detach, b_host(), None),
         ];
@@ -5642,9 +5643,13 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
         while volume.events.len() < len {
             volume.push(EventKind::Detach, d_host(), ERA).unwrap();
         }
-        let mark = 2;
+        let (gone, mark) = (2, 3);
         let late = Pair {
             key: attachment_key(mark).unwrap(),
+            ..b_pair()
+        };
+        let ended = Pair {
+            key: attachment_key(gone).unwrap(),
             ..b_pair()
         };
         let epoch = Epoch::new(2).unwrap();
@@ -5653,6 +5658,7 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
             ..late
         };
         assert_eq!(volume.registrant(&late), Registration::Unknown, "{len}");
+        assert_eq!(volume.registrant(&ended), Registration::Ended, "{len}");
         let store = restart_tests::store(shard_record(), volume);
         fence_owner(&store);
         let record = volume_now(&store);
@@ -5663,6 +5669,10 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
             false => Registration::Unknown,
         };
         assert_eq!(record.registrant(&late), standing, "{len}");
+        assert_eq!(record.event(gone).is_none(), full, "{len}: {record:?}");
+        assert_eq!(record.registrant(&ended), Registration::Ended, "{len}");
+        let holding = [registrant(late, 3, true)];
+        assert!(!record.ended_registrant(&holding, &late), "{len}: a holder");
         assert_eq!(
             record.registrant(&elsewhere),
             Registration::Unknown,

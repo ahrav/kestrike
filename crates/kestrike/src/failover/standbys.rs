@@ -530,8 +530,6 @@ pub enum Closed {
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
     /// host's latest, since only an `Ended` entry turns gone. A takeover fence's mark is read as the entry behind it
     /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone.
-    /// A shed at the event cap removes that gone entry only when every candidate's shed closes a host
-    /// (`VolumeRecord::preferred_shed`).
     /// The bare mark then reads as a detach and blocks the host's attaches on this volume while it remains the host's
     /// latest event.
     OwnEntry,

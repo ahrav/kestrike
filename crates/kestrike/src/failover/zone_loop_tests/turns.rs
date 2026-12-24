@@ -1008,7 +1008,7 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
 
 /// The shards among 1 to 5 whose active volume a detach request named, and the count of attach requests, among
 /// the world's events from `from` on.
-fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
+pub(super) fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
     let events = cell.fixture.world.events();
     let detached = |event: &Event| match event {
         Event::Detach(of, _) => (1..=5).find(|number| volume(*number) == *of),

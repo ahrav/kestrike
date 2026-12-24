@@ -1958,8 +1958,8 @@ impl VolumeRecord {
     /// pinning a retained attach, live or marked by a later format-2 detach or force detach, or an ended entry, is
     /// [`Registration::Recorded`]. An unrecorded pair under the key
     /// [`attachment_key`] gives an entry numbered below `next` that is no host's live attach, an ended, gone or
-    /// removed entry's, is [`Registration::Ended`]: KEY-PER-ATTACH gives that key to no later attach, so its
-    /// registrant is a late Register of an ended attach. Another host ID under a key that a recorded pair of a live or
+    /// removed entry's, is [`Registration::Ended`]: KEY-PER-ATTACH assigns each attach a fresh key. Another host ID
+    /// under a key that a recorded pair of a live or
     /// detach-marked attach holds is [`Registration::Unknown`]. Under the key of a recorded pair that pins an ended
     /// entry it takes the same spent-key rule: [`Registration::Ended`] when that key is the [`attachment_key`] of a
     /// number below `next` that no live attach holds, as ENDED-NEVER-RETIRES asks, and ENDED-PREEMPT removes it with
@@ -1980,8 +1980,8 @@ impl VolumeRecord {
         }
     }
 
-    /// A `true` result identifies a retired attachment sequence below `next`: a number no live attach holds and whose
-    /// retained event, if any, is an attachment entry. KEY-PER-ATTACH derives keys from attach entries alone, so the
+    /// A `true` result identifies a number below `next` that no live attach holds and whose retained event, if any,
+    /// is an attachment entry. KEY-PER-ATTACH derives keys from attach entries alone, so the
     /// key of a retained detach or force-detach event's number is no spent key. Later attaches use fresh sequences.
     pub(crate) fn spent_key(&self, key: Key) -> bool {
         attachment_seq(key).is_some_and(|seq| {
