@@ -1122,7 +1122,7 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   and a write that committed with its reply lost leaves the entry until an actuation reads the receipt moved. For an entry that stays, the
   retirement or the receipt write keeps failing or returning an unknown
   outcome at the store, the shard's replace step waits behind the receipt's hold, a due latch or a tick's spent
-  write budget, or the surveys leave the shard's records unread. The count names no shard and no cause, and at 64
+  write budget, the surveys leave the shard's records unread, or another build stored the shard's record in format 5, 6 or 7: the loop plans no step for a shard whose record it cannot store (`Zone::unwritten` in `failover/zone_loop/plan.rs`), so an entry that stands on that record stays. The count names no shard and no cause, and at 64
   (`OWED_MAX`) the loop refuses the abandon of a further shard ahead of its writes. Read next the rows that can
   be the shard of such an abandon, which holds a receipt at `Created`: a row whose state reads `Replacing` with
   `phase` `Created`, or reads `ReplacementHeld`, `RetirementRequested` or `Unobserved`. Read each such row's volume as step 5's

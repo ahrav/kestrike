@@ -1506,7 +1506,7 @@ While the remedy is open, the operator does not:
   artifact whose declared read range leaves `0x8005` out once a possible writer of `0x8005`, as
   [RB-rollback](RB-rollback.md#a-possible-writer-of-the-sealed-root) defines one, has
   attached a device of the zone. A rollback that passes to this build restarts no host that owns a shard of
-  `Instance` or `Attached` reach ([RB-wave](RB-wave.md) step 1's deviation): that host keeps running the other
+  `Instance` or `Attached` reach among the shards the gate's observation holds ([RB-wave](RB-wave.md) step 1's deviation; [RB-rollback](RB-rollback.md#what-the-code-does) states the rest, a shard the directory omits among it): that host keeps running the other
   build with its `nvme` or `hdd` device attached, and a host that comes to run this build with such a device
   refuses it as above, retained and unwritten by this build, until a build that attaches its kind runs. A volume
   that a newer build formatted ends this build's bootstrap `ForeignFormat` as an earlier build's does, and the

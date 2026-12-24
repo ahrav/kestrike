@@ -671,11 +671,8 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
 #[test]
 fn a_tick_with_an_owed_abandon_prints_one_and_the_next_tick_with_none_prints_zero() {
     let printed = |tick: u64, owed: usize| {
-        let status = ZoneStatus {
-            tick,
-            owed,
-            ..status()
-        };
+        let base = status();
+        let status = ZoneStatus { tick, owed, ..base };
         let part = ZonePart { tick, ..part() };
         let context = context(StoreAlarm::Clear);
         let document = document(&status, &part, &context);
@@ -692,6 +689,7 @@ fn a_tick_with_an_owed_abandon_prints_one_and_the_next_tick_with_none_prints_zer
 
 #[test]
 fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds() {
+    let base = status();
     let status = ZoneStatus {
         shards: vec![
             row(4, ShardState::Unobserved(Source::Directory), None),
@@ -702,7 +700,7 @@ fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds(
         verdicts: None,
         complete: Completeness::default(),
         owed: 2,
-        ..status()
+        ..base
     };
     let context = Context {
         directory: None,
