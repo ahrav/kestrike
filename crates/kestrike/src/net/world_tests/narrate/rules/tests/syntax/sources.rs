@@ -27,7 +27,10 @@
 //! shared walk compares a directory's identity around its listing.
 //!
 //! Where the reader cannot hold the corpus to what the build compiles, it
-//! ends the read: at a link or an unreadable entry on the way to a file;
+//! ends the read: at a link among the directories from the workspace's
+//! root to `src`, against which a key outside `src` is taken by its text,
+//! the directories above that root being taken as given; at a link or an
+//! unreadable entry on the way to a file;
 //! at a plain declaration that names no file outside `src`, which the
 //! module map would pass by; at a macro of a followed file that can
 //! declare a module; at each `include!` of a followed file that the scan
@@ -80,16 +83,31 @@ pub(in super::super) fn read() -> Vec<(String, String)> {
 ///
 /// # Panics
 ///
-/// As [`read_within`] does, and where the module documentation has the
-/// reader end the read.
+/// As [`read_within`] does, where a directory from `workspace` to `src` is
+/// a symbolic link or cannot be examined, and where the module
+/// documentation has the reader end the read.
 fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
-    let mut files = read_within(src);
     let inside: Vec<&str> = src
         .strip_prefix(workspace)
         .expect("the source root stands below the workspace's root")
         .iter()
         .map(|part| part.to_str().expect("a directory's name is text"))
         .collect();
+    // A key outside `src` leaves these directories by its text, which names
+    // the compiler's file only where none of them is a link. `read_within`
+    // holds `src` itself.
+    let mut above = workspace.to_path_buf();
+    for name in &inside[..inside.len().saturating_sub(1)] {
+        above.push(name);
+        let seen = fs::symlink_metadata(&above)
+            .unwrap_or_else(|error| panic!("{}: {error}", above.display()));
+        assert!(
+            !seen.is_symlink(),
+            "{}: a symbolic link on the way to the source root",
+            above.display()
+        );
+    }
+    let mut files = read_within(src);
     let parsed: Vec<&(String, String)> = files
         .iter()
         .filter(|(path, text)| !excluded(path) && text.contains("path"))

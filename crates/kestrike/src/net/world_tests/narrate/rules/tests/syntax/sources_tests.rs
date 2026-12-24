@@ -188,7 +188,8 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// file outside the root that one declaration loads by a `path` and
 /// another, under the other side of a `cfg`, by its name; a
 /// link at a file or at a
-/// directory on the way; and a file that is no text. A reader that passed
+/// directory on the way, and at the package's directory, which a key that
+/// leaves the package does not name; and a file that is no text. A reader that passed
 /// any of them by would return a corpus that the scan judges with no
 /// failure, and one that ended only at an include joined to a file under
 /// the root returns a corpus for the last three includes.
@@ -301,4 +302,22 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     };
     assert_eq!([file, directory], [link(&far), link(&src)]);
     assert!(text.is_some_and(|text| text.contains("valid UTF-8")));
+    // A link at the package's directory, which a key that leaves the package
+    // does not name: the compiler applies the path's `..` to the link's
+    // target. A reader that held the key's own directories alone returns a
+    // corpus for this tree.
+    let leaves = "#[path = \"../../../other/src/far.rs\"]\nmod far;\n";
+    let root = workspace(&[("crates/app/src/bin/tool.rs", leaves)]);
+    let (app, aside) = (root.join("crates/app"), root.join("crates/aside"));
+    fs::rename(&app, &aside).unwrap();
+    symlink(&aside, &app).unwrap();
+    let package = refusal(&root);
+    fs::remove_dir_all(&root).unwrap();
+    let app = app.display();
+    assert_eq!(
+        package,
+        Some(format!(
+            "{app}: a symbolic link on the way to the source root"
+        ))
+    );
 }

@@ -270,13 +270,19 @@ fn benches(root: &Path) -> Vec<(String, String)> {
 /// and [`benches`]. The attempt guard of `sim::chaos_guard_tests` reads the
 /// same files for a path that leaves this crate's `src`.
 ///
+/// `benches` runs first: it refuses a link at `crates`, at each directory
+/// of it and at that directory's `src`, and `workspace` reads those `src`
+/// trees. The directories above the workspace's root are taken as the
+/// manifest's path gives them.
+///
 /// # Panics
 ///
 /// As [`workspace`] and [`benches`] do.
 pub(crate) fn walk_files() -> Files {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let found = benches(&root);
     let mut files = workspace();
-    files.extend(benches(&root));
+    files.extend(found);
     files
 }
 
