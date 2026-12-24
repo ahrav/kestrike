@@ -1604,7 +1604,6 @@ impl Host {
         // each address of the namespace has an entry in the local table, so where the namespace holds an
         // IPv6 address a listing of every table holds a route that lists its table. A namespace with no
         // IPv6 address may hold no IPv6 route, and its listings refuse nothing.
-        let addressed6 = kept.addressed6;
         if !witnessed || (addressed6 && !witnessed6) {
             return Err(EniError::Unverifiable("tables"));
         }
