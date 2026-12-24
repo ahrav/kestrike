@@ -28,7 +28,7 @@ use crate::failover::fresh::{Check, LocalRecords, Refusals};
 use crate::failover::identity::Key;
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
-use crate::failover::restart::{Local, LocalSource};
+use crate::failover::restart::{Failed, Local, LocalSource};
 use crate::storage::store::StoreError;
 use crate::storage::store::sim::Arm;
 use crate::storage::store_tests::{client, shard};
@@ -318,28 +318,16 @@ fn covered(root: &Path) -> Result<(), i32> {
 
 #[derive(Clone, Copy)]
 enum Moment {
-    /// A completed activation, with the mount made ahead of its retention's directory check.
-    Retention,
-    /// A completed activation, with the mount made ahead of its release's directory check.
-    Release,
+    FailedWrite,
     /// An activation whose bump ends unknown, with the mount made ahead of that refusal's retention.
     UnknownBump,
 }
 
 /// `Placing` binds `/srv`, which holds the state directory, at `/run/media` once, ahead of the first call of
-/// `retain_refusal`, or of `release_refusal` where `ahead_of_release` is set.
+/// `retain_refusal`.
 struct Placing<'a> {
     records: FreshRecords<'a>,
-    ahead_of_release: bool,
     placed: Option<Result<(), i32>>,
-}
-
-impl Placing<'_> {
-    fn place(&mut self) {
-        if self.placed.is_none() {
-            self.placed = Some(bound("/srv", "/run/media"));
-        }
-    }
 }
 
 impl LocalRecords for Placing<'_> {
@@ -353,17 +341,10 @@ impl LocalRecords for Placing<'_> {
     }
 
     fn retain_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        if !self.ahead_of_release {
-            self.place();
+        if self.placed.is_none() {
+            self.placed = Some(bound("/srv", "/run/media"));
         }
         self.records.retain_refusal(record)
-    }
-
-    fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        if self.ahead_of_release {
-            self.place();
-        }
-        self.records.release_refusal(record)
     }
 }
 
@@ -379,12 +360,19 @@ fn activation(root: &Path, host: &Host, moment: Moment) -> Result<(), i32> {
     lock.persist_local(&record).map_err(|_| NO_RECORD)?;
     let seeded = fs::read(state.join("authority")).map_err(|_| NO_RECORD)?;
     let store = tests::store(tests::shard_record(0), tests::volume_record());
-    let unknown = matches!(moment, Moment::UnknownBump);
-    if unknown {
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
-            store.schedule(arm);
+    let mut card = Card::new(&Log::default());
+    let refusal = match moment {
+        Moment::FailedWrite => {
+            card.fail = Some("write");
+            Check::Write(Failed(None))
         }
-    }
+        Moment::UnknownBump => {
+            for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
+                store.schedule(arm);
+            }
+            Check::Bump(StoreError::Unknown)
+        }
+    };
     let mut local = Placing {
         records: FreshRecords {
             lock: &lock,
@@ -393,35 +381,27 @@ fn activation(root: &Path, host: &Host, moment: Moment) -> Result<(), i32> {
             binding: record.binding().clone(),
             key: record.pair().key,
         },
-        ahead_of_release: matches!(moment, Moment::Release),
         placed: None,
     };
     let ran = tests::fresh_of(shard(), tests::holder()).run(
         &mut client(&store),
         &mut tests::plane(),
         &mut local,
-        &mut Card::new(&Log::default()),
+        &mut card,
         &mut Refusals::default(),
     );
     local.placed.ok_or(NOT_PLACED)??;
-    match ran {
-        Ok(_) if !unknown => {}
-        Err(refused) if unknown && refused.check == Check::Bump(StoreError::Unknown) => {}
-        _ => return Err(VERDICT_CHANGED),
+    if !matches!(ran, Err(refused) if refused.check == refusal) {
+        return Err(VERDICT_CHANGED);
     }
     if fs::read(state.join("authority")).ok() != Some(seeded) {
         return Err(RECORD_CHANGED);
     }
     let marker = refusal_name(record.binding(), record.pair().key.incarnation());
-    if state.join(marker).exists() != unknown {
+    if !state.join(marker).exists() {
         return Err(MARKER_CHANGED);
     }
-    let read = if unknown {
-        Err(Local::Retained)
-    } else {
-        Ok(record)
-    };
-    if lock.local() != read {
+    if lock.local() != Err(Local::Retained) {
         return Err(READ_CHANGED);
     }
     Ok(())
@@ -454,9 +434,7 @@ fn judged(copy: &str, code: i32) -> bool {
             "the run ends with another verdict than without the mount".to_owned()
         }
         (RECORD_CHANGED, _) => "the authority record is removed or changed".to_owned(),
-        (MARKER_CHANGED, _) => {
-            "the refusal marker stands where the run completed, or is absent".to_owned()
-        }
+        (MARKER_CHANGED, _) => "the refusal marker of the run's refusal is absent".to_owned(),
         (READ_CHANGED, _) => {
             "the lock's read of the local record differs from the verdict's".to_owned()
         }
@@ -545,12 +523,8 @@ fn a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_
             let until = Instant::now() + (DEADLINE - STOP);
             let copies = [
                 (
-                    "a completed activation, the mount ahead of its retention",
-                    Moment::Retention,
-                ),
-                (
-                    "a completed activation, the mount ahead of its release",
-                    Moment::Release,
+                    "a failed activation write, the mount ahead of the refusal's retention",
+                    Moment::FailedWrite,
                 ),
                 (
                     "an unknown bump, the mount ahead of the refusal's retention",
