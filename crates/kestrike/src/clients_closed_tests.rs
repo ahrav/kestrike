@@ -235,7 +235,10 @@ pub(crate) fn workspace() -> Files {
 /// If one of those directories is a symbolic link or cannot be examined,
 /// or a listing fails, or [`sources`] panics under a `benches` directory:
 /// on a link, on an entry named `*.rs` that is no regular file, and on a
-/// file it cannot read as text.
+/// file it cannot read as text. If a name under a `benches` directory is
+/// no UTF-8 text: [`sources`] keys a file by a lossy reading of its name,
+/// under which two names can share one key, and the walk would then read
+/// another file than the one a followed FILE names.
 fn benches(root: &Path) -> Vec<(String, String)> {
     // Whether `path` is a directory; an absent entry is none.
     let directory = |path: &Path| {
@@ -263,7 +266,31 @@ fn benches(root: &Path) -> Vec<(String, String)> {
             sources(root, &dir.join("benches"), &mut found);
         }
     }
+    for (key, _) in &found {
+        assert!(
+            !key.contains(char::REPLACEMENT_CHARACTER),
+            "{key}: a name that is no UTF-8 text"
+        );
+    }
     found
+}
+
+/// `files` with each file of `found` added under its key.
+///
+/// # Panics
+///
+/// If a key of `found` stands in `files` or twice in `found`: the later
+/// file would take the earlier one's place, and the walk would read it
+/// for both.
+fn merged(mut files: Files, found: Vec<(String, String)>) -> Files {
+    for (key, text) in found {
+        let earlier = files.insert(key.clone(), text);
+        assert!(
+            earlier.is_none(),
+            "{key}: two files of the walk share the key"
+        );
+    }
+    files
 }
 
 /// The files the adapter rule's walk reads in the checkout: [`workspace`]
@@ -277,13 +304,11 @@ fn benches(root: &Path) -> Vec<(String, String)> {
 ///
 /// # Panics
 ///
-/// As [`workspace`] and [`benches`] do.
+/// As [`workspace`], [`benches`] and [`merged`] do.
 pub(crate) fn walk_files() -> Files {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let found = benches(&root);
-    let mut files = workspace();
-    files.extend(found);
-    files
+    merged(workspace(), found)
 }
 
 /// Each string value of `key` on a `key = "value"` line inside a table
@@ -1272,7 +1297,8 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
 }
 
 /// The reader of the `benches` trees hands over each Rust file below one,
-/// keyed from the root, and ends at a link and at a file that is no text:
+/// keyed from the root, and ends at a link, at a file that is no text and
+/// at a name that is no UTF-8 text:
 /// a linked file below a `benches`, a `benches` or a `src` that is a link,
 /// and a member's directory that is one. A reader that followed a link
 /// would hand the walk a map in which a followed FILE, its `..` applied by
@@ -1281,6 +1307,7 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
 /// no word of the cause.
 #[test]
 fn the_benches_reader_ends_at_a_link_and_at_a_file_that_is_no_text() {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "closed-clients-benches", 0o700);
     let member = root.join("crates/member");
@@ -1310,6 +1337,14 @@ fn the_benches_reader_ends_at_a_link_and_at_a_file_that_is_no_text() {
     fs::write(&binary, [0xff, 0xfe]).unwrap();
     assert!(refusal().contains("valid UTF-8"));
     fs::remove_file(binary).unwrap();
+    // Two names can share the key that a lossy reading gives this one.
+    let lossy = std::ffi::OsStr::from_bytes(b"lossy\xff.rs");
+    let unnamed = member.join("benches").join(lossy);
+    fs::write(&unnamed, "fn lossy() {}").unwrap();
+    assert!(
+        refusal().ends_with("crates/member/benches/lossy\u{fffd}.rs: a name that is no UTF-8 text")
+    );
+    fs::remove_file(unnamed).unwrap();
     let held = member.join("held");
     fs::rename(member.join("benches"), &held).unwrap();
     fs::remove_dir_all(member.join("src")).unwrap();
@@ -1322,6 +1357,17 @@ fn the_benches_reader_ends_at_a_link_and_at_a_file_that_is_no_text() {
     symlink(&member, root.join("crates/alias")).unwrap();
     assert!(refusal().ends_with("crates/alias: a symbolic link"));
     fs::remove_dir_all(&root).unwrap();
+    // A key met twice ends the merge of the two readers' files: a merge that
+    // kept the later file would hand the walk one text for two files.
+    let twice = || {
+        let one = ("crates/member/benches/kept.rs".to_owned(), String::new());
+        merged(Files::from([one.clone()]), vec![one])
+    };
+    let shared = std::panic::catch_unwind(twice).unwrap_err();
+    assert_eq!(
+        shared.downcast_ref::<String>().unwrap(),
+        "crates/member/benches/kept.rs: two files of the walk share the key"
+    );
 }
 
 /// The dependency rule's reader keeps the kind of each table form, so the
