@@ -226,9 +226,6 @@ pub enum Check {
     /// Step 1: the volume record records no pair for the predecessor (`VolumeRecord::records_pair_of`), so no
     /// Report can resolve its holder.
     Predecessor,
-    /// Step 1, or a volume reread after a Report: `VolumeRecord::deposed` names no `Ended` entry of the predecessor
-    /// behind the fence's mark, or names another entry than step 1 read. Step 1's refusal precedes every write and
-    /// device command.
     Unfenced,
     /// Step 1 or a volume reread after a Report that ends this host's own entry (`Local::Ended`); step 2, or a volume
     /// reread whose entry for this host's live attach binds an instance other than the holder's (`Local::Binding`) or

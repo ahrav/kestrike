@@ -2149,7 +2149,6 @@ impl<'a> Zone<'a> {
         }
     }
 
-    /// A survey sighting of a deposed instance contradicts its host's standing mark (`VolumeRecord::deposed`).
     /// `ZoneLoop::actuate` reports each `Plan::relisted` step with `Alarm(Fence)` alone.
     fn sightings(&mut self, records: &ShardRecords, planned: &[Step]) {
         let volume = &records.active;

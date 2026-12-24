@@ -2152,18 +2152,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         let ended = witness.ended().ok_or(ReconcileError::Conflict)?;
-        let (seq, instance, owner) = (ended.seq, ended.instance, witness.host);
+        let (seq, instance, host) = (ended.seq, ended.instance, witness.host);
         let read = self
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
         let held = read.value();
         nameable(held, witness.shard)?;
-        if held.deposed(owner) == Some((seq, instance)) {
+        if held.deposed(host) == Some((seq, instance)) {
             return Ok(());
         }
-        let (latest, entry) = held.latest(owner).ok_or(ReconcileError::Conflict)?;
+        let (latest, entry) = held.latest(host).ok_or(ReconcileError::Conflict)?;
         let current = latest == seq && entry.kind == EventKind::Ended;
-        let paired = held.pinned(owner, seq).is_some();
+        let paired = held.pinned(host, seq).is_some();
         if !current || !paired || entry.instance != Some(instance) {
             return Err(ReconcileError::Conflict);
         }
@@ -2177,7 +2177,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let both = [first.instances, second.instances];
         let leaves = |gone| unlisted(gone, Some(instance), &both);
-        let next = with_mark(held, (owner, entry.era), leaves).ok_or(ReconcileError::Conflict)?;
+        let next = with_mark(held, (host, entry.era), leaves).ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
         Ok(())
     }

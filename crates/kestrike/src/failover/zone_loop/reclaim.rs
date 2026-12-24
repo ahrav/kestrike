@@ -449,7 +449,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return match ended {
                 Ok(()) => {
                     self.confirmed.insert((volume, seq), shard);
-                    self.deposing.remove(&waiting(&record, seq));
                     if host != record.owner {
                         tick.ended.insert((shard, host));
                     }
