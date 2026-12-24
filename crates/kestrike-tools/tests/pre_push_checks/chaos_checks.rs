@@ -638,6 +638,52 @@ fn a_plain_cargo_row_that_prints_past_the_soft_file_size_limit_passes() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_plain_cargo_row_s_part_of_carriage_returns_is_read_within_a_memory_bound() {
+    use std::os::unix::process::CommandExt;
+
+    const LINES: usize = 1 << 25;
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let part = "\r".repeat(LINES) + "\n";
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", &part)]);
+    let owned = LINES * std::mem::size_of::<Vec<u8>>();
+    let bound = libc::rlim_t::try_from(owned).expect("the bound fits the limit's type");
+    let mut inherited = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `inherited` is writable for one `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut inherited) },
+        0
+    );
+    let limit = libc::rlimit {
+        rlim_cur: inherited.rlim_cur.min(bound),
+        rlim_max: inherited.rlim_max,
+    };
+    let mut command = fx.tool();
+    // SAFETY: The closure runs in the child before `execve`, so it relies on the target libc's
+    // `setrlimit` implementation being async-signal-safe. The error path reads `errno` into a
+    // value that needs no allocation.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_AS, &limit) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let input = Fixture::input(&[(&tip, &held)]);
+    let run = finished(spawn_with_input(&mut command, input));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert!(run.stdout == part, "{} bytes", run.stdout.len());
+    assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_plain_cargo_row_s_output_to_a_standard_output_opened_for_reading_exits_120() {
     use std::io::Write;
     use std::process::Stdio;
