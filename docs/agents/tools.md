@@ -1545,17 +1545,21 @@ The runner reads `--output` and the jar that `--jar` or `TLA_TOOLS_JAR` names in
 form, with empty and `.` components dropped, so a trailing slash or a `.` component names what the
 other components name. It creates the `--output` directory with
 mode 0700 and, where its parent is missing, makes each missing parent in turn and creates it
-again; each failure names the path whose step failed. A parent whose name stands as another entry
-than a directory ends the run with `File exists`, a parent whose status read fails ends it with
-that read's error, and a missing parent that ends in `..` ends it with `No such file or
-directory` and nothing made. With no `--output`, it makes the evidence
+again; each failure names the path whose step failed. A parent that is a regular file, or a link
+loop in a parent's place, fails the first creation, so the run ends with the system's error at the
+output path, `Not a directory` for the file. A dangling link in a parent's place ends the run with
+`File exists` at the link. A name that another process takes while the runner makes the parents
+ends the run with `File exists` at that name, or with the error of the name's status read where
+that read fails for another reason than a missing target. A missing parent that ends in `..`,
+the output itself included, ends the run with `No such file or directory` and nothing made.
+With no `--output`, it makes the evidence
 directory under the first parent that takes one, of `TMPDIR`, `TEMP` and `TMP` where set to one
 byte or more, then `/tmp`, `/var/tmp`, `/usr/tmp` and the working directory. It keeps a parent
 spelled `.` as written and reads every other parent by its text: a relative parent is joined to
 the working directory where that directory can be read, empty and `.` components are dropped, and
-each `..` is removed with the component before it, so `absent/../made` names `made`. A `..` with
-no component before it is dropped behind the root and stays in a relative parent that the runner
-could not join to the working directory. A parent
+each `..` is removed with the component before it, so `absent/../made` names `made`. A leading
+run of `..` components is dropped behind the root and stays in a relative parent that the runner
+could not join to the working directory, and the last parent is then spelled `.`. A parent
 that refuses the directory's creation passes
 the search to the next; a failed draw of random bytes for the name, and a parent where each of
 10,000 drawn names is taken, end the run at that parent. Where every parent refuses, the run
@@ -1602,7 +1606,8 @@ standard error and exits 1. Its variants:
 
 - `Io`: a system error whose text names its subject, written as the error's own text; class `OSError`.
   The search that every scratch parent refused ends as `Io`.
-- `IoAt`: a system error of an open, read, write, close, start or directory creation at a path,
+- `IoAt`: a system error of an operation at a path, an open, read, write, close, start, status
+  read or directory creation among them,
   written `<path>: <error>`; class `OSError`. A scratch parent whose drawn names are all taken is
   `IoAt` at that parent.
 - `Step`: a system error of a step on a Java child (`the pipe of <output>`, `the reader of <output>`,
@@ -1627,12 +1632,18 @@ standard error and exits 1. Its variants:
 
 `run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
 and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
-`stream::catch_file_size_signal` state. A signal of the three that the process inherited as
-ignored stays ignored, and its record stays empty. Each call of `run` registers a further
+`stream::catch_file_size_signal` state. The process holds one record, which every entry that
+installs the handlers shares. A signal of the three that the process inherited as
+ignored stays ignored and adds nothing to the record. Each installing call registers a further
 recording action for each signal it handles, and an action stays registered while the process
-lives: a process that calls `run` twice records one signal through two actions, and
-`Interrupt::deliveries` counts that signal twice. `run` blocks the three signals in the calling thread alone
-while the handlers register, so its caller calls it before it starts another thread. The record
+lives, so one delivered signal raises `Interrupt::deliveries` by the number of registered
+actions: by two in a process that called `run` twice and no other installing entry. A caller that
+reads each rise of the count as one stop request runs one installing entry in its process.
+`run` blocks the three signals in the calling thread alone
+while the handlers register, so its caller calls it before it starts another thread. `run` then
+unblocks the three in the calling thread, those the caller had blocked included, and they stay
+unblocked after `run` returns: a handled signal that was pending at entry is recorded at the
+unblock and ends the run. The record
 keeps the first signal after `run` returns, and a later `run` in the same process ends at that
 signal.
 
