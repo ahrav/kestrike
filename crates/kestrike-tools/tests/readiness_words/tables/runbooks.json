@@ -282,7 +282,7 @@
           "Every other refusal changes nothing: read the next tick's document.",
           "The wait for such a document ends with the timeout of the step that called for this proof, or behind two ticks where that step gives no time of its own: then release `{directory_lock}`, change nothing, and escalate to the contact that the runbook's Escalation row names, with the counts and the last document.",
           "The document reads the same for a file that the loop could not read, and the journal's line for that tick names the cause: where it names a failed read, or cannot be read, keep the file as it is and escalate the same way.",
-          "A restore requires the journal to name a check that this file failed. If the restore would write `zone_hold` `false`, first follow [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag) for the read and what to write. Unless the restore would write `zone_hold` `false` and that Rollback directs otherwise, restore the previous content at a version above both and stop."],
+          "A restore requires the journal to name a check that this file failed. If the restore would write `zone_hold` `false`, first follow [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag) for the read and what to write. Unless that Rollback directs otherwise, restore the previous content at a version above both and stop."],
    "out": ["and the journal names the check; restore the previous content",
            "Only a refusal on a document later than both counts is a refusal of this file: restore"],
    "order": ["read `date -u +%s` on `{reconciler_host}`",

@@ -247,7 +247,7 @@
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "## Editing the directory file"}, {"before": "- Repair, while the loop refuses this edit's file:"}, {"after_last": " - "}, {"flat": true}],
    "starts": "Expected result: the next document reads the new `directory_version`.",
-   "ends": "A restore requires the journal to name a check that this file failed. If the restore would write `zone_hold` `false`, first follow [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag) for the read and what to write. Unless the restore would write `zone_hold` `false` and that Rollback directs otherwise, restore the previous content at a version above both and stop.",
+   "ends": "A restore requires the journal to name a check that this file failed. If the restore would write `zone_hold` `false`, first follow [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag) for the read and what to write. Unless that Rollback directs otherwise, restore the previous content at a version above both and stop.",
    "order": ["first follow [RB-zone-hold step 1's Rollback]", "restore the previous content"]},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/README.md",

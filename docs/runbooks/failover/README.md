@@ -974,9 +974,8 @@ The rules below state what each part shows and where the edit stops:
   way. A restore requires the journal to name a check that this file failed. If
   the restore would write `zone_hold` `false`, first follow
   [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag)
-  for the read and what to write. Unless the restore would write `zone_hold`
-  `false` and that Rollback directs otherwise, restore the previous content at a
-  version above both and stop.
+  for the read and what to write. Unless that Rollback directs otherwise,
+  restore the previous content at a version above both and stop.
 - Repair, while the loop refuses this edit's file: leave the unit running. A
   restart admits the file on disk with no comparison, a file that the run
   before it refused by succession among them, and stops on one that fails a
