@@ -10,8 +10,27 @@ fn failed_open_or_write_keeps_the_binary_exit_and_reports_the_record() {
         (None, "None", "No such file or directory"),
         (Some(""), "''", "No such file or directory"),
         (Some("."), "'.'", "Is a directory"),
-        (Some("/dev/full"), "'/dev/full'", "No space left on device"),
+        (Some("/dev/full"), "'/dev/full'", "not a regular file"),
+        (
+            Some("linked.txt"),
+            "'linked.txt'",
+            "Too many levels of symbolic links",
+        ),
+        (
+            Some("absent-link.txt"),
+            "'absent-link.txt'",
+            "Too many levels of symbolic links",
+        ),
     ] {
+        fs::write(dir.0.join("target.txt"), b"").unwrap();
+        for (link, target) in [
+            ("linked.txt", "target.txt"),
+            ("absent-link.txt", "absent.txt"),
+        ] {
+            if fs::symlink_metadata(dir.0.join(link)).is_err() {
+                symlink(target, dir.0.join(link)).unwrap();
+            }
+        }
         let mut cmd = command(&dir.0, &["run", "/bin/sh", "-c", "printf measured; exit 3"]);
         if let Some(path) = path {
             cmd.env("PEAK_RSS_RECORD", path);
@@ -25,7 +44,21 @@ fn failed_open_or_write_keeps_the_binary_exit_and_reports_the_record() {
             out.stderr,
             format!("peak-rss: recording to PEAK_RSS_RECORD={label} failed: {error}\n").as_bytes()
         );
+        assert_eq!(fs::read(dir.0.join("target.txt")).unwrap(), b"");
+        assert!(fs::symlink_metadata(dir.0.join("absent.txt")).is_err());
     }
+}
+
+#[test]
+fn a_record_at_the_null_device_takes_the_row_and_keeps_the_binary_exit() {
+    let dir = files();
+    let mut cmd = command(&dir.0, &["run", "/bin/sh", "-c", "exit 3"]);
+    cmd.env("PEAK_RSS_RECORD", "/dev/null");
+    let out = run(cmd);
+    assert_eq!(
+        (out.status.code(), out.stdout, out.stderr),
+        (Some(3), Vec::new(), Vec::new())
+    );
 }
 
 #[test]

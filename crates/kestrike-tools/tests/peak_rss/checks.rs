@@ -62,6 +62,48 @@ fn the_peak_bound_names_the_library_process_s_figure_and_fails_above_it() {
 }
 
 #[test]
+fn the_peak_check_refuses_a_record_behind_a_link_a_record_of_another_type_and_one_over_its_bound() {
+    let dir = files();
+    let row = b"kestrike-0123abcd\texit 0\t1024\n";
+    fs::write(dir.0.join("target.txt"), row).unwrap();
+    symlink("target.txt", dir.0.join("linked.txt")).unwrap();
+    let sized = |bytes: usize| {
+        let end = b"\texit 0\t1\n";
+        let mut record = row.to_vec();
+        record.extend(std::iter::repeat_n(b'f', bytes - row.len() - end.len()));
+        record.extend_from_slice(end);
+        assert_eq!(record.len(), bytes);
+        record
+    };
+    fs::write(dir.0.join("bound.txt"), sized(1 << 20)).unwrap();
+    fs::write(dir.0.join("over.txt"), sized((1 << 20) + 1)).unwrap();
+    let refused = |record: &str, reason: &str| {
+        format!("no peak resident memory recorded: {reason}: '{record}'\n").into_bytes()
+    };
+    let within =
+        b"the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of 4096 MiB\n";
+    let rows: [(&str, i32, Vec<u8>); 6] = [
+        ("target.txt", 0, within.to_vec()),
+        (
+            "linked.txt",
+            1,
+            refused("linked.txt", "Too many levels of symbolic links"),
+        ),
+        ("/dev/null", 1, refused("/dev/null", "not a regular file")),
+        (".", 1, refused(".", "Is a directory")),
+        ("bound.txt", 0, within.to_vec()),
+        ("over.txt", 1, refused("over.txt", "over 1048576 bytes")),
+    ];
+    for (record, code, line) in rows {
+        let out = run(command(
+            &dir.0,
+            &["check", record, "kestrike-[0-9a-f]+", "4096"],
+        ));
+        outcome(&out, code, &line);
+    }
+}
+
+#[test]
 fn the_peak_check_refuses_a_record_with_a_line_that_is_no_whole_row() {
     recorded("malformed", 14);
 }

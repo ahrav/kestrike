@@ -1,9 +1,12 @@
 //! An incomplete final row takes precedence over a malformed earlier row.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::io::{self, Write};
-use std::os::{fd::AsFd, unix::ffi::OsStrExt};
+use std::fs::OpenOptions;
+use std::io::{self, Read, Write};
+use std::os::{
+    fd::AsFd,
+    unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+};
 
 use super::pattern;
 use crate::{
@@ -111,6 +114,28 @@ pub fn verdict(
     )
 }
 
+const RECORD_BYTES: u64 = 1 << 20;
+
+fn record_bytes(path: &OsStr) -> io::Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    let status = file.metadata()?;
+    if status.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    if !status.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    (&mut file).take(RECORD_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > RECORD_BYTES {
+        return Err(io::Error::other(format!("over {RECORD_BYTES} bytes")));
+    }
+    Ok(bytes)
+}
+
 /// A closed stdout discards the line and preserves its verdict. A write failure on an open
 /// stdout takes precedence over the verdict and returns 120.
 pub(super) fn check(
@@ -124,7 +149,7 @@ pub(super) fn check(
     let stdout_error = (unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_GETFD) } < 0)
         .then(io::Error::last_os_error);
     let path = paths::pure_bytes(record.as_bytes());
-    let (code, mut line) = match fs::read(OsStr::from_bytes(&path)) {
+    let (code, mut line) = match record_bytes(OsStr::from_bytes(&path)) {
         Ok(bytes) => verdict(
             &bytes,
             OsStr::from_bytes(paths::parts_os(&path).1.last().copied().unwrap_or_default()),
