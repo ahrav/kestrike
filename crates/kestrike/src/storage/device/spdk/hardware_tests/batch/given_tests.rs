@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::commands::own_euid;
+use super::super::cell::device::identified;
 use super::super::cell::measure::clock_us;
 use super::super::cell::measure_tests::{filter_premise, unread_affinity};
 use super::super::cell::ops::Class;
@@ -766,7 +767,7 @@ fn an_input_below_a_directory_that_a_store_s_name_resolves_to_is_refused_at_both
     }
 }
 
-/// The entries below a directory that one of the store's names resolves to are reserved with it, as those below a kept directory that the state directory lists. An input that is a hard link of a file below that directory, one level below it and three, is refused at both gates, though the input stands at a name of its own in the scratch directory and its route does not pass the directory. A gate that reserved the device and inode of the directory alone would take that input. Ahead of the link at the store's name the input passes both gates, also while a fixed name of the state directory, the handoff directory's, resolves to the same directory: the lookup of a fixed name reserves the one entry it resolves to and nothing below it. With both links in place the input is refused, which holds the order of the lookups: the store's names are looked up ahead of the fixed names, so the directory is not yet reserved when a store's name resolves to it, and the entries below it are listed.
+/// The entries below a directory that one of the store's names resolves to are reserved with it, as those below a kept directory that the state directory lists. An input that is a hard link of a file below that directory, one level below it and three, is refused at both gates, though the input stands at a name of its own in the scratch directory and its route does not pass the directory. A gate that reserved the device and inode of the directory alone would take that input. Ahead of the link at the store's name the input passes both gates, also while a fixed name of the state directory, the handoff directory's, resolves to the same directory: the lookup of a fixed name reserves the one entry it resolves to and nothing below it. With both links in place the input is refused: a directory that a store's name resolves to is listed unless that same mount view of it was listed in full by then, whatever the lookup of a fixed name reserved of it by its device and inode.
 #[test]
 fn a_hard_link_of_a_file_below_a_directory_that_a_store_s_name_resolves_to_is_refused_at_both_gates()
  {
@@ -793,6 +794,22 @@ fn a_hard_link_of_a_file_below_a_directory_that_a_store_s_name_resolves_to_is_re
                 assert_eq!(both(), (refusal(short), refusal(short)), "{at}");
             }
         }
+    }
+}
+
+/// A store's name that resolves to the state directory itself has that directory listed in full. The state directory's own first listing keeps the entries of a kept name alone, so it is no full listing of the directory: an input that is a second name of a file at a free name of the state directory passes both gates until one of the store's names resolves to the state directory, by a link to it, and is refused at both from then on. A listing that took the state directory for listed by its own first pass would still pass the input.
+#[test]
+fn a_store_s_name_that_resolves_to_the_state_directory_has_it_listed_in_full() {
+    for index in 0..2 {
+        let inputs = Inputs::new("ebs");
+        let (short, path) = input(&inputs, index);
+        let read = given(&inputs.var(), pair()).unwrap();
+        let (_lock, held) = locked(&inputs);
+        std::fs::hard_link(&path, inputs.state().join("notes")).unwrap();
+        let both = || (first(&inputs), held_inputs(&read, &held));
+        assert_eq!(both(), (Ok(()), Ok(())), "{short}: a free name");
+        std::os::unix::fs::symlink(".", inputs.state().join("soak-store.kept")).unwrap();
+        assert_eq!(both(), (refusal(short), refusal(short)), "{short}");
     }
 }
 
@@ -1205,6 +1222,107 @@ fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_
                     panic!(
                         "input {input}, row {row} of the table, gate {gate}: the row does not hold"
                     )
+                }
+                code => panic!("the copy exited {code}"),
+            }
+        },
+    );
+}
+
+/// The exit code of the views case's copy where its two views of the store do not stand as the case needs them: equal in device and inode, distinct in mount ID, the file shown through the second alone.
+const VIEWS: i32 = 41;
+
+/// The exit code of the views case's copy for the first check that does not hold: this base and the check's place. A place counts the workload file's checks and then the manifest's, six for each input: the input ahead of the second store name, the input behind it and the unrelated input behind it, each at the first gate and then at the second.
+const VIEW_ROW: i32 = 110;
+
+/// The body of the case below, in a forked copy of the case's child, over the scratch directory of `inputs`. The copy makes the state directory with its soak store, a directory `below` in the store with one file, and an input outside the store that is a second name of that file; it takes a user and mount namespace of its own through the crate's fixture, covers `below` in the store's own mount with another directory, and binds the store a second time, without its mounts, at a place outside the state directory. The store so stands in two mount views of one device and inode: its own, which shows the cover in `below`, and the second, which shows the file. It exits with the fixture's code where the namespace refuses the first bind, with [`LATER_BIND`] where the second is refused, with [`VIEWS`] where the two views do not stand so, with 0 where every check holds, and with [`VIEW_ROW`] and the place of the first check that does not. The mounts end with the copy, so the case's child removes the scratch directory behind it.
+fn an_input_in_a_second_view_of_the_store(inputs: &Inputs) -> i32 {
+    use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
+    let (state, file) = (inputs.state(), inputs.dir().join("workload.json"));
+    let store = state.join("soak-store");
+    let (below, cover) = (store.join("below"), inputs.dir().join("cover"));
+    let (view, outside) = (inputs.dir().join("view"), inputs.dir().join("outside"));
+    for dir in [&state, &store, &below, &cover, &view, &outside] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::copy(&file, below.join("record")).unwrap();
+    // The input is a second name of the file, at a path that passes neither view of the store.
+    let (input, unrelated) = (outside.join("input"), outside.join("unrelated"));
+    std::fs::hard_link(below.join("record"), &input).unwrap();
+    std::fs::copy(&file, &unrelated).unwrap();
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    // The cover hides `below` in the store's own mount.
+    if let Err(refused) = mount_code(&cover, &below, c"", libc::MS_BIND) {
+        return refused;
+    }
+    // The second bind takes the store without the mounts below it, so it shows `below` as it stands under the cover.
+    if mount_code(&store, &view, c"", libc::MS_BIND).is_err() {
+        return LATER_BIND;
+    }
+    let viewed = |dir: &Path| kept::directory(dir).and_then(|dir| identified(&dir)).ok();
+    let (Some(own), Some(second_view)) = (viewed(&store), viewed(&view)) else {
+        return VIEWS;
+    };
+    let one_directory = (own.0, own.1) == (second_view.0, second_view.1) && own.2 != second_view.2;
+    let shown = view.join("below/record").exists() && !below.join("record").exists();
+    if !one_directory || !shown {
+        return VIEWS;
+    }
+    let read = given(&inputs.var(), pair()).unwrap();
+    let (_lock, held) = locked(inputs);
+    let second_name = state.join("soak-store.kept");
+    let mut place = VIEW_ROW;
+    for short in ["WORKLOAD", "WC_MANIFEST"] {
+        let checks = [
+            (&input, false, Ok(())),
+            (&input, true, refusal(short)),
+            (&unrelated, true, Ok(())),
+        ];
+        for (path, named, expected) in checks {
+            // The second store name resolves to the second view of the store.
+            if named && !second_name.exists() {
+                std::os::unix::fs::symlink(&view, &second_name).unwrap();
+            }
+            let fresh = Inputs::new("ebs").with("STATE", &state).with(short, path);
+            if first(&fresh) != expected {
+                return place;
+            }
+            if second(&read, &held, short, path) != expected {
+                return place + 1;
+            }
+            place += 2;
+        }
+        std::fs::remove_file(&second_name).unwrap();
+    }
+    0
+}
+
+/// An input that is a second name of a file below the soak store is refused at both gates where one mount view of the store alone shows that file. The store stands in two mount views, equal in device and inode and distinct in mount ID: its own, in which a mount covers the directory that holds the file, and a second mount of it outside the state directory, which shows the file. The store's live name leads to the first view, which the state directory's own listing descends, and a second store name, `soak-store.kept`, resolves through a link to the second. The input's own path lies outside both views, so no level of its route is an entry of either: only the listing of the second view reserves the file's device and inode. Both gates refuse the input under its variable, for the workload file and for the manifest. Ahead of the second store name the same input passes both gates, and behind it an unrelated file beside the input passes them. A listing that took the second view for listed, on the store's device and inode that the first view reserved, would pass the input.
+///
+/// The case takes the crate's road for a case that mounts, as the case above does: its body runs in a one-case child through the mount fixture's `run_body`, and mounts in a forked copy that takes a user and mount namespace of its own. Where the namespace refuses the first bind the case reports `not run` through the fixture, which fails it where the run requires the body; a bind behind the first that is refused, two views that do not stand as the case needs them and a check that does not hold each fail the case. A host that refuses the user namespace itself fails the case at its own last arm, with the words `the copy exited 3`. The case is not in the lane's list of the cases that mount.
+#[test]
+fn a_second_name_of_a_file_that_one_mount_view_of_the_store_alone_shows_is_refused_at_both_gates() {
+    run_body(
+        "storage::device::spdk::hardware_tests::batch::given_tests::a_second_name_of_a_file_that_one_mount_view_of_the_store_alone_shows_is_refused_at_both_gates",
+        Duration::from_secs(60),
+        || {
+            let inputs = Inputs::new("ebs");
+            let outcome = in_a_copy(|| an_input_in_a_second_view_of_the_store(&inputs));
+            drop(inputs);
+            match outcome {
+                0 => {}
+                NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+                MOUNT_FAILED => {
+                    panic!("premise: the first bind fails with an error other than a refusal")
+                }
+                LATER_BIND => panic!("the second bind of the store is refused"),
+                VIEWS => panic!("premise: two views of the store, the file in the second alone"),
+                code if (VIEW_ROW..VIEW_ROW + 12).contains(&code) => {
+                    let place = code - VIEW_ROW;
+                    let (input, check, gate) = (place / 6, place / 2 % 3, place % 2 + 1);
+                    panic!("input {input}, check {check}, gate {gate}: the check does not hold")
                 }
                 code => panic!("the copy exited {code}"),
             }
