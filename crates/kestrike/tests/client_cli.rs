@@ -354,6 +354,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let mut lines: Vec<Vec<&OsStr>> = vec![
         vec![],
         vec!["run".as_ref(), "--state".as_ref(), state],
+        vec!["stat".as_ref(), "--state".as_ref(), state],
         vec!["serve".as_ref(), "--state".as_ref(), state],
         vec!["stop".as_ref(), "--state".as_ref(), state],
         vec!["stop".as_ref(), "--state".as_ref(), state, "--".as_ref()],
@@ -368,8 +369,9 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         ],
     ];
     // A request word without one of its words, with a word of another step, with a value outside its range, with fewer gets than threads or with a state directory that is no absolute path, and a `check requests` without its seed or with a count of threads or of gets the threaded word refuses.
-    let requests: [&[&str]; 14] = [
+    let requests: [&[&str]; 15] = [
         &["fill", "--limit-ms", "1000"],
+        &["get", "--seed", "7"],
         &["fill", "--seed", "7", "--limit-ms", "0"],
         &["miss", "--seed", "7", "--limit-ms", "1000", "--cycle", "1"],
         &[
@@ -513,7 +515,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         let output = client(&line);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{line:?}: {stderr}");
-        // The usage behind the sentence is the line of the step the first word names, a check's two among them, and every step's nine for a first word that names none; the notes close each. The lines are written here as the program's reference gives them.
+        // The usage behind the sentence is the line of the step the first word names, a check's two among them, and every step's nine for a first word that names none; the notes close each.
         let first = line.first().and_then(|word| word.to_str());
         let own: &[&str] = match first.unwrap_or_default() {
             "serve" | "start-fail" => {
@@ -1765,10 +1767,10 @@ mod words {
         let get = format!("{},{put}", fill.join(","));
         let published = " put=100.9:Published";
         let concurrent = format!("4/100;{}", counted.join(","));
-        // The last digit of the first object's digest, changed: another byte was read.
-        let last = if fill[0].ends_with('0') { '1' } else { '0' };
-        let flipped = format!("{}{last}", &fill[0][..fill[0].len() - 1]);
-        let wrong = get.replacen(&fill[0], &flipped, 1);
+        // The last digit of the third object's digest, changed: another byte was read. The entries ahead of it hold, so the line on the error stream names the entry that differs and not the fact's first.
+        let last = if fill[2].ends_with('0') { '1' } else { '0' };
+        let flipped = format!("{}{last}", &fill[2][..fill[2].len() - 1]);
+        let wrong = get.replacen(&fill[2], &flipped, 1);
         let short = concurrent.replacen("4/100;", "3/100;", 1);
         // Four statuses the check does not read, each written as a line: a first word that only begins with `ok`, a word that is no pair, a pair with no key, and a key given twice, a wrong value first and the right one last.
         let good = status(&get, published, &concurrent);
@@ -1777,7 +1779,7 @@ mod words {
         let keyless = good.replacen(" miss=", " =x miss=", 1);
         let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
         // Beside each status and its line stands the line the check writes on the error stream: none for a status that holds, the reply for one that is no status, and for a fact that fails what the status reads where it first parts from the fact the check's words give. Each is written here by hand.
-        let answered = format!("check:status: the service answered {tagged:?}");
+        let answered = format!("check:status: the service answered \"{tagged}\"");
         let cases = [
             (
                 status(&get, published, &concurrent),
@@ -1805,7 +1807,7 @@ mod words {
                 result(false, "\"check:get\""),
                 format!(
                     "check:get: the status reads get={flipped} where the check's words give {}",
-                    fill[0]
+                    fill[2]
                 ),
             ),
             (
@@ -1854,6 +1856,11 @@ mod words {
             String::from_utf8_lossy(&unserved.stdout),
             result(false, "\"check:status\"")
         );
+        // No status was read: the error stream holds the asker's reason, one line, and no sentence of a fact.
+        let stderr = String::from_utf8_lossy(&unserved.stderr);
+        let unbound = "kestrike-client: no served start has bound its socket there: ";
+        assert!(stderr.starts_with(unbound), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
         let _ = fs::remove_dir_all(&dir);
     }
 

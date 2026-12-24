@@ -301,7 +301,9 @@
 //! time says that the service runs one word's step at a time, since a
 //! word that comes while another word's step runs waits for that step's
 //! end, and a `check requests` beside a step that runs longer than its two
-//! seconds reads `check:status` for that reason alone. The service gives a
+//! seconds reads `check:status` for that reason alone. A word whose
+//! service closed the connection with no whole reply, as one whose line
+//! arrived while the stop came, says that and names no wait. The service gives a
 //! connection two seconds from its accept for its whole line, and takes a
 //! stop that came meanwhile ahead of that line's step. It runs each
 //! step but `status` through its runtime's public
@@ -429,8 +431,8 @@
 //! reads where that fact first parts from the fact the check's own words
 //! give, and what the words give there. The check judges the start by its
 //! own `--seed`, `--cycle`, `--threads` and `--gets`, so a slip in them
-//! fails a start whose every step passed, and that line shows which of
-//! the two a reader has: `the status reads fill=1.7:Published where the
+//! fails a start whose every step passed, and that line sets the two
+//! readings side by side: `the status reads fill=1.7:Published where the
 //! check's words give 1.8:Published` is a start of seed 7 under a check
 //! of seed 8. It exits 0 once the `RESULT` line went out, as `check` does.
 //!

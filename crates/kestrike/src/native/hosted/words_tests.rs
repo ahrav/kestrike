@@ -321,7 +321,7 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     );
     assert_eq!(
         said(&good, SEED, 4, (4, 100)),
-        "check:put: the status reads put=100.10:Published where the check's words give a put of generation 11, Published"
+        "check:put: the status reads put=100.10:Published where the check's words give published puts of generation 11, numbered from 100"
     );
     assert_eq!(
         said(&good, SEED, CYCLE, (2, 100)),
@@ -351,19 +351,41 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
             filled[2]
         )
     );
-    // A get the step's limit cut holds fewer entries than the words give.
+    // A get the step's limit cut holds fewer entries than the words give, one cut ahead of its first read holds none, and a fact with an entry more than the words give parts where theirs ends.
     let cut = filled[..3].join(",");
     assert_eq!(
         said(&with("get", cut), SEED, CYCLE, (4, 100)),
         format!(
-            "check:get: the status reads get=nothing where the check's words give {}",
+            "check:get: the status's get ends where the check's words give {}",
             filled[3]
         )
+    );
+    assert_eq!(
+        said(&with("get", String::new()), SEED, CYCLE, (4, 100)),
+        format!(
+            "check:get: the status reads get= where the check's words give {}",
+            filled[0]
+        )
+    );
+    let longer = format!("{},9.9:Complete:-", whole["get"]);
+    assert_eq!(
+        said(&with("get", longer), SEED, CYCLE, (4, 100)),
+        "check:get: the status reads get=9.9:Complete:- where the fact the check's words give ends"
+    );
+    // A put fact's entry that is no put, by its number, parts from the words as one of another generation does.
+    assert_eq!(
+        said(
+            &with("put", "5.10:Published".to_owned()),
+            SEED,
+            CYCLE,
+            (4, 100)
+        ),
+        "check:put: the status reads put=5.10:Published where the check's words give published puts of generation 10, numbered from 100"
     );
     let puts = "100.10:Published,101.11:Published".to_owned();
     assert_eq!(
         said(&with("put", puts), SEED, CYCLE, (4, 100)),
-        "check:put: the status reads put=101.11:Published where the check's words give a put of generation 10, Published"
+        "check:put: the status reads put=101.11:Published where the check's words give published puts of generation 10, numbered from 100"
     );
     assert_eq!(
         said(
@@ -1350,6 +1372,35 @@ fn a_reply_and_a_line_that_move_in_parts_end_at_their_one_bound() {
             "the word waited {waited:?}"
         );
         assert_eq!(&slow.join().expect("the slow service ends"), b"status\n");
+    });
+    // A service that takes the word's line and closes its end ends no wait of the word's: the word ends with the close, far ahead of its bound, and its reason names the close and no step that runs.
+    thread::scope(|scope| {
+        let closing = scope.spawn(|| {
+            let began = Instant::now();
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(accepted) => break accepted,
+                    Err(_) => assert!(began.elapsed() < PROMPT, "the word connects"),
+                }
+                thread::yield_now();
+            };
+            stream.set_nonblocking(false).expect("a stream that waits");
+            let mut line = [0; 7];
+            stream.read_exact(&mut line).expect("the request's line");
+            line
+        });
+        let began = Instant::now();
+        let reply = asked(&state, rule(), "status", LIMIT);
+        let waited = began.elapsed();
+        assert_eq!(
+            reply,
+            Err("the service closed the connection and sent no whole reply".to_owned())
+        );
+        assert!(
+            waited < Duration::from_secs(10),
+            "the word waited {waited:?}"
+        );
+        assert_eq!(&closing.join().expect("the service ends"), b"status\n");
     });
     let (writer, mut reader) = UnixStream::pair().expect("a pair of streams");
     // The reader's reads are bounded, so a writer that sent no byte leaves it no read to stay in: every schedule ends with a verdict.
