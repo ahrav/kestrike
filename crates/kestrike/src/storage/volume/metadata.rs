@@ -229,7 +229,7 @@ impl<'a> Command<'a> {
         self.buffer.is_none()
     }
 
-    /// `unit` identifies the block that `range` covers: a prefix unit for prefix I/O or an area block for a piece of a wider root read.
+    /// `unit` identifies the block at which `range` starts: a prefix unit for prefix I/O or an area block for a piece of a wider root read. A checkpoint-unit run passes its first unit's prefix unit and a `range` over all of its units.
     pub(super) fn unit(target: Target, unit: u64, range: DeviceRange, buffer: Buffer<'a>) -> Self {
         Self {
             target,
@@ -756,7 +756,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         metadata.unit_unwound = false;
         match result {
             Ok(token) => {
-                map_token(&mut self.tokens, token, Owner::Metadata(cell as u32), 0);
+                map_token(&mut self.tokens, token, Owner::Metadata(cell as u32));
                 if bootstrap {
                     command.stamp = Sample::of(sampled(&self.storage.platform, &self.sample_floor));
                 }

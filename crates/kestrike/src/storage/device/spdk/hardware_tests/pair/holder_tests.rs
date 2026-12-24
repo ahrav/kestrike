@@ -1156,3 +1156,53 @@ fn a_run_that_stalls_takes_no_last_report_and_its_stop_ends_what_is_in_flight() 
     assert!(ran.summary.errors >= 3 && ran.summary.unheld >= 1);
     assert!(ran.summary.judged().is_err());
 }
+
+#[test]
+fn a_holder_whose_attach_keeps_its_controller_parks_with_its_custody() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::holder_tests::a_holder_whose_attach_keeps_its_controller_parks_with_its_custody",
+        || {
+            const BDF: &str = "0000:d1:1f.3";
+            let (holding, held) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let setup = bound(BDF);
+                SCRIPT.with_borrow_mut(|script| {
+                    script.namespace_data = None;
+                    let enabled = super::super::masks();
+                    script.registers.extend([enabled; 4096]);
+                });
+                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let detached = calls().contains(&Call::Detach);
+                    holding.send((why.to_owned(), detached)).unwrap();
+                })));
+                let (env, arena) = (Environment::detached(), arena());
+                let config = super::super::super::disk::SpdkConfig {
+                    timeout_admin_us: 1,
+                    ..CONFIG
+                };
+                let station = Station {
+                    host: setup.host(),
+                    lock: &setup.lock,
+                    arena: &arena,
+                    registration: registration_tests::registered(&env, &arena),
+                    config,
+                    limits: limits(),
+                };
+                let bound = Duration::from_secs(1);
+                scripted(
+                    |_| {},
+                    |console| hold::<Scripted>(station, &Placement, bound, console),
+                );
+            });
+            let notice = format!(
+                "attach: {}\nkestrike: the refused attach kept the controller attached with its stop unproven",
+                crate::storage::SpdkAttachError::Capture
+            );
+            assert_eq!(
+                held.recv_timeout(Duration::from_secs(30)),
+                Ok((notice, false))
+            );
+            assert!(attached().contains(BDF));
+        },
+    );
+}
