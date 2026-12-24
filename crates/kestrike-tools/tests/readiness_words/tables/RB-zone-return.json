@@ -252,7 +252,7 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "## Editing the directory file"}],
-   "in": ["Where `{config}` changed since the start, or the change or the resolution of its path cannot be shown as that step asks, stop. Identify the refused file for a restore by the expected result's time comparisons under the lock and the failed check named in a journal line that meets its four, not by a matching `directory_version` and the shard reads above; the restore takes its `version` from the repair below."]},
+   "in": ["Where `{config}` changed since the start, or the change or the resolution of its path cannot be shown as that step asks, stop. Identify the refused file for a restore by the expected result's time comparisons under the lock and the failed check named in a journal line that meets its four, not by a matching `directory_version` and the shard reads above; the restore takes its content and its `version` from the repair below."]},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"step": "3", "field": "Deviation"}],

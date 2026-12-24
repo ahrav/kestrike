@@ -940,7 +940,7 @@ The rules below state what each part shows and where the edit stops:
   Identify the refused file for a restore by the expected result's time
   comparisons under the lock and the failed check named in a journal line that
   meets its four, not by a matching `directory_version` and the shard reads
-  above; the restore takes its `version` from the repair below.
+  above; the restore takes its content and its `version` from the repair below.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)). Parts 3
