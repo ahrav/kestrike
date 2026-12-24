@@ -25,9 +25,8 @@ pub fn include() -> PathBuf {
 
 /// `header` without its block comments, the one kind the header writes: a
 /// space stands for the text from each `/*` to the next `*/`, as a compiler
-/// reads a comment. A header that holds `//` is refused: the readers of its
-/// text know no line comment, and a compiler reads the marks behind one as
-/// no comment's.
+/// reads a comment. A header that holds `//` is refused, since a compiler
+/// reads no comment mark behind one and this reader would.
 pub fn uncommented(header: &str) -> Result<String, String> {
     let pieces = header.split("/*");
     let code = pieces.map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code));

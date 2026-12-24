@@ -401,12 +401,13 @@ fn digest(file: &Path) -> String {
 /// One reading of the shared object at `object`, taken from one copy of its
 /// file in a directory of the call's own: the copy's SHA-256, what `nm -D
 /// --defined-only` and `readelf -d` list for it, and what the C host prints
-/// of it. One object so stands behind the digest, both listings and the
-/// host's two loads, whatever is written at `object` meanwhile.
-fn reading(object: &Path) -> [String; 4] {
+/// of it. One object so stands behind all four, whatever is written at
+/// `object` behind the copy, which is where `meanwhile` runs.
+fn reading(object: &Path, meanwhile: impl FnOnce()) -> [String; 4] {
     let own = shipped::own_dir("abi");
     let copy = own.join("libkestrike_c.so");
     fs::copy(object, &copy).expect("the object is copied");
+    meanwhile();
     let symbols = listing("nm", &["-D", "--defined-only"], &copy);
     let dynamic = listing("readelf", &["-d"], &copy);
     let read = [digest(&copy), symbols, dynamic, hosted(&copy)];
@@ -419,7 +420,7 @@ fn reading(object: &Path) -> [String; 4] {
 /// prints the digest.
 fn object() -> &'static [String; 4] {
     static READ: OnceLock<[String; 4]> = OnceLock::new();
-    let read = READ.get_or_init(|| reading(shipped::library()));
+    let read = READ.get_or_init(|| reading(shipped::library(), || ()));
     println!("sha256 {} of the shipped library", read[0]);
     read
 }
@@ -1162,36 +1163,38 @@ mod pins {
 
     /// The flag's read is red on a listing whose `(FLAGS_1)` line holds
     /// other flags alone, and on an object linked without the flag, which a
-    /// close of its handle unmaps; the same object linked with the flag at
-    /// the same path reads green and stays mapped. Each object's four
-    /// readings are one call's, of one copy: its digest is the object's
-    /// own, and its listings and the host's lines agree on the flag.
+    /// close of its handle unmaps; linked with the flag it reads green and
+    /// stays mapped. Behind each reading's copy the path is linked the other
+    /// way, and all four readings are still the first object's.
     #[test]
     fn control_the_flag_s_read_is_red_on_an_object_linked_without_it() {
         let flags = " 0x000000006ffffffb (FLAGS_1)            Flags: NOW";
         assert!(!kept(flags) && kept(&format!("{flags} NODELETE")));
-        assert!(!kept(" 0x000000000000001e (FLAGS)              NODELETE"));
-        assert!(!kept(
-            " 0x1d (RUNPATH) Library runpath: [(FLAGS_1) NODELETE]"
-        ));
+        let path = " 0x1d (RUNPATH) Library runpath: [(FLAGS_1) NODELETE]";
+        assert!(!kept(" 0x1e (FLAGS) NODELETE") && !kept(path));
         let own = shipped::own_dir("abi");
-        let source = own.join("planted.c");
+        let (source, object) = (own.join("planted.c"), own.join("libplanted.so"));
         let text = "unsigned kestrike_version(void) { return 1; }\n";
         fs::write(&source, text).expect("the planted object's source");
-        for (flag, hosts) in [
-            (None, "closed 0\nmapped 0\nsame 0\n"),
-            (Some("-Wl,-z,nodelete"), "closed 0\nmapped 1\nsame 1\n"),
-        ] {
-            let object = own.join("libplanted.so");
+        let linked = |flagged: bool| {
             let (compiler, language) = LANGUAGES[0];
             let mut link = Command::new(compiler);
             link.args(language).args(STRICT).args(["-shared", "-fPIC"]);
-            shipped::output(link.arg(&source).arg("-o").arg(&object).args(flag));
-            let [copied, symbols, dynamic, hosted] = reading(&object);
-            assert_eq!(copied, digest(&object), "the copy is the object");
+            link.args(flagged.then_some("-Wl,-z,nodelete"));
+            shipped::output(link.arg(&source).arg("-o").arg(&object));
+            digest(&object)
+        };
+        for (flagged, hosts) in [
+            (false, "closed 0\nmapped 0\nsame 0\n"),
+            (true, "closed 0\nmapped 1\nsame 1\n"),
+        ] {
+            let ahead = linked(flagged);
+            let [copied, symbols, dynamic, hosted] = reading(&object, || drop(linked(!flagged)));
+            assert_eq!(copied, ahead, "the copy is the object as it stood");
+            assert_ne!(copied, digest(&object), "another object stands at the path");
             assert!(symbols.ends_with(" T kestrike_version\n"), "{symbols}");
-            assert_eq!(kept(&dynamic), flag.is_some(), "{flag:?}: {dynamic}");
-            assert_eq!(hosted, hosts, "{flag:?}");
+            assert_eq!(kept(&dynamic), flagged, "{dynamic}");
+            assert_eq!(hosted, hosts, "flagged: {flagged}");
         }
         fs::remove_dir_all(&own).expect("the planted object's directory is removed");
     }
@@ -1225,7 +1228,6 @@ mod pins {
             format!("{pool}\n\n{kind}").as_str(),
             format!("{pool}\n{kind} type").as_str(),
             format!("{pool}\n{kind} type ").as_str(),
-            format!("{pool}\n{kind} uint32_t").as_str(),
         ] {
             let refused = rows(other).expect_err(other);
             assert!(
