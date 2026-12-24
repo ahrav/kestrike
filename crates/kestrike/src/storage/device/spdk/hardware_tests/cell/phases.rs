@@ -681,28 +681,31 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
         let open = self.opens.len().saturating_sub(1);
-        let mut outcomes = [[0u64; Outcome::ALL.len()]; Op::ALL.len()];
-        let ahead = processor();
         let tape_rows = (rows, shape.classes.as_slice());
-        let ran = match ops.composed() {
+        let mut outcomes = [[0u64; Outcome::ALL.len()]; Op::ALL.len()];
+        let (ahead, ran) = match ops.composed() {
             None => {
                 let take = &mut |sample| samples.take(sample);
-                counted(&mut ops, &mut self.clock, tape_rows, mode, bounds, take)
+                let ahead = processor();
+                let ran = counted(&mut ops, &mut self.clock, tape_rows, mode, bounds, take);
+                (ahead, ran)
             }
             Some(mut composed) => {
                 let take = &mut |sample: Sample| {
-                    let count = &mut outcomes[sample.op as usize][sample.outcome as usize];
+                    let count = &mut outcomes[sample.op.index()][sample.outcome.index()];
                     *count = count.saturating_add(1);
                     samples.take(sample)
                 };
-                counted(
+                let ahead = processor();
+                let ran = counted(
                     &mut composed,
                     &mut self.clock,
                     tape_rows,
                     mode,
                     bounds,
                     take,
-                )
+                );
+                (ahead, ran)
             }
         };
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
