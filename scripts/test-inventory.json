@@ -6793,6 +6793,7 @@
           "modules": [
             "runbook_commands",
             "rust_lane_fuzz",
+            "rust_lane_text",
             "verify_receipts_replay::pointer"
           ],
           "tests": [
@@ -6801,6 +6802,7 @@
             "rust_lane_fuzz::a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence",
             "rust_lane_fuzz::a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run",
             "rust_lane_fuzz::negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_failing_doctest_run",
+            "rust_lane_text::the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail_block",
             "verify_receipts_replay::pointer::negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_link",
             "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name"
           ]

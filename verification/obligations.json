@@ -6274,7 +6274,7 @@
           "violation": "a row off its intended send printed lines"
         }
       ],
-      "reference": "for the driver's form, the tape that measure::tape::write gives for the workload file and the seed, read by the cases' own fixture builder apart from the tool's tape reader; for the hit gate's form, the records that hit_gate::draw gives for the workload file and the seed; LIMITS: the hit gate's fixture and the tool's judgment draw their records with that one function, so the hit gate's case holds a file to the schedule and holds the draw to no reference of its own"
+      "reference": "for the driver's form, the tape that measure::tape::write gives for the workload file and the seed, read by the cases' own fixture builder apart from the tool's tape reader; for the hit gate's form, the fixture's own intended sends at the workload's rate and the records that hit_gate::draw gives for the workload file and the seed; for a driver's file ended by a failed line, the literal line that the case writes; LIMITS: the hit gate's fixture and the tool's judgment draw their records with that one function, so the hit gate's case holds a file to the schedule and holds the draw to no reference of its own"
     },
     {
       "id": "d-quantile-is-nearest-rank",
@@ -7557,12 +7557,13 @@
     {
       "id": "each-fuzz-lane-ends-ahead-of-its-frame-run-where-the-doctest-run-fails",
       "property": "each-fuzz-lane-ends-ahead-of-its-frame-run-where-the-doctest-run-fails",
-      "transition": "scripts/rust-lane.sh fuzz and fuzz-smoke under a stand-in Cargo whose doctest run exits 101, in a fresh evidence directory, and fuzz in an evidence directory that an earlier attempt filled",
-      "invariant": "each fuzz lane hands the doctests of the crates that hold compile_fail blocks to the Cargo of its NIGHTLY pin, one argument a word, under the step's 6-minute deadline and in the fuzz lanes' target directory; a failing doctest run ends the lane at exit 1 ahead of the frame run, behind the pins' record and the seeds-only fuzz.json, with the failure line doctests failed; see doctests.txt in the evidence, and the lane fuzz leaves neither the runs nor the exit status of an earlier attempt in the evidence; the lane fuzz, run from a script whose step starts no command, records no doctest call, prints no line of the step's seconds and starts its frame run behind a doctest run that would fail",
+      "transition": "scripts/rust-lane.sh fuzz and fuzz-smoke under a stand-in Cargo whose doctest run exits 101, in a fresh evidence directory, and fuzz in an evidence directory that an earlier attempt filled; and the text of the step doctests in the lane function fuzz, read against the sources of each package under crates/",
+      "invariant": "the step doctests names exactly the packages under crates/ whose sources hold a compile_fail fence, and each fuzz lane hands the doctests of those packages to the Cargo of its NIGHTLY pin, one argument a word, under the step's 6-minute deadline and in the fuzz lanes' target directory; a failing doctest run ends the lane at exit 1 ahead of the frame run, behind the pins' record and the seeds-only fuzz.json, with the failure line doctests failed; see doctests.txt in the evidence, and the lane fuzz leaves neither the runs nor the exit status of an earlier attempt in the evidence; the lane fuzz, run from a script whose step starts no command, records no doctest call, prints no line of the step's seconds and starts its frame run behind a doctest run that would fail",
       "job": "workspace",
       "tests": [
         "rust_lane_fuzz::a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run",
-        "rust_lane_fuzz::a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence"
+        "rust_lane_fuzz::a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence",
+        "rust_lane_text::the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail_block"
       ],
       "controls": [
         {
@@ -7570,7 +7571,7 @@
           "violation": "the step states no seconds, with a doctest call recorded: false and the frame run started: true"
         }
       ],
-      "reference": "the stand-in Cargo's record of the words and of the target directory of its doctest call, the lane's exit status and the files of its evidence directory; the control runs the lane fuzz from a copy of the lane script in which a command that does nothing stands in the place of the step doctests; LIMITS: the diagnostic half of the change on the compile_fail blocks, that a former error code fails under the pinned nightly, has no test function to cite, so the record holds the lane's half alone; the cases run the lane script against stand-ins for Cargo, the worker and nm, and start no rustdoc"
+      "reference": "the stand-in Cargo's record of the words and of the target directory of its doctest call, the lane's exit status and the files of its evidence directory; the control runs the lane fuzz from a copy of the lane script in which a command that does nothing stands in the place of the step doctests; the packages with a compile_fail fence in a Rust or Markdown file under src/, counted by the text case apart from the step's words; LIMITS: the planted lane ends at exit 1 behind its frame run, at the seed pass of the stand-in worker, which is what lets the case's assertion on the exit status hold ahead of the one on the step's seconds; the diagnostic half of the change on the compile_fail blocks, that a former error code fails under the pinned nightly, has no test function to cite, so the record holds the lane's half alone; the cases run the lane script against stand-ins for Cargo, the worker and nm, and start no rustdoc"
     },
     {
       "id": "each-get-refusal-counts-once-by-status-and-cause",
