@@ -66,16 +66,18 @@ use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
+use crate::failover::reconcile::{
+    StandbyGate, StandbyRefusal, enroll_standby, records_admit_standby,
+};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
-    RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry,
-    held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
+    VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -1007,9 +1009,10 @@ where
         cell: status,
         last: Cell::new(None),
     };
+    let unsettled = Cell::new(false);
     let unenrolled = |volume: &VolumeRecord, shard: &ShardRecord| {
         volume.live(holder.host).is_some()
-            && volume.enrolled(holder.host).is_none()
+            && (volume.enrolled(holder.host).is_none() || unsettled.get())
             && records_admit_standby(shard, volume, holder.host)
     };
     // A witness that arrives within a view period ends the period, so the role read and the takeover follow while
@@ -1039,19 +1042,15 @@ where
             let standing = standing((&holder, inputs.shard(), run), (volume, shard), attempt);
             publisher.publish(standing, read_us);
         }
-        match read {
-            Err(_) => {
-                publisher.again(now());
-                None
-            }
-            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
-            Ok((Role::Retired, ..)) => None,
-            Ok((Role::Unnamed | Role::Standby { .. }, volume, shard))
+        let read = match read {
+            Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard))
                 if unenrolled(&volume, &shard) =>
             {
                 // A refusal keeps the wait. The call may have committed its enrollment or withdrawn the client, so
-                // the next view period's role read decides whether the arm calls again, waits or ends.
-                let _ = enroll_standby(
+                // the next view period's role read determines whether `stand_by` retries `enroll_standby`, keeps
+                // waiting, or exits. While `unsettled` is true, `stand_by` can retry `enroll_standby` even if
+                // `volume` already lists `holder.host` as enrolled.
+                let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
                     &holder,
@@ -1059,8 +1058,31 @@ where
                     client,
                     &mut persist,
                 );
+                let settled = match enrolled {
+                    Ok(_) => {
+                        unsettled.set(false);
+                        true
+                    }
+                    Err(StandbyRefusal::Write(_)) => {
+                        unsettled.set(true);
+                        false
+                    }
+                    Err(_) => false,
+                };
+                if settled || volume.enrolled(holder.host).is_none() {
+                    return None;
+                }
+                Ok((role, volume, shard))
+            }
+            read => read,
+        };
+        match read {
+            Err(_) => {
+                publisher.again(now());
                 None
             }
+            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
+            Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
             Ok((Role::Standby { .. }, volume, shard)) => {
@@ -1348,6 +1370,34 @@ pub(super) fn fresh_rerun_status(
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
 }
 
+pub(super) fn unheld_status(
+    (holder, shard, run): (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+) -> Option<Status> {
+    let Exit::Refused(Refusal::Restart(Check::Unheld)) = exit else {
+        return None;
+    };
+    let part = RecoveryPart {
+        age_us: None,
+        ..recovery.recovery(0)
+    };
+    let refused =
+        (part.outcome, part.check) == (Some(RecoveryOutcome::Refused), Some(RecoveryCheck::Unheld));
+    refused.then(|| {
+        let entry = VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            recovery: part,
+            ..VolumeEntry::unobserved(holder.volume, shard)
+        };
+        let starting = Status {
+            entry: Some(entry),
+            ..Status::idle(shard, holder.volume, run, Phase::Starting)
+        };
+        starting.parked(exit)
+    })
+}
+
 /// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):
 /// `exit` is the [`Exit::Fault`] of a setup step that refused. The status has the phase `Starting` and no target,
 /// whichever sequence acquired the tenure: a restart, a fresh first acquisition or a standby's takeover, behind
@@ -1578,7 +1628,7 @@ fn split(refused: &restart::Refused) -> Exit {
 }
 
 /// The one [`Exit`] of a refused fresh first acquisition. A refusal with a retirement request parks as `Retire`.
-/// Otherwise a refusal whose retention release failed takes the exit of the refusal it wraps, through every wrapper,
+/// Otherwise a refusal whose retention failed takes the exit of the refusal it wraps, through every wrapper,
 /// and `Refused` keeps the whole outer check:
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
@@ -1624,13 +1674,11 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         | F::Acquire(_)
         | F::Report(_)
         | F::NotSole(_)
-        | F::Hold(_)
         | F::Write(_)
         | F::Read(_)
         | F::Activation(_)
         | F::Confirm(_)
-        | F::Named
-        | F::Release(_) => Exit::Rerun(Rerun::Unactivated),
+        | F::Named => Exit::Rerun(Rerun::Unactivated),
     }
 }
 
