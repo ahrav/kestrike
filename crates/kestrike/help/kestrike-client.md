@@ -22,9 +22,11 @@ kestrike-client --help
 kestrike-client --version
 ```
 
-`main` answers through `version::answer` and returns its status where `--version` or `-V` stands among
-the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
-`stop` runs.
+`--version` or `-V` among the words ahead of a `--`, or `version` as the first word, answers ahead of
+every step: the program's name with the source revision its build recorded, then one line for each
+format it reads or writes. It exits 0; a build that recorded no revision prints `unrecorded` in the
+revision's place and exits 1, and an answer that standard output refuses exits 1 as well. The words
+behind a `--` are the command a `stop` runs.
 
 `--help` or `-h` as the one word prints this text on standard output and
 exits 0; it reads no directory and takes no lock. Where standard output
