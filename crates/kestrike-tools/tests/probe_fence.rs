@@ -68,8 +68,11 @@ const OTHER: &str = "other-fence";
 /// The stand-in identity of [`OTHER`]: it makes the file [`OTHER_ASKED`] and prints its text.
 const OTHER_IDENTITY: &str = "/bin/sh  other-identity.sh";
 /// The stand-in probe of [`OTHER`] that is refused: it makes the file [`OTHER_STARTED`], writes
-/// its refusal on its standard error and exits 5.
+/// its refusal, which holds [`OTHER_EXPECT`], on its standard error and exits 5.
 const OTHER_REFUSED: &str = "/bin/sh  other-refused.sh";
+/// The text the row of [`OTHER`] expects of a refusal, which the probe of [`FENCE`] does not
+/// print, as the probe of [`OTHER`] does not print [`EXPECT`].
+const OTHER_EXPECT: &str = "has no reach here";
 /// The file [`OTHER_IDENTITY`] makes in the top level as it starts.
 const OTHER_ASKED: &str = "other-identity.started";
 /// The file [`OTHER_REFUSED`] makes in the top level as it starts.
@@ -116,7 +119,7 @@ fn row(identity: &str, command: &str, expect: &str) -> String {
 
 /// `other_row` is the row of [`OTHER`] with its own stand-ins.
 fn other_row() -> String {
-    row_of(OTHER, OTHER_IDENTITY, OTHER_REFUSED, EXPECT)
+    row_of(OTHER, OTHER_IDENTITY, OTHER_REFUSED, OTHER_EXPECT)
 }
 
 /// `listed` is a ledger whose fences are `rows`.
@@ -165,7 +168,7 @@ fn filled(top: &Path, identity: &str, command: &str, expect: &str) {
         (
             "other-refused.sh",
             format!(
-                ": > {OTHER_STARTED}\necho 'stand-in: the other caller {EXPECT}' >&2\nexit 5\n"
+                ": > {OTHER_STARTED}\necho 'stand-in: the other caller {OTHER_EXPECT}' >&2\nexit 5\n"
             ),
         ),
     ];
@@ -961,8 +964,10 @@ fn a_fences_directory_put_behind_a_link_while_the_probe_runs_takes_no_receipt() 
 
 /// `recorded` runs the tool for `fence` in `top`, whose ledger holds two fences, and holds the
 /// run to status 0, to the start of the stand-ins that made `started` and of no other, and to a
-/// receipt at `place` with the fence's id, the two `strings` of its row and its probe's
-/// `status`. It removes the files of `started` and returns the receipt's text.
+/// receipt at `place` whose opening lines, from the probe's command to the identity's, are
+/// those of a whole receipt's layout, with the fence's id, the two `strings` of its row and its
+/// probe's `status` each as the member at its place. It removes the files of `started` and
+/// returns the receipt's text.
 fn recorded(
     top: &Path,
     (fence, place): (&str, &str),
@@ -982,15 +987,16 @@ fn recorded(
     }
     let written = kept(top, place).expect("the fence's receipt reads");
     let [identity, command] = strings;
-    let members = [
-        format!(r#""fence": "{fence}""#),
-        format!(r#""command": "{identity}""#),
-        format!(r#""command": "{command}""#),
-        format!(r#""exit_status": {status}"#),
-    ];
-    for member in members {
-        assert!(written.contains(&member), "{fence}: {member}: {written}");
-    }
+    let opening = format!(
+        r#"{{
+  "command": "{command}",
+  "exit_status": {status},
+  "fence": "{fence}",
+  "identity": {{
+    "command": "{identity}",
+"#
+    );
+    assert!(written.starts_with(&opening), "{fence}: {written}");
     written
 }
 
@@ -999,9 +1005,12 @@ fn recorded(
 /// stand-ins and neither of the other's, ends with status 0 and writes that fence's receipt
 /// alone, with the fence's id, its row's two strings and its probe's exit status: behind the
 /// first run a receipt of an earlier attempt at the other fence holds its bytes, and behind the
-/// second run the first fence's receipt holds the bytes the first run wrote. A guard that
-/// refuses every ledger of more than one row ends each run with status 2, and a tool that takes
-/// the list's first row records the first fence under the second one's name.
+/// second run the first fence's receipt holds the bytes the first run wrote. Each row expects a
+/// text of its own, which the other fence's probe does not print. A guard that
+/// refuses every ledger of more than one row ends each run with status 2, a tool that takes
+/// the list's first row records the first fence under the second one's name, and a tool that
+/// takes the first row's expected text for the second fence finds no refusal in that fence's
+/// output and ends with status 1.
 #[test]
 fn each_fence_of_a_ledger_of_two_is_recorded_from_its_own_row() {
     let one = ((FENCE, PLACE), [IDENTITY, REFUSED], 3, [ASKED, STARTED]);
