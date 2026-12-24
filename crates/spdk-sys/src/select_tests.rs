@@ -1159,15 +1159,15 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     let outside = warm.tree.0.join("libspdk_nvme.a");
     std::fs::rename(&archive, &outside).unwrap();
     std::os::unix::fs::symlink(&outside, &archive).unwrap();
-    let printed = handed(measured, "");
+    handed(measured, "");
     std::fs::remove_file(&archive).unwrap();
     std::fs::rename(&outside, &archive).unwrap();
-    // A library the link takes by a bare name has an entry of its archive's name in the prefix's own
+    // A library the link takes by a bare name, which the case names in the copied metadata here so
+    // that the copy holds no archive of it, has an entry of its archive's name in the prefix's own
     // `lib`, a link that leads nowhere, and the lane states no measure: that entry is not the
-    // prefix's own.
-    let mut bare = printed.lines();
-    let bare = bare.find_map(|line| line.strip_prefix("cargo::rustc-link-lib=dylib="));
-    let bare = warm.lib.join(std::format!("lib{}.a", bare.unwrap()));
+    // prefix's own. No state behind this one links.
+    warm.links("-lkestrike_nowhere_row");
+    let bare = warm.lib.join("libkestrike_nowhere_row.a");
     std::os::unix::fs::symlink(warm.tree.0.join("absent"), &bare).unwrap();
     handed(None, "");
     std::fs::remove_file(&bare).unwrap();
@@ -5179,7 +5179,7 @@ fn archive_rows(lib: &Path) -> String {
         .collect();
     names.sort();
     let mut summed = Command::new("sha256sum");
-    let summed = summed.args(&names).current_dir(lib).output().unwrap();
+    let summed = summed.arg("--").args(&names).current_dir(lib).output().unwrap();
     assert!(summed.status.success(), "sha256sum in {}", lib.display());
     let lines = String::from_utf8(summed.stdout).unwrap();
     lines
@@ -5473,7 +5473,9 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
 /// script each time, though no record is touched, and so does a record created under a prefix
 /// that held no `share`. Over a copy of the host's install with `SPDK_SYS_ARCHIVES` unset in every
 /// build of one target directory: the first build, over a copy with no `share`, hands on no
-/// digest. The copy's `share` is then made with a record that states one patch set, beside a
+/// digest, and a second build with nothing changed runs no script: a run publishes the link plan
+/// by a rename, so the plan's inode stands. The copy's `share` is then made with a record that
+/// states one patch set, beside a
 /// second tree whose record states another, and the second build hands on the copy's digest. The
 /// copy's `share` then moves to another name beside it and a link
 /// to the second tree takes its place: every file there is older than the last run, the build
@@ -5506,7 +5508,8 @@ fn a_share_switched_to_a_tree_outside_the_prefix_and_back_reruns_the_script_each
         );
         inode(&out.join("link-plan.txt"))
     };
-    built("");
+    let none = built("");
+    assert_eq!(built(""), none, "an unchanged build ran the script");
     for (tree, patches) in [(&share, APPLIED), (&foreign, FOREIGN)] {
         std::fs::create_dir_all(tree.join("spdk-sys")).unwrap();
         let record = tree.join("spdk-sys/build.txt");
