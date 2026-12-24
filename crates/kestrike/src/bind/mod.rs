@@ -254,6 +254,8 @@ mod cut_tests;
 mod derived_flags_tests;
 mod eni;
 #[cfg(test)]
+mod eni_classes_tests;
+#[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
@@ -414,13 +416,15 @@ pub(crate) use authority::{
     STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, authority_directory, named_volatile,
     state_file_cause,
 };
+#[cfg(test)]
+pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
     private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
-pub use eni::{Eni, EniError, NetState, is_eni_id};
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;
@@ -441,9 +445,7 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use lock::LOCK_NAME;
-pub(crate) use lock::{DEVICE_LOCKS, OwnerLockShare, open_directory, overflow_uid};
+pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
