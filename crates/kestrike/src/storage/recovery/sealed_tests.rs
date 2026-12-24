@@ -435,6 +435,10 @@ pub(crate) fn skips_identity() -> Planted {
     Planted::arm(Plant::SkipsIdentity)
 }
 
+pub(crate) fn magic_alone() -> Planted {
+    Planted::arm(Plant::MagicAlone)
+}
+
 impl Drop for Planted {
     fn drop(&mut self) {
         PLANT.set(None);

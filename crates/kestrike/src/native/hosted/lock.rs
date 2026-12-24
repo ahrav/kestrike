@@ -1,4 +1,4 @@
-//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread and one for each entry, and one timer for the clock and every timed wait.
+//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread and one for each entry, and one timer for the clock and every timed wait. Beside it stands the word a start's polling thread tells its starter, under a mutex and a condition of its own.
 //!
 //! Invariants owned by this module:
 //!
@@ -8,9 +8,10 @@
 //! - AN EMPTY TURN TAKES NO LOCK: the lock keeps one word beside the table, whether the table has work for the polling side: a cancel, a queued request or the close of admission. Each section that can give the table such work, and the turn's own section, which takes it, writes the word from the table ahead of its release, so the word's last write is true wherever the table of the last released section has work. A section that can only take such work away, a take or a wait that ends a queued request at its deadline among them, leaves the word as it stands: it then reads true over a table with no work, and a turn that reads it true takes its section, finds none and writes it false. The polling thread reads the word with no lock. A turn that reads it false takes no work, starts no request and reads its time with no lock, as the turn's section would have done ahead of the section that wrote the word true, and a later turn takes that work. A turn with no report takes no lock to publish none, and an idle whose time has come returns ahead of the lock. The word tells its reader nothing but itself, so its reads and writes are relaxed. A thread that took the lock behind a section reads that section's write or a later one. A thread that takes none reads a write once the write has reached it, which the hardware bounds and no ordering of the word does, and each read ahead of that costs one turn that takes no work. The word and the timer, which such a turn reads, stand apart from the mutex and the table on cache lines of their own, so a section that leaves the word, a lend and its return among them, takes no line from the turn, and the turn none from it. The polling thread parks in its idle alone, behind a read of the table itself under the lock, so NO LOST WAKE reads no word of this rule.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts; a turn that reads the word false starts none, and reads its time with no lock. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
+//! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes, the starter's reads and its take of the word alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the drop of the closure's [`Ending`] the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. The closure owns its `Ending`, so the drop runs behind every frame of the closure's body, by a return or by an unwind, and with a closure that is dropped uncalled. So a starter returns where the thread told and where the closure ended with no word. The wait is a condition's: the standard library's on Linux parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
 
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, PoisonError};
 #[cfg(not(all(test, loom)))]
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -20,6 +21,12 @@ use loom::sync::{Condvar, Mutex, MutexGuard};
 
 use crate::net::driver::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
 use crate::net::driver::{Refusal, Request, Submit, Terminal};
+
+#[cfg(all(test, not(loom)))]
+thread_local! {
+    /// A case's script of the runtime's clock on the case's own thread. While it holds a reading, [`Shared::now_us`] answers that reading there in the timer's place, so a caller's instant and the reading a turn takes with a note are the case's to set. The readings the lock's own sections take, a turn's time among them, stay the timer's.
+    pub(crate) static SCRIPTED_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
 
 #[cfg(all(test, loom))]
 mod hosted_model;
@@ -138,6 +145,77 @@ fn unlock(table: MutexGuard<'_, Table>) {
     probe::released();
 }
 
+/// What a started thread has said to its starter.
+struct Said<W> {
+    /// The thread's word, until the starter takes it.
+    word: Option<W>,
+    /// Whether the thread's closure has ended.
+    ended: bool,
+}
+
+/// A started thread's one word to its starter, and the starter's wait for it: THE START'S WORD. The thread and its starter share one: the starter waits on it, and the thread's closure owns its [`Ending`] and tells through that.
+pub(crate) struct Tell<W> {
+    said: Mutex<Said<W>>,
+    /// Signalled behind the word's write and behind the end's.
+    wake: Condvar,
+}
+
+impl<W> Tell<W> {
+    pub(crate) fn new() -> Self {
+        let said = Said {
+            word: None,
+            ended: false,
+        };
+        Self {
+            said: Mutex::new(said),
+            wake: Condvar::new(),
+        }
+    }
+
+    /// What the thread has said, locked. A poisoned lock is taken as it stands: no section of this lock panics.
+    fn locked(&self) -> MutexGuard<'_, Said<W>> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes `word` and wakes the starter. The slot's earlier content leaves the section with the write and is dropped behind the unlock.
+    fn send(&self, word: W) {
+        let replaced = self.locked().word.replace(word);
+        self.wake.notify_one();
+        drop(replaced);
+    }
+
+    /// The thread's half of this word, for the thread's closure to own.
+    pub(crate) fn ending(self: &Arc<Self>) -> Ending<W> {
+        Ending(Arc::clone(self))
+    }
+
+    /// Blocks until the thread has told its word or its closure has ended, and returns the word; `None` for a closure that ended with no word, as one that unwound ahead of telling did. A word told ahead of the end is returned whether or not the closure has ended since.
+    pub(crate) fn told(&self) -> Option<W> {
+        let mut said = self.locked();
+        while said.word.is_none() && !said.ended {
+            said = (self.wake.wait(said)).unwrap_or_else(PoisonError::into_inner);
+        }
+        said.word.take()
+    }
+}
+
+/// A started thread's half of its [`Tell`], which the thread's closure owns: the thread tells its word through it, and its drop marks the closure's end and wakes the starter. A closure drops what it owns behind the frames of its body, where it ends by a return or by an unwind, and where it is dropped uncalled.
+pub(crate) struct Ending<W>(Arc<Tell<W>>);
+
+impl<W> Ending<W> {
+    /// Tells the starter `word` and wakes it. A thread tells once: its starter takes one word. A second telling ahead of the starter's read replaces the unread word.
+    pub(crate) fn send(&self, word: W) {
+        self.0.send(word);
+    }
+}
+
+impl<W> Drop for Ending<W> {
+    fn drop(&mut self) {
+        self.0.locked().ended = true;
+        self.0.wake.notify_one();
+    }
+}
+
 /// The completion table under its lock, shared by every handle and the polling thread.
 pub(crate) struct Shared<T> {
     table: Mutex<Table>,
@@ -172,6 +250,10 @@ impl<T: Timer> Shared<T> {
 
     /// The time on the runtime's clock.
     pub(crate) fn now_us(&self) -> u64 {
+        #[cfg(all(test, not(loom)))]
+        if let Some(now_us) = SCRIPTED_US.get() {
+            return now_us;
+        }
         self.timer.now_us()
     }
 
