@@ -47,6 +47,11 @@ pub struct Job {
 
 impl Job {
     accessors!(copied {} borrowed { name: str, options: [(&'static str, String)] });
+
+    fn option(&self, key: &str) -> Option<&str> {
+        let option = self.options.iter().find(|(name, _)| *name == key);
+        option.map(|(_, value)| value.as_str())
+    }
 }
 
 fn rounded(bytes: u64) -> u128 {
@@ -983,15 +988,14 @@ enum Mode<'d> {
 /// joins the entry of the job before it.
 fn entries(expected: &[Job]) -> Vec<&[Job]> {
     let joins = |job: &Job| {
-        let holds = |key: &str| job.options.iter().any(|(name, _)| *name == key);
+        let holds = |key: &str| job.option(key).is_some();
         holds("group_reporting") && !holds("stonewall")
     };
     expected.chunk_by(|_, next| joins(next)).collect()
 }
 
 fn number(job: &Job, key: &str) -> Option<u128> {
-    let option = job.options.iter().find(|(name, _)| *name == key);
-    option.and_then(|(_, value)| value.parse().ok())
+    job.option(key).and_then(|value| value.parse().ok())
 }
 
 enum Layout {
@@ -1011,14 +1015,14 @@ fn layout(jobs: &[Job]) -> Layout {
 fn stripped<'o>(expected: &[Job], output: &'o [u8]) -> &'o [u8] {
     let unaligned = expected
         .iter()
-        .filter(|job| job.options.iter().any(|(key, _)| *key == "bs_unaligned"))
+        .filter(|job| job.option("bs_unaligned").is_some())
         .count();
     let notices = UNALIGNED_NOTICE.repeat(unaligned);
     output.strip_prefix(notices.as_bytes()).unwrap_or(output)
 }
 
 fn holds_fsync(job: &Job) -> bool {
-    job.options.iter().any(|(key, _)| *key == "fsync")
+    job.option("fsync").is_some()
 }
 
 fn judged(
@@ -1090,8 +1094,8 @@ fn judged(
                 .all(|((key, value), (name, given))| {
                     key == name && matches!(value, Value::Text(text) if text == given)
                 });
-        let stamp = job.options.iter().find(|(key, _)| *key == "description");
-        let stamped = |(_, given): &(&str, String)| {
+        let stamp = job.option("description");
+        let stamped = |given: &str| {
             let desc = members.iter().find(|(key, _)| key == "desc");
             matches!(desc, Some((_, Value::Text(text))) if text == given)
         };
@@ -1120,12 +1124,9 @@ fn judged(
         let (members, path) = whole(job);
         child(members, word, path)
     };
-    let driven = |job: &Job| {
-        let write = job
-            .options
-            .iter()
-            .any(|(key, value)| *key == "rw" && value == "write");
-        if write { "write" } else { "read" }
+    let driven = |job: &Job| match job.option("rw") {
+        Some("write") => "write",
+        _ => "read",
     };
     for job in entries.iter().map(|jobs| &jobs[0]) {
         for word in ["read", "write", "trim"] {
@@ -1155,7 +1156,7 @@ fn judged(
         }
     }
     let span = u128::from(workload.volume_gib()) << 30;
-    let timed = |job: &Job| job.options.iter().any(|(key, _)| *key == "runtime");
+    let timed = |job: &Job| job.option("runtime").is_some();
     for job in entries
         .iter()
         .map(|jobs| &jobs[0])
