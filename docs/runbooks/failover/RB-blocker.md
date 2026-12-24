@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 94 |
+| Revision | 95 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -2132,8 +2132,28 @@ serves again under an artifact that writes shard formats 5 to 7, and the act tha
 `TBD - BLOCKS EXECUTION`
 ([RB-rollback](RB-rollback.md) states the park). `Local::Ended` on a planned transfer's target is the transfer to an
 ended target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh`
-and `owner-attach-ended`, read in the recovery and standby-capacity guides). Repairing a host-local record:
-`TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the entry.
+and `owner-attach-ended`, read in the recovery and standby-capacity guides).
+
+A waiting standby runs the takeover's check of its host-local record once in each view period (`stand_by` in
+`host/recover.rs` calls `bound` of `failover/restart.rs`, the takeover's second step). From the third view period
+in a row whose check refuses, its entry reads `entries.role` `unrecorded` beside `entries.recovery.kind`
+`takeover`, `entries.recovery.outcome` `refused`, `entries.recovery.check` `local` and `entries.recovery.next`
+`stop`, with `entries.tenure` null. The zone loop reads that entry as no wait entry, reads the standby silent at
+the bound of the `standby-silent` row ([RB-route-standby-capacity](RB-route-standby-capacity.md)) and names
+another standby, with no act of a person. The host keeps its attach of the volume and its enrolled pair.
+
+Repairing a host-local record: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the entry. The
+reason is the code's: it holds no act for it. One function writes the record, inside an enrollment
+(`OwnerLock::persist_standby` in `bind/authority.rs`, and the fresh acquisition's `persist`), and a waiting host
+enrolls only a live attach that holds no enrolled pair (`stand_by`), so the record of an attach whose pair is
+enrolled is written no more. A new record follows only the end of that attach and a new attach of the host,
+whose enrollment writes a record under the new attach's key. The plan ends the attach of a host that the shard record names
+neither owner nor standby in three cases: the host reads lost, the directory lists it `draining` or `retired`,
+or a start on a full volume needs the place (`Zone::ends` and `Zone::crowded` in `failover/zone_loop/plan.rs`).
+The read ahead of any of them is the shard record: `kestrike-record 'shard#<shard>'` prints another host in its
+`standby:` line ([reading a store record](README.md#reading-a-store-record)), so the role has moved. The one step
+of a runbook that reaches such an end is the drain of [RB-handoff](RB-handoff.md#step-5-drain-a-host), whose own
+precondition reads `TBD - BLOCKS EXECUTION`.
 
 ## A fresh acquisition that refused with no retirement request
 

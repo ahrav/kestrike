@@ -677,6 +677,11 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/authority.rs",
+     "symbol": "pub fn persist_standby",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1367,6 +1372,11 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/authority.rs",
+     "symbol": "pub fn persist_standby",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1578,6 +1588,11 @@
     {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/authority.rs",
+     "symbol": "pub fn persist_standby",
      "sha256": null
     }
    ],
@@ -2427,6 +2442,11 @@
      "path": "crates/kestrike/src/failover/detect/host.rs",
      "symbol": "fn braked",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub(crate) fn bound",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2865,6 +2885,11 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/authority.rs",
+     "symbol": "pub fn persist_standby",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3077,6 +3102,11 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/authority.rs",
+     "symbol": "pub fn persist_standby",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3288,6 +3318,11 @@
     {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/authority.rs",
+     "symbol": "pub fn persist_standby",
      "sha256": null
     }
    ],
