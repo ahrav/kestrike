@@ -137,7 +137,13 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   this run releases the directory
   lock, and, at this step's rollback (not a restore of a refused edit after which the run goes on),
   this run's end; where this run set the hold, also its own reason for
-  the hold, as step 1 of RB-zone-hold records it. If this run recorded reliance, record any abandonment here
+  the hold, as step 1 of RB-zone-hold records it.
+  Where this run records a stop as this step's Rollback orders, record here what stopped it, with the step and
+  any read it stopped at; on a repeat of this step, the step or the review that ordered it and whether that pass
+  reached its read under the lock; each host started in step 3 that still awaits step 4's verification and each
+  step's read or write that is still open; any running `{restart_wait}` deadline; and the point of resumption,
+  or that the stop names none.
+  If this run recorded reliance, record any abandonment here
   as step 1 of RB-zone-hold states; name the later record or reading showing that no host started in step 3
   still awaits step 4's verification and no step's read or write is open.
 
