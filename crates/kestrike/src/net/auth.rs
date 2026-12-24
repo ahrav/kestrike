@@ -1045,7 +1045,7 @@ fn unhinted(key: &PeerKey, input: &MacInput<'_>) -> [u8; TAG_LEN] {
     tag_of(&outer_hash(&key.keyed, &inner))
 }
 
-/// The tag of the chain that compresses `middle` and then `last` from `inner`, which ends its inner hash: one kernel pass where [`sha_lanes::lone_tail`] runs it, with the chain's state in registers through the outer block, and on every other CPU the three compressions of that pass in its order.
+/// The tag of the chain that compresses `middle` and then `last` from `inner`, which ends its inner hash: one kernel pass where [`sha_lanes::lone_tail`] runs it, with the chain's state in registers through the outer block, and where it does not run the three compressions of that pass in its order.
 fn ended(key: &PeerKey, inner: &[u32; 8], middle: &[Block], last: &Block) -> [u8; TAG_LEN] {
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     {

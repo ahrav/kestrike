@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - ONE-CHAIN-COMPRESSION: [`compress`] applies FIPS 180-4 compression (section 6.2.2) to its blocks in order and leaves the state `sha2::block_api::compress256` leaves.
-//! - ONE-CHAIN-TAIL: [`tail`] writes the first sixteen bytes of the digest that three compressions leave: the middle blocks and then the last block from the inner state, and the block that holds that digest and the pad from the outer state. The chain's state stays in v0 and v1 from its first load to the store of those bytes.
+//! - ONE-CHAIN-TAIL: [`tail`] writes the first sixteen bytes of the digest that three compressions leave: the middle blocks and then the last block from the inner state, and the block that holds that digest and the pad from the outer state. The pass stores nothing between its load of the inner state and its store of those bytes: each hash keeps its state in v0 and v1, and the inner digest goes to v4 and v5 as the outer block's first words.
 //!
 //! A chain's time is its latency: each compression takes the state the previous one produced, and within a compression each four-round step takes the state of the step before. A step runs `SHA256H` on the state's first half and `SHA256H2` on its second; each overwrites its own half and reads the other as it stood before the step, so a step copies one half first. The kernel copies the first half with `EOR3` and a zero register. Arm's Neoverse V2 software optimization guide lists `SHA256H` and `SHA256H2` at four cycles and `EOR3` at two; with the copy forwarding to `SHA256H2` at that latency, two steps take ten cycles on the chain, and a block's sixteen steps and its closing addition 84. Over runs of 1,024 blocks a Graviton4 core (Neoverse V2) compresses one chain through the kernel in 30.0 ns a block (83.7 cycles, 2.13 GB/s) and through `sha2::block_api::compress256` in 41.4 ns (1.55 GB/s).
 //!
@@ -145,7 +145,7 @@ pub(crate) fn compress(state: &mut State, blocks: &[Block]) {
     }
 }
 
-/// Ends one HMAC chain in one pass and writes the first sixteen bytes of its outer digest to `tag`. The chain compresses `middle` and then `last` from `state`, which ends its inner hash, then the block that holds that digest and `pad` from `outer`, the state after the key's outer pad block. The inner digest's big-endian bytes are the outer block's first eight message words, so the two state registers become those words where they stand, and `pad`'s two quadruples follow them.
+/// Ends one HMAC chain in one pass and writes the first sixteen bytes of its outer digest to `tag`. The chain compresses `middle` and then `last` from `state`, which ends its inner hash, then the block that holds that digest and `pad` from `outer`, the state after the key's outer pad block. The inner digest's big-endian bytes are the outer block's first eight message words, so the pass writes the digest's two quadruples into the registers of those words, and `pad`'s two quadruples follow them.
 ///
 /// Each of the chain's compressions takes the state the one before it produced. Three calls of [`compress`] carry that state through memory between them and through the bytes of the outer block. Over chains of two middle blocks that each feed their sixteen bytes into the next chain's first block, a Graviton4 core (Neoverse V2) ends a chain through this pass in 128.7 ns and through the three calls in 137.5 ns.
 #[target_feature(enable = "sha2,sha3")]
