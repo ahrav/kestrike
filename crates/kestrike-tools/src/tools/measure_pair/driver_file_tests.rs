@@ -59,13 +59,15 @@ fn taped() -> (Workload, Tape) {
 /// the six counts of its port are `k`, `2k`, `3k`, a missing count, `5k` and `6k`; it has
 /// retried `10k^2` GETs, so the retries rise by another amount between each two answers; and
 /// a thread of its runtime has turned its poll `100k` times. Where `named` holds a name, its
-/// answer 0 states one counter more under that name, at 7, and where `member` holds one, its
-/// header states one member under that name, at 7.
+/// answer `at`, the answer 0 of a client that sets none, states one counter more under that
+/// name, at 7, and where `member` holds one, its header states one member under that name,
+/// at 7.
 #[derive(Default)]
 struct Counting {
     inner: StandIn,
     answers: u64,
     named: String,
+    at: u64,
     member: String,
 }
 
@@ -102,7 +104,7 @@ impl Client for Counting {
         let k = self.answers;
         self.answers += 1;
         let mut handle = BTreeMap::from([("fetch.get_retries".to_owned(), 10 * k * k)]);
-        if k == 0 && !self.named.is_empty() {
+        if k == self.at && !self.named.is_empty() {
             handle.insert(self.named.clone(), 7);
         }
         Counters {
@@ -118,6 +120,15 @@ impl Client for Counting {
             poll: Poll::Runtime(Some(100 * k)),
         }
     }
+}
+
+/// The run of the driver on `client` over `tape`, stated as a build without debug assertions
+/// that linked no native install: how the run ended and the samples file it left.
+fn ran(client: &mut Counting, tape: &Tape) -> (Result<(), Stop>, String) {
+    let mut samples = Vec::new();
+    let driven = drive(client, tape, false, None, &mut samples);
+    let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
+    (driven, samples)
 }
 
 /// Holds that `ended` prints a latency line and gives one note on the client's GET retries
@@ -317,17 +328,11 @@ fn a_run_closes_on_a_phase_line_at_the_reader_s_bound_and_stops_a_byte_past_it()
     let (_, tape) = taped();
     let frame = "{\"phase\":\"load\",\"begin_us\":0,\"counters\":[0,0,0,null,0,0],\
                  \"handle_counters\":{\"\":7,\"fetch.get_retries\":0},\"poll_turns\":0}";
-    let run = |client: &mut Counting| {
-        let mut samples = Vec::new();
-        let driven = drive(client, &tape, false, None, &mut samples);
-        let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
-        (driven, samples)
-    };
     let counter = |bytes: usize| Counting {
         named: format!("\"\u{e9}{}", "a".repeat(bytes - frame.len() - 4)),
         ..Counting::default()
     };
-    let (driven, samples) = run(&mut counter(65_536));
+    let (driven, samples) = ran(&mut counter(65_536), &tape);
     assert!(driven.is_ok(), "the run closes: {driven:?}");
     let lines: Vec<String> = samples.lines().map(str::to_owned).collect();
     let opening = frame.replace(
@@ -341,7 +346,7 @@ fn a_run_closes_on_a_phase_line_at_the_reader_s_bound_and_stops_a_byte_past_it()
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert!(!ended.out.is_empty(), "the command prints its lines");
 
-    let (driven, stopped) = run(&mut counter(65_537));
+    let (driven, stopped) = ran(&mut counter(65_537), &tape);
     let Err(Stop::Write(refused)) = driven else {
         panic!("the run stops at the line its writer refuses: {driven:?}");
     };
@@ -365,7 +370,7 @@ fn a_run_closes_on_a_phase_line_at_the_reader_s_bound_and_stops_a_byte_past_it()
         ..Counting::default()
     };
     let mut client = member(65_536);
-    let (driven, samples) = run(&mut client);
+    let (driven, samples) = ran(&mut client, &tape);
     assert!(driven.is_ok(), "the run closes: {driven:?}");
     let named = format!("\"members\":{{\"{}\":7}}", client.member);
     let header = bare.replace("\"members\":{}", &named);
@@ -376,7 +381,7 @@ fn a_run_closes_on_a_phase_line_at_the_reader_s_bound_and_stops_a_byte_past_it()
     assert!(!ended.out.is_empty(), "the command prints its lines");
 
     let mut client = member(65_537);
-    let (driven, stopped) = run(&mut client);
+    let (driven, stopped) = ran(&mut client, &tape);
     let Err(Stop::Write(refused)) = driven else {
         panic!("the run stops at the header its writer refuses: {driven:?}");
     };
@@ -384,4 +389,69 @@ fn a_run_closes_on_a_phase_line_at_the_reader_s_bound_and_stops_a_byte_past_it()
                   at most 65536";
     assert_eq!(refused.to_string(), reason);
     assert_eq!((stopped.as_str(), client.answers), ("", 0));
+}
+
+/// The writer holds a phase's closing line to the reader's bound as it holds the opening
+/// line, and the driver stops at a closing line its writer refuses. The load's closing line
+/// of a run on [`Counting`] is, with a second counter of an empty name at the client's answer
+/// 1, `{"phase":"load","end_us":16000,"counters":[1,2,3,null,5,6],"handle_counters":{"":7,
+/// "fetch.get_retries":10},"poll_turns":100}`: the stand-in decides the load's 64 fills four
+/// a turn of 1,000 microseconds, so the load ends at 16,000. A name that opens with a quote
+/// and a letter of two bytes and fills that line to 65,536 bytes gives a run that closes: the
+/// line stands behind the header, the load's opening line and its 64 rows, and the command
+/// takes the driver's own bytes at exit 0. With one byte more in the name the driver stops at
+/// that line with the writer's refusal, behind the client's second answer and ahead of every
+/// later phase: the file holds the lines that stand ahead of the closing line in the other
+/// run's file and no byte behind them, so no later line vouches for a load that no line
+/// closes.
+///
+/// The case rejects a driver that goes on behind a closing line its writer refused: it
+/// writes the later phases and the file's last line behind a load with no closing line and
+/// reports a closed run.
+#[test]
+fn a_run_stops_at_a_closing_line_a_byte_past_the_reader_s_bound_with_the_phase_s_rows_written() {
+    let (_, tape) = taped();
+    let frame = "{\"phase\":\"load\",\"end_us\":16000,\"counters\":[1,2,3,null,5,6],\
+                 \"handle_counters\":{\"\":7,\"fetch.get_retries\":10},\"poll_turns\":100}";
+    let counter = |bytes: usize| Counting {
+        named: format!("\"\u{e9}{}", "a".repeat(bytes - frame.len() - 4)),
+        at: 1,
+        ..Counting::default()
+    };
+    let (driven, samples) = ran(&mut counter(65_536), &tape);
+    assert!(driven.is_ok(), "the run closes: {driven:?}");
+    let lines: Vec<&str> = samples.lines().collect();
+    let closing = frame.replace(
+        "\"\":7",
+        &format!("\"\\\"\u{e9}{}\":7", "a".repeat(65_536 - frame.len() - 4)),
+    );
+    // The header, the load's opening line and its 64 rows stand ahead of the closing line.
+    let ahead = 2 + 64;
+    assert_eq!(
+        (lines[ahead].len(), lines[ahead]),
+        (65_536, closing.as_str())
+    );
+    let desk = Desk::new();
+    desk.put("workload.json", WORKLOAD);
+    let ended = desk.file(&samples, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert!(!ended.out.is_empty(), "the command prints its lines");
+
+    let mut client = counter(65_537);
+    let (driven, stopped) = ran(&mut client, &tape);
+    let Err(Stop::Write(refused)) = driven else {
+        panic!("the run stops at the closing line its writer refuses: {driven:?}");
+    };
+    let reason = "the closing line of load holds 65537 bytes, and a line that holds the client's \
+                  names holds at most 65536";
+    assert_eq!(refused.to_string(), reason);
+    let written: String = lines[..ahead]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        stopped, written,
+        "the lines ahead of the closing line alone"
+    );
+    assert_eq!(client.answers, 2, "no bound of a later phase is asked");
 }

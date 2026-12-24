@@ -10,7 +10,7 @@ use std::fs;
 
 use super::super::super::fixtures::{
     CLASS, Desk, SEED, SUSTAINED, WIDE, WORKLOAD, admitted, driver, driver_for, earlier, errored,
-    gate, held, noted, recorded, retried, rows, text,
+    gate, gate_of, held, noted, recorded, retried, rows, text,
 };
 use super::super::super::rows::ROWS;
 use super::{figures, kind_rows, targets};
@@ -450,17 +450,33 @@ fn sized(objects: [u64; 4], metadata: [u64; 4], weights: [u64; 4]) -> String {
 /// byte more in either field is refused by the samples file's path at exit 1, with the field
 /// named, standard output empty and no record created, and the refusal is the same beside a
 /// plan file, which is not read for it, beside a plan's path that holds no file, and where
-/// the file's second line is no line of its form.
+/// the file's second line is no line of its form. It stands behind the two refusals that the
+/// command's words decide beside a driver's header: with `--member` the command refuses the
+/// flag, and with no sustained rate the missing rate, whatever the workload's sizes.
+///
+/// The bound holds every class, whatever its weight: a plan holds one size for each class of
+/// the workload file, so no driver ran a workload whose class of weight 0 stands past the
+/// bound. With the fourth class at weight 0, which no request of the tape draws and which is
+/// not the large one, the same four files are taken and refused the same way.
+///
+/// The bound is of a driver's file alone. The hit gate's cell runs no plan, and beside the
+/// hit gate's file of each of these workloads, those past the bound among them, the command
+/// prints the gate's four latency lines at exit 0.
 ///
 /// The case rejects a bound that is held only where `--plan` is given, which takes both files
 /// past the bound without the flag; a bound of one field alone; a bound that stands a
-/// byte off; and a bound held behind the plan file's read or behind the reader of the
-/// file's lines.
+/// byte off; a bound held behind the plan file's read or behind the reader of the
+/// file's lines; a bound held ahead of the refusal of `--member` or of the missing rate; a
+/// bound held for the classes of positive weight alone; and a bound held ahead of the
+/// reading of the file's form, which refuses the hit gate's file.
 #[test]
 fn a_driven_workload_s_sizes_are_held_to_the_plan_s_bound_with_a_plan_and_without_one() {
     const BOUND: u64 = 4_294_967_296;
     let (objects, metadata) = ([8192, 15743, 241_011, 8076], [48, 48, 48, 0]);
-    let with = |sizes: [u64; 4], size: u64| [sizes[0], sizes[1], size, sizes[3]];
+    let with = |mut sizes: [u64; 4], class: usize, size: u64| {
+        sizes[class] = size;
+        sizes
+    };
     let planned = |objects: [u64; 4], metadata: [u64; 4], digest: &str| {
         let joined = |sizes: [u64; 4]| sizes.map(|size| size.to_string()).join(" ");
         format!(
@@ -470,16 +486,38 @@ fn a_driven_workload_s_sizes_are_held_to_the_plan_s_bound_with_a_plan_and_withou
             joined(metadata)
         )
     };
-    for (objects, metadata, field) in [
-        (with(objects, BOUND), metadata, None),
-        (with(objects, BOUND + 1), metadata, Some("object_bytes")),
-        (objects, with(metadata, BOUND), None),
-        (objects, with(metadata, BOUND + 1), Some("metadata_bytes")),
-    ] {
+    // The third class, the large one, at weight 1, and the fourth at weight 0.
+    let classes = [(2, [1, 1, 1, 1]), (3, [1, 1, 1, 0])];
+    let sizes = classes.iter().flat_map(|&(class, weights)| {
+        [
+            (with(objects, class, BOUND), metadata, None),
+            (
+                with(objects, class, BOUND + 1),
+                metadata,
+                Some("object_bytes"),
+            ),
+            (objects, with(metadata, class, BOUND), None),
+            (
+                objects,
+                with(metadata, class, BOUND + 1),
+                Some("metadata_bytes"),
+            ),
+        ]
+        .map(|(objects, metadata, field)| (objects, metadata, weights, field))
+    });
+    for (objects, metadata, weights, field) in sizes {
         let desk = Desk::new();
-        let file = sized(objects, metadata, [1, 1, 1, 1]);
+        let file = sized(objects, metadata, weights);
         desk.put("workload.json", &file);
         let workload = Workload::read(file.as_bytes()).expect("the workload file reads");
+        let gated = desk.lines(&gate_of(&workload, SEED), &[]);
+        assert_eq!(gated.code, 0, "{objects:?} {metadata:?}: {:?}", gated.err);
+        assert_eq!(
+            targets(&gated.out),
+            kind_rows(&ROWS[..4]),
+            "{:?}",
+            gated.err
+        );
         let lines = driver_for(&workload, SEED);
         let plan = desk.put("plan.txt", &planned(objects, metadata, workload.sha256()));
         let plan = ["--plan", plan.to_str().expect("UTF-8")];
@@ -491,10 +529,10 @@ fn a_driven_workload_s_sizes_are_held_to_the_plan_s_bound_with_a_plan_and_withou
             continue;
         };
         let low = u64::from(field == "object_bytes");
+        let samples = desk.path("samples.jsonl");
         let refusal = format!(
-            "measure-pair: {:?}: the workload file holds a class that no plan of a driver \
-             holds: {field} holds a value outside {low} to 4294967296",
-            desk.path("samples.jsonl")
+            "measure-pair: {samples:?}: the workload file holds a class that no plan of a \
+             driver holds: {field} holds a value outside {low} to 4294967296"
         );
         assert_eq!((bare.code, bare.out.as_str()), (1, ""), "{:?}", bare.err);
         assert_eq!(bare.err, std::slice::from_ref(&refusal));
@@ -506,6 +544,22 @@ fn a_driven_workload_s_sizes_are_held_to_the_plan_s_bound_with_a_plan_and_withou
         unformed[1] = "{}".to_owned();
         assert_eq!(desk.lines(&unformed, &[]), bare, "{field}: line 2");
         desk.unrecorded(&text(&lines), &bare);
+        // The two refusals of the command's words stand ahead of the bound.
+        let membered = desk.lines(&lines, &["--member", "burst=64"]);
+        let flag = format!(
+            "measure-pair: {samples:?}: --member stands beside a driver's file, whose header \
+             names its members"
+        );
+        assert_eq!((membered.code, membered.out.as_str()), (1, ""), "{field}");
+        assert_eq!(membered.err, [flag], "{field}");
+        let unrated = desk.given(text(&lines).as_bytes(), &[]);
+        let rate = format!(
+            "measure-pair: {samples:?}: a driver's file is read beside \
+             --sustained-bits-per-second, the client class's sustained rate, and the words give \
+             none"
+        );
+        assert_eq!((unrated.code, unrated.out.as_str()), (1, ""), "{field}");
+        assert_eq!(unrated.err, [rate], "{field}");
     }
 }
 
