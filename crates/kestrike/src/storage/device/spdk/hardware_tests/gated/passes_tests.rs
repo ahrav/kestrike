@@ -2090,6 +2090,38 @@ fn the_lane_s_hook_waits_at_its_point_for_a_release_and_unwinds_a_hold_that_the_
     );
 }
 
+/// `lane_held` drives turns of the calling thread's watch of start 1 until its record states the lane held at
+/// `publish-submitted`, and fails the case at the bound. The lane's hook shows that stage and its hold under the
+/// mutex that only its wait gives up, so a turn reads the hold only while the lane thread waits in its hook.
+fn lane_held(dir: &Path) {
+    let base = based(dir);
+    let storage = crate::storage::owner_fixture::storage(8);
+    let (named, stopped) = (|| Some(checkpoint(1)), || false);
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(dir, name, bytes);
+    let begun = Reading::now();
+    loop {
+        turned(|| Turn {
+            now_us: 0,
+            acts: Counts::default(),
+            report: VolumeReport::default(),
+            table_commands: 0,
+            named: &named,
+            storage: &storage,
+            session: checkpoint(1).session,
+            ending: false,
+            stopped: &stopped,
+            dir,
+            publish: &publish,
+        });
+        let record = Record::read(dir, &base, 1).unwrap();
+        if record.is_some_and(|record| held_at(&record, Instant::PublishSubmitted)) {
+            return;
+        }
+        assert!(begun.elapsed() < SPAN, "the lane's hook holds nothing");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn a_watch_removed_under_a_held_lane_unwinds_the_lane_s_job() {
     let setup = owner_setup();
@@ -2105,7 +2137,7 @@ fn a_watch_removed_under_a_held_lane_unwinds_the_lane_s_job() {
     std::thread::spawn(move || {
         let _ = told.send(unwound(&mut lane));
     });
-    std::thread::sleep(Duration::from_millis(20));
+    lane_held(&dir);
     assert!(heard.try_recv().is_err(), "the lane ran on under its hold");
     drop(watching);
     assert_eq!(
@@ -2158,12 +2190,20 @@ fn a_watch_installed_over_a_standing_one_unwinds_the_lane_s_job_that_the_replace
     std::thread::spawn(move || {
         let _ = told.send(unwound(&mut lane));
     });
-    std::thread::sleep(Duration::from_millis(20));
+    lane_held(&dir);
     assert!(heard.try_recv().is_err(), "the lane ran on under its hold");
     // A build with debug assertions fails the second install, so the boundary contains that unwind. In either
     // build the first guard's drop removes the watch that the second install left on the thread.
     let second = watch(None);
     let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(second)));
+    assert_eq!(
+        (
+            hold::PASS.with_borrow(Option::is_some),
+            hold::LANE.with_borrow(Option::is_some),
+        ),
+        (false, false),
+        "the install over a standing watch takes both hooks of the replaced watch off the thread"
+    );
     assert_eq!(
         heard.recv_timeout(SPAN),
         Ok(true),
