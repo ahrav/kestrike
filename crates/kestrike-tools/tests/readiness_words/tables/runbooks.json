@@ -3243,4 +3243,5 @@
           "a command that fails, with the owner and mode as then found recorded, or a second reading that shows another entry has no repair: keep the unit stopped"],
    "out": ["goes as the status key file's does",
            "the `Log` branch's two conditions",
-           "the two conditions on the watermark"]}]}
+           "the two conditions on the watermark"]}
+]}
