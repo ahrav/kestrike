@@ -425,7 +425,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 4`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 5`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -439,7 +439,11 @@ The files:
   host verdicts), `complete`, `unnamed_volumes` (the count of listed
   volumes that read impaired or lost, hold a record short of retired and
   are named by no shard the tick read, `null` when the tick holds no
-  count), `gate` (the deploy gate's `state` and `reason` under their
+  count), `owed` (the count of abandons the loop owes at the tick's
+  survey; the loop keeps at most `OWED_MAX` of them, 64 in
+  `crates/kestrike/src/failover/zone_loop/replace.rs`, and at that count
+  an abandon for a further shard refuses `Reason::Owed`), `gate` (the
+  deploy gate's `state` and `reason` under their
   variant names in `crates/kestrike/src/failover/rollout/gate.rs`,
   `null` while the loop's deploy phase is not open, which this service never
   opens), and `client` with `store_alarm`. Per shard:
@@ -454,7 +458,8 @@ The files:
   `Fresh`). The rows of one class number what the same tick's
   `status.sealed` holds for that class under `zones.classes`, whose labels
   are the same names in lower case; the service computes no class of its
-  own. A document carries `class` from format 4 on. An `Unobserved` shard's
+  own. A document carries `class` from format 4 on and `owed` from
+  format 5 on. An `Unobserved` shard's
   `error` is the store error for source `Store`, the succession refusal
   for source `Succession` (`Zone`, `Version`, or `Departed`, `Unretired`,
   `Reassigned` or `Rezoned` with the host, as `Departed(Host(13))`), and

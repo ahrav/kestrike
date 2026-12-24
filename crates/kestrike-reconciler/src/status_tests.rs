@@ -137,7 +137,7 @@ fn status() -> ZoneStatus {
         },
         unnamed: None,
         gate: None,
-        owed: 0,
+        owed: 3,
         tick: 5,
         started_us: 10,
     }
@@ -145,7 +145,7 @@ fn status() -> ZoneStatus {
 
 /// The document carries each shard's state and blocker under the zone status's own variant names, with the
 /// variant's fields beside the name, each shard's class under its variant name as the context holds it, and the
-/// zone values as the survey reported them, in format 4.
+/// zone values as the survey reported them, in format 5.
 #[test]
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
@@ -174,7 +174,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 4, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 5, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
@@ -182,6 +182,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
             "complete": { "reports": false, "instances": true, "volumes": false, "store": true },
             "unnamed_volumes": null,
+            "owed": 3,
             "gate": null,
             "shards": [no_candidate, enrolling, replacing, directory, store, succession],
         })
