@@ -846,6 +846,8 @@ mod maintain_closed_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_minimum_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod maintain_repeat_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod maintain_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_unconfigured_tests;

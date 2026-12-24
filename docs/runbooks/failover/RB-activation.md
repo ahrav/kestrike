@@ -255,16 +255,16 @@ the deployment runs on AArch64.
     the previous incarnation's hand-over of its final status (`recover::hand_over`) before the next one publishes
     its `Starting` status.
   - HOST-HEALTH, the host agent's rule (`Agent::healthy`): the agent reads a process silent once its last status
-    is older than `RESTART_GRACE_US` (60 s), unless that status reads phase `Parked` or `Closing`, and it reads
+    is older than `RESTART_GRACE_US` (60 s), unless that status reads phase `Closing`, or phase `Parked` on any status but the parked status of a restart refused for want of a holder (`Agent::unheld_park`), and it reads
     a role that has had no status for that long the same way. One silent process of a shard whose record names a
     standby on another host turns the host's health bit false, and the bit is host-wide: every shard the host
     owns with a standby on another host is then open to a takeover. The agent counts the grace from its own
     receipt of the process's last status to its receipt of the next status of that volume, which replaces it
     (`Received::at`, set in `Agent::receive`; `silent` in `Agent::healthy`). So after an end that leaves a last
-    status of phase `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`, the span the 60 s cover runs
+    status of phase `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`, and after the end of a no-holder park, whose last status is that parked status, the span the 60 s cover runs
     from that last status to the successor's first status, and three times add up to it: the time the ended
     incarnation ran behind its last status, the backoff, and the successor's start time up to its first status
-    at the agent. That sum does not pass `RESTART_GRACE_US`, or the change names each wait that passes it and
+    at the agent. For the end of a no-holder park the first of the three counts from the agent's last receipt of the parked status through the last park call and the role read behind it. That sum does not pass `RESTART_GRACE_US`, or the change names each wait that passes it and
     accepts that effect. A supervisor sized so that the backoff plus the start time alone stay below the grace
     can pass it by the first term. The change names which status each end leaves last, and the longest time an
     incarnation can run behind that status: on this tree the serving duties publish a tenure's last status in
@@ -299,9 +299,9 @@ the deployment runs on AArch64.
 - **Expected invariant:** a backoff value is named and is above zero; the policy has no retry limit; one
   incarnation of a volume runs at a time, each with the next incarnation number; the hand-over ends before the
   next start; every process of the host runs in the host's initial time namespace; after every end whose last status reads phase `Starting`, `Recovering`, `Standby`, `Serving` or
-  `Withdrawn`, the time from that last status to the successor's first status, the ended incarnation's run
+  `Withdrawn`, and after the end of a no-holder park, whose run behind its last status counts from the agent's last receipt of the parked status through the last park call and the role read behind it, the time from that last status to the successor's first status, the ended incarnation's run
   behind its last status included, does not pass `RESTART_GRACE_US` or is named with its effect. An end whose
-  last status reads `Parked` or `Closing`, and a held end, are outside this bound.
+  last status is any other `Parked` status or reads `Closing`, and a held end, are outside this bound.
   For a role with no status at the agent, the time from the first sync that names it to its first status does
   not pass `RESTART_GRACE_US` or is named with its effect.
 - **Timeout:** none.
