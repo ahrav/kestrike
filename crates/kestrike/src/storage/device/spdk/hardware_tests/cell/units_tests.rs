@@ -2776,9 +2776,9 @@ impl Watched for Watch {
         }
     }
 
-    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+    fn wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         self.ran.push("wait");
-        Ok(ExitStatus::from_raw(9))
+        Ok(Some(ExitStatus::from_raw(9)))
     }
 }
 
