@@ -227,6 +227,11 @@ pub enum OwnerError {
     Batch,
     /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
     Requests,
+    /// `config.serve.replies` specifies fewer than the required `floor` reply-ring entries.
+    ReplyRing {
+        replies: u32,
+        floor: u32,
+    },
     /// One of these PUT limits is out of range:
     /// - the peers' PUT shares exceed `put.puts`;
     /// - `put.puts` exceeds the request slots;
@@ -260,6 +265,19 @@ pub enum OwnerError {
     Permits(KeyError),
     Entropy(EntropyError),
     Budget(EngineBudgetExceeded),
+}
+
+impl std::fmt::Display for OwnerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReplyRing { replies, floor } => write!(
+                f,
+                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one PARKED answer for each {} GETs the peer can have waiting on reads at once, the least of peer_requests, caps.slots and the read-backed count",
+                super::serve::READ_ROUNDS
+            ),
+            other => write!(f, "{other:?}"),
+        }
+    }
 }
 
 /// The bytes [`Owner::start`] charges, by part, in charge order: the key ring and PUT grants, the request table and the turn's scratch (receive slots, send headers, reply slots, bound reads, parked GETs, events, the receive window and the INVALIDATE queue), the session table, the namespace's wire slots, the GET scheduler's timers, pacing, reply rings and window checksums, and the PUT core's lanes.
@@ -1474,6 +1492,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 buffers: shape.response_buffers,
             };
             return refuse(error, bundle, transport);
+        }
+        let gets = share.min(config.caps.slots).min(read_backed);
+        let floor = ServeConfig::read_answers(gets);
+        #[cfg(test)]
+        let floor = if super::parked::planted(super::parked::Plant::RingUnchecked) {
+            0
+        } else {
+            floor
+        };
+        if config.serve.replies < floor {
+            let replies = config.serve.replies;
+            return refuse(OwnerError::ReplyRing { replies, floor }, bundle, transport);
         }
         // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers: `read_backed` counts only records this owner's GETs get.
         if shape.response_free != shape.response_buffers || shape.read_live != 0 {
@@ -3315,12 +3345,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 header.key,
                             );
                             self.parked.count_answer(answer);
+                        } else if outcome == GetOutcome::Duplicate {
+                            let wire = RequestId::from_wire(header.request);
+                            if let Route::Same {
+                                active: Some(id), ..
+                            } = self.requests.lookup(session.peer, wire, Operation::Get)
+                            {
+                                self.answer_read(id, now_us);
+                            }
                         }
                     }
                     Kind::Ack => {
-                        self.serve
-                            .ack(&mut self.requests, *session, &header, now_us);
+                        let repeated =
+                            self.serve
+                                .ack(&mut self.requests, *session, &header, now_us);
                         self.regrant = true;
+                        if let Some(id) = repeated {
+                            self.answer_read(id, now_us);
+                        }
                     }
                     _ => self
                         .serve
@@ -3378,7 +3420,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Whether the GET frame `header` of `session`, which the serve core took at `now_us` with `outcome`, names a request the owner holds parked ahead of its deadline, so the frame draws its one PARKED answer: a fresh request whose read found the key missing and joined a fill of it, or a duplicate of a live request in the parked table. A frame of a request bound to a read, of an ended one or of a refused one draws none, and neither does a frame taken at or past the request's deadline, which the same turn ends `TimedOut`. With no GET parked the answer is `false` before any table is read.
+    /// Whether the GET frame `header` of `session`, which the serve core took at `now_us` with `outcome`, names a request the owner holds parked ahead of its deadline, so the frame draws its one PARKED answer: a fresh request whose read found the key missing and joined a fill of it, or a duplicate of a live request in the parked table. A frame of an ended one or of a refused one draws none, and neither does a frame taken at or past the request's deadline, which the same turn ends `TimedOut`. With no GET parked the answer is `false` before any table is read.
     #[inline]
     fn holds_parked(
         &self,
@@ -3416,6 +3458,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.parked.holds(id)
                 && (self.requests.serve(id)).is_some_and(|serve| now_us < serve.deadline_us())
         })
+    }
+
+    #[inline]
+    fn answer_read(&mut self, id: RequestId, now_us: u64) {
+        #[cfg(test)]
+        if super::parked::planted(super::parked::Plant::NoAnswer) {
+            return;
+        }
+        let bound = (self.bound.get(usize::from(id.slot())))
+            .is_some_and(|read| read.is_some_and(|read| read.request == id));
+        if bound && let Some(answer) = self.serve.answer_read(&mut self.requests, id, now_us) {
+            self.parked.count_answer(answer);
+        }
     }
 
     /// Answers `question`, an authenticated WHO HOLDS or PROBE: queues the HOLDER, or for a PROBE the WRONG OWNER, for its peer, or returns the reason of the first check the question failed.

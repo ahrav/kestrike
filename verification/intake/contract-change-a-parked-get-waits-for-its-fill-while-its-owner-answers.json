@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-parked-get-waits-for-its-fill-while-its-owner-answers",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of a-parked-get-waits-for-its-fill-while-its-owner-answers turn. The record held that a GET frame of a request bound to a read draws no PARKED answer. An owner now answers a duplicate GET, or an ACK that moves neither the receipt base nor the grant, of a request that is bound to a read and waits on that read, at most once in 100 ms for one request; the record keeps the clause for an ended and a refused request and for a frame at or past the deadline, says that a duplicate of a request whose read delivered and that waits on its reader's receipt draws none, which its prompt-fill case and that case's control hold as before, and names the record that states the read's rule. The record held that a PARKED frame that names a started GET restarts no count. The reader now restarts the count of unanswered resends of a started GET as it does ahead of START, and changes nothing else; the record's case on the fetch core reads the GET's ACK resent once more and its ladder ending one capped wait later, and takes a new name. The clauses on a frame that names another request, key or session, or a decided GET, stand. No frame changes and the wire version stands: PARKED carries the request and the key alone, ends no request, binds no manifest and decides no outcome.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-get-waits-on-its-read-while-its-owner-answers",
+    "reason": "A GET whose device read stayed out longer than its reader's ladder, 693 ms under the shipped values, ended OwnerUnavailable by its reader's own wait while its owner held the read and most of its deadline stood, and behind the first fragments the reader had to discard a prefix. The new record states when an owner answers a request that waits on its read, the spacing of those answers, what the reply ring has to hold and what start refuses, and the reader's count behind START, with cases over the simulated disk and the serve core and three planted controls."
+  }
+}

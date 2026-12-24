@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-get-record-starts-with-no-read-answer",
+  "kind": "contract-change",
+  "changed": "One item of crates/kestrike/src/net/serve.rs that verification/models/links.json cites for the actions Admit and Refuse of tla/Identity.tla. ServeCore::get builds the record of a fresh GET with one more field, the time of the last PARKED answer queued for the request's read, which starts at zero. The admission, its guards, each refusal and what each settles are as before. Both rows record the item's new digest. No invariant of verification/obligations.json changes through this item, and no rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The pairing of both rows stands. Their notes state that ServeCore::get admits a fresh GET through Namespace::admit while its live GET records stand below the read-backed count, and that a refusal settles the refused identity. The change touches neither statement: the new field is state of the transfer, which Identity.tla does not model, and no admission and no refusal reads it."
+  }
+}

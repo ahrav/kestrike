@@ -29,7 +29,8 @@ use crate::storage::{
 };
 
 use super::datagram::{FRAME_OVERHEAD, HEADER_LEN, MAX_PAYLOAD_SLICES, Payload, PeerId};
-use super::frame::{DATA_DIGEST_LEN, Header, Kind, Status, retry_wait};
+use super::fetch::FetchConfig;
+use super::frame::{DATA_DIGEST_LEN, Header, Kind, RETRY_DOUBLINGS, Status, retry_wait};
 use super::geometry::{BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::{Cached, Operation, Refusal, Route};
 use super::pace::{Pacer, Shaper};
@@ -51,6 +52,12 @@ pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
 pub const DATA_BURST: usize = 8;
 
 const _: () = assert!(DATA_BURST <= u8::MAX as usize);
+
+/// The owner queues at most one PARKED answer for a waiting read in each `READ_ANSWER_US` microseconds.
+pub const READ_ANSWER_US: u64 = 100_000;
+
+pub(super) const READ_ROUNDS: u32 =
+    READ_ANSWER_US.div_ceil(FetchConfig::DEFAULT_RETRY_US << RETRY_DOUBLINGS) as u32;
 
 /// Timing and limits of the owner's transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +84,12 @@ pub struct ServeConfig {
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
+}
+
+impl ServeConfig {
+    pub(super) const fn read_answers(gets: u32) -> u32 {
+        gets.div_ceil(READ_ROUNDS)
+    }
 }
 
 /// An object's verified manifest: its allocation and both lengths.
@@ -147,7 +160,6 @@ enum Terminal {
     Put(PutReply),
     /// INVALIDATED for the inclusive interval `(low, high)`.
     Invalidated(u64, u64),
-    /// PARKED: the owner holds the reply's request parked behind a fill. A ring entry alone carries it; no request's retained row does.
     Parked,
 }
 
@@ -329,6 +341,8 @@ pub struct Serve<C> {
     complete_due: bool,
     error_due: Option<Status>,
     progress_us: u64,
+    /// `answered_us` records when the serve core last queued a PARKED answer for this request's read.
+    answered_us: u64,
     attempts: u32,
     ended: bool,
     /// The request is outside any wait on receipt and its due time bounds only its deadline, so the next wait it starts arms its retry.
@@ -405,6 +419,22 @@ impl<C: Chunk> Serve<C> {
             u64::MAX
         } else {
             released
+        }
+    }
+
+    fn awaits_read(&self) -> bool {
+        if self.ended || self.read_complete || self.retry_at(0).is_some() {
+            return false;
+        }
+        let Some(manifest) = self.manifest else {
+            return true;
+        };
+        match candidate_frame(self) {
+            Some(Next::Data { offset, len, .. }) => {
+                cover(self.held_chunks(), &(offset..offset + u64::from(len))).is_none()
+            }
+            Some(Next::Error(_) | Next::Start | Next::Complete) => false,
+            None => self.next >= manifest.count(),
         }
     }
 }
@@ -1003,6 +1033,7 @@ impl ServeCore {
                 complete_due: false,
                 error_due: None,
                 progress_us: now_us,
+                answered_us: 0,
                 attempts: 0,
                 ended: false,
                 disarmed: false,
@@ -1338,6 +1369,7 @@ impl ServeCore {
         if serve.ended {
             return false;
         }
+        self.end_read_wait(serve);
         debug_assert!(
             window_crcs.len() <= self.windows,
             "a chunk spans at most the core's windows"
@@ -1460,6 +1492,7 @@ impl ServeCore {
         match end {
             ReadEnd::Complete(_) => {
                 serve.read_complete = true;
+                self.end_read_wait(serve);
                 serve.complete_due |= serve
                     .manifest
                     .is_some_and(|m| serve.base == m.count() && serve.start_acked);
@@ -1494,12 +1527,12 @@ impl ServeCore {
         session: Admitted,
         header: &Header,
         now_us: u64,
-    ) {
+    ) -> Option<RequestId> {
         let id = RequestId::from_wire(header.request);
         let Route::Same { active, cached } = requests.route(session.peer, id, Operation::Get)
         else {
             self.report.stale_acks += 1;
-            return;
+            return None;
         };
         let live = active.and_then(|table| {
             requests
@@ -1528,13 +1561,13 @@ impl ServeCore {
             } else {
                 self.report.stale_acks += 1;
             }
-            return;
+            return None;
         };
         let report = &mut self.report;
         let window = session.caps.window;
         let Some(manifest) = serve.manifest else {
             report.stale_acks += 1;
-            return;
+            return None;
         };
         // One past the highest fragment the mask shows held; the base itself when the mask is empty.
         let reported = if header.offset == 0 {
@@ -1551,7 +1584,7 @@ impl ServeCore {
             && u64::from(header.grant) <= u64::from(header.index) + u64::from(window);
         if !accepted {
             report.stale_acks += 1;
-            return;
+            return None;
         }
         let progressed =
             header.index > serve.base || !serve.start_acked || header.grant > serve.granted;
@@ -1586,6 +1619,41 @@ impl ServeCore {
         self.set_holding(usize::from(table.slot()), holding);
         if earlier {
             self.arm(table, now_us.saturating_add(self.config.retry_us));
+        }
+        (!progressed).then_some(table)
+    }
+
+    pub(super) fn answer_read<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        id: RequestId,
+        now_us: u64,
+    ) -> Option<Answer> {
+        let serve = requests.serve_mut(id)?;
+        let due = (serve.progress_us.max(serve.answered_us)).saturating_add(READ_ANSWER_US);
+        #[cfg(test)]
+        let due = if super::parked::planted(super::parked::Plant::AnswerUnspaced) {
+            0
+        } else {
+            due
+        };
+        if now_us < due || now_us >= serve.deadline_us || !serve.awaits_read() {
+            return None;
+        }
+        let (peer, epoch) = (serve.peer, serve.epoch);
+        let (request, key) = (serve.request, serve.fingerprint.key);
+        let answer = self.queue_parked(peer, epoch, request, key);
+        if answer == Answer::Queued {
+            serve.answered_us = now_us;
+        }
+        Some(answer)
+    }
+
+    #[inline]
+    fn end_read_wait<C>(&mut self, serve: &Serve<C>) {
+        if serve.answered_us != 0 {
+            let key = serve.fingerprint.key;
+            self.clear_parked(serve.peer, serve.epoch, serve.request, &key);
         }
     }
 

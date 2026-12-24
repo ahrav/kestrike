@@ -129,6 +129,7 @@
 {"enum":"net::owner::OwnerError","variant":"Maintenance","sites":[["net/owner.rs","Owner::start_with_nonce","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:owner-start"},
 {"enum":"net::owner::OwnerError","variant":"Batch","sites":[["net/owner.rs","Owner::start_with_nonce","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:owner-start"},
 {"enum":"net::owner::OwnerError","variant":"Requests","sites":[["net/owner.rs","Owner::start_with_nonce","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:owner-start"},
+{"enum":"net::owner::OwnerError","variant":"ReplyRing","sites":[["net/owner.rs","Owner::start_with_nonce","struct"]],"state":"unmeasured"},
 {"enum":"net::owner::OwnerError","variant":"Puts","sites":[["net/owner.rs","Owner::start_with_nonce","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:owner-start"},
 {"enum":"net::owner::OwnerError","variant":"RunWaiters","sites":[["net/owner.rs","Owner::start_with_nonce","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:owner-start"},
 {"enum":"net::owner::OwnerError","variant":"FillCapacity","sites":[["net/owner.rs","Owner::start_with_nonce","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:owner-start"},
