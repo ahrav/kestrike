@@ -97,7 +97,12 @@ use crate::failover::serving::{Cause, Event, State};
 use crate::net::{Datagrams, DrainStage, Owner};
 use crate::storage::checkpoint::{self, PossiblyNamed, WriteRefused};
 use crate::storage::store::{Outgoing, Read, Store, StoreError, WatermarkLog};
-use crate::storage::{Disk, Platform};
+use crate::storage::{Disk, NextStart, Platform, StartRefusal};
+
+/// `next_start` returns the composition the host's next start attaches under, as it stands at the call.
+pub trait Composes {
+    fn next_start(&self) -> NextStart<'_>;
+}
 
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +243,41 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         self.rolling
             .get_or_insert_with(|| Box::new(Roll::new()))
             .requests = Some((key, deadline));
+    }
+
+    /// Each planned same-host restart requires admission under the composition returned by `next.next_start()`.
+    pub fn composing(mut self, next: Box<dyn Composes>) -> Self {
+        self.set_composing(next);
+        self
+    }
+
+    pub(in crate::host) fn set_composing(&mut self, next: Box<dyn Composes>) {
+        self.composing = Some(next);
+    }
+
+    pub fn start_refused(&self) -> Option<StartRefusal> {
+        self.start_refused
+    }
+
+    #[cfg(test)]
+    pub(crate) fn composes(&self) -> bool {
+        self.composing.is_some()
+    }
+
+    fn admits<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: Option<&ShardRecord>,
+    ) -> bool {
+        let Some(next) = self.composing.as_deref() else {
+            return true;
+        };
+        let admitted = match record {
+            Some(record) => owner.admit_restart(&next.next_start(), record),
+            None => Err(StartRefusal::Unsized),
+        };
+        self.start_refused = admitted.err();
+        admitted.is_ok()
     }
 
     /// Which builders these duties were built through, in the order capture policy, roll cap, request intake and
@@ -650,12 +690,22 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             if step == Step::StopFills && !transfers(&planned) && !self.drains_from(&record) {
                 return None;
             }
+            let step = match step {
+                Step::StopFills if !transfers(&planned) && !self.admits(owner, Some(&record)) => {
+                    Step::Resume(Resume::Store)
+                }
+                step => step,
+            };
             started(roll);
             roll.planned = Some(planned);
             return self.perform(roll, step, owner, now);
         }
         // A bound roll registers with the tenure's one ledger when it starts.
         let deadline = roll.roll_deadline?;
+        if !self.admits(owner, roll.viewed.as_ref()) {
+            roll.start_at = now.saturating_add(self.periods.view_us);
+            return None;
+        }
         let ledger = roll
             .ledger
             .get_or_insert_with(|| Ledger::new(owner.tenure()));
@@ -833,6 +883,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // The certify job confirms a record that holds no suffix of the tenure's session.
             Step::Confirm => roll.certify = Some(0),
             Step::Withdraw(Then::Restart) | Step::Restart(_) => {
+                if step == Step::Withdraw(Then::Restart) {
+                    let read = roll.certified_read.as_ref().or(self.read.as_ref());
+                    let record = read.map(|read| *read.value());
+                    if !self.admits(owner, record.as_ref()) {
+                        return self.perform(roll, Step::Resume(Resume::Store), owner, now);
+                    }
+                }
                 let reason = match step {
                     Step::Restart(reason) => reason,
                     _ => crate::failover::report::Restart::Planned,

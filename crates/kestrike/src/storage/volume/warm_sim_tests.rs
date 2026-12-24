@@ -252,12 +252,54 @@ fn storage_built(
     (payload_units, shards, fills): (usize, [usize; 2], [usize; 2]),
     shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
+    use super::super::super::publish_tests::{PAGE, storage_from};
+    let index = index_over(&shards, &fills);
+    let config = config_built(commands, maintenance, io, payload_units, shape);
+    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(PAIR.0, PAIR.1));
+    let owner = storage.index().expect("an indexed storage");
+    let mut placed = [0usize; 2];
+    for n in 1..=KEYS {
+        let route = (owner.hasher)
+            .route_unpaid(&key(n), &owner.geometry, crate::index::Prefetch::NONE)
+            .expect("an enabled shard");
+        placed[route.shard().0] += 1;
+    }
+    assert!(
+        placed.iter().all(|&count| count <= 32),
+        "keys 1..={KEYS} route {placed:?} under the fixed pair, past a 32-key shard"
+    );
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+pub(crate) const SHARDS: [usize; 2] = [32, 32];
+pub(crate) const FILLS: [usize; 2] = [4, 4];
+
+pub(crate) fn index_over<'a>(
+    shards: &'a [usize],
+    fills: &'a [usize],
+) -> crate::index::IndexConfig<'a> {
+    crate::index::IndexConfig {
+        fills,
+        ..super::super::super::publish_tests::index_config(shards, (1, 1), 1)
+    }
+}
+
+pub(crate) fn config_changed(
+    change: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> super::super::super::config::StorageConfig {
+    config_built(1, None, None, 65, change)
+}
+
+fn config_built(
+    commands: u32,
+    maintenance: Option<super::super::config::VolumeWatermarks>,
+    io: Option<super::super::super::recovery::HostShare>,
+    payload_units: usize,
+    shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> super::super::super::config::StorageConfig {
     use super::super::super::config::StorageConfig;
-    use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
-    let index = crate::index::IndexConfig {
-        fills: &fills,
-        ..index_config(&shards, (1, 1), 1)
-    };
     let mut volume = super::super::test_volume_with(payload_units * IO_UNIT, PREFIX, 64);
     volume.metadata_commands = commands;
     (volume.read_ops, volume.read_commands) = (4, 4);
@@ -278,25 +320,10 @@ fn storage_built(
     let mut config = StorageConfig {
         lease_limit: 16,
         volume,
-        ..storage_config(64)
+        ..super::super::super::publish_tests::storage_config(64)
     };
     shape(&mut config);
-    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
-    storage.install_hasher(crate::index::KeyHasher::with_key_pair(PAIR.0, PAIR.1));
-    let owner = storage.index().expect("an indexed storage");
-    let mut placed = [0usize; 2];
-    for n in 1..=KEYS {
-        let route = (owner.hasher)
-            .route_unpaid(&key(n), &owner.geometry, crate::index::Prefetch::NONE)
-            .expect("an enabled shard");
-        placed[route.shard().0] += 1;
-    }
-    assert!(
-        placed.iter().all(|&count| count <= 32),
-        "keys 1..={KEYS} route {placed:?} under the fixed pair, past a 32-key shard"
-    );
-    storage.platform.ticks(&[Some(1)]);
-    storage
+    config
 }
 
 /// The most keys a test of this module publishes.

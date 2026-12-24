@@ -182,6 +182,7 @@ fn linked() -> Serving {
         roll: None,
         requests: None,
         status_us: Some(STATUS_US),
+        next_start: None,
     }
 }
 
@@ -2721,6 +2722,31 @@ fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built
 fn the_duties_hold_each_of_the_four_builders_whose_inputs_the_caller_gave() {
     assert_eq!(four_builders(built), Ok(()));
     assert_eq!(built(linked()), [false, false, false, true]);
+}
+
+struct Fixed(crate::storage::next_start_fixture::Composition);
+
+impl crate::host::duties::Composes for Fixed {
+    fn next_start(&self) -> crate::storage::NextStart<'_> {
+        self.0.start()
+    }
+}
+
+#[test]
+fn the_duties_take_the_next_start_s_composition_only_where_the_caller_gave_one() {
+    let composes = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.composes()
+        })
+    };
+    let composition = crate::storage::next_start_fixture::Composition::fixture((4, 9), 1 << 25);
+    let given = Serving {
+        next_start: Some(Box::new(Fixed(composition))),
+        ..linked()
+    };
+    assert_eq!(composes(given), Ok(true));
+    assert_eq!(composes(linked()), Ok(false));
+    assert_eq!(composes(builder([true; 4])), Ok(false));
 }
 
 /// Control of [`four_builders`]: duties built with the roll cap dropped fail the rule on the roll cap's row.

@@ -660,7 +660,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         budget: &mut EngineBudget,
     ) -> Result<Planned<'a>, TableError> {
         let geometry = Self::check_driver(disk, depth)?;
-        Self::check_reservation_reserve(disk, arena, depth, geometry)?;
+        let reserve = arena.report(PoolKind::Reservation);
+        Self::check_reservation_reserve(disk, (reserve.free, reserve.buffer_len), depth, geometry)?;
         let reservation_share = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
@@ -752,21 +753,19 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         Ok(geometry)
     }
 
-    pub(crate) fn check_reservation_reserve<P: Platform>(
+    pub(crate) fn check_reservation_reserve(
         disk: &D,
-        arena: &BufferArena<P>,
+        (free, buffer_len): (u32, u32),
         depth: u16,
         geometry: ValidDeviceGeometry,
     ) -> Result<(), TableError> {
-        if let Some(limits) = disk.reservation_limits() {
-            let pool = arena.report(PoolKind::Reservation);
-            if limits.commands() >= u32::from(depth)
-                || pool.free < limits.commands()
-                || pool.buffer_len < limits.report_bytes()
-                || limits.report_bytes() > geometry.max_transfer()
-            {
-                return Err(TableError::ReservationReserve);
-            }
+        if let Some(limits) = disk.reservation_limits()
+            && (limits.commands() >= u32::from(depth)
+                || free < limits.commands()
+                || buffer_len < limits.report_bytes()
+                || limits.report_bytes() > geometry.max_transfer())
+        {
+            return Err(TableError::ReservationReserve);
         }
         Ok(())
     }
@@ -1284,6 +1283,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// The driver's attach facts; see [`Disk::attach_facts`]. The table answers in every admission state, including after a proven stop.
     pub fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    /// The table provides shared access to the driver in every admission state.
+    pub(crate) fn disk(&self) -> &D {
+        &self.disk
     }
 
     /// `reported_loss` queries [`Disk::lost`] inside an unwind boundary after the driver accepts a submit and before quiesce requests a stop.

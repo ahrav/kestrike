@@ -1006,6 +1006,7 @@ pub struct Serving {
     /// ending status either: a park behind such a tenure publishes the `Starting` status as parked, with the
     /// exit's label and no entry or target.
     pub status_us: Option<u64>,
+    pub next_start: Option<Box<dyn super::duties::Composes>>,
 }
 
 /// A started lane and the duties built over it, in the two places their caller keeps outside the build's unwind
@@ -1049,6 +1050,7 @@ where
         roll,
         requests,
         status_us,
+        next_start,
     } = serving;
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
@@ -1065,6 +1067,9 @@ where
     }
     if let Some((key, deadline)) = requests {
         duties.set_requesting(key, deadline);
+    }
+    if let Some(next) = next_start {
+        duties.set_composing(next);
     }
     if let Some(status_us) = status_us {
         duties.set_linked(Linked {

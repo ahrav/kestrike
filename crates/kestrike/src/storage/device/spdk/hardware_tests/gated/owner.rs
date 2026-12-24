@@ -1486,6 +1486,7 @@ where
             roll: None,
             requests: None,
             status_us: None,
+            next_start: None,
         },
         stop: &halt,
         // A standby's wait here ends at its first view period, since the park stores `halt`: no detector window

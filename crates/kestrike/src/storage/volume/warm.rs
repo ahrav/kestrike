@@ -124,7 +124,7 @@ use super::super::layout::record_len;
 #[cfg(test)]
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
-use super::super::owner::{Pool, Storage};
+use super::super::owner::Pool;
 use super::super::portable::recovery::{Recovery, Withheld};
 use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
@@ -191,6 +191,27 @@ impl WarmSource {
     pub(crate) fn named(&self) -> NamedCheckpoint {
         self.named
     }
+
+    pub(super) fn sourced(&self) -> Sourced<'_> {
+        Sourced {
+            layout: &self.layout,
+            named: self.named,
+            cut: self.cut,
+            ancestry: self.ancestry.as_slice(),
+            coverage_bytes: self.coverage.heap_bytes(),
+        }
+    }
+}
+
+/// `Sourced` supplies the warm-source inputs for read planning.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sourced<'v> {
+    pub(crate) layout: &'v Layout,
+    pub(crate) named: NamedCheckpoint,
+    pub(crate) cut: u64,
+    pub(crate) ancestry: &'v [crate::failover::records::Suffix],
+    /// `coverage_bytes` counts the source's coverage heap allocation toward the shared-memory estimate.
+    pub(crate) coverage_bytes: usize,
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
@@ -209,42 +230,28 @@ pub(super) struct Planned {
 }
 
 impl Planned {
-    /// The plan of `source` on `storage`, over maintenance buffers of `buffer_len` bytes and a driver transfer of
-    /// `max_transfer` bytes, at the recovery helpers' lane count; `None` when a term of the envelope overflows.
-    pub(super) fn of<P: Platform>(
-        storage: &Storage<P>,
+    /// `of` plans `source` over maintenance buffers of `buffer_len` bytes and a driver transfer of `max_transfer`
+    /// bytes at the recovery helpers' lane count. It returns `None` when a term of the envelope overflows.
+    pub(super) fn of(
+        composed: &super::composed::Composed<'_>,
         (buffer_len, max_transfer): (u32, u32),
-        source: &WarmSource,
+        source: Sourced<'_>,
     ) -> Option<Self> {
-        let descriptor = storage.pool().descriptor();
-        let payload_units = descriptor.geometry.payload_units();
-        let limits = LoadLimits {
-            payload_start: 0,
-            payload_end: payload_units,
-            reserve_units: storage
-                .live_pool()
-                .map_or(0, |pool| pool.image.reserve_units),
-            slot_count: descriptor.slot_count,
-            n_max: source.layout.entries as usize,
-            record_chunk_len: storage.record.chunk_len(),
-        };
+        let payload_units = composed.geometry.payload_units();
+        let limits = composed.load_limits(source.layout.entries);
         let read_len = read_len(buffer_len, max_transfer);
-        let destinations = storage
-            .index()
-            .map_or(1, |index| index.geometry.enabled().len());
-        let manifest = (source.named, source.cut, source.ancestry.as_slice());
+        let destinations = composed.index.map_or(1, |index| index.enabled().len());
+        let manifest = (source.named, source.cut, source.ancestry);
         let reader =
-            SlotReader::estimate(&source.layout, manifest, (&limits, destinations), read_len)
+            SlotReader::estimate(source.layout, manifest, (&limits, destinations), read_len)
                 .ok()?;
         let touched =
             (u64::from(source.named.units) * IO_UNIT as u64).div_ceil(read_len) as usize + 1;
         let units = (source.named.units, source.layout.slot_units);
         let windows =
             touched + super::super::recovery::checkpoint::split_reads(units.0, units.1, touched);
-        let lanes = storage.recovery.helpers.max(1) as usize;
-        let groups = storage
-            .index()
-            .map_or(1, |index| groups_of(&index.geometry).1);
+        let lanes = composed.recovery.helpers.max(1) as usize;
+        let groups = composed.index.map_or(1, |index| groups_of(index).1);
         let load = (
             limits.n_max,
             (windows + 1)
@@ -252,10 +259,10 @@ impl Planned {
                 .checked_add(windows - 1)?,
             destinations,
         );
-        let shared = storage
-            .index()
-            .map_or(0, |index| index.geometry.inventory().geometry_bytes)
-            .checked_add(source.coverage.heap_bytes())?;
+        let shared = composed
+            .index
+            .map_or(0, |index| index.inventory().geometry_bytes)
+            .checked_add(source.coverage_bytes)?;
         let warm = warm_estimate(load, payload_units, (lanes, groups, shared))?;
         Some(Self {
             limits,
@@ -263,6 +270,19 @@ impl Planned {
             destinations,
             envelope: reader.checked_add(warm)?,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn on<P: Platform>(
+        storage: &super::super::owner::Storage<P>,
+        lens: (u32, u32),
+        source: &WarmSource,
+    ) -> Option<Self> {
+        Self::of(
+            &super::composed::Composed::of(storage),
+            lens,
+            source.sourced(),
+        )
     }
 
     /// The read window's helper charge and one destination guard's bytes, which the recovery limits must hold.

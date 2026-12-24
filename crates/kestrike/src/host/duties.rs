@@ -496,6 +496,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     roll_unpublished: bool,
     /// Boxed, so the turn of a running roll moves a pointer when it takes the roll out of the duties and returns it.
     rolling: Option<Box<roll::Roll>>,
+    composing: Option<Box<dyn roll::Composes>>,
+    start_refused: Option<crate::storage::StartRefusal>,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
     /// `settle` sets it when the opening decided that the record leaves no LSN for a suffix of the tenure, beside
@@ -594,6 +596,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             delivered,
             roll_unpublished: false,
             rolling: None,
+            composing: None,
+            start_refused: None,
             open_again: false,
             spent: false,
         }
@@ -1729,6 +1733,7 @@ mod read_fault_tests;
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
 mod roll;
+pub use roll::Composes;
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;

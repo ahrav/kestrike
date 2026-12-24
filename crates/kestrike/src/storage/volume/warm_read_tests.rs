@@ -2033,7 +2033,7 @@ fn attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold() 
         ..layout
     };
     let probe = large(usize::MAX / 2);
-    let guard = super::Planned::of(&probe, (IO_UNIT as u32, BUFFER), &source(spanning))
+    let guard = super::Planned::on(&probe, (IO_UNIT as u32, BUFFER), &source(spanning))
         .unwrap()
         .charges()
         .1;
@@ -2128,7 +2128,7 @@ fn every_slot_read_holds_a_window_charge_and_every_destination_job_a_guard_charg
         &fenced(&[]),
     )
     .unwrap();
-    let guard = super::Planned::of(&sourced(), (IO_UNIT as u32, BUFFER), &source)
+    let guard = super::Planned::on(&sourced(), (IO_UNIT as u32, BUFFER), &source)
         .unwrap()
         .charges()
         .1;
@@ -2356,7 +2356,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             )
             .unwrap()
         };
-        let envelope = super::Planned::of(
+        let envelope = super::Planned::on(
             &storage,
             (IO_UNIT as u32, BUFFER),
             &source(&authority(false).session).unwrap(),
@@ -2417,7 +2417,7 @@ fn the_warm_envelope_holds_the_tables_of_the_sources_coverage_copy() {
     let keys: Vec<[u8; 32]> = entries.iter().map(|entry| entry.key).collect();
     let planned = |covered: &[[u8; 32]]| {
         let source = WarmSource::new(&record, layout, &session, &fenced(covered)).unwrap();
-        let planned = super::Planned::of(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         (planned.envelope, source.coverage.heap_bytes())
     };
     let ((cold, bare), (held, tables)) = (planned(&[]), planned(&keys));
@@ -2479,7 +2479,7 @@ fn the_plan_and_the_reader_count_the_same_bytes_for_a_suffix() {
     let counted = |ancestry: &[Suffix]| {
         let record = manifest(named, 0, ancestry, session.generation().get());
         let source = WarmSource::new(&record, layout, &session, &fenced(&[])).unwrap();
-        let planned = super::Planned::of(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         let reader = super::super::super::checkpoint::SlotReader::with_read_len(
             (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &layout,
@@ -2517,7 +2517,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     let record = manifest(named, 0, &[], session.generation().get());
     let source = WarmSource::new(&record, layout, &session, &fenced(&[])).unwrap();
     let read_len = 2 * IO_UNIT as u64;
-    let planned = super::Planned::of(&storage, (read_len as u32, BUFFER), &source).unwrap();
+    let planned = super::Planned::on(&storage, (read_len as u32, BUFFER), &source).unwrap();
     assert_eq!(planned.read_len, read_len);
     let index = storage.index().unwrap();
     let mut reader = super::super::super::checkpoint::SlotReader::with_read_len(
@@ -2621,7 +2621,7 @@ fn split_compact(
     let authority = crate::storage::ServingAuthority::fixture().session;
     let record = manifest(named, 0, &[], authority.generation().get());
     let source = WarmSource::new(&record, layout, &authority, &fenced(&[])).unwrap();
-    let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+    let planned = super::Planned::on(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
     assert_eq!(planned.read_len, IO_UNIT as u64);
     let mut slot = super::super::super::checkpoint::SlotReader::with_read_len(
         (Crc32c::detect(), write),
@@ -2646,7 +2646,7 @@ fn split_compact(
         let named = NamedCheckpoint { units, ..named };
         let record = manifest(named, 0, &[], authority.generation().get());
         let source = WarmSource::new(&record, wide, &authority, &fenced(&[])).unwrap();
-        let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         let opened = super::super::super::checkpoint::SlotReader::with_read_len(
             (Crc32c::detect(), write),
             &wide,

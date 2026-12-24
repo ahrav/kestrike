@@ -519,14 +519,20 @@ struct Layouts {
     charges: StorageCharges,
 }
 
+/// `fill_records` returns the total fill count as `Some(total)`. An `index` of `None` contributes zero; a total
+/// above `usize::MAX` yields `None`.
+pub(crate) fn fill_records(index: Option<&ValidatedIndex>) -> Option<usize> {
+    index
+        .map_or(&[][..], ValidatedIndex::fills)
+        .iter()
+        .try_fold(0usize, |sum, &records| sum.checked_add(records))
+}
+
 fn layouts(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<Layouts, InitError> {
     let page_size = config.page_size();
     let overflow = |region| InitError::ControlLayoutOverflow { region };
     let fills = index.map_or(&[][..], ValidatedIndex::fills);
-    let fill_records = fills
-        .iter()
-        .try_fold(0usize, |sum, &records| sum.checked_add(records))
-        .ok_or_else(|| overflow(Region::Root))?;
+    let fill_records = fill_records(index).ok_or_else(|| overflow(Region::Root))?;
     let root_image = RootImage::layout(page_size, config.reader_limit(), fills)
         .map_err(|_| overflow(Region::Root))?;
     let image = PoolImage::layout(config, page_size).map_err(|_| overflow(Region::Control))?;

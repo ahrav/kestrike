@@ -147,18 +147,58 @@ pub(crate) fn pools_with<P: super::os::Platform>(
     maintenance_len: u32,
     reservation: u32,
 ) -> BufferArena<P> {
-    let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
-    pools_maintained(platform, read, receive, (1, maintenance_len), reservation)
+    let pools = specs_with(read, receive, maintenance_len, reservation);
+    arena_of(platform, &pools)
 }
 
 #[cfg(test)]
 pub(crate) fn pools_maintained<P: super::os::Platform>(
     platform: P,
+    read: (u32, u32),
+    receive: (u32, u32),
+    maintenance: (u32, u32),
+    reservation: u32,
+) -> BufferArena<P> {
+    arena_of(
+        platform,
+        &pool_specs(read, receive, maintenance, reservation),
+    )
+}
+
+#[cfg(test)]
+fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
+    let validated = buffer_config(pools).validate().expect("valid");
+    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
+        .expect("arena")
+}
+
+#[cfg(test)]
+pub(crate) fn specs_with(
+    read: (u32, u32),
+    receive: (u32, u32),
+    maintenance_len: u32,
+    reservation: u32,
+) -> Vec<PoolSpec> {
+    let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
+    pool_specs(read, receive, (1, maintenance_len), reservation)
+}
+
+#[cfg(test)]
+pub(crate) fn buffer_config(pools: &[PoolSpec]) -> BufferConfig<'_> {
+    BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
+        pools,
+    }
+}
+
+#[cfg(test)]
+fn pool_specs(
     (read, read_len): (u32, u32),
     (receive, receive_len): (u32, u32),
     (maintenance, maintenance_len): (u32, u32),
     reservation: u32,
-) -> BufferArena<P> {
+) -> Vec<PoolSpec> {
     let mut pools = vec![
         PoolSpec {
             kind: PoolKind::ReadResponse,
@@ -183,15 +223,7 @@ pub(crate) fn pools_maintained<P: super::os::Platform>(
             buffer_len: 4096,
         });
     }
-    let validated = BufferConfig {
-        hugepage: HugepageSize::TwoMiB,
-        nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
-        pools: &pools,
-    }
-    .validate()
-    .expect("valid");
-    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
-        .expect("arena")
+    pools
 }
 
 #[cfg(test)]

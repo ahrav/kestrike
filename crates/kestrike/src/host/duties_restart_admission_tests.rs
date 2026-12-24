@@ -1,0 +1,422 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use super::{
+    Answer, Built, Deliver, FILL_AFTER_RESUME, Request, Requested, STOP_AT, TestDuties, Turn,
+    at_open, bindings, key, probed, record_of, requested_with, restart_request, sealed,
+    transfer_request, warm, with_cell,
+};
+use crate::failover::planned::{Binding, ExitKind, Kind, PlannedRequest, Sequence, encode};
+use crate::failover::records::ShardRecord;
+use crate::failover::report::{ExitOperation, ExitStatus, Restart, Resume};
+use crate::host::{Exit, Rerun};
+use crate::storage::next_start_fixture::Composition;
+use crate::storage::volume_fixture::{BUFFER, specs_with};
+use crate::storage::{AttachError, NextStart, StartRefusal};
+
+struct Next {
+    all: Vec<Composition>,
+    at: Rc<Cell<usize>>,
+}
+
+impl crate::host::duties::Composes for Next {
+    fn next_start(&self) -> NextStart<'_> {
+        self.all[self.at.get()].start()
+    }
+}
+
+fn hosted() -> Composition {
+    Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
+}
+
+fn refusing() -> Composition {
+    hosted().changed(|composition| composition.storage.volume.read_commands = 8)
+}
+
+const READ_COMMANDS: StartRefusal = StartRefusal::Attach(AttachError::ReadCommandsOutOfRange {
+    read_commands: 8,
+    depth: 8,
+});
+
+#[derive(Default)]
+struct Kept {
+    refused: Cell<Option<StartRefusal>>,
+    drained: Cell<bool>,
+}
+
+fn composed(
+    request: Request,
+    compositions: Vec<Composition>,
+    at: &Rc<Cell<usize>>,
+    each: impl FnMut(&mut Option<TestDuties<'_>>),
+) -> (Requested, Rc<Kept>) {
+    composed_with((request, at_open), compositions, at, |_| {}, each)
+}
+
+fn composed_with(
+    (request, deliver): (Request, Deliver),
+    compositions: Vec<Composition>,
+    at: &Rc<Cell<usize>>,
+    setup: impl FnOnce(&mut TestDuties<'_>),
+    each: impl FnMut(&mut Option<TestDuties<'_>>),
+) -> (Requested, Rc<Kept>) {
+    let kept = Rc::new(Kept::default());
+    let (probe, next) = (Rc::clone(&kept), Rc::clone(at));
+    let left = probed(
+        move |turn: Turn<'_, '_>| {
+            if let Some(refused) = turn.duties.start_refused() {
+                probe.refused.set(Some(refused));
+            }
+            probe
+                .drained
+                .set(probe.drained.get() || turn.owner.draining().is_some());
+        },
+        || {
+            requested_with(
+                (warm(), request, deliver),
+                Answer::Commit,
+                Built::BOTH,
+                super::super::roll_tests::deadline(),
+                |slot| {
+                    let duties = slot.as_mut().expect("the harness keeps its duties");
+                    duties.set_composing(Box::new(Next {
+                        all: compositions,
+                        at: next,
+                    }));
+                    setup(duties);
+                },
+                each,
+            )
+        },
+    );
+    (left, kept)
+}
+
+type Named = (
+    crate::failover::records::Host,
+    Option<crate::failover::records::Host>,
+    u32,
+);
+
+fn tenure_of(record: &ShardRecord) -> Named {
+    (record.owner, record.standby, record.attempts)
+}
+
+#[test]
+fn a_requested_restart_whose_next_composition_is_admitted_restarts_once() {
+    let before = record_of(&warm().0);
+    let (left, kept) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    assert_eq!(left.started, Some(ExitKind::Restart));
+    assert_eq!(left.status, Some(ExitStatus::Restarting(Restart::Planned)));
+    assert_eq!(kept.refused.get(), None);
+    assert_eq!(left.record.attempts, before.attempts + 1);
+}
+
+fn never(_: bool) -> bool {
+    false
+}
+
+fn unrequested() -> Requested {
+    with_cell(&STOP_AT, Some(600), || {
+        requested_with(
+            (warm(), restart_request, never),
+            Answer::Commit,
+            Built::BOTH,
+            super::super::roll_tests::deadline(),
+            |_| {},
+            |_| {},
+        )
+    })
+}
+
+#[test]
+fn a_requested_restart_whose_next_composition_is_refused_resumes_before_any_drain() {
+    let control = unrequested();
+    assert_eq!(control.exit, Exit::Stopped);
+    let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
+        composed(restart_request, vec![refusing()], &Rc::default(), |_| {})
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
+    assert_eq!(READ_COMMANDS.stage(), "attach");
+    assert_eq!(left.resumed, Some(Resume::Store));
+    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
+    assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert!(left.admission_open && left.session_kept);
+    assert_eq!(left.filled, Some(true));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!((left.commands_after, left.medium_after), (None, None));
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+#[test]
+fn an_admission_on_a_serving_owner_issues_no_command_and_no_store_request() {
+    let (passes, refuses) = (hosted(), refusing());
+    let checked = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&checked);
+    let left = probed(
+        move |turn: Turn<'_, '_>| {
+            let Some(record) = turn.duties.read.as_ref().map(|read| *read.value()) else {
+                return;
+            };
+            if turn.duties.open() != super::super::Open::Opened {
+                return;
+            }
+            let read = |turn: &Turn<'_, '_>| {
+                (
+                    turn.device.driver_calls(),
+                    turn.device.logged(),
+                    crate::host::fencer_tests::commands(turn.registry).len(),
+                    turn.registry.borrow().medium,
+                    turn.store.0.borrow().asked(),
+                    turn.owner.storage().engine_used(),
+                )
+            };
+            let before = read(&turn);
+            assert_eq!(turn.owner.admit_restart(&passes.start(), &record), Ok(()));
+            let refused = turn.owner.admit_restart(&refuses.start(), &record);
+            assert_eq!(refused, Err(READ_COMMANDS));
+            assert_eq!(read(&turn), before);
+            counted.set(counted.get() + 1);
+        },
+        unrequested,
+    );
+    assert!(checked.get() > 100, "{} admissions ran", checked.get());
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(tenure_of(&left.record), tenure_of(&unrequested().record));
+}
+
+#[test]
+fn a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal() {
+    let control = unrequested();
+    let at = Rc::new(Cell::new(0));
+    let switch = Rc::clone(&at);
+    let (left, kept) = composed(
+        restart_request,
+        vec![hosted(), refusing()],
+        &at,
+        move |slot| {
+            let duties = slot.as_ref().expect("the harness keeps its duties");
+            if duties.planned_state() == Some(crate::failover::planned::State::Sealed) {
+                switch.set(1);
+            }
+        },
+    );
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(
+        at.get(),
+        1,
+        "the restart reached its seal under the first composition"
+    );
+    assert!(
+        left.drained,
+        "the first admission passed and the restart drained"
+    );
+    assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
+    assert_eq!(left.resumed, Some(Resume::Store));
+    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert!(left.admission_open, "admission reopened in place");
+    assert_eq!((left.commands_after, left.medium_after), (None, None));
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+#[test]
+fn a_transfer_runs_no_admission_of_the_source_s_next_composition() {
+    let (left, kept) = composed(transfer_request, vec![refusing()], &Rc::default(), |_| {});
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(kept.refused.get(), None);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(left.status, Some(ExitStatus::Exited));
+    assert_eq!(Some(left.record.owner), record_of(&warm().0).standby);
+}
+
+#[test]
+fn a_bound_roll_starts_only_under_a_composition_its_admission_passes() {
+    let due = |duties: &mut TestDuties<'_>| duties.roll_due = true;
+    let (left, kept) = with_cell(&STOP_AT, Some(600), || {
+        composed_with(
+            (restart_request, never),
+            vec![refusing()],
+            &Rc::default(),
+            due,
+            |_| {},
+        )
+    });
+    assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
+    assert_eq!((left.started, left.resumed), (None, None));
+    assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert_eq!(left.exit, Exit::Stopped);
+    let (left, kept) = composed_with(
+        (restart_request, never),
+        vec![hosted()],
+        &Rc::default(),
+        due,
+        |_| {},
+    );
+    assert_eq!(kept.refused.get(), None);
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+}
+
+/// The probe samples the first turn that publishes a FILL after the refused restart resumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Marked {
+    status: Option<ExitStatus>,
+    refused: Option<StartRefusal>,
+    drained: bool,
+    session_kept: bool,
+    record: Named,
+    /// `gets[0]` records the GET counters when the probe first observes the resume; `gets[1]` records their
+    /// increases through the sampled FILL.
+    gets: [(u64, u64); 2],
+}
+
+#[derive(Default)]
+struct History {
+    session: Cell<Option<u64>>,
+    at_resume: Cell<Option<(u64, u64)>>,
+    drained: Cell<bool>,
+    marked: Cell<Option<Marked>>,
+    starts: Cell<u32>,
+}
+
+fn request(record: &ShardRecord, operation: u8, counter: u32) -> Vec<u8> {
+    let request = PlannedRequest {
+        kind: Kind::Restart,
+        operation: ExitOperation::new([operation; 16]).expect("a nonzero operation"),
+        sequence: Sequence::of(1, counter),
+        shard: record.shard,
+        generation: record.generation,
+        attempts: record.attempts,
+        owner: record.owner,
+        deadline_us: std::num::NonZeroU32::MAX,
+    };
+    encode(&request, &key()).to_vec()
+}
+
+thread_local! {
+    static HITS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn after_four_hits(_: bool) -> bool {
+    HITS.with(Cell::get) >= 4
+}
+
+fn refused_then_restarted() -> (Requested, Rc<History>) {
+    let history = Rc::new(History::default());
+    let (probe, at) = (Rc::clone(&history), Rc::new(Cell::new(0)));
+    let (next, switch) = (Rc::clone(&at), Rc::clone(&at));
+    HITS.with(|hits| hits.set(0));
+    let left = probed(
+        move |turn: Turn<'_, '_>| {
+            HITS.with(|hits| hits.set(turn.gets.0));
+            if probe.marked.get().is_some() {
+                return;
+            }
+            let session = turn.owner.session_epoch(crate::net::PeerId(0));
+            let bound = super::BOUND.with(|cell| cell.borrow().len());
+            if probe.session.get().is_none() && bound > 0 {
+                probe.session.set(session);
+            }
+            probe
+                .drained
+                .set(probe.drained.get() || turn.owner.draining().is_some());
+            let resumed = super::super::roll_tests::resumed_reason().is_some();
+            if resumed && probe.at_resume.get().is_none() {
+                probe.at_resume.set(Some(turn.gets));
+            }
+            let (Some(before), Some(true)) = (probe.at_resume.get(), turn.filled) else {
+                return;
+            };
+            let entry = turn.owner.report_entry(turn.now, &turn.duties.observed());
+            probe.marked.set(Some(Marked {
+                status: entry.and_then(|entry| entry.exit).map(|exit| exit.status),
+                refused: turn.duties.start_refused(),
+                drained: probe.drained.get(),
+                session_kept: session.is_some() && session == probe.session.get(),
+                record: tenure_of(&record_of(turn.store)),
+                gets: [before, (turn.gets.0 - before.0, turn.gets.1 - before.1)],
+            }));
+            probe.starts.set(super::super::roll_tests::starts());
+            let record = *turn
+                .duties
+                .read
+                .as_ref()
+                .expect("the opened tenure's read")
+                .value();
+            switch.set(1);
+            for (operation, counter) in [(1, 1), (9, 1), (10, 0), (2, 2)] {
+                turn.duties.deliver(&request(&record, operation, counter));
+            }
+            super::super::roll_tests::reset();
+        },
+        || {
+            with_cell(&FILL_AFTER_RESUME, true, || {
+                requested_with(
+                    (warm(), restart_request, after_four_hits),
+                    Answer::Commit,
+                    Built::BOTH,
+                    super::super::roll_tests::deadline(),
+                    |slot| {
+                        let duties = slot.as_mut().expect("the harness keeps its duties");
+                        duties.set_composing(Box::new(Next {
+                            all: vec![refusing(), hosted()],
+                            at: next,
+                        }));
+                    },
+                    |_| {},
+                )
+            })
+        },
+    );
+    (left, history)
+}
+
+#[test]
+fn a_refused_restart_leaves_the_ledger_and_the_tenure_as_they_were_and_the_next_request_restarts() {
+    let control = unrequested();
+    let (left, history) = refused_then_restarted();
+    assert_eq!(
+        bindings(),
+        [
+            Binding::Accept,
+            Binding::Repeat,
+            Binding::LowSequence,
+            Binding::LowSequence,
+            Binding::Accept
+        ]
+    );
+    let marked = history
+        .marked
+        .get()
+        .expect("the FILL behind the resume published");
+    assert_eq!(marked.status, Some(ExitStatus::Resumed(Resume::Store)));
+    assert_eq!(marked.refused, Some(READ_COMMANDS));
+    assert!(!marked.drained, "a drain stage ahead of the fifth request");
+    assert!(marked.session_kept, "the client's session ended");
+    assert_eq!(marked.record, tenure_of(&control.record));
+    let [before, behind] = marked.gets;
+    assert!(
+        before.0 >= 4 && behind.0 > 0,
+        "hits on both sides: {marked:?}"
+    );
+    assert_eq!((before.1, behind.1), (0, 0), "a GET that was no hit");
+    assert_eq!(left.filled, Some(true));
+    assert_eq!(
+        history.starts.get(),
+        1,
+        "the refused request started one machine"
+    );
+    assert_eq!(
+        super::super::roll_tests::starts(),
+        1,
+        "the fifth request started one"
+    );
+    assert_eq!(left.started, Some(ExitKind::Restart));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    assert_eq!(left.status, Some(ExitStatus::Restarting(Restart::Planned)));
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
