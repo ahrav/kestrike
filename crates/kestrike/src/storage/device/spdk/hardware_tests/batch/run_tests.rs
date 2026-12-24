@@ -963,7 +963,7 @@ fn a_refused_open_cuts_the_run_with_its_reason_code() {
     assert!(ran.lines.is_empty() && out.is_empty());
 }
 
-/// The cut of a refused open is the cell's cut of the refusal its record holds: the code `open refused` with the record's reason code and the reason behind it, or in their place the text of the admission's cut that refused the open. Where a teardown step failed, it stands behind either, and the cut is unproven where the record or the admission's cut is.
+/// For a refused open, the cell uses `cut.what` when `record.cut` is `Some(cut)`; otherwise it uses `open refused {reason_code}` with `record.reason_code` and includes `record.reason` when present. The cell appends any teardown failure to either form and marks the result unproven if `record.unproven` or `cut.unproven` is true.
 #[test]
 fn the_cut_of_a_refused_open_holds_its_reason_its_teardown_step_and_what_is_unproven() {
     let record =
@@ -2020,6 +2020,28 @@ fn a_limit_that_passes_in_a_hit_stretch_s_warm_wait_ends_the_wait_and_cuts_the_r
         );
         let word = cut.ran.cut.map(|cut| cut.what).unwrap();
         let said = format!("the open shuts the warm volume and the run is cut with {word}.");
+        assert_eq!(usage.matches(&said).count(), 1, "{said}");
+
+        let unstopped = Pace {
+            refused_stop: Some(cut.stops),
+            ..Pace::default()
+        };
+        let unstopped = paced::<{ WARM_POLLS - 1 }>(&late, unstopped);
+        let what = unstopped.ran.cut.as_ref().map(|cut| cut.what.as_str());
+        let behind = "open refused Bootstrapping; stop stop-driver";
+        assert_eq!(what, Some(behind), "turn {turn}");
+        let refused = (Opened::Refused, "Bootstrapping", None);
+        assert_eq!(last_open(&unstopped.ran), refused, "turn {turn}");
+        let polls = (unstopped.attached_at.len(), unstopped.loading[1]);
+        assert_eq!(polls, (2, turn as usize - 1), "turn {turn}");
+        let readings = admitted + turn;
+        assert_eq!(unstopped.calls, readings, "turn {turn}: no admission");
+        let stands = (unstopped.owner, unstopped.attached);
+        assert_eq!(stands, (true, false), "turn {turn}");
+        let head = behind.split("; stop ").next().unwrap();
+        let said = format!(
+            "the open starts no fallback and the run is cut with {head}, the failed stop step behind it."
+        );
         assert_eq!(usage.matches(&said).count(), 1, "{said}");
     }
     let under = Batch {

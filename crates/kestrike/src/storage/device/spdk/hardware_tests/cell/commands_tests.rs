@@ -22277,6 +22277,34 @@ fn an_exercise_open_whose_window_ends_in_its_warm_wait_falls_back_cold_as_bootst
             assert_eq!(usage.matches(&said).count(), 1, "{said}");
         }
     }
+    for turn in [1, WARM_STEPS] {
+        let row = format!("a refused stop behind the window's end at turn {turn}");
+        let scratch = Scratch::new();
+        let mut rig = Strained::over(stopped_clean(&arena, scratch.path()));
+        let stops = rig.sim.stops;
+        rig.sim.stop_refuses = true;
+        let storages = Storages::default();
+        let readings = window_readings(turn - 1, Some(WINDOW_END_US));
+        let (record, tenure, calls) =
+            opened_in_window(&mut rig, scratch.path(), &storages, &readings);
+        assert!(tenure.is_none(), "{row}");
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Refused, "Bootstrapping", false),
+            "{row} {record:?}"
+        );
+        assert_eq!(record.stop.as_deref(), Some("stop-driver"), "{row}");
+        assert_eq!(calls, 1 + turn, "{row}");
+        let drivers = (rig.sim.attached(), rig.sim.stops - stops);
+        assert_eq!(drivers, (false, 1), "{row}: no second attach");
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert!(owner.is_some(), "{row}: the owner file stands");
+        let code = &record.reason_code;
+        let said = format!(
+            "reads refused with the reason {code} beside the failed stop step, and the owner file stands."
+        );
+        assert_eq!(usage.matches(&said).count(), 1, "{said}");
+    }
 }
 
 #[test]

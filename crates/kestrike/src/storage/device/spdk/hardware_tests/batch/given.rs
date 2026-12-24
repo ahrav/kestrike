@@ -32,9 +32,11 @@ gets of filled keys that the seed draws, in the same closed loop, then the owner
 not acknowledge, as where the batch's records pass the volume's payload, and a get that is no hit cut the run.
 The warm open gives its load the command's limit: each turn of the load's wait starts with a reading of the
 monotonic clock, and the load is polled in that turn while the reading stands under the limit. At a reading at
-or past the limit with the load still running, the open shuts the warm volume and the run is cut with limit. A
-reading that fails in that wait, or stands below the reading before it, shuts the warm volume and cuts the run
-with clock.
+or past the limit with the load still running, the open shuts the warm volume and the run is cut with limit.
+Where the warm volume's shut fails behind that reading, the open starts no fallback and the run is cut with open
+refused Bootstrapping, the failed stop step behind it. At such a reading with the load verified and its replay
+still pending, the open starts no fallback and the run is cut with open refused Replay. A reading that fails in
+that wait, or stands below the reading before it, shuts the warm volume and cuts the run with clock.
 Directly ahead of the first counted request the command prints and flushes
   BATCH {\"row\": .., \"seed\": .., \"count\": .., \"concurrency\": ..}
 and, behind the end of the last counted request and one pass over the counted rows that folds their digest,

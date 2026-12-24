@@ -102,7 +102,7 @@ pub(super) fn served(phase: &str, sample: &Sample) -> Result<(), Cut> {
     }
 }
 
-/// The cut of an open that gave no tenure, made by the cell's own conversion of a refusal. It reads the text of the admission's cut that refused the open, or else the code `open refused` with the record's reason code and its reason. Where a teardown step failed, it stands behind either, and the cut is unproven where the record or the admission's cut is.
+/// `refused` uses `record.cut.what` when the record contains a cut. Otherwise it uses `open refused` with the record's reason code and reason. In either case, `refused` appends any teardown-step failure and marks the result unproven if the record or its cut is unproven.
 pub(super) fn refused(record: &OpenRecord) -> Cut {
     let (code, reason, unproven) = match &record.cut {
         Some(cut) => (cut.what.clone(), None, cut.unproven),
