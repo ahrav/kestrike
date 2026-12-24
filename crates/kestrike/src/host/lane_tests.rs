@@ -185,7 +185,7 @@ pub(crate) fn bounds() -> SuffixBounds {
             uncertified: 16,
         },
         step: 2,
-        margin: 1,
+        margin: 5,
     }
 }
 
