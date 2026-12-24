@@ -32,6 +32,10 @@
 //! shard refuses with [`CodecError::Field`]. A rule below that reads whether format 2 expresses a record, or whether a
 //! record needs format 3, reads the record's events alone.
 //!
+//! ROLLBACK-MARK: a TAKEOVER-FENCE mark is a detach event with no instance that immediately follows its host's ended
+//! or gone entry, in the same formats. A reader of a host's raw latest event (`VolumeRecord::latest`) reads the mark
+//! as that host's detach.
+//!
 //! Invariants owned here:
 //!
 //! - SUCCESSOR-RULES: a shard record keeps its shard, page count `B`, page cap `C_page` and store namespace from
@@ -95,10 +99,10 @@
 //!   ID under a pending or committed state.
 //! - A pending or committed label requires `E > 0`: at `E = 0`, the format-4 decoder returns `Field` for either label.
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
-//! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint and at most `LSN_LIMIT + 1`, one past
-//!   `LSN_LIMIT`, the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
-//!   activated session `(g, a)` with `2 <= a <= 2E`, a nonempty range `[start, end)` with `end` at most
-//!   `LSN_LIMIT + 1` and a certified end in `start..=end`, in increasing session order over disjoint ascending LSN
+//! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint. Its ancestry holds at most [`MAX_CHAIN`]
+//!   suffixes, each of an
+//!   activated session `(g, a)` with `2 <= a <= 2E`, a nonempty range `[start, end)`
+//!   and a certified end in `start..=end`, in increasing session order over disjoint ascending LSN
 //!   ranges, the first ending above the cut. A volume record holds at most [`MAX_REGISTRANTS`] distinct recorded
 //!   pairs, each naming a retained attach or ended entry of its host, at most [`MAX_EVENTS`] events, each of era
 //!   [`MIN_ERA`] or later, numbered in increasing order below the next sequence number, with an instance only on an
@@ -125,7 +129,7 @@ use crate::failover::identity::{
     Exhid, Incarnation, Key, MAX_VOLUME_LEN, is_volume, is_volume_field,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
-use crate::storage::{FormatId, LSN_LIMIT};
+use crate::storage::{FormatId, LSN_LIMIT, LSN_READ_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
 pub const ATTEMPTS_MAX: u32 = (1 << 31) - 2;
@@ -374,8 +378,12 @@ impl Ancestry {
             .enumerate()
             .all(|(at, (new, old))| {
                 let extended = Some(at) == last && new.session == current && new.end > old.end;
+                let followed = kept[at + 1..]
+                    .iter()
+                    .any(|later| later.session != old.session);
                 (new.session, new.start) == (old.session, old.start)
                     && new.certified >= old.certified
+                    && (!followed || new.certified <= old.certified.max(cut))
                     && (new.end == old.end || extended)
             });
         let top = retained.last().or(prior.last());
@@ -814,6 +822,14 @@ pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
 /// or `Reach::Attached` format 4 and the successor rule keeps a record's reach, so a bump, a replace or a
 /// supersede over a stored single-reach record writes [`SINGLE_REACH_VERSION`].
 pub(crate) const SHARD_SUCCESSOR_MAX: u16 = SINGLE_REACH_VERSION;
+/// The version of a [`SHARD_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
+pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
+/// The version of a [`SHARD_MAX`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
+pub(crate) const WIDE_STANDBY_VERSION: u16 = 6;
+/// The version of a [`SINGLE_REACH_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
+pub(crate) const WIDE_SINGLE_REACH_VERSION: u16 = 7;
+/// The highest cut and suffix end that shard formats 2, 3 and 4 hold, `2^32 - 1`.
+pub(crate) const NARROW_END: u64 = 0xFFFF_FFFF;
 pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
 /// The volume format of a record that names its shard: format 3's layout followed by the shard.
@@ -856,13 +872,18 @@ pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 impl<'a> Reader<'a> {
     /// Checks the magic and the format version.
     pub(crate) fn open(bytes: &'a [u8], magic: &[u8; 4], version: u16) -> Result<Self, CodecError> {
+        let (r, stored) = Self::versioned(bytes, magic)?;
+        (stored == version).then_some(r).ok_or(CodecError::Version)
+    }
+
+    /// The returned reader starts after the six-byte magic and version header.
+    fn versioned(bytes: &'a [u8], magic: &[u8; 4]) -> Result<(Self, u16), CodecError> {
         let mut r = Self(bytes);
         if &r.take::<4>()? != magic {
             return Err(CodecError::Magic);
         }
-        (r.u16()? == version)
-            .then_some(r)
-            .ok_or(CodecError::Version)
+        let stored = r.u16()?;
+        Ok((r, stored))
     }
 
     pub(crate) fn take<const N: usize>(&mut self) -> Result<[u8; N], CodecError> {
@@ -985,14 +1006,14 @@ impl<'a> Reader<'a> {
     /// The ancestry field of a shard record at generation `generation`, attempt counter `attempts` and cut `cut`,
     /// checked against BOUNDED-MANIFEST: `Length` for a count above [`MAX_CHAIN`], `Flag` for a nonzero suffix past
     /// the count, and `Field` for a suffix outside its generation, an epoch that is odd, zero or above `2E`, an
-    /// empty range, a certified end outside `start..=end`, an end past `LSN_LIMIT + 1`, a first suffix ending at or
+    /// empty range, a certified end outside `start..=end`, a first suffix ending at or
     /// below the cut, or a suffix whose session or start does not follow the one before it.
     #[inline(always)]
     fn ancestry(
         &mut self,
         generation: u32,
         attempts: u32,
-        cut: u64,
+        (cut, end_max): (u64, u64),
     ) -> Result<Ancestry, CodecError> {
         let len = self.u8()?;
         if usize::from(len) > MAX_CHAIN {
@@ -1025,7 +1046,7 @@ impl<'a> Reader<'a> {
                 && (2..=2 * u64::from(attempts)).contains(&epoch)
                 && suffix.start < suffix.end
                 && (suffix.start..=suffix.end).contains(&suffix.certified)
-                && suffix.end <= LSN_LIMIT + 1
+                && suffix.end <= end_max
                 && after;
             admitted.then_some(()).ok_or(CodecError::Field)?;
             chain.suffixes[at] = suffix;
@@ -1179,6 +1200,76 @@ const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
 const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
+/// `narrow` identifies layout 2, 3, or 4. `stored_version` returns `narrow`, or the layout's wide version when
+/// `wide` is set.
+const fn stored_version(narrow: u16, wide: bool) -> u16 {
+    match (wide, narrow) {
+        (false, _) => narrow,
+        (true, SHARD_VERSION) => WIDE_SHARD_VERSION,
+        (true, STANDBY_VERSION) => WIDE_STANDBY_VERSION,
+        (true, _) => WIDE_SINGLE_REACH_VERSION,
+    }
+}
+
+/// The record length selects the layout. Its narrow version caps the shard cut and each suffix end at
+/// [`NARROW_END`]; its wide version caps them at `LSN_READ_LIMIT + 1`.
+///
+/// # Errors
+///
+/// `end_bound` returns `CodecError::Version` for every other `stored` value.
+fn end_bound(narrow: u16, stored: u16) -> Result<u64, CodecError> {
+    if stored == narrow {
+        Ok(NARROW_END)
+    } else if stored == stored_version(narrow, true) {
+        Ok(LSN_READ_LIMIT + 1)
+    } else {
+        Err(CodecError::Version)
+    }
+}
+
+/// A cut or suffix end above [`NARROW_END`] requires the wide version of the record's layout.
+fn wide(cut: u64, ancestry: &Ancestry) -> bool {
+    let ends = ancestry.as_slice().iter().map(|suffix| suffix.end);
+    ends.chain([cut]).any(|end| end > NARROW_END)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNLIMITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A shard record whose cut or a suffix end lies past `limit + 1`, one past the last LSN this build's journal
+/// issues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PastLimit {
+    pub shard: Shard,
+    pub generation: ShardGeneration,
+    /// `ShardRecord::current_session()` supplies the session from the record's generation and attempt count.
+    pub session: u64,
+    /// The format version the record's bytes carry.
+    pub version: u16,
+    pub limit: u64,
+}
+
+impl core::fmt::Display for PastLimit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (shard, generation) = (self.shard.get(), self.generation.get());
+        let Self {
+            session,
+            version,
+            limit,
+            ..
+        } = self;
+        write!(
+            f,
+            "shard={shard} generation={generation} session={session} version={version} limit={limit}"
+        )
+    }
+}
+
+// A cut or suffix end above `LSN_LIMIT + 1` exceeds `NARROW_END`, so the record requires a wide version.
+const _: () = assert!(NARROW_END <= LSN_LIMIT + 1);
+
 impl ShardRecord {
     pub(crate) fn single_reach(&self) -> bool {
         self.reach != Reach::Shared
@@ -1186,15 +1277,46 @@ impl ShardRecord {
 
     #[inline]
     fn format(&self) -> (u16, usize) {
-        match (self.reach, self.standby) {
+        let (narrow, len) = match (self.reach, self.standby) {
             (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
             (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
             (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
-        }
+        };
+        let version = stored_version(narrow, wide(self.cut, &self.ancestry));
+        (version, len)
     }
 
     pub(crate) fn creatable(&self) -> bool {
         self.format().0 <= SHARD_CREATE_MAX
+    }
+
+    pub(crate) fn storable(&self) -> bool {
+        self.version() <= SHARD_SUCCESSOR_MAX
+    }
+
+    pub(crate) fn version(&self) -> u16 {
+        self.format().0
+    }
+
+    /// # Errors
+    ///
+    /// [`PastLimit`] for a record whose cut or a suffix end lies past `LSN_LIMIT + 1`.
+    pub(crate) fn within_limit(&self) -> Result<(), PastLimit> {
+        #[cfg(test)]
+        if UNLIMITED.with(std::cell::Cell::get) {
+            return Ok(());
+        }
+        let ends = self.ancestry.as_slice().iter().map(|suffix| suffix.end);
+        if ends.chain([self.cut]).all(|end| end <= LSN_LIMIT + 1) {
+            return Ok(());
+        }
+        Err(PastLimit {
+            shard: self.shard,
+            generation: self.generation,
+            session: self.current_session(),
+            version: self.format().0,
+            limit: LSN_LIMIT,
+        })
     }
 
     fn current_session(&self) -> u64 {
@@ -1253,7 +1375,8 @@ impl Record for ShardRecord {
             SINGLE_REACH_LEN => SINGLE_REACH_VERSION,
             _ => return Err(CodecError::Length),
         };
-        let mut r = Reader::open(bytes, b"SHRD", version)?;
+        let (mut r, stored) = Reader::versioned(bytes, b"SHRD")?;
+        let end_max = end_bound(version, stored)?;
         let shard = Shard::new(r.u32()?).ok_or(CodecError::Field)?;
         let raw_generation = r.u32()?;
         let generation = ShardGeneration::new(raw_generation.into()).ok_or(CodecError::Field)?;
@@ -1269,13 +1392,13 @@ impl Record for ShardRecord {
         }
         let checkpoint = r.checkpoint()?;
         let cut = r.u64()?;
-        if (checkpoint.is_none() && cut != 0) || cut > LSN_LIMIT + 1 {
+        if (checkpoint.is_none() && cut != 0) || cut > end_max {
             return Err(CodecError::Field);
         }
         let pages = NonZeroU16::new(r.u16()?).ok_or(CodecError::Field)?;
         let page_cap = NonZeroU32::new(r.u32()?).ok_or(CodecError::Field)?;
         let namespace = Namespace::new(r.take()?).ok_or(CodecError::Field)?;
-        let ancestry = r.ancestry(raw_generation, attempts, cut)?;
+        let ancestry = r.ancestry(raw_generation, attempts, (cut, end_max))?;
         let (standby, reach, label, binding) = match version {
             SHARD_VERSION => (None, Reach::Shared, None, None),
             STANDBY_VERSION => (Some(r.host()?), Reach::Shared, None, None),
@@ -1291,6 +1414,9 @@ impl Record for ShardRecord {
         };
         if standby == Some(owner) || (attempts == 0 && label.is_some()) {
             return Err(CodecError::Field);
+        }
+        if stored != stored_version(version, wide(cut, &ancestry)) {
+            return Err(CodecError::Version);
         }
         Ok(Self {
             shard,
@@ -1752,6 +1878,41 @@ impl VolumeRecord {
         Some((event.seq, event))
     }
 
+    /// `latest_entry` selects `host`'s latest event unless that event is a takeover-fence mark: a detach with no
+    /// instance that immediately follows an `Ended` or `Gone` event with an instance in `host`'s event sequence. In
+    /// that case, `latest_entry` selects the preceding `Ended` or `Gone` event.
+    pub(crate) fn latest_entry(&self, host: Host) -> Option<(u32, &AttachmentEvent)> {
+        let mut own = self.events.iter().rev().filter(|event| event.host == host);
+        let latest = own.next()?;
+        let behind = own.next().filter(|entry| {
+            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
+            closed && entry.instance.is_some()
+        });
+        let entry = match behind {
+            Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
+            _ => latest,
+        };
+        Some((entry.seq, entry))
+    }
+
+    /// TAKEOVER-FENCE: `deposed` returns `(seq, instance)` for `host`'s `Ended` entry when `host`'s latest event is
+    /// the takeover-fence mark immediately following the entry and `pinned(host, seq)` returns `Some`.
+    pub(crate) fn deposed(&self, host: Host) -> Option<(u32, InstanceId)> {
+        let (latest, _) = self.latest(host)?;
+        let (seq, entry) = self.latest_entry(host)?;
+        let marked = seq != latest && entry.kind == EventKind::Ended;
+        (marked && self.pinned(host, seq).is_some()).then_some((seq, entry.instance?))
+    }
+
+    /// TAKEOVER-FENCE: `held` qualifies for preemption when `held.attach` identifies the live attach for `held.host`
+    /// or the `Ended` entry returned by `deposed(held.host)`.
+    pub(crate) fn preemptable(&self, held: &RecordedPair) -> bool {
+        let live = self.live(held.host) == Some(held.attach);
+        live || self
+            .deposed(held.host)
+            .is_some_and(|(seq, _)| seq == held.attach)
+    }
+
     /// `has_attach_event` returns true while the record retains an event of `host` whose kind satisfies
     /// `attachment()`, so it stays true after a detach or force-detach.
     pub fn has_attach_event(&self, host: Host) -> bool {
@@ -1847,7 +2008,8 @@ impl VolumeRecord {
 
     /// Yields indices of instance-bound `Gone` entries removable when `host` gets a new `Attach`. The iterator skips
     /// another host's final `Gone` entry when that host's preceding event has a kind in `KINDS`: removal would make
-    /// that event the host's latest.
+    /// that event the host's latest. The iterator also skips another host's `Gone` entry whenever `EventKind::listed`
+    /// matches an earlier event of that host, bound to an instance or not.
     pub(crate) fn removable_gone(&self, host: Host) -> impl Iterator<Item = usize> + '_ {
         self.events
             .iter()
@@ -1856,15 +2018,55 @@ impl VolumeRecord {
                 let last = self.events[at + 1..]
                     .iter()
                     .all(|later| later.host != event.host);
-                let exposed = self.events[..at]
+                let mut older = self.events[..at]
                     .iter()
-                    .rfind(|earlier| earlier.host == event.host)
-                    .is_some_and(|earlier| KINDS.contains(&earlier.kind));
+                    .rev()
+                    .filter(|older| older.host == event.host)
+                    .map(|older| older.kind);
+                let exposed = last
+                    && older
+                        .clone()
+                        .next()
+                        .is_some_and(|kind| KINDS.contains(&kind));
                 event.kind == EventKind::Gone
                     && event.instance.is_some()
-                    && (event.host == host || !last || !exposed)
+                    && (event.host == host || !(exposed || older.any(EventKind::listed)))
             })
             .map(|(at, _)| at)
+    }
+
+    pub(crate) fn leading_run(&self, absent: impl Fn(InstanceId) -> bool) -> usize {
+        let joins = |event: &&AttachmentEvent| match event.kind {
+            EventKind::Gone => event.instance.is_some_and(&absent),
+            EventKind::Detach => event.instance.is_none(),
+            EventKind::Attach | EventKind::Force | EventKind::Ended => false,
+        };
+        self.events.iter().take_while(joins).count()
+    }
+
+    /// `candidates` yields the indices of removable gone entries in a full record, and `attaching` names the host whose
+    /// attach the same write appends (`None` for the takeover fence's mark). `preferred_shed` returns the first
+    /// candidate for which [`VolumeRecord::shed_closes`] reads false, or the first candidate when it reads true for
+    /// every one. The write sheds an entry behind another host's mark only when every candidate's shed closes a host.
+    pub(crate) fn preferred_shed(
+        &self,
+        attaching: Option<Host>,
+        candidates: impl Iterator<Item = usize>,
+    ) -> Option<usize> {
+        candidates.min_by_key(|&at| self.shed_closes(at, attaching))
+    }
+
+    /// `shed_closes` reads true for the gone entry at `at` when it stands directly behind its host's takeover-fence mark,
+    /// as the entry [`VolumeRecord::latest_entry`] reads for that host in place of the mark, and its host differs from
+    /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
+    /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
+    /// the same write appends that host's attach behind its mark, and the attach is its latest event.
+    fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
+        let gone = &self.events[at];
+        let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
+        let entry = seq(self.latest_entry(gone.host));
+        let behind = entry == Some(gone.seq) && seq(self.latest(gone.host)) != entry;
+        behind && Some(gone.host) != attaching
     }
 
     /// Whether a caller binds `host` as a peer through its own instance lookup: `host`'s newest retained attach,
@@ -1898,8 +2100,8 @@ impl VolumeRecord {
     /// pinning a retained attach, live or marked by a later format-2 detach or force detach, or an ended entry, is
     /// [`Registration::Recorded`]. An unrecorded pair under the key
     /// [`attachment_key`] gives an entry numbered below `next` that is no host's live attach, an ended, gone or
-    /// removed entry's, is [`Registration::Ended`]: KEY-PER-ATTACH gives that key to no later attach, so its
-    /// registrant is a late Register of an ended attach. Another host ID under a key that a recorded pair of a live or
+    /// removed entry's, is [`Registration::Ended`]: KEY-PER-ATTACH assigns each attach a fresh key. Another host ID
+    /// under a key that a recorded pair of a live or
     /// detach-marked attach holds is [`Registration::Unknown`]. Under the key of a recorded pair that pins an ended
     /// entry it takes the same spent-key rule: [`Registration::Ended`] when that key is the [`attachment_key`] of a
     /// number below `next` that no live attach holds, as ENDED-NEVER-RETIRES asks, and ENDED-PREEMPT removes it with
@@ -1920,8 +2122,8 @@ impl VolumeRecord {
         }
     }
 
-    /// A `true` result identifies a retired attachment sequence below `next`: a number no live attach holds and whose
-    /// retained event, if any, is an attachment entry. KEY-PER-ATTACH derives keys from attach entries alone, so the
+    /// A `true` result identifies a number below `next` that no live attach holds and whose retained event, if any,
+    /// is an attachment entry. KEY-PER-ATTACH derives keys from attach entries alone, so the
     /// key of a retained detach or force-detach event's number is no spent key. Later attaches use fresh sequences.
     pub(crate) fn spent_key(&self, key: Key) -> bool {
         attachment_seq(key).is_some_and(|seq| {
@@ -2362,6 +2564,37 @@ mod tests {
         "000000030000000a000000000000008c000000000000009600000000000000a0",
         "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     );
+    /// The format-3 bytes of [`shard`] with host 13 as its standby.
+    pub(super) const STANDBY_GOLDEN: &str = concat!(
+        "53485244",
+        "0003",
+        "00000007",
+        "00000003",
+        "06",
+        "766f6c2d3061",
+        "000000000000000000000000000000",
+        "000000000000000b",
+        "00000005",
+        "01",
+        "06",
+        "766f6c2d3062",
+        "000000000000000000000000000000",
+        "000000000000000c",
+        "01",
+        "00000002",
+        "000000030000000a",
+        "00000009",
+        "00000028",
+        "0000000000000064",
+        "0004",
+        "00010000",
+        "11111111111111111111111111111111",
+        "02",
+        "0000000300000008000000000000005a000000000000008c000000000000008c",
+        "000000030000000a000000000000008c000000000000009600000000000000a0",
+        "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000d",
+    );
     const VOLUME_GOLDEN: &str = concat!(
         "564f4c52",
         "0002",
@@ -2511,6 +2744,8 @@ mod tests {
         expected[5] = 3;
         expected.extend(13u64.to_be_bytes());
         assert_eq!(bytes, expected);
+        assert_eq!(hex(&bytes), STANDBY_GOLDEN);
+        assert_eq!(ShardRecord::decode(&unhex(STANDBY_GOLDEN)), Ok(named));
         assert_eq!(ShardRecord::decode(&bytes), Ok(named));
         assert_eq!(hex(&shard().encode()), SHARD_GOLDEN);
         let patched = |at: usize, value: &[u8]| {
@@ -2936,11 +3171,17 @@ mod tests {
             Err(CodecError::Field),
             "a cut without a checkpoint"
         );
+        let narrowed = |record: ShardRecord| {
+            let mut bytes = record.encode();
+            assert_eq!(bytes[4..6], [0, 5], "the encoder writes version 5");
+            bytes[5] = 2;
+            ShardRecord::decode(&bytes)
+        };
         let past = with(chain(&[suffix(10, 0, LSN_LIMIT + 2, LSN_LIMIT + 2)]));
         assert_eq!(
-            decode(past),
-            Err(CodecError::Field),
-            "an end past LSN_LIMIT + 1"
+            (decode(past), narrowed(past)),
+            (Ok(past), Err(CodecError::Field)),
+            "an end past LSN_LIMIT + 1 decodes under version 5 and refuses under version 2"
         );
         let past_cut = ShardRecord {
             cut: LSN_LIMIT + 2,
@@ -2948,9 +3189,9 @@ mod tests {
             ..shard()
         };
         assert_eq!(
-            decode(past_cut),
-            Err(CodecError::Field),
-            "a cut above LSN_LIMIT + 1"
+            (decode(past_cut), narrowed(past_cut)),
+            (Ok(past_cut), Err(CodecError::Field)),
+            "a cut above LSN_LIMIT + 1 decodes under version 5 and refuses under version 2"
         );
         let whole = with(chain(&[suffix(10, 0, LSN_LIMIT + 1, LSN_LIMIT + 1)]));
         assert_eq!(
@@ -3049,7 +3290,8 @@ mod tests {
 
     /// The checkpoint moves only to a strictly later `(session, capture)` with a cut not lower, and the ancestry
     /// drops only the leading suffixes the new cut subsumes, keeps every other suffix's session, start and end,
-    /// raises the certified end of any kept suffix, extends only a last suffix of the current session `g·2^32 + 2E`,
+    /// raises a kept suffix's certified end past the new cut only if every later suffix belongs to the kept suffix's
+    /// session, extends only a last suffix of the current session `g·2^32 + 2E`,
     /// and appends only a suffix of the current session after every prior suffix, which may continue the current
     /// session's own suffix once a cut drops it. A deposed tenure's session neither appends nor extends.
     #[test]
@@ -3150,15 +3392,73 @@ mod tests {
             };
             assert_eq!(next.succeeds(&prior), Ok(()), "{what}");
         }
-        let uncertified = ShardRecord {
-            ancestry: chain(&[suffix(8, 90, 120, 140), suffix(10, 140, 150, 160)]),
-            ..shard
+        let ended_at = |certified: u64, follower: Option<u64>| {
+            let earlier = suffix(8, 90, certified, 140);
+            let follower = follower.map(|epoch| suffix(epoch, 140, 150, 160));
+            let suffixes: Vec<Suffix> = std::iter::once(earlier).chain(follower).collect();
+            ShardRecord {
+                ancestry: chain(&suffixes),
+                ..shard
+            }
         };
-        assert_eq!(
-            shard.succeeds(&uncertified),
-            Ok(()),
-            "a successor certifies an earlier tenure's suffix"
-        );
+        let raised_cut = |certified: u64| ShardRecord {
+            checkpoint: Some(later),
+            cut: 120,
+            ..ended_at(certified, Some(10))
+        };
+        let certified_ends = [
+            (
+                "no suffix follows",
+                ended_at(95, None),
+                ended_at(140, None),
+                Ok(()),
+            ),
+            (
+                "a suffix of the same session follows",
+                ended_at(95, Some(8)),
+                ended_at(140, Some(8)),
+                Ok(()),
+            ),
+            (
+                "a suffix of another session follows and the end stays",
+                ended_at(95, Some(10)),
+                ended_at(95, Some(10)),
+                Ok(()),
+            ),
+            (
+                "a suffix of another session follows and the end rises to the cut",
+                ended_at(95, Some(10)),
+                ended_at(100, Some(10)),
+                Ok(()),
+            ),
+            (
+                "a suffix of another session follows and the end rises past the cut",
+                ended_at(95, Some(10)),
+                ended_at(101, Some(10)),
+                Err(SuccessorRule::Ancestry),
+            ),
+            (
+                "a suffix of another session follows and the end rises to the new cut",
+                ended_at(95, Some(10)),
+                raised_cut(120),
+                Ok(()),
+            ),
+            (
+                "a suffix of another session follows and the end rises past the new cut",
+                ended_at(95, Some(10)),
+                raised_cut(121),
+                Err(SuccessorRule::Ancestry),
+            ),
+            (
+                "a suffix of another session follows an end above the cut, which rises",
+                ended_at(120, Some(10)),
+                ended_at(140, Some(10)),
+                Err(SuccessorRule::Ancestry),
+            ),
+        ];
+        for (what, prior, next, admitted) in certified_ends {
+            assert_eq!(next.succeeds(&prior), admitted, "{what}");
+        }
         let deposed = ShardRecord {
             attempts: 6,
             ..shard
@@ -4767,6 +5067,99 @@ mod tests {
         assert_eq!(verdict(bound, ended, None), refused);
     }
 
+    /// Fencing binds or preserves the owner's instance when its live `Attach` becomes `Ended`.
+    /// The `Detach` mark follows in the same write or a later one, and the owner's pair stays recorded.
+    #[test]
+    fn the_fence_mark_ends_the_owners_attach_and_appends_its_detach_with_the_pair_kept() {
+        let (owner, standby) = (host(11), host(12));
+        let (owner_instance, standby_instance) = (instance(21), instance(22));
+        let entry = |seq: u32, kind: EventKind, host: Host, instance| AttachmentEvent {
+            seq,
+            kind,
+            host,
+            era: ERA,
+            instance,
+        };
+        let live = |instance| VolumeRecord {
+            next: 2,
+            forced: false,
+            fence: session(10),
+            pairs: vec![
+                RecordedPair {
+                    host: owner,
+                    pair: pair(0xE1, 1, 1),
+                    attach: 0,
+                },
+                RecordedPair {
+                    host: standby,
+                    pair: pair(0xE2, 1, 2),
+                    attach: 1,
+                },
+            ],
+            events: vec![
+                entry(0, EventKind::Attach, owner, instance),
+                entry(1, EventKind::Attach, standby, Some(standby_instance)),
+            ],
+            shard: Some(Shard::new(7).unwrap()),
+            ..volume()
+        };
+        let ended = |prior: &VolumeRecord| {
+            let mut next = prior.clone();
+            (next.events[0].kind, next.events[0].instance) =
+                (EventKind::Ended, Some(owner_instance));
+            next
+        };
+        let marked = |prior: &VolumeRecord| {
+            let mut next = ended(prior);
+            next.push(EventKind::Detach, owner, ERA).unwrap();
+            next
+        };
+        let decoded = |record: &VolumeRecord| VolumeRecord::decode(&record.encode());
+        for (what, prior) in [
+            (
+                "an owner's attach that binds its instance",
+                live(Some(owner_instance)),
+            ),
+            ("an owner's attach that binds none", live(None)),
+        ] {
+            let first = ended(&prior);
+            for (write, from, to) in [
+                (
+                    "the end and the detach in one write",
+                    &prior,
+                    marked(&prior),
+                ),
+                ("the detach behind the end", &first, marked(&first)),
+            ] {
+                assert_eq!(to.succeeds(from), Ok(()), "{what}: {write}");
+                assert_eq!(decoded(&to).as_ref(), Ok(&to), "{what}: {write}");
+                let (seq, latest) = to.latest(owner).unwrap();
+                assert_eq!(
+                    (seq, latest.kind, latest.instance),
+                    (2, EventKind::Detach, None)
+                );
+                let end = to.event(0).unwrap();
+                assert_eq!(
+                    (end.kind, end.instance),
+                    (EventKind::Ended, Some(owner_instance))
+                );
+                assert_eq!(
+                    to.pinned(owner, 0),
+                    Some(pair(0xE1, 1, 1)),
+                    "{what}: {write}"
+                );
+                assert_eq!(to.live(owner), None, "{what}: {write}");
+                assert_eq!(to.live(standby), Some(1), "{what}: {write}");
+            }
+            assert_eq!(first.succeeds(&prior), Ok(()), "{what}: the end alone");
+            assert_eq!(
+                decoded(&first).as_ref(),
+                Ok(&first),
+                "{what}: the end alone"
+            );
+        }
+    }
+
     /// No write gives an entry an instance that another attach or ended entry of the successor binds. Each move
     /// that gives an entry the instance, and each that gives none, is judged over each holder the record can have
     /// for it, beside a bystander attach that binds another instance; the rule's verdict on every cell is checked
@@ -6080,6 +6473,145 @@ mod tests {
     }
 
     #[test]
+    fn the_leading_run_holds_unlisted_gone_entries_and_unbound_detaches_up_to_the_first_other_event()
+     {
+        use EventKind::{Attach, Detach, Ended, Force, Gone};
+        const FREE: &str = "i-0000000c";
+        const OTHER: &str = "i-0000000d";
+        const LISTED: &str = "i-0000000e";
+        let shown = InstanceId::new(LISTED).unwrap();
+        let absent = |id: InstanceId| id != shown;
+        type Front = &'static [(EventKind, u64, Option<&'static str>)];
+        let rows: [(&str, Front, usize); 12] = [
+            (
+                "a gone entry no listing shows",
+                &[(Gone, 12, Some(FREE))],
+                1,
+            ),
+            ("a listed gone entry", &[(Gone, 14, Some(LISTED))], 0),
+            ("a gone entry with no instance", &[(Gone, 12, None)], 0),
+            ("an ended entry", &[(Ended, 12, Some(FREE))], 0),
+            ("a live attach", &[(Attach, 12, Some(FREE))], 0),
+            (
+                "an unbound attach behind its host's detach",
+                &[(Attach, 12, None), (Detach, 12, None)],
+                0,
+            ),
+            ("a force-detach", &[(Force, 12, None)], 0),
+            (
+                "a mark behind an ended entry",
+                &[(Ended, 12, Some(FREE)), (Detach, 12, None)],
+                0,
+            ),
+            (
+                "a mark behind a gone entry",
+                &[(Gone, 12, Some(FREE)), (Detach, 12, None)],
+                2,
+            ),
+            ("an orphaned mark", &[(Detach, 12, None)], 1),
+            (
+                "a run ahead of a listed gone entry and an orphaned mark",
+                &[
+                    (Detach, 13, None),
+                    (Gone, 12, Some(FREE)),
+                    (Gone, 14, Some(LISTED)),
+                    (Detach, 12, None),
+                ],
+                2,
+            ),
+            (
+                "a run ahead of a mark behind an ended entry",
+                &[
+                    (Gone, 13, Some(OTHER)),
+                    (Detach, 13, None),
+                    (Ended, 12, Some(FREE)),
+                    (Detach, 12, None),
+                ],
+                2,
+            ),
+        ];
+        for (row, front, run) in rows {
+            let tail = [
+                (Ended, 21, Some("i-00000015")),
+                (Attach, 22, Some("i-00000016")),
+            ];
+            let events = front.iter().chain(&tail).zip(0..);
+            let events: Vec<AttachmentEvent> = events
+                .map(|(&(kind, host_id, id), seq)| entry(seq, kind, host_id, ERA, id))
+                .collect();
+            let owner = events.len() as u32 - 2;
+            let mark =
+                |pair: &[(EventKind, u64, Option<&str>)]| (pair[0].0, pair[1].0) == (Ended, Detach);
+            let marked = front.windows(2).position(mark);
+            let pin = |seq: usize, tag: u8| RecordedPair {
+                host: events[seq].host,
+                pair: pair(tag, 1, seq as u32 + 1),
+                attach: seq as u32,
+            };
+            let pairs = marked.map(|seq| pin(seq, 0xE1)).into_iter();
+            let held = VolumeRecord {
+                next: events.len() as u32,
+                forced: front.iter().any(|&(kind, ..)| kind == Force),
+                fence: 0,
+                pairs: pairs.chain([pin(owner as usize, 0xE2)]).collect(),
+                events,
+                ..volume()
+            };
+            assert_eq!(
+                VolumeRecord::decode(&held.encode()),
+                Ok(held.clone()),
+                "{row}"
+            );
+            assert_eq!(held.leading_run(absent), run, "{row}");
+            let mut next = held.clone();
+            next.events.drain(..run);
+            assert_eq!(next.push(Detach, host(21), ERA), Some(held.next), "{row}");
+            assert_eq!(next.succeeds(&held), Ok(()), "{row}");
+            assert_eq!(
+                VolumeRecord::decode(&next.encode()),
+                Ok(next.clone()),
+                "{row}"
+            );
+            let fenced = InstanceId::new("i-00000015").unwrap();
+            assert_eq!(next.deposed(host(21)), Some((owner, fenced)), "{row}");
+            let before = marked.map(|seq| (seq as u32, InstanceId::new(FREE).unwrap()));
+            assert_eq!(held.deposed(host(12)), before, "{row}");
+            assert_eq!(next.deposed(host(12)), before, "{row}");
+            for kept in next.events.iter().filter(|kept| kept.host != host(21)) {
+                let latest = |record: &VolumeRecord| record.latest(kept.host).map(|(seq, _)| seq);
+                assert_eq!(held.event(kept.seq), Some(kept), "{row}");
+                assert_eq!(latest(&next), latest(&held), "{row}");
+            }
+        }
+        let mut bound = fresh();
+        (bound.events[0].kind, bound.events[0].instance) = (Detach, Some(shown));
+        assert_eq!(
+            bound.leading_run(|_| true),
+            0,
+            "a detach that binds an instance"
+        );
+    }
+
+    #[test]
+    fn a_format_2_detach_with_no_attach_of_its_host_joins_the_run_and_leaves_a_format_2_record() {
+        let mut held = fresh();
+        held.events = vec![entry(0, EventKind::Detach, 13, ERA, None), attach(1, 12)];
+        held.next = 2;
+        assert_eq!(held.encode()[4..6], [0, 2]);
+        assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+        assert_eq!(held.leading_run(|_| false), 1);
+        let mut next = held.clone();
+        next.events.drain(..1);
+        assert_eq!(next.succeeds(&held), Ok(()));
+        assert_eq!(next.encode()[4..6], [0, 2]);
+        assert_eq!(VolumeRecord::decode(&next.encode()), Ok(next.clone()));
+        assert_eq!(
+            (next.latest(host(13)), next.live(host(12))),
+            (None, Some(1))
+        );
+    }
+
+    #[test]
     fn an_ended_entry_goes_after_its_pair_leaves() {
         let prior = entries();
         let mut dropped = prior.clone();
@@ -6284,11 +6816,16 @@ mod tests {
 #[path = "records_reach_tests.rs"]
 mod reach_tests;
 
+#[cfg(test)]
+#[path = "records_width_tests.rs"]
+mod width_tests;
+
 #[cfg(kani)]
 mod verification {
     use super::{
-        ANCESTRY, ATTEMPTS_MAX, CodecError, FIRST_SLOT_UNIT, LSN_LIMIT, MAX_CHAIN, Reader, SUFFIX,
-        Suffix, UNIT_ENTRIES, prefix_floor, put_ancestry, slot_units, slotted,
+        ANCESTRY, ATTEMPTS_MAX, CodecError, FIRST_SLOT_UNIT, LSN_READ_LIMIT, MAX_CHAIN, NARROW_END,
+        Reader, SUFFIX, Suffix, UNIT_ENTRIES, end_bound, prefix_floor, put_ancestry, slot_units,
+        slotted, stored_version, wide,
     };
 
     /// The suffixes of a 129-byte ancestry field, parsed with `u64::from_be_bytes` at their fixed offsets.
@@ -6308,7 +6845,12 @@ mod verification {
     }
 
     /// The chain BOUNDED-MANIFEST admits, restated over the parsed suffixes.
-    fn admitted(suffixes: &[Suffix], generation: u32, attempts: u32, cut: u64) -> bool {
+    fn admitted(
+        suffixes: &[Suffix],
+        generation: u32,
+        attempts: u32,
+        (cut, end_max): (u64, u64),
+    ) -> bool {
         suffixes.iter().enumerate().all(|(at, suffix)| {
             let epoch = suffix.session as u32;
             let ordered = match at {
@@ -6325,7 +6867,7 @@ mod verification {
                 && suffix.start < suffix.end
                 && suffix.start <= suffix.certified
                 && suffix.certified <= suffix.end
-                && suffix.end <= LSN_LIMIT + 1
+                && suffix.end <= end_max
                 && ordered
         })
     }
@@ -6352,9 +6894,35 @@ mod verification {
         let bytes: [u8; ANCESTRY] = kani::any();
         let (generation, attempts, cut): (u32, u32, u64) = (kani::any(), kani::any(), kani::any());
         kani::assume(attempts <= ATTEMPTS_MAX);
+        let (narrow, stored): (u16, u16) = (kani::any(), kani::any());
+        kani::assume(matches!(narrow, 2 | 3 | 4));
+        let widened = narrow + 3;
+        assert_eq!(stored_version(narrow, false), narrow);
+        assert_eq!(stored_version(narrow, true), widened);
+        let end_max = match end_bound(narrow, stored) {
+            Ok(end_max) => {
+                assert!(stored == narrow || stored == widened);
+                end_max
+            }
+            Err(error) => {
+                assert!(matches!(error, CodecError::Version));
+                assert!(stored != narrow && stored != widened);
+                kani::cover!(matches!(stored, 2..=7));
+                return;
+            }
+        };
+        assert_eq!(
+            end_max,
+            if stored == widened {
+                0xFFFF_FFFF_FFFF
+            } else {
+                0xFFFF_FFFF
+            }
+        );
+        assert!(NARROW_END == 0xFFFF_FFFF && LSN_READ_LIMIT + 1 == 0xFFFF_FFFF_FFFF);
         let len = usize::from(bytes[0]);
         let suffixes = fields(&bytes);
-        let decoded = Reader(&bytes).ancestry(generation, attempts, cut);
+        let decoded = Reader(&bytes).ancestry(generation, attempts, (cut, end_max));
         if len > MAX_CHAIN {
             assert!(matches!(decoded, Err(CodecError::Length)));
             kani::cover!(true);
@@ -6363,7 +6931,7 @@ mod verification {
         let tail_zero = suffixes[len..]
             .iter()
             .all(|slot| words(slot) == (0, 0, 0, 0));
-        let admitted = admitted(&suffixes[..len], generation, attempts, cut);
+        let admitted = admitted(&suffixes[..len], generation, attempts, (cut, end_max));
         match decoded {
             Ok(chain) => {
                 assert!(admitted && tail_zero);
@@ -6371,6 +6939,20 @@ mod verification {
                 for (held, parsed) in chain.as_slice().iter().zip(&suffixes[..len]) {
                     assert_eq!(words(held), words(parsed));
                 }
+                let past = |end: u64| end > 0xFFFF_FFFF;
+                let passes = past(cut) || suffixes[..len].iter().any(|suffix| past(suffix.end));
+                assert_eq!(wide(cut, &chain), passes);
+                let chosen = stored_version(narrow, wide(cut, &chain));
+                assert_eq!(chosen, if passes { widened } else { narrow });
+                assert!(stored == widened || cut > end_max || !passes);
+                let last = suffixes[..len].last().map(|suffix| suffix.end);
+                let fits = cut <= end_max && stored == chosen;
+                kani::cover!(fits && stored == 2 && last == Some(0xFFFF_FFFF));
+                kani::cover!(fits && stored == 3 && last == Some(0xFFFF_FFFF));
+                kani::cover!(fits && stored == 4 && last == Some(0xFFFF_FFFF));
+                kani::cover!(fits && stored == 5 && last == Some(0xFFFF_FFFF_FFFF));
+                kani::cover!(fits && stored == 6 && last == Some(0xFFFF_FFFF_FFFF));
+                kani::cover!(fits && stored == 7 && last == Some(0xFFFF_FFFF_FFFF));
                 let mut out = Vec::with_capacity(ANCESTRY);
                 put_ancestry(&mut out, &chain);
                 assert_eq!(out.len(), ANCESTRY);

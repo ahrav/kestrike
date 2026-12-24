@@ -190,6 +190,7 @@ pub use ena::{ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReport};
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
+pub(crate) use handoff::write_signals_blocked;
 pub use handoff::{Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
@@ -199,8 +200,8 @@ pub(crate) use mempool::{OpsState, Role};
 pub(crate) use pci::BUS_MASTER;
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
-    ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep, Retained,
-    Unregistered,
+    ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,
+    RegistrationStep, Retained, Unregistered,
 };
 pub(crate) use registration::{Kept, Readiness, RegistrationId};
 pub(crate) use watchdog::{Disarm, Reserved};

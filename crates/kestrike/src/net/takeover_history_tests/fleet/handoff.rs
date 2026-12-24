@@ -98,6 +98,7 @@ pub(crate) struct Parked {
     /// The last status a retired serving tenure published, which the parked process publishes as
     /// `host::link::Status::parked` of its exit; a parked restart publishes none.
     pub(crate) last: Option<crate::host::link::Status>,
+    pub(crate) refused: Option<crate::host::link::Status>,
 }
 
 impl<'c> Fleet<'c> {
@@ -281,12 +282,15 @@ impl<'c> Fleet<'c> {
             left: None,
             published: 0,
         });
+        let host = self.topology.members[member].host;
+        let refused = (self.cells[at].take_unheld(host)).map(super::ended::renamed);
         self.parks.push(Parked {
             at,
             member,
             slot: Some(slot),
             entry,
             last: None,
+            refused,
         });
     }
 
@@ -319,6 +323,7 @@ impl<'c> Fleet<'c> {
             slot: None,
             entry,
             last,
+            refused: None,
         });
     }
 

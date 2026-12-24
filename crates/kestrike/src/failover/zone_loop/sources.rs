@@ -5,7 +5,9 @@
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
-use crate::failover::reconcile::{Detachable, DisplacedInstance, Relisted};
+use crate::failover::reconcile::{
+    DeposedInstance, Detachable, DisplacedInstance, Leftover, Relisted,
+};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
@@ -38,6 +40,13 @@ pub trait InstanceSource {
     /// [`Unlisted`] when the source gave no complete listing: a page failed or was unreadable, or the source refused
     /// `zone` before any request.
     fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted>;
+
+    /// `late` returns true if the caller's loop paused before the last [`InstanceSource::instances`] call returned
+    /// and the pause exceeded the source's bound. A late listing starts every dwell anew (LISTING-FRESH in
+    /// `zone_loop::evidence`).
+    fn late(&mut self) -> bool {
+        false
+    }
 }
 
 /// One volume row of a zone listing: its state and status, the instance ID of every attachment record, in
@@ -94,6 +103,13 @@ pub trait VolumeSource {
     fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
         Vec::new()
     }
+
+    /// `late` returns true if the caller's loop paused before the last [`VolumeSource::volumes`] call returned and
+    /// the pause exceeded the source's bound. A late listing starts every error run anew (LISTING-FRESH in
+    /// `zone_loop::evidence`).
+    fn late(&mut self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,13 +146,16 @@ pub trait Attacher {
 }
 
 /// The witness a detach request takes: an ended entry the record leaves unpaired ([`Detachable`]), a gone entry whose
-/// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), or a displaced instance
-/// ([`DisplacedInstance`]).
+/// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), a displaced instance
+/// ([`DisplacedInstance`]), the owner's ended entry under the takeover fence ([`DeposedInstance`]), or an instance
+/// that [`Leftover`] identifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Witness<'a> {
     Ended(&'a Detachable),
     Relisted(&'a Relisted),
     Displaced(DisplacedInstance<'a>),
+    Deposed(DeposedInstance<'a>),
+    Leftover(&'a Leftover),
 }
 
 impl Witness<'_> {
@@ -145,6 +164,8 @@ impl Witness<'_> {
             Self::Ended(witness) => witness.volume(),
             Self::Relisted(witness) => witness.volume(),
             Self::Displaced(witness) => witness.volume(),
+            Self::Deposed(witness) => witness.volume(),
+            Self::Leftover(witness) => witness.volume(),
         }
     }
 
@@ -153,6 +174,8 @@ impl Witness<'_> {
             Self::Ended(witness) => witness.instance(),
             Self::Relisted(witness) => witness.instance(),
             Self::Displaced(witness) => witness.instance(),
+            Self::Deposed(witness) => witness.instance(),
+            Self::Leftover(witness) => witness.instance(),
         }
     }
 }

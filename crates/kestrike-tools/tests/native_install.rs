@@ -620,8 +620,7 @@ fn cleared_exits_127_for_a_command_it_does_not_find_and_126_for_one_it_cannot_st
     let plain = root.join("plain");
     fs::write(&plain, "#!/bin/sh\n").unwrap();
     let bare = root.join("bare");
-    fs::write(&bare, "exit 0\n").unwrap();
-    fs::set_permissions(&bare, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::stand_in::executable(&bare, "exit 0\n");
     let absent = root.join("absent");
     let variables = [("PATH", root.as_os_str())];
     for (command, code, error) in [

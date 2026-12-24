@@ -835,6 +835,8 @@ mod survey {
             advanced_us: None,
             preceded_us: None,
             down: verdict == HostEvidence::Lost,
+            held_us: 0,
+            gap_us: None,
         }
     }
 
@@ -881,6 +883,7 @@ mod survey {
             phase: Phase::Open,
             held,
             released: false,
+            fence: None,
         }
     }
 }
@@ -1360,6 +1363,31 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         fired(std::slice::from_ref(&partial)),
         1,
         "a tick at the edge whose store flag reads false raises the row"
+    );
+    let limit = crate::storage::LSN_LIMIT + 1;
+    let (row, read) = shard_at(1, limit);
+    let read = read.map(|mut records| {
+        let last = records.record.ancestry.as_slice()[0];
+        let past = Suffix {
+            end: limit + 8,
+            ..last
+        };
+        records.record.ancestry = Ancestry::new(&[past]).unwrap();
+        records
+    });
+    let past = built(true, vec![(row, read)]);
+    assert_eq!(
+        past.budgets.lsn,
+        crate::failover::report::Members::Known {
+            used: (1 << 32) - 1,
+            limit: (1 << 32) - 1
+        },
+        "a chain that ends past the limit reads the limit"
+    );
+    assert_eq!(
+        fired(std::slice::from_ref(&past)),
+        1,
+        "a chain that ends past the limit raises the row"
     );
 }
 

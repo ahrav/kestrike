@@ -1099,6 +1099,8 @@ pub(crate) fn admitted_alone(
     Ok((cycle, admitted))
 }
 
+pub(crate) const HELD_STATE: &str = "the soak store's rule for its state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run by path and by identity, on a file system other than tmpfs and ramfs";
+
 pub(crate) fn admit_by(
     inputs: &Base,
     owner: u32,
@@ -1110,6 +1112,7 @@ pub(crate) fn admit_by(
     let lock = OwnerLock::acquire(&inputs.state)
         .map_err(|error| stated(format!("the owner lock: {:?}", error.kind())))?;
     held_dir(&lock, &inputs.state).map_err(|cut| stated(cut.what))?;
+    binding::state_admitted(&lock).map_err(|why| stated(format!("{HELD_STATE}: {why}")))?;
     // A launch's base spells the directory its start holds, so the identity record is read and claimed in that
     // directory, whatever the path the lock resolved names behind the check above.
     let state = match inputs.launch {
@@ -1624,6 +1627,7 @@ fn driven<T>(
         cycle: of.scope.1,
         bytes: of.shape.bytes,
         depth: of.shape.values().table_depth,
+        budget: of.shape.attach_budget(),
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -2589,6 +2593,10 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     checked_over(var, Arena::Stand)
 }
 
+#[cfg(test)]
+pub(crate) const STAND_COMPOSITION: &str =
+    "KESTRIKE_CELL_WORKLOAD: composition: the stand's run holds no composition";
+
 fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
@@ -2625,6 +2633,10 @@ fn checked_over(
     }
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     plan.shape.cpus = Some(cpus);
+    #[cfg(test)]
+    if arena == Arena::Stand && plan.shape.composition.is_some() {
+        return Err(STAND_COMPOSITION.to_owned());
+    }
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
