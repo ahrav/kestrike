@@ -308,7 +308,7 @@ impl WcManifest {
         };
         let mut file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(failed(ManifestStep::Open))?;
         let meta = file.metadata().map_err(failed(ManifestStep::Fstat))?;
@@ -317,6 +317,12 @@ impl WcManifest {
         }
         if meta.uid() != 0 {
             return Err(WcError::Manifest("owner"));
+        }
+        if !(meta.is_file() || meta.is_dir()) {
+            return Err(WcError::ManifestFile {
+                step: ManifestStep::Read,
+                kind: io::ErrorKind::InvalidInput,
+            });
         }
         let mut text = String::new();
         file.read_to_string(&mut text)
@@ -634,7 +640,7 @@ impl Host {
         let mut settings = Settings::new([iommufd, cdev, TYPE1, NOIOMMU]);
         let mut hasher = Sha256::new();
         let path = self.under_root(Path::new(&format!("/boot/config-{release}")));
-        let read = Host::stream(&path, |chunk| {
+        let read = Host::stream_regular(&path, |chunk| {
             hasher.update(chunk);
             settings.feed(chunk);
         });
@@ -694,7 +700,7 @@ impl Host {
     /// from `module`'s or reaches the file's end before its NUL.
     fn check_wc_module(&self, module: &WcModule) -> Result<(), WcError> {
         let (mut hasher, mut declares) = (Sha256::new(), Declares::new(&module.srcversion));
-        let read = Host::stream(&self.under_root(&module.file), |chunk| {
+        let read = Host::stream_regular(&self.under_root(&module.file), |chunk| {
             hasher.update(chunk);
             declares.feed(chunk);
         });

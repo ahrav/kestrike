@@ -345,3 +345,77 @@ fn the_refusal_names_the_first_failing_module_of_the_manifest() {
         "the first failing file in manifest order is named: {wrong:?}"
     );
 }
+
+fn beside_a_watcher<T>(fifo: &Path, check: impl FnOnce() -> T) -> (T, bool) {
+    use std::sync::mpsc;
+    let (ended, wait) = mpsc::channel::<()>();
+    let path = fifo.to_owned();
+    let watcher = std::thread::spawn(move || {
+        let waited = wait
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_err();
+        if waited {
+            drop(fs::OpenOptions::new().read(true).write(true).open(&path));
+        }
+        waited
+    });
+    let outcome = check();
+    let _ = ended.send(());
+    (outcome, watcher.join().expect("premise: the watcher ends"))
+}
+
+#[test]
+fn a_fifo_at_a_module_s_path_is_refused_module_with_no_wait_for_a_writer() {
+    for index in [0, 2] {
+        let approved = Approved::new();
+        approved.remove(index);
+        let fifo = approved.path(index);
+        super::fixture::make_fifo(&fifo);
+        let (outcome, waited) = beside_a_watcher(&fifo, || approved.check());
+        assert!(
+            !waited,
+            "{}: the check returned only once the FIFO had a writer",
+            MODULES[index]
+        );
+        assert_eq!(outcome, refused(index), "{}", MODULES[index]);
+    }
+}
+
+#[test]
+fn a_fifo_at_the_kernel_configuration_or_at_the_manifest_is_refused_with_no_wait_for_a_writer() {
+    use super::wc::{KernelFault, ManifestStep};
+    let approved = Approved::new();
+    let config = under(
+        &approved.fixture,
+        Path::new(&format!("/boot/config-{}", approved.manifest.kernel)),
+    );
+    assert!(
+        config.is_file(),
+        "premise: the fixture holds the configuration"
+    );
+    super::fixture::make_fifo(&config);
+    let (outcome, waited) = beside_a_watcher(&config, || approved.check());
+    assert!(!waited, "the kernel check waited for a writer");
+    assert!(
+        matches!(
+            outcome,
+            Err(WcError::Kernel(KernelFault::ConfigUnread { .. }))
+        ),
+        "{outcome:?}"
+    );
+
+    let fixture = Fixture::new(512);
+    let manifest = fixture.root.join("wc.manifest");
+    super::fixture::make_fifo(&manifest);
+    let (outcome, waited) = beside_a_watcher(&manifest, || WcManifest::read(&manifest));
+    assert!(!waited, "the manifest's read waited for a writer");
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let expected = match unsafe { libc::geteuid() } {
+        0 => WcError::ManifestFile {
+            step: ManifestStep::Read,
+            kind: std::io::ErrorKind::InvalidInput,
+        },
+        _ => WcError::Manifest("owner"),
+    };
+    assert_eq!(outcome, Err(expected));
+}
