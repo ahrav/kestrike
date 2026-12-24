@@ -768,8 +768,10 @@ pub(crate) fn binary_sources(
 /// reaches under the `benches` of a crate outside [`BENCHED`], a binary
 /// source whose first line the compiler drops ([`dropped_line`]), a binary
 /// source that holds a listed name as an identifier, and a listed name that
-/// no workspace source declares after `struct`, `enum`, `trait`, `type` or
-/// `union`.
+/// no source under a member's `src` declares after `struct`, `enum`,
+/// `trait`, `type` or `union`. The walk's map holds files outside the `src`
+/// trees as well; a declaration there, in a file that no crate need
+/// compile, would let a listed name stand for no adapter.
 fn adapter_findings(files: &Files, adapters: &[&str]) -> Vec<String> {
     let members = match members(files) {
         Ok(members) => members,
@@ -796,7 +798,11 @@ fn adapter_findings(files: &Files, adapters: &[&str]) -> Vec<String> {
     for name in adapters {
         let declared = files
             .iter()
-            .filter(|(path, source)| path.ends_with(".rs") && source.contains(name))
+            .filter(|(path, source)| {
+                path.ends_with(".rs")
+                    && path.split('/').nth(2) == Some("src")
+                    && source.contains(name)
+            })
             .any(|(_, source)| {
                 tokens(source).windows(2).any(|pair| {
                     matches!(pair[0], "struct" | "enum" | "trait" | "type" | "union")
@@ -1003,12 +1009,18 @@ fn a_binary_that_names_a_listed_adapter_fails_the_adapter_rule() {
     let quiet_text = format!("// {PLANTED}\nfn main() {{ let _ = \"{PLANTED}\"; }}");
     let quiet = planted(declared, &[(MAIN, &quiet_text)]);
     assert_eq!(adapter_findings(&quiet, &[PLANTED]), [""; 0]);
-    assert_eq!(
-        adapter_findings(&walk_files(), &[PLANTED]),
-        [format!(
-            "MUTATING_ADAPTERS lists {PLANTED}, which no workspace source declares as a type"
-        )]
+    let undeclared = [format!(
+        "MUTATING_ADAPTERS lists {PLANTED}, which no workspace source declares as a type"
+    )];
+    assert_eq!(adapter_findings(&walk_files(), &[PLANTED]), undeclared);
+    // A declaration under a `benches`, which the walk's map holds and no
+    // crate need compile, declares no adapter: a rule that took it would
+    // keep a listed name that names nothing.
+    let benched = planted(
+        walk_files(),
+        &[("crates/kestrike-aws/benches/planted.rs", &declaration)],
     );
+    assert_eq!(adapter_findings(&benched, &[PLANTED]), undeclared);
 }
 
 /// A file that a binary source reaches by a followed `path` attribute
