@@ -120,6 +120,7 @@ thread_local! {
     pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AT_FLUSH: std::cell::RefCell<Option<Box<dyn FnMut() -> bool>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AT_READ_BACK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
     pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -1209,10 +1210,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn poll_with(&mut self, records: Option<&mut Renewal<'_>>) {
-        #[cfg(test)]
-        if let Some(device) = &self.device {
-            device.tick(64);
-        }
+        self.collect(records, true);
+    }
+
+    fn maintain(&mut self) {
         let mut report = MaintainReport::default();
         match self.storage.maintain_into(&mut budget(), &mut report) {
             Ok(None) => {
@@ -1237,6 +1238,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 clock_unavailable: false,
             }),
             Ok(Some(_)) | Err(_) => {}
+        }
+    }
+
+    fn collect(&mut self, records: Option<&mut Renewal<'_>>, maintains: bool) {
+        #[cfg(test)]
+        if let Some(device) = &self.device {
+            device.tick(64);
+        }
+        if maintains {
+            self.maintain();
         }
         self.advance();
         let now = self.now();
@@ -1338,7 +1349,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let (key, generation) = (read.key, read.generation);
         match status {
             ReadStatus::Complete if read.bytes == content(key, generation, read.len) => {
-                self.whole[usize::from(key)] = true;
+                let held = self.published[usize::from(key)].as_ref();
+                if held.is_some_and(|held| held.generation == generation) {
+                    self.whole[usize::from(key)] = true;
+                }
                 if self.heal == Some(read.id) {
                     self.witnesses.healed = true;
                 }
@@ -1504,10 +1518,26 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return None;
         }
         self.whole.fill(false);
+        let patience = u64::try_from(self.config.patience.as_micros()).unwrap_or(u64::MAX);
         let mut owed: Vec<(u64, u8)> = Vec::new();
-        let mut begun = None;
+        let mut begun: Option<(Instant, u64)> = None;
         loop {
+            let first = begun.map(|(first, _)| first);
+            if let Some(cause) = self.volume.authority_withdrawal() {
+                self.fail(SoakFailure::Withdrawn { cause });
+            }
+            if self.failure.is_some() {
+                return first;
+            }
             owed.retain(|(id, _)| self.reads.iter().any(|read| read.id == *id));
+            let expired = first.is_some_and(|first| first.elapsed() >= self.config.patience);
+            if let Some((_, limit)) = begun
+                && expired
+                && !owed.is_empty()
+            {
+                self.overdue(limit);
+                return first;
+            }
             let mut blocked = false;
             for n in 0..self.config.keys.get() {
                 let at = usize::from(n);
@@ -1515,32 +1545,50 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 if self.published[at].is_none() || self.whole[at] || reading {
                     continue;
                 }
-                begun.get_or_insert_with(Instant::now);
+                if expired {
+                    blocked = true;
+                    break;
+                }
+                let now = self.now();
+                let (_, limit) =
+                    *begun.get_or_insert_with(|| (Instant::now(), now.saturating_add(patience)));
                 let issued = self.next_id;
                 let _ = self.read(n);
+                if self.failure.is_some() {
+                    return begun.map(|(first, _)| first);
+                }
                 if self.next_id != issued {
                     owed.push((self.next_id, n));
+                    if let Some(read) = self.reads.last_mut() {
+                        read.deadline = read.deadline.min(limit).max(read.admitted_at);
+                    }
                 } else if self.published[at].is_some() {
                     blocked = true;
                     break;
                 }
             }
-            if self.failure.is_some() || (owed.is_empty() && !blocked) {
-                return begun;
+            let first = begun.map(|(first, _)| first);
+            if owed.is_empty() && !blocked {
+                return first;
             }
             if blocked && self.paused() {
                 self.fail(SoakFailure::Unrenewed {
                     reads: self.closed_reads,
                     store: self.closed_store,
                 });
-                return begun;
+                return first;
             }
-            let expired = begun.is_some_and(|begun| begun.elapsed() >= self.config.patience);
             if blocked && owed.is_empty() && expired {
                 self.fail(SoakFailure::Inconclusive);
-                return begun;
+                return first;
             }
-            self.poll();
+            #[cfg(test)]
+            AT_READ_BACK.with_borrow_mut(|hook| {
+                if let Some(hook) = hook {
+                    hook();
+                }
+            });
+            self.collect(None, false);
         }
     }
 

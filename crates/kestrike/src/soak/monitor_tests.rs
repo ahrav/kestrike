@@ -33,6 +33,14 @@ fn soak<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
 ) -> (SimSoak<'s, 'a>, SimControl) {
+    soak_of(storage, arena, 2)
+}
+
+fn soak_of<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    published: u8,
+) -> (SimSoak<'s, 'a>, SimControl) {
     let Device { volume, control } = Device::new(storage, arena);
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(
@@ -47,7 +55,7 @@ fn soak<'s, 'a>(
     );
     soak.device = Some(control.clone());
     soak.clock = Some(10);
-    for n in 0..2 {
+    for n in 0..published {
         soak.fill(n).unwrap();
         for _ in 0..100 {
             control.tick(64);
@@ -814,6 +822,161 @@ fn requested_cancellation_keeps_deadline_live_until_observed_terminal() {
 #[test]
 fn refused_control_cannot_authorize_a_cancelled_terminal() {
     run_case("cancel/refused-after-decision");
+}
+
+fn read_back_soak<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    published: u8,
+) -> (SimSoak<'s, 'a>, SimControl) {
+    let (mut soak, control) = soak_of(storage, arena, published);
+    soak.config.patience = Duration::from_secs(10);
+    soak.collect(None, false);
+    assert!(
+        soak.witnesses.served && soak.failure().is_none(),
+        "premise: the volume served and the run recorded no failure"
+    );
+    (soak, control)
+}
+
+fn read_tokens(control: &SimControl) -> Vec<CommandToken> {
+    use crate::storage::Operation;
+    use crate::storage::device::sim::Event;
+    let submitted = |event: &Event| match event {
+        Event::Submitted(token, Operation::Read) => Some(*token),
+        _ => None,
+    };
+    control.events().iter().filter_map(submitted).collect()
+}
+
+#[test]
+fn a_read_of_an_earlier_generation_that_ends_inside_the_close_credits_no_read_back_of_its_key() {
+    for replaced in [false, true] {
+        let (storage, arena) = fixture();
+        let (mut soak, control) = read_back_soak(&storage, &arena, 2);
+        let mut tokens = Vec::new();
+        for _ in 0..64 {
+            let live = soak.reads.len();
+            let _ = soak.read(0);
+            if soak.reads.len() == live {
+                break;
+            }
+            let token = last_read(&control).unwrap();
+            control.try_hold(token).unwrap();
+            tokens.push(token);
+        }
+        let live = soak.reads.len();
+        let _ = soak.read(0);
+        assert!(
+            live > 0 && soak.reads.len() == live && soak.failure().is_none(),
+            "premise: reads of key 0 are live, and the soak admits no further read"
+        );
+        if replaced {
+            soak.misremember(0, 1, 0);
+        }
+        let generation = soak.published[0].as_ref().unwrap().generation;
+        for token in tokens {
+            control.release(token);
+        }
+        let ended = soak.close();
+        let expected = replaced.then_some(SoakFailure::Bytes { key: 0, generation });
+        assert_eq!(
+            ended.failure, expected,
+            "replaced {replaced}: the reads of the earlier generation end whole inside the close, and the \
+             read-back judges key 0 by a read of the generation the ledger holds"
+        );
+    }
+}
+
+#[test]
+fn the_read_back_submits_no_read_behind_the_failure_it_records() {
+    use crate::storage::Operation;
+    let submitted = |failing: bool| {
+        let (storage, arena) = fixture();
+        let (mut soak, control) = read_back_soak(&storage, &arena, 2);
+        if failing {
+            soak.misremember(0, 1, 0);
+        }
+        let before = control.accepted(Operation::Read);
+        let ended = soak.close();
+        (
+            ended.failure.is_some(),
+            control.accepted(Operation::Read) - before,
+        )
+    };
+    let (clean, failed) = (submitted(false), submitted(true));
+    assert_eq!(
+        (clean.0, failed.0),
+        (false, true),
+        "premise: the first close passes, and the second fails at its read of key 0"
+    );
+    assert_eq!(
+        failed.1, clean.1,
+        "the failing close submits the reads of the passing one, and none behind its failure"
+    );
+}
+
+#[test]
+fn the_close_reads_back_each_record_it_holds_while_the_storage_is_short_of_a_free_slot() {
+    use crate::storage::owner_fixture::heap_storage_limited_on;
+    let storage = heap_storage_limited_on(512 << 10, 64 << 10, 3, 2);
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let (mut soak, _control) = read_back_soak(&storage, &arena, 3);
+    soak.checkpoint();
+    let cuts = soak.window;
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+    let text = String::from_utf8(ended.receipt).unwrap();
+    let cut = format!("\"cut\": {cuts}, \"settled\": 3, ");
+    assert!(
+        text.lines().any(|line| line.contains(&cut)),
+        "the close's cut settles one read for each of the three records held at its entry, where two \
+         lease credits admit two reads at a time: {text}"
+    );
+}
+
+#[test]
+fn a_read_back_read_admitted_late_ends_stalled_at_the_read_back_s_one_deadline() {
+    use crate::storage::owner_fixture::heap_storage_limited_on;
+    let patience = Duration::from_millis(400);
+    let storage = heap_storage_limited_on(512 << 10, 64 << 10, 8, 2);
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let (mut soak, control) = read_back_soak(&storage, &arena, 3);
+    soak.clock = None;
+    soak.config.patience = patience;
+    let before = read_tokens(&control).len();
+    let device = control.clone();
+    let mut began = None;
+    super::AT_READ_BACK.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(move || {
+            let passed = began.get_or_insert_with(std::time::Instant::now).elapsed();
+            for (at, token) in read_tokens(&device).into_iter().skip(before).enumerate() {
+                let _ = device.try_hold(token);
+                let due = match at < 2 {
+                    true => 3 * patience / 5,
+                    false => 13 * patience / 10,
+                };
+                if passed >= due {
+                    device.release(token);
+                }
+            }
+        }));
+    });
+    let ended = soak.close();
+    super::AT_READ_BACK.with_borrow_mut(|hook| *hook = None);
+    let submitted = read_tokens(&control).len() - before;
+    for token in read_tokens(&control).into_iter().skip(before) {
+        control.release(token);
+    }
+    assert_eq!(
+        submitted, 3,
+        "premise: two reads first, and the third behind their end at three fifths of the patience"
+    );
+    assert!(
+        matches!(ended.failure, Some(SoakFailure::Stalled { .. })),
+        "the third read, live at the patience counted from the read-back's first submit, ends the run: {:?}",
+        ended.failure
+    );
 }
 
 #[test]

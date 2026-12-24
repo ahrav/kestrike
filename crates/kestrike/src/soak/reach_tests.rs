@@ -4155,11 +4155,19 @@ fn a_fill_whose_write_a_withdrawal_refuses_in_the_close_s_poll_is_aborted_there_
 fn a_report_basis_close_behind_a_refused_write(site: AbortSite) {
     super::ABORTED.set(None);
     let mut open = None;
-    let closed = report_basis_closed(|soak, _| open = Some(refused_write(soak, None, site)));
-    let (key, ends) = open.expect("premise: the fill's key");
+    let closed = report_basis_closed(|soak, _| {
+        let write = refused_write(soak, None, site);
+        let held = soak.published.iter().flatten().count();
+        open = Some((write, held));
+    });
+    let ((key, ends), held) = open.expect("premise: the fill's key");
     let line = &closed.line;
+    assert_eq!(held, 0, "premise: the run holds no record to read back");
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Planned,
+    });
     aborted_unfailed(
-        (closed.failure, None),
+        (closed.failure, withdrawn),
         line,
         key,
         (ends, closed.write_ends),
@@ -4170,12 +4178,14 @@ fn a_report_basis_close_behind_a_refused_write(site: AbortSite) {
 }
 
 #[test]
-fn a_report_basis_close_aborts_with_no_failure_an_open_fill_whose_terminal_a_withdrawal_refused() {
+fn a_report_basis_close_behind_a_withdrawal_fails_withdrawn_with_no_record_to_read_back_and_aborts_the_open_fill()
+ {
     a_report_basis_close_behind_a_refused_write(AbortSite::Entry);
 }
 
 #[test]
-fn a_report_basis_close_whose_poll_applies_a_write_a_withdrawal_refuses_aborts_with_no_failure() {
+fn a_report_basis_close_whose_poll_applies_a_write_a_withdrawal_refuses_fails_withdrawn_and_aborts_the_fill()
+ {
     a_report_basis_close_behind_a_refused_write(AbortSite::Poll);
 }
 
