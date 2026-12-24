@@ -4528,6 +4528,11 @@ fn aged(soak: &mut SimSoak<'_, '_>) {
     let now = i128::from(soak.now());
     let fill = soak.filling.as_mut().expect("premise: an open fill");
     fill.begun = now - twice;
+    let begun = fill.begun;
+    assert!(
+        soak.age(begun) > soak.config.patience.as_micros(),
+        "premise: the fill is older than the patience"
+    );
 }
 
 fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
