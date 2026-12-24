@@ -579,7 +579,7 @@ const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_RE
 
 const FORMATS: [Format; 2] = [
     Format::Family(Family::Mappings, Access::Reads),
-    Format::Family(Family::Frame, Access::Writes),
+    Format::Family(Family::Frame, Access::Both),
 ];
 
 fn main() -> ExitCode {

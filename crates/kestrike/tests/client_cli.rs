@@ -44,7 +44,7 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
     use kestrike::failover::rollout::Family;
     let formats = [
         version::reads(Family::Mappings),
-        version::writes(Family::Frame),
+        version::both(Family::Frame),
     ];
     for words in [
         &["--version"][..],
