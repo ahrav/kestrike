@@ -7673,7 +7673,7 @@
           "violation": "a composition of eight read operations started under the serving gate"
         }
       ],
-      "reference": "the simulated device's own held commands against the volume's record of the read operation each is bound to, the owner's request census and pressure refusals, and the client's outcomes and bytes against the objects the warm volume was written with; the start's fault text and the returned volume's table depth, write share and read shape against literals; the gate's refusals against the member, the held value and the shape's value stated as literals"
+      "reference": "the simulated device's own held commands against the volume's record of the read operation each is bound to, the owner's request census and pressure refusals, and the client's outcomes and bytes against the objects the warm volume was written with; the start's fault text and the returned volume's write share against literals, and its table depth and read shape against the shape's members, which the case states as literals; the gate's refusals against the member and against values read from the shape the case is given"
     },
     {
       "id": "ena-driver-fault-situations-reached",
