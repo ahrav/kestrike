@@ -748,7 +748,11 @@ statements, and what does not:
   kept lines were read on a host. That a kept line ends at its cause and names no step where the tool could not
   read the entry's mount is the code of the kept line's display (`Located`), which a case of the soak store's
   tests holds for the sweep of a staged watermark whose log a mount covers; the repository records 0 such lines
-  of `kestrike-bind`. No run recorded here shows the processes that the Entry conditions name taking
+  of `kestrike-bind`. The four ends of a kept line behind `kestrike-soak: soak watermark:` are held by cases
+  of the soak store's tests, which read the printed line and the unchanged bytes of both files over a
+  version 4 header, a planted error of the watermark's read and a planted failure of its mount comparison.
+  The repository records 0 failed reads of a `watermark` on a device, 0 runs of a binary of another
+  watermark version over a kept stage, and 0 of the operator's acts on such a line. No run recorded here shows the processes that the Entry conditions name taking
   the directory's owner lock, or the lines and exit statuses that step 3's item gives for `kestrike-soak` and
   `kestrike-client`, on a host.
 - The classes of a configured ENI (step 3's Deviation): the repository records 0 runs in which an ENI that a
@@ -1835,7 +1839,10 @@ What the read does not see:
     this item and then follow the Rollback for the line the release printed, which states the refusals behind
     which the release is run again with the same arguments: the kept line is none of them. A release, a
     `kestrike-soak` run, a client and a bind that this runbook excludes take from this item its reads, its move
-    and its sync alone, and none of step 1, step 2 or the bind. Take each kept entry through this sequence with
+    and its sync alone, and none of step 1, step 2 or the bind. Read a kept line behind
+    `kestrike-soak: soak watermark:` by its end ahead of every act of this item: the passage below on a kept
+    `watermark.tmp` of `soak-store` gives the four ends, and three of them take no guard, no mask and no
+    move from this item. Take each kept entry through this sequence with
     the binary ended and under this guard. Until the sequence's sync has returned 0, start no process that takes
     the directory's owner lock (Entry conditions), a bind and a release among them, and keep each unit of
     `{lock_units}`, the units of `{bind_host}` that start one, masked, so that neither a boot nor another unit's
@@ -1940,10 +1947,11 @@ What the read does not see:
     `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that
     the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof
     refuses. A whole `watermark.tmp` that a build of either watermark format the binary reads left between its
-    link and its rename prints no kept line where the sweep removes it: a table with no mark, whatever stands
-    beside it and with nothing written back; a record's table beside a `watermark`
+    link and its rename prints no kept line where the sweep removes it: a table with no mark beside a
+    `watermark` that loads, is missing or is refused for what it is or holds, with nothing written back; a record's table beside a `watermark`
     that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once
-    the `watermark` is written back and synced. Every
+    the `watermark` is written back and synced. A table with no mark beside a `watermark` of a version the
+    binary does not read, or beside one whose read failed, is kept with the first cause. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
     a special file, another spelling of a staging name) is an entry that no write of the tool leaves: send the
     evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line behind
@@ -1952,12 +1960,17 @@ What the read does not see:
     it ends at exit 2 behind the watermark's line, and behind `kestrike-soak: soak store: Unknown` where the
     entry holds the staging name of a record the run creates. Behind a kept `watermark.tmp` of `soak-store`
     the run loads the `watermark` beside it once, and that one load picks the end of the kept line behind
-    `kestrike-soak: soak watermark:`. Where the line ends `see RB-bind-volume step 3` with no word of the
-    `watermark` ahead of that, the build read the `watermark`'s state (it loads, it is missing, or the build
-    refuses it for what it is or holds), and the entry goes through this sequence. Where the line reads
+    `kestrike-soak: soak watermark:`. Where the step behind the entry's cause is `see RB-bind-volume step 3`
+    alone, as in `bytes its record's proof refuses; see RB-bind-volume step 3`, the build read the
+    `watermark`'s state (it loads, it is missing, or the build refuses it for what it is or holds), and the
+    entry goes through this sequence, also where the cause names a `watermark` that is missing, does not
+    load or failed its write-back or its sync. Where the step reads
     `the watermark beside it states format version <found>, this build reads versions 2 and 3: keep both files in place and run the binary that wrote the watermark; where that binary keeps the entry as well, see RB-bind-volume step 3`,
-    another build wrote the `watermark`: make no move, keep both files in place and run the binary that
-    wrote the `watermark` first, which opens the directory with both files in place. Only an entry that
+    the header of the `watermark` states a version that this build does not read, which shows nothing of
+    the rest of the file: make no move, keep both files in place and run first the binary that wrote the
+    `watermark`, which reads it or names its damage. The deployment's record of the builds run over
+    `{bind_state_dir}` names that binary; where it names none, or that binary refuses the `watermark`,
+    escalate to `{escalation_owner}` with the line. Only an entry that
     that binary's own run keeps as well, by its own kept line, goes through this sequence, and the binary
     of the refused run is started again only behind that. Where the line ends
     `keep both files in place: the read of the watermark beside it failed and told no format version: <error>`,

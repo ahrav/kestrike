@@ -69,10 +69,10 @@ const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry
                           store-degraded runbook states, and open the directory again";
 
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
-                            and run the binary that wrote the `watermark`, which opens the directory with them; \
+                            and run the binary that wrote the `watermark`, which reads it or names its damage; \
                             move aside by hand only a staging entry that binary keeps as well";
 
-const KEPT_UNREAD: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                            and restore nothing: the read of the `watermark` failed and told no format version";
 
 impl fmt::Display for StateError {
@@ -110,9 +110,11 @@ impl fmt::Display for StateError {
                 let reading = loaded.as_ref().map(|error| (LogReading::of(error), error));
                 let act = match reading {
                     None | Some((LogReading::Known, _)) => MOVE_ASIDE.to_owned(),
-                    Some((LogReading::Unread(_), _)) => WRITER_FIRST.to_owned(),
+                    Some((LogReading::Unread(cause), _)) => {
+                        format!("the file `{WATERMARK}` states {cause}; {WRITER_FIRST}")
+                    }
                     Some((LogReading::Misplaced, error)) => error.to_string(),
-                    Some((LogReading::Failed, error)) => format!("{KEPT_UNREAD}: {error}"),
+                    Some((LogReading::Failed, error)) => format!("{KEPT_FAILED}: {error}"),
                 };
                 let joined = kestrike::bind::KeptStaging::joined(kept, directory, &act);
                 match kept.iter().any(|kept| kept.entry().is_some()) {

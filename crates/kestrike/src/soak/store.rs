@@ -1251,10 +1251,9 @@ fn unopened(error: io::Error, store: &Path) -> Unopened {
                 path.display()
             ));
         }
-        LogReading::Misplaced => {
+        LogReading::Misplaced | LogReading::Failed => {
             return Unopened::other(format!("soak watermark: {}", worded(&error)));
         }
-        LogReading::Failed => return Unopened::other(format!("soak watermark: {error}")),
         LogReading::Known if Linked::of(&error) => UNLINK,
         LogReading::Known if FileLog::unowned(&error) => PRIVATE_WATERMARK,
         LogReading::Known => RESTORE,
@@ -1826,7 +1825,7 @@ fn reset_order(
 /// in the store directory or under a local record's name, for which the client refuses to open over the
 /// watermark; a staging entry of the watermark's that the sweep of that open keeps (the look's
 /// `staging_kept`), for
-/// which the open refuses ahead of its load of the log; an entry that the watermark's exact staging name
+/// which the open refuses the store; an entry that the watermark's exact staging name
 /// resolves to and that the listing holds under another spelling, which a record of the watermark cannot
 /// stage over; a staging entry that the sweep of the store's records keeps under the exact staging name of
 /// a record a first run creates (the look's `stage_kept`), the shard record's, and the first coverage
@@ -1890,12 +1889,13 @@ fn unguarded(
     use crate::failover::records::{CoveragePage, Record};
 
     /// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep
-    /// of the next open keeps ([`FileLog::swept`]), for which that open refuses the store ahead of its load
-    /// of the log ([`HeldLog::in_dir`]). `loads` is whether the log's load returned a watermark at this look.
+    /// of the next open keeps ([`FileLog::swept`]), causing that open to refuse the store
+    /// ([`HeldLog::in_dir`]). `loads` is whether the log's load returned a watermark at this look.
     /// The look opens the entry for reading alone: it unlinks nothing and syncs nothing.
     ///
     /// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
-    /// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
+    /// one link, a length at most that of the longest log file, and contents that are empty, an unmarked
+    /// watermark beside a log whose load succeeds or whose error `LogReading::of` classifies as `Known`, or a
     /// watermark with marks beside a log that loads and whose file then syncs. It keeps every other entry
     /// whose name reads as a staging name of the log's, another spelling of it among them. The look holds the
     /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It syncs
@@ -1903,7 +1903,7 @@ fn unguarded(
     /// entry behind a failed sync of the log. A failed sync is reported once and is no state of an entry, so,
     /// like an error of the log's load other than `InvalidData`, it keeps no plan. In every other difference
     /// from the sweep the look refuses a plan.
-    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> io::Result<Staging> {
+    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> Result<Staging, String> {
         let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
         if !staged_record(name.as_bytes()).is_some_and(log) {
             return Ok(Staging {
@@ -1918,8 +1918,14 @@ fn unguarded(
             });
         }
         let own = |entry: &std::fs::Metadata| entry.nlink() == 1 && entry.uid() == store.owner;
-        let read = crate::bind::HeldDirectory::regular_at(&store.dir.at(name), false)
-            .and_then(|file| FileLog::staged_bytes(&file, own));
+        let opened = crate::bind::HeldDirectory::duplicate(store.dir.0.as_fd())
+            .and_then(|held| held.regular_placed(std::ffi::OsStr::new(name), false));
+        if let Err(error) = &opened
+            && Misplaced::of(error).is_some()
+        {
+            return Err(unheld(error));
+        }
+        let read = opened.and_then(|file| FileLog::staged_bytes(&file, own));
         let nonempty = !read.as_ref().is_ok_and(Vec::is_empty);
         let judged = read.and_then(|bytes| match bytes.is_empty() {
             true => Ok(Some(None)),
@@ -1927,7 +1933,7 @@ fn unguarded(
                 .judged(store.dir.0.as_fd(), bytes),
         });
         match judged {
-            Err(error) if Misplaced::of(&error).is_some() => Err(error),
+            Err(error) if Misplaced::of(&error).is_some() => Err(unplaced(&error)),
             judged => {
                 let removed =
                     judged.is_ok_and(|judged| judged.is_some_and(|log| log.is_none() || loads));
@@ -1942,6 +1948,18 @@ fn unguarded(
     struct Staging {
         kept: bool,
         nonempty: bool,
+    }
+
+    fn unplaced(error: &io::Error) -> String {
+        format!(
+            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {error}"
+        )
+    }
+
+    fn unheld(error: &io::Error) -> String {
+        format!(
+            "soak store: an entry of the store directory cannot be held to the directory's mount, and nothing is removed: {error}"
+        )
     }
 
     /// The staging name of the store record `record`, where the store directory holds an entry under it that
@@ -1980,16 +1998,6 @@ fn unguarded(
     }
 
     let stopped = "a reset that stopped behind its removal would leave a store the next open takes for a first run beside the volume's local records, so nothing is removed";
-    let unplaced = |error: &io::Error| {
-        format!(
-            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {error}"
-        )
-    };
-    let unheld = |error: &io::Error| {
-        format!(
-            "soak store: an entry of the store directory cannot be held to the directory's mount, and nothing is removed: {error}"
-        )
-    };
     let entry = watermark.map(|_| -> io::Result<(File, std::fs::Metadata, FileLog)> {
         let log = FileLog::in_dir(store.dir.0.as_fd(), "watermark")?;
         let pinned = log.pinned()?;
@@ -2046,37 +2054,41 @@ fn unguarded(
                 Ok(marked) => *marked,
                 Err(error) => {
                     error.kind() == io::ErrorKind::InvalidData
-                        && LogReading::of(error) == LogReading::Known
+                        && matches!(reading, Some((LogReading::Known, _)))
                 }
             }
     });
-    if kept {
+    let held_back = |name: &str| match reading {
+        Some((LogReading::Unread(cause), _)) => Some(format!(
+            "soak store: watermark: {cause}; with no shard record the staging entry {name:?} of the watermark is for a build that reads that version to judge; {stopped}: keep both files in place, start no owner over the store, and run the reset of a lab build that reads that version"
+        )),
+        Some((LogReading::Failed, error)) => Some(format!(
+            "soak store: the watermark's read failed and told no format version: {error}; with no shard record the staging entry {name:?} of the watermark may be for another build to judge, so nothing is removed: keep both files in place, start no owner over the store, and run the reset again once the watermark reads"
+        )),
+        _ => None,
+    };
+    if kept && held_back("").is_none() {
         return Ok(());
     }
     let loads = matches!(loaded, Some(Ok(_)));
     for name in stored.0 {
-        let Staging { kept, nonempty } = match staging_kept(store, name, loads) {
-            Err(error) => return Err(unplaced(&error)),
-            Ok(judged) => judged,
-        };
-        match reading {
-            Some((LogReading::Unread(cause), _)) if kept || nonempty => {
-                return Err(format!(
-                    "soak store: watermark: {cause}; with no shard record the staging entry {name:?} of the watermark is the writing build's to judge; {stopped}: keep both files in place, run the binary that wrote the watermark, and run the reset again"
-                ));
-            }
-            Some((LogReading::Failed, error)) if kept || nonempty => {
-                return Err(format!(
-                    "soak store: the watermark's read failed and told no format version: {error}; with no shard record the staging entry {name:?} of the watermark may be the writing build's to judge, so nothing is removed: keep both files in place, and run the reset again once the watermark reads"
-                ));
-            }
-            _ if kept => {
-                return Err(format!(
-                    "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
-                ));
-            }
-            _ => {}
+        let Staging {
+            kept: staged,
+            nonempty,
+        } = staging_kept(store, name, loads)?;
+        if (staged || nonempty)
+            && let Some(line) = held_back(name)
+        {
+            return Err(line);
         }
+        if staged {
+            return Err(format!(
+                "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+            ));
+        }
+    }
+    if kept {
+        return Ok(());
     }
     // The watermark's exact staging name, looked up through the held directory as the reset looks up the two
     // names the next open reads. A directory can resolve that name to an entry it lists under another
@@ -2092,9 +2104,9 @@ fn unguarded(
             let (names, listed) = stored;
             let exact = |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
             if !names.iter().zip(listed).any(exact) {
-                return Err(format!(
+                return Err(held_back(&staging).unwrap_or_else(|| format!(
                     "soak store: with no shard record the staging name {staging:?} of the watermark resolves to an entry that the store directory lists under no such name, over which the next open cannot stage a record of the watermark; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
-                ));
+                )));
             }
         }
         Err(error) => {

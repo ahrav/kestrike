@@ -111,6 +111,48 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
 }
 
 #[test]
+fn the_reset_s_look_refuses_a_plan_where_the_staged_watermark_s_mount_comparison_fails() {
+    let root = state("look-stage-placement");
+    let directory = root.join("store");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let unmarked = Watermark::default().encode().unwrap();
+    staged(&directory.join("watermark.tmp"), &unmarked);
+    let dir = HeldDir::open(&directory).unwrap();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let store = LocalStore::over(dir.clone(), owner).unwrap();
+    let file = |name: &str| {
+        let entry = fs::symlink_metadata(dir.at(name)).ok()?;
+        Some((entry.dev(), entry.ino()))
+    };
+    let names = dir.names().unwrap();
+    let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
+    let look = || unguarded(&store, None, (&names[..], &listed[..]), &[]);
+    crate::bind::UNREAD.set(Some(libc::EMFILE));
+    let uncompared = look();
+    let took = crate::bind::UNREAD.take().is_none();
+    let compared = look();
+    let stands = fs::read(directory.join("watermark.tmp")).unwrap() == unmarked;
+    drop(store);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        (uncompared, took, compared, stands),
+        (
+            Err(
+                "soak store: an entry of the store directory cannot be held to the directory's mount, and \
+                 nothing is removed: the mount of the file watermark.tmp or of its directory could not be read: \
+                 Too many open files (os error 24)"
+                    .to_owned()
+            ),
+            true,
+            Ok(()),
+            true
+        ),
+        "(the look where the stage's mount comparison fails with EMFILE, the stage's open took the fault, \
+         control: the look over the same store with no fault, the stage holds its bytes)"
+    );
+}
+
+#[test]
 fn a_log_whose_mount_id_the_kernel_omits_is_refused_at_its_load_and_its_reload_and_keeps_its_bytes()
 {
     let root = state("log-no-mount-id");

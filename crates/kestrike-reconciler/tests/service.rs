@@ -108,9 +108,9 @@ const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry
                           entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
                           store-degraded runbook states, and open the directory again";
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
-                            and run the binary that wrote the `watermark`, which opens the directory with them; \
+                            and run the binary that wrote the `watermark`, which reads it or names its damage; \
                             move aside by hand only a staging entry that binary keeps as well";
-const KEPT_UNREAD: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                            and restore nothing: the read of the `watermark` failed and told no format version: \
                            Too many levels of symbolic links (os error 40)";
 
@@ -519,10 +519,13 @@ mod init {
             version, 4,
             "the header of a version this build does not read"
         );
+        let writer = format!(
+            "the file `watermark` states format version 4, this build reads versions 2 and 3; {WRITER_FIRST}"
+        );
         let rows = [
             ("a watermark this build reads", Some(MARKED), MOVE_ASIDE),
-            ("a watermark of version 4", Some(&unread[..]), WRITER_FIRST),
-            ("a symbolic link at the watermark's name", None, KEPT_UNREAD),
+            ("a watermark of version 4", Some(&unread[..]), &writer[..]),
+            ("a symbolic link at the watermark's name", None, KEPT_FAILED),
         ];
         for name in ["init", "run"] {
             for (case, beside, step) in rows {
@@ -541,6 +544,10 @@ mod init {
                     }
                 }
                 let held = fs::read(&watermark).unwrap();
+                let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+                let touched = fs::OpenOptions::new().write(true).open(&watermark).unwrap();
+                touched.set_modified(past).unwrap();
+                drop(touched);
                 stage(&state, &unread);
                 let opened = command(name, &config);
                 let line = format!(
@@ -550,14 +557,16 @@ mod init {
                 );
                 let stand = (
                     fs::read(&watermark).unwrap() == held,
+                    fs::metadata(&watermark).unwrap().modified().unwrap() == past,
                     fs::symlink_metadata(&watermark).unwrap().is_symlink() == beside.is_none(),
                     fs::read(state.join("watermark.tmp")).unwrap() == unread,
                 );
                 assert_eq!(
                     (opened.status.code(), stderr(&opened), stand),
-                    (Some(4), line, (true, true, true)),
-                    "(the exit, standard error, (the watermark holds its bytes, its entry is the one \
-                     placed, the stage holds its bytes)): `{name}` beside {case}"
+                    (Some(4), line, (true, true, true, true)),
+                    "(the exit, standard error, (the watermark holds its bytes, it keeps the modification \
+                     time set ahead of the command, its entry is the one placed, the stage holds its \
+                     bytes)): `{name}` beside {case}"
                 );
             }
         }
@@ -945,11 +954,12 @@ mod runs {
             stage_marked(&state);
             let staged = command("run", &config);
             let said = stderr(&staged);
-            let beside = format!(
-                "the log \"watermark\" beside it does not load: {cause}; with the service stopped"
-            );
+            let beside = format!("the log \"watermark\" beside it does not load: {cause}; ");
             let unread = cause.starts_with("format version");
-            let step = if unread { WRITER_FIRST } else { MOVE_ASIDE };
+            let step = match unread {
+                true => format!("the file `watermark` states {cause}; {WRITER_FIRST}"),
+                false => MOVE_ASIDE.to_owned(),
+            };
             let stand = (
                 fs::read(&watermark).unwrap() == file,
                 fs::read(state.join("watermark.tmp")).unwrap() == MARKED,
