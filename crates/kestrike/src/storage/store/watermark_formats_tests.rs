@@ -1698,7 +1698,8 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
             std::fs::rename(&theirs, &held).unwrap();
         }
         let stood = named.then(|| inode(&path));
-        let recorded = super::written(&path, &marks, slots, Some(&read))
+        let recorded = crate::bind::HeldDirectory::containing(&path)
+            .and_then(|(dir, name)| super::written(&dir, name, &marks, slots, Some(&read)))
             .map(drop)
             .map_err(super::unconverted)
             .map_err(|error| error.kind());

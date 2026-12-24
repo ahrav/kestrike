@@ -192,6 +192,7 @@ pub(crate) fn restore_alone(
         stall: Rc::default(),
         held: Rc::default(),
         contended: Rc::new(Cell::new(taken == TakenLock::Refused)),
+        kind: Rc::default(),
     };
     let mut cx = Context {
         seam: &mut seam,
