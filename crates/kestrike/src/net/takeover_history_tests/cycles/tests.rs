@@ -1,10 +1,13 @@
 //! The pull-request fixtures of the cycle histories: short seeded runs that pass, each control failing through
 //! its declared rule, and the tape, ledger and census rules on their own inputs.
 
+use super::super::{Answer, CUT, content, first, hold_replies, refusal};
 use super::census::{REQUIRED, Refused, Status, census};
 use super::ledger::{Accounted, Limits, Sample, UNPUBLISHED, crossing_floor, judge};
 use super::tape::{Arrival, Buckets, Kind, Mix, PhaseReport, Tape};
 use super::*;
+use crate::net::fetch::Decider;
+use crate::net::frame::Kind as FrameKind;
 use crate::net::observe::{FREE_RUNS, Tables};
 use crate::storage::device::DeviceRange;
 use crate::storage::write_guard::{Conflict, Guarded};
@@ -1982,9 +1985,7 @@ fn a_window_behind_a_recorded_drop_is_refused() {
 /// with its one member served. The refusal names the publication and the capture.
 #[test]
 fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused() {
-    use crate::net::takeover_history_tests::{
-        Answer, CUT, account, content, first, refusal, violated,
-    };
+    use crate::net::takeover_history_tests::{account, violated};
     let mut world = World::new(1, false);
     let (n, label) = (200, first(200));
     let tenure = None;
@@ -2047,4 +2048,211 @@ fn a_cycle_judgment_of_a_world_of_no_object_judges_one_key_group_of_no_key() {
     let failed = (judgment.other, judgment.retained, judgment.uncaptured);
     assert_eq!(failed, (None, None, None));
     assert!(!judgment.inconclusive && !judgment.unjudged);
+}
+
+fn small(seed: u64) -> Config {
+    Config {
+        objects: 4,
+        fills: (5, 6),
+        mix: Mix {
+            fill: 0,
+            invalidate: 0,
+        },
+        gap: 1,
+        ..Config::discovery(seed, 1)
+    }
+}
+
+fn cancelled_get(held: fn(FrameKind) -> bool, admitted: u32) -> (World, PhaseReport, Event) {
+    let config = small(1);
+    let mut world = World::new(config.objects, false);
+    let mut run = Run::new(&config, &world);
+    let mut report = PhaseReport::default();
+    let row = serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), 4);
+        let events = world.events.len();
+        let mut phase = Phase {
+            report: &mut report,
+            flights: Vec::new(),
+            base: c.turn,
+        };
+        phase.report.buckets.offered += 1;
+        phase.get(world, c, 1, 0);
+        let mut replied = 0;
+        for _ in 0..16 {
+            phase.step(&mut run, world, c);
+            replied += hold_replies(c, |kind, _| held(kind)).1.len();
+        }
+        let [flight] = &phase.flights[..] else {
+            panic!("premise: the GET is in flight");
+        };
+        assert_eq!(
+            (replied > 0, flight.get.admitted, flight.get.bytes.len()),
+            (true, admitted, 0),
+            "premise: the owner replied and the client surfaced no byte"
+        );
+        c.client.cancel(flight.get.id);
+        phase.step(&mut run, world, c);
+        assert!(phase.flights.is_empty(), "the round settled the GET");
+        assert_eq!(world.events.len(), events + 1, "the GET holds one row");
+        world.events.pop().expect("the GET's row")
+    });
+    (world, report, row)
+}
+
+#[test]
+fn a_get_cancelled_behind_an_admitted_start_settles_errored_and_keeps_the_found_object() {
+    let (mut world, report, row) = cancelled_get(|kind| kind == FrameKind::Data, 1);
+    let Event::Read {
+        n: 1,
+        tenure,
+        high_water,
+        answer: Answer::Cut(label, bytes),
+    } = &row
+    else {
+        panic!("the GET joined as no read cut short");
+    };
+    assert!(*label == first(1) && bytes.is_empty());
+    assert_eq!(*high_water, Some(*tenure));
+    assert_eq!(
+        (report.buckets.errored, report.buckets.settled()),
+        (1, true)
+    );
+    world.events.push(row);
+    let judgment = judged(&world);
+    assert_eq!((judgment.other, judgment.retained), (None, None));
+}
+
+#[test]
+fn a_get_cancelled_with_no_frame_admitted_settles_errored_and_joins_as_no_reply() {
+    let (mut world, report, row) = cancelled_get(|_| true, 0);
+    let unanswered = matches!(
+        row,
+        Event::Read {
+            n: 1,
+            answer: Answer::Unanswered(Decider::Cancel),
+            ..
+        }
+    );
+    assert!(unanswered, "the GET joined as no unanswered GET");
+    assert_eq!(
+        (report.buckets.errored, report.buckets.settled()),
+        (1, true)
+    );
+    world.events.push(row);
+    let judgment = judged(&world);
+    assert_eq!((judgment.other, judgment.retained), (None, None));
+}
+
+#[test]
+fn a_cycle_judgment_refuses_an_answered_read_behind_a_damage_row_and_no_other_row() {
+    let answers: [(fn() -> Answer, bool); 4] = [
+        (|| Answer::Missing, true),
+        (|| Answer::Refused, true),
+        (|| Answer::Receipt, false),
+        (|| Answer::Unanswered(Decider::Wait), false),
+    ];
+    for (kind, (answer, refused)) in answers.into_iter().enumerate() {
+        let mut world = World::new(1, false);
+        let tenure = Tenure { g: 3, a: 10 };
+        let (label, cut) = (first(1), CUT);
+        let read = |answer| Event::Read {
+            n: 1,
+            tenure,
+            high_water: Some(tenure),
+            answer,
+        };
+        let restored = Event::Restore {
+            n: 1,
+            label,
+            tenure,
+            cut,
+        };
+        let cut = Some(cut);
+        world.events.extend([
+            Event::Activate { tenure, cut },
+            restored,
+            read(Answer::Hit(label, content(1, label))),
+            Event::Damaged { unit: 7 },
+            read(answer()),
+        ]);
+        if refused {
+            let said = refusal(|| drop(judged(&world)));
+            let between = "a damage row lies between two reads of one tenure";
+            assert_eq!(said, between, "answer {kind}");
+            continue;
+        }
+        let judgment = judged(&world);
+        let served: Vec<_> = judgment.accounts.iter().map(|of| of.served).collect();
+        assert_eq!(served, [1], "answer {kind}");
+        assert_eq!((judgment.other, judgment.retained), (None, None));
+    }
+}
+
+#[test]
+fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_it() {
+    let mut split = 0;
+    for seed in 1..=8 {
+        let config = small(seed);
+        let mut world = World::new(config.objects, false);
+        let mut run = Run::new(&config, &world);
+        let mut report = PhaseReport::default();
+        let (tenure, later) = serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            let mut arrivals = (run.tape).phase(config.arrivals, config.gap, config.mix);
+            let raised_at = 4 + run.tape.below(8);
+            let mut later = None;
+            let mut phase = Phase {
+                report: &mut report,
+                flights: Vec::new(),
+                base: c.turn,
+            };
+            while !arrivals.exhausted() || later.is_none() {
+                let now = phase.now(c);
+                for Arrival { tick, kind } in arrivals.runnable(now) {
+                    let Kind::Get(draw) = kind else {
+                        panic!("a mix of GETs alone drew {kind:?}");
+                    };
+                    phase.report.buckets.offered += 1;
+                    phase.get(world, c, 1 + (draw % 4) as u8, tick);
+                }
+                if now == raised_at {
+                    later = Some(world.outrank());
+                }
+                phase.step(&mut run, world, c);
+            }
+            assert!(
+                phase.land(&mut run, world, c),
+                "seed {seed}: every GET ended"
+            );
+            (c.tenure, later.expect("the raised route"))
+        });
+        assert!(
+            report.buckets.settled(),
+            "seed {seed}: {:?}",
+            report.buckets
+        );
+        for event in &world.events {
+            let Event::Read {
+                high_water, answer, ..
+            } = event
+            else {
+                continue;
+            };
+            match answer {
+                Answer::Cut(..) => {
+                    split += 1;
+                    assert_eq!(*high_water, Some(tenure), "seed {seed}: a cut read's row");
+                }
+                Answer::Unanswered(_) => assert_eq!(*high_water, Some(later), "seed {seed}"),
+                _ => assert_eq!(*high_water, Some(tenure), "seed {seed}"),
+            }
+        }
+        let judged = check_clients(&world.history(None));
+        judged.unwrap_or_else(|verdict| panic!("seed {seed}: {verdict:?}"));
+    }
+    assert!(
+        split > 0,
+        "a seed admits a GET's frame under one route and ends the GET under a later one"
+    );
 }
