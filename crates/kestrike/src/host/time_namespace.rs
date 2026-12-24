@@ -13,8 +13,8 @@
 //! - CHECK-FIRST: each role calls [`check`] ahead of every clock reading, publication, store request and device
 //!   command. The two cores return a refusal as [`Refused`]. The owner's and the standby's phases end
 //!   [`Rerun::TimeNamespace`](super::exit::Rerun::TimeNamespace) with the refusal as their cause.
-//! - OWN-READING: each call of [`check`] reads `self/ns` of the calling process, so a child process and a
-//!   re-executed role each take a fresh reading.
+//! - OWN-READING: each call of [`check`] reads `thread-self/ns`, the calling thread's directory, so a child process
+//!   and a re-executed role each take a fresh reading.
 
 use std::fmt;
 use std::io;
@@ -23,16 +23,14 @@ use std::path::Path;
 /// The inode of the initial time namespace's `ns/time` file.
 pub const PROC_TIME_INIT_INO: u64 = 0xEFFF_FFFA;
 
-/// `Identity` is one reading of the `self/ns` directory under a `proc` root.
+/// `Identity` is one reading of a `thread-self/ns` directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Identity {
     /// The inode of the namespace file that the `time` entry names.
     Inode(u64),
-    /// The directory lists `uts` and no `time` entry, so the kernel keeps one time namespace.
     Single,
 }
 
-/// `Source` names the `proc` root whose `self/ns` directory [`check`] reads.
 #[derive(Debug, Clone, Copy)]
 pub struct Source<'p>(Kind<'p>);
 
@@ -41,13 +39,11 @@ enum Kind<'p> {
     Proc(&'p Path),
     #[cfg(test)]
     Tree(&'p Path),
-    /// [`check`] takes this scripted result in place of a read of `self/ns`.
     #[cfg(any(test, kani))]
     Given(Result<Identity, io::ErrorKind>),
 }
 
 impl Source<'static> {
-    /// `host` names `/proc`, whose `self` entry identifies the calling process.
     pub fn host() -> Self {
         Self(Kind::Proc(Path::new("/proc")))
     }
