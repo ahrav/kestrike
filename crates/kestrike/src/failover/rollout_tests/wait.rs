@@ -159,6 +159,13 @@ fn a_seeded_gate_reads_the_progress_bound_behind_its_rebuild_wait() {
     let waiting = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(read(&waiting), WAITING);
     assert_eq!(gate.halt(), None);
+    world.later(1);
+    let commanded = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (commanded.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "a resume of the wait that ends no halt is followed by a latch that reads the grades alone"
+    );
     gate.rebuild([], [], [], None, world.now_us).unwrap();
     world.later(1);
     let behind = tick(&mut gate, &mut world, Vec::new());

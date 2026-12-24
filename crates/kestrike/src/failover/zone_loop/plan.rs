@@ -319,8 +319,8 @@ use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
-    self, ReconcileError, bind_listed, detach_ready, end_binds, end_ready, end_refused, foreign,
-    relist_ready, reservable,
+    self, ReconcileError, bind_listed, bindings_hold, bound, detach_ready, end_binds, end_ready,
+    end_refused, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -1125,27 +1125,45 @@ impl<'a> Zone<'a> {
         self.shows(records, instance)
     }
 
+    fn records_next(&self, records: &ShardRecords, host: Host) -> bool {
+        let Some(row) = self.view.directory.host(host) else {
+            return true;
+        };
+        let listing = self.view.listing(records.record.active);
+        let omits = |ids: &[String]| ids.iter().all(|id| id != row.instance.as_str());
+        listing.is_some_and(omits) && !self.unlisted(records, host)
+    }
+
     fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
         let volume = &records.active;
         let reported = (self.hosts.get(&host)).is_some_and(|view| view.report.is_some());
-        let listing = self.view.listing(volume.volume);
-        let row = self.view.directory.host(host);
-        let omitted = listing.zip(row).is_some_and(|(ids, row)| {
-            let instance = row.instance.as_str();
-            ids.iter().all(|id| id != instance)
-        });
-        let refused = || {
-            let rows = peers(self.view.directory.hosts().iter());
-            match bind_listed(volume, &rows, listing) {
-                Ok(_) => false,
-                Err(ReconcileError::RowUnlisted) => true,
-                Err(_) => {
-                    let owner = records.record.owner;
-                    Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none()
-                }
-            }
+        if !reported || volume.live(host).is_some() {
+            return false;
+        }
+        let Some(row) = self.view.directory.host(host) else {
+            return false;
         };
-        reported && volume.live(host).is_none() && omitted && refused()
+        let Some(listing) = self.view.listing(volume.volume) else {
+            return false;
+        };
+        if listing.iter().any(|id| id == row.instance.as_str()) {
+            return false;
+        }
+        let unbound = |(seq, _): (u32, Host)| {
+            (volume.event(seq)).is_some_and(|event| event.instance.is_none())
+        };
+        if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
+            return bound(volume, row.instance);
+        }
+        let rows = peers(self.view.directory.hosts().iter());
+        match bind_listed(volume, &rows, Some(listing)) {
+            Ok(filled) => bound(&filled, row.instance),
+            Err(ReconcileError::RowUnlisted) => true,
+            Err(_) => {
+                let owner = records.record.owner;
+                Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none()
+            }
+        }
     }
 
     /// BIND-LISTED for the `End` of `host`, over every directory row, which `ZoneLoop::end` hands
@@ -1293,7 +1311,7 @@ impl<'a> Zone<'a> {
                 && !self.slot_failed(records, slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
-                && !self.unlisted(records, slot.host)
+                && (volume.live(slot.host).is_some() || self.records_next(records, slot.host))
                 && !(self.hosts.get(&slot.host))
                     .is_some_and(|view| Self::unwithdrawn(view, records))
                 && !(self.hosts.get(&slot.host)).is_some_and(|view| self.undated(view, records))
