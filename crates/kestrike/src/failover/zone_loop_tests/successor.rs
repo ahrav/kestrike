@@ -758,3 +758,58 @@ fn a_failed_instance_listing_keeps_the_bound_of_an_enrolled_successor_that_never
     }
     assert_eq!(returned, Some(12));
 }
+
+/// The successor's host is lost behind its enrollment and ahead of its wait entry, in a zone with a third
+/// candidate. The plan ends the lost host's attach, reserves the third host and names it once its entry stands.
+/// A plan that keeps the lost host's slot, or returns it to the silent standby, names no waiting standby.
+#[test]
+fn a_successor_lost_ahead_of_its_wait_entry_is_replaced_by_a_second_successor() {
+    let (mut cell, silent, first) = succeeding(9);
+    cell.fixture.stopped.insert((first.get(), 1));
+    cell.run_until(4, |cell| cell.volume(1).enrolled(first).is_some());
+    cell.lose(first.get());
+    let mut reserved = None;
+    for at in 0..12 {
+        let (survey, named, slot) = tick(&mut cell);
+        let (_, blocker) = state_of(survey.plan(), 1);
+        if named != Some(silent) {
+            break;
+        }
+        assert_eq!(blocker, NAMES_SILENT, "tick {at}");
+        let second = kinds(&survey).into_iter().find(|step| step.0 == "reserve");
+        if let Some((_, second)) = second {
+            assert!(second != first && second != silent, "tick {at}");
+            assert_eq!(slot, Some(second), "tick {at}");
+            reserved = Some(second);
+        }
+    }
+    let second = reserved.expect("a second successor's reservation");
+    let (survey, named, slot) = tick(&mut cell);
+    assert_eq!(state_of(survey.plan(), 1), PROTECTED);
+    assert_eq!((named, slot), (Some(second), Some(second)));
+}
+
+/// A zone with no third candidate: the successor seals no wait entry past its own bound, so the row reads
+/// `StandbySilent` and the census slot stays with the successor, which no host can take it from. The successor
+/// takes the designation on the tick its entry stands. A mark that outlasts the entry leaves it without the role.
+#[test]
+fn a_successor_that_waits_behind_its_bound_in_a_zone_with_no_other_host_takes_the_designation() {
+    let (mut cell, silent, successor) = succeeding(3);
+    cell.fixture.stopped.insert((successor.get(), 1));
+    for at in 0..25 {
+        let (survey, named, slot) = tick(&mut cell);
+        let (state, blocker) = state_of(survey.plan(), 1);
+        let enrolling = matches!(state, ShardState::Enrolling { .. });
+        assert_eq!(enrolling, at < 12, "tick {at}: {state:?}");
+        assert_eq!(blocker, NAMES_SILENT, "tick {at}");
+        assert_eq!(
+            (kinds(&survey).len(), named, slot),
+            (usize::from(at < 2), Some(silent), Some(successor)),
+            "tick {at}"
+        );
+    }
+    cell.fixture.stopped.remove(&(successor.get(), 1));
+    let (survey, named, _) = tick(&mut cell);
+    assert_eq!(kinds(&survey), [("designate", successor)]);
+    assert_eq!(named, Some(successor));
+}
