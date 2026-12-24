@@ -1078,3 +1078,6 @@ fn a_bring_up_that_held_before_its_load_ended_holds_on_the_outcome() {
     assert_eq!(fallen, Fallback::Held(Held::Outcome));
     assert_eq!(shard_now(&store), bumped(before));
 }
+
+#[path = "fallback_moved_prefix_tests.rs"]
+mod moved_prefix;

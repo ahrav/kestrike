@@ -974,7 +974,12 @@ fn a_read_that_fails_or_lies_once_in_a_takeover_s_own_load_holds_it_named_and_c_
             ending.exit
         );
         assert!(
-            matches!(ending.fallback, Some(Fell::Back(Fallback::Held(_)))),
+            matches!(
+                ending.fallback,
+                Some(Fell::Back(Fallback::Held(
+                    crate::host::fallback::Held::Cause
+                )))
+            ),
             "{what}: {:?}",
             ending.fallback
         );

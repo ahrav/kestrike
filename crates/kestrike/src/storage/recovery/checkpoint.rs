@@ -83,7 +83,7 @@ use super::super::record::{
 };
 use super::capture::CaptureEntry;
 use super::delta::{BlockHole, Identity, identity_of};
-use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, lsns, patch};
+use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
     fingerprint, key_high, last_fits, shared_key,
@@ -2159,8 +2159,7 @@ impl ReplayJob {
         };
         let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
         for tail in report.tails.iter().filter(|_| report.missed == 0) {
-            let suffixes = self.ancestry.iter();
-            let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
+            let mut suffixes = replayed(&self.ancestry, self.cut, &self.prefix);
             let Some(suffix) = suffixes.find(|lsns| lsns.contains(&tail.lsn)) else {
                 continue;
             };
@@ -2503,7 +2502,7 @@ impl SlotDecode {
             counts: Counts::of(write),
             ..Regroup::default()
         };
-        let mut lsns = ancestry.iter().map(|suffix| lsns(suffix, cut, &prefix));
+        let mut lsns = replayed(ancestry, cut, &prefix);
         let (mut homes, mut queues) = (Vec::new(), Vec::new());
         homes.try_reserve_exact(destinations).ok()?;
         queues.try_reserve_exact(destinations).ok()?;

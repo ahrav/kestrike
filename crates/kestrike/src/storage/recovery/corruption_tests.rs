@@ -163,6 +163,7 @@ labels! {
         Chunk => "block-chunk",
         Content => "block-content",
         Unread => "block-unread",
+        Closed => "suffix-closed",
     }
 }
 

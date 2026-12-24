@@ -167,7 +167,6 @@ use crate::storage::record::{
 use crate::storage::warm_sim::{
     PREFIX, SuffixRecord, block_unit, invalidation_of, whole_block_records,
 };
-use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
 
 /// The object C fills: no object of tenure A's cut.
 const FILLED: u8 = 51;
@@ -989,28 +988,6 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         );
     });
     asked
-}
-
-/// The message of the failure that `run` ends in while the replay's planted defect `plant` is armed on this thread,
-/// where every warm load of this harness replays; a `run` that returns gives the message that it passed. The plant
-/// is cleared when `run` ends, by its failure as by its return.
-///
-/// # Panics
-///
-/// When the panic of `run` carries no message.
-fn failure_under(plant: DeltaReplayPlant, run: impl FnOnce()) -> String {
-    struct Cleared;
-    impl Drop for Cleared {
-        fn drop(&mut self) {
-            DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
-        }
-    }
-    refusal(|| {
-        let _cleared = Cleared;
-        DELTA_REPLAY_PLANT.with(|cell| cell.set(Some(plant)));
-        run();
-        panic!("the history passes under the replay's plant {plant:?}");
-    })
 }
 
 /// A second load installs an entry that the first load of the same checkpoint lost, over a payload unit that the

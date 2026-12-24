@@ -7,6 +7,7 @@ use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
 use super::super::recovery::LoadCause;
+use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,8 @@ pub struct WarmReport {
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
+    /// `suffix_closed` counts suffixes whose first hole is classified as closed.
+    pub suffix_closed: u32,
     /// Whole suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read
     /// failed, the region end of each suffix recorded longer than its region, and the first LSN a replay that refused
     /// its limits leaves unread.
@@ -189,6 +192,7 @@ struct WarmRecord {
     first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
     suffix_damage: u32,
     suffix_tails: u32,
+    suffix_closed: u32,
     suffix_dropped: u64,
     suffix_unread: u64,
     disputed_blocks: u64,
@@ -270,7 +274,10 @@ impl Recorder {
             warm.first_damage = Some(damage.first);
         }
         warm.suffix_damage = load.suffix.damage.len() as u32;
-        warm.suffix_tails = load.suffix.tails.len() as u32;
+        let tails = load.suffix.tails.iter();
+        let closed = tails.filter(|hole| hole.cause == BlockHole::Closed);
+        warm.suffix_closed = closed.count() as u32;
+        warm.suffix_tails = load.suffix.tails.len() as u32 - warm.suffix_closed;
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.disputed_blocks = load.suffix.disputed.len() as u64;
@@ -351,6 +358,7 @@ impl Recorder {
                 first_damage: warm.first_damage,
                 suffix_damage: warm.suffix_damage,
                 suffix_tails: warm.suffix_tails,
+                suffix_closed: warm.suffix_closed,
                 suffix_dropped: warm.suffix_dropped,
                 suffix_unread: warm.suffix_unread,
                 suffix_missed,
