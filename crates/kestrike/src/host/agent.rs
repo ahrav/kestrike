@@ -661,12 +661,12 @@ impl Agent {
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
-                let entry = Self::own_entry(status)?;
-                Some(VolumeEntry {
+                let entry = VolumeEntry {
                     phase: Some(status.phase),
                     ended: status.ended,
-                    ..entry
-                })
+                    ..Self::own_entry(status)?
+                };
+                entry.encode().is_ok().then_some(entry)
             })
             .take(MAX_ENTRIES)
             .collect();
