@@ -1410,8 +1410,16 @@ impl HeldDir {
     }
 
     pub fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
+        self.names_within(usize::MAX)
+    }
+
+    /// # Errors
+    ///
+    /// `names_within` returns an error when the directory holds more than
+    /// `bound` entries.
+    pub fn names_within(&self, bound: usize) -> io::Result<Vec<std::ffi::OsString>> {
         use std::os::unix::ffi::OsStringExt;
-        let names = match super::read::entries_in(&self.0, usize::MAX) {
+        let names = match super::read::entries_in(&self.0, bound) {
             Ok(names) => names,
             Err(super::Error::Io(error)) => return Err(error),
             Err(error) => return Err(io::Error::other(error)),
@@ -1642,6 +1650,16 @@ pub fn present_host(path: &Path) -> io::Result<bool> {
     match step::call(Step::Stat, || path.symlink_metadata()) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         status => status.map(|_| true),
+    }
+}
+
+/// Whether host path `path` names a directory. An absent entry, a symlink
+/// and an entry of another kind give `false`; a failed query other than
+/// `NotFound` is an error.
+pub fn directory_host(path: &Path) -> io::Result<bool> {
+    match step::call(Step::Stat, || path.symlink_metadata()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        status => status.map(|status| status.is_dir()),
     }
 }
 
@@ -1936,9 +1954,24 @@ impl<'a> ListFile<'a> {
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.append_within(bytes, u64::MAX)
+    }
+
+    /// # Errors
+    ///
+    /// `append_within` propagates the same I/O errors as
+    /// [`ListFile::append`]. It returns `InvalidData`, with the list
+    /// unchanged, if the list and `bytes` together hold more than `bound`
+    /// bytes.
+    pub fn append_within(&mut self, bytes: &[u8], bound: u64) -> io::Result<()> {
         use std::os::unix::fs::FileExt;
         let file = &self.file;
         let length = step::call(Step::Stat, || file.metadata())?.len();
+        if length.saturating_add(bytes.len() as u64) > bound {
+            let path = self.path.display();
+            let reason = format!("{path} would pass {bound} bytes");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
         if length > 0 {
             let mut last = [0];
             file.read_exact_at(&mut last, length - 1)?;

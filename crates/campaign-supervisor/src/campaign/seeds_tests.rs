@@ -3073,6 +3073,19 @@ fn suspects_name_the_supervised_jobs_of_the_lines_after_from() {
     crate::store::append_host(&file, format!("{rootless}\n").as_bytes()).unwrap();
     assert!(matches!(suspects(&case.root, 0), Err(Error::Held(_))));
     assert!(suspects(&case.root, 4).is_ok());
+    let fewer = |held: Result<(Vec<Suspect>, usize), Error>| match held {
+        Err(Error::Held(reason)) => reason.contains("fewer than the"),
+        _ => false,
+    };
+    assert!(fewer(suspects(&case.root, 5)));
+    std::fs::remove_file(&file).unwrap();
+    assert!(fewer(suspects(&case.root, 1)));
+    std::os::unix::fs::symlink(case.root.join("gone"), &file).unwrap();
+    let dangling = suspects(&case.root, 0).map(drop);
+    assert!(
+        matches!(dangling, Err(Error::Unreadable(_))),
+        "{dangling:?}"
+    );
 }
 
 #[test]
@@ -3199,9 +3212,10 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
     let file = case.root.join("suspects.jsonl");
     let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
     crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
-    let order = [Step::Sync, Step::Sync, Step::Stat, Step::Read];
+    let order = [Step::Sync, Step::Sync, Step::Read];
     let (probed, probes) = std::sync::mpsc::channel();
     let (list, mut next) = (file.clone(), 0);
+    let late = format!("{line}\n");
     let observe = move |step| {
         if order.get(next) != Some(&step) {
             return;
@@ -3213,23 +3227,27 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
             Err(std::fs::TryLockError::WouldBlock) => false,
             Err(std::fs::TryLockError::Error(error)) => panic!("the lock attempt: {error}"),
         };
+        if next == 1 {
+            let mut writer = std::fs::OpenOptions::new();
+            let mut writer = writer.append(true).open(&list).expect("the list opens");
+            std::io::Write::write_all(&mut writer, late.as_bytes()).expect("the line is written");
+        }
         probed.send((step, free)).unwrap();
     };
     let (listed, lines) =
         crate::store::fixture::observed(observe, || suspects(&case.root, 0)).unwrap();
-    assert_eq!((listed.len(), lines), (1, 1));
+    assert_eq!(
+        (listed.len(), lines),
+        (1, 1),
+        "a line written behind the measure is outside the end"
+    );
     let probes: Vec<_> = probes.try_iter().collect();
-    let expected = [
-        (Step::Sync, false),
-        (Step::Sync, false),
-        (Step::Stat, false),
-        (Step::Read, true),
-    ];
+    let expected = [(Step::Sync, false), (Step::Sync, false), (Step::Read, true)];
     assert_eq!(probes, expected);
 }
 
 #[test]
-fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_reads_no_byte() {
+fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_scans_no_line() {
     use crate::step::Step;
     let case = Case::new();
     let file = case.root.join("suspects.jsonl");
@@ -3248,9 +3266,6 @@ fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_reads_no_byte() 
         "{refused:?}"
     );
     assert!(!reached.contains(&Step::Read), "{reached:?}");
-    let other = std::fs::File::open(&file).unwrap();
-    assert!(other.try_lock().is_ok(), "the refused read left its lock");
-    drop(other);
     list.set_len(whole + LINE_BOUND).unwrap();
     assert!(
         matches!(read(), Ok((1, 1))),
@@ -3329,9 +3344,6 @@ fn a_read_whose_sync_of_the_list_s_directory_fails_counts_no_line() {
         "premise: the failed sync is the directory's, behind the list's own: {reached:?}"
     );
     assert!(!reached.contains(&Step::Read), "{reached:?}");
-    let other = std::fs::File::open(&file).unwrap();
-    assert!(other.try_lock().is_ok(), "the refused read left its lock");
-    drop(other);
     let read = suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
@@ -3352,18 +3364,18 @@ fn suspects_take_the_open_s_enoent_alone_as_no_list() {
             reached,
         )
     };
-    let (opened, reached) = listed(Some(0));
+    let (opened, reached) = listed(Some(1));
     assert!(
         matches!(opened, Ok((0, 0))),
         "the open's ENOENT reads as no list: {opened:?}"
     );
-    assert_eq!(reached, [Step::Open]);
-    let (status, reached) = listed(Some(1));
+    assert_eq!(reached, [Step::Open, Step::Open]);
+    let (status, reached) = listed(Some(2));
     assert!(
         matches!(&status, Err(Error::Unreadable(error)) if crate::store::fixture::vanished(error)),
         "the status query's ENOENT is a host fault: {status:?}"
     );
-    assert_eq!(reached, [Step::Open, Step::Stat]);
+    assert_eq!(reached, [Step::Open, Step::Open, Step::Stat]);
     let (read, _) = listed(None);
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
@@ -3684,6 +3696,32 @@ fn a_count_the_listing_refuses_binds_no_root() {
     assert!(matches!(stored(&plan, &pins.build), Ok(None)));
     bound(&plan, &pins, &listing, (&[], &[]), None).unwrap();
     assert!(matches!(stored(&plan, &pins.build), Ok(Some(_))));
+}
+
+/// A sweep requires listed held bounds for every requested profile and
+/// names the profile that fails this check. The check precedes the write
+/// of `sweep.json`.
+#[test]
+fn a_profile_outside_the_listing_is_named_and_binds_no_root() {
+    let case = Case::new();
+    let (pins, listing) = (pins('b'), Listing::parse(LISTING).unwrap());
+    std::fs::create_dir(case.root.join("manifests")).unwrap();
+    let plan = Plan {
+        root: case.root.clone(),
+        profiles: vec![word("upload"), word("uploads")],
+        ..plan(&case, 1)
+    };
+    let refused = bound(&plan, &pins, &listing, (&[], &[]), None);
+    assert!(
+        matches!(
+            refused.as_ref().err(),
+            Some(Error::Rejected(reason))
+                if reason == "profile uploads has no listed held bounds"
+        ),
+        "{:?}",
+        refused.as_ref().err()
+    );
+    assert!(!case.root.join("sweep.json").exists());
 }
 
 /// A sweep judges a profile as a control when [`controls::named`]

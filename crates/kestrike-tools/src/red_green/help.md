@@ -20,6 +20,10 @@ nor add a warning to it. Each `--carry` path names a regular
 file from the repository root that the head holds; together they are the test
 files laid over the base.
 
+The command reads the repository Git finds from the invoking directory. From an
+invoking directory at or below the checkout's top, the top of the checkout
+whose launcher started the command, Git's search ends at that top.
+
 The command creates a detached worktree of the base under the resolved path of
 the temporary directory, `TMPDIR` when it is set and not empty and `/tmp`
 otherwise, and overlays the carried paths with
@@ -199,7 +203,11 @@ group or all users can write, where such an entry could appear while the legs
 run; a start with SIGCHLD ignored, under which no child's exit can be read; a
 build directory, or an ancestor of it, that such a user owns or that its group
 or all users can write, where the files the legs build and run could be
-replaced; an invoking directory outside a Git checkout; an unknown revision; a
+replaced; an invoking directory outside a Git checkout; an invoking directory
+at or below the checkout's top where no directory from it up to that top
+holds a `.git` entry and a repository stands above that top, as in a copy of
+the tree inside another checkout, or where Git prints a top level outside that top; an
+unknown revision; a
 head or a named base for which Git prints anything but one full lowercase
 object ID and one line feed, the base's of the head's length, as Git does for
 a negated revision `^REV`;
