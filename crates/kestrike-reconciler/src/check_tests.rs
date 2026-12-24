@@ -1,14 +1,34 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use kestrike::failover::records::Host;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use serde_json::{Value, json};
 
-use super::{Change, Checked, Refused, check};
+use super::{Change, Checked, Refused, Words};
 use crate::file::FileError;
 use crate::fixture::{DIRECTORY, Scratch};
+
+fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Result<Checked, Refused> {
+    let prior = prior.map(Path::to_owned);
+    super::check(
+        config,
+        candidate,
+        &Words {
+            prior,
+            ..Words::default()
+        },
+    )
+}
+
+fn sha256sum(path: &Path) -> String {
+    let output = crate::state::tests::spawned(Command::new("sha256sum").arg(path)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.split(' ').next().unwrap().to_owned()
+}
 
 fn written(scratch: &Scratch, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
     let mut directory: Value = serde_json::from_str(DIRECTORY).unwrap();
@@ -57,8 +77,10 @@ fn a_successor_is_admitted_with_one_phrase_for_each_change() {
     let expected = Checked {
         compared: scratch.path().join("directory.json"),
         change: Change::Succeeds(phrases.map(str::to_owned).to_vec()),
+        digest: sha256sum(&next),
     };
     assert_eq!(check(&config, &next, None).unwrap(), expected);
+    assert_eq!(expected.digest.len(), 64);
 }
 
 #[test]
@@ -156,7 +178,7 @@ fn a_candidate_that_fails_a_directory_check_is_refused_by_that_check() {
         ("/zone", json!(2), "zone 2, the configuration's zone is 1"),
         ("/format", json!(1), "format 1, expected 2"),
     ];
-    let failed = |path: &std::path::Path, expected: &str| {
+    let failed = |path: &Path, expected: &str| {
         let refused = check(&config, path, None).unwrap_err();
         assert_eq!(
             refused.to_string(),
@@ -216,6 +238,7 @@ fn a_repair_of_a_reassigned_host_is_admitted_over_the_kept_copy_and_refused_over
     let expected = Checked {
         compared: kept.clone(),
         change: Change::Succeeds(vec!["version 4 -> 6".to_owned()]),
+        digest: sha256sum(&repair),
     };
     assert_eq!(check(&config, &repair, Some(&kept)).unwrap(), expected);
     let refused = check(&config, &repair, None).unwrap_err();
@@ -272,8 +295,18 @@ fn a_first_file_ends_at_0_with_its_whole_listing_and_each_planted_value_reads_ap
     let config = scratch.config(|_| {});
     let configured = scratch.path().join("directory.json");
     fs::remove_file(&configured).unwrap();
+    let host = |number| Host::new(number).unwrap();
     let line = |edit: &dyn Fn(&mut Value)| {
-        let checked = check(&config, &candidate(&scratch, edit), None).unwrap();
+        let first = candidate(&scratch, edit);
+        let mut words = Words::default();
+        if let Err(Refused::Retire { unnamed, unretired }) = super::check(&config, &first, &words) {
+            assert_eq!(
+                (unnamed.as_slice(), unretired),
+                ([host(12)].as_slice(), vec![])
+            );
+            words.retire = unnamed;
+        }
+        let checked = super::check(&config, &first, &words).unwrap();
         assert!(matches!(checked.change, Change::First(_)), "{checked}");
         assert_eq!(checked.compared, configured);
         checked.to_string()
@@ -340,4 +373,121 @@ fn a_configured_path_that_holds_an_entry_which_fails_its_read_leaves_the_candida
         check(&config, &first, None).unwrap().change,
         Change::First(_)
     ));
+}
+
+#[test]
+fn a_change_that_retires_a_host_is_refused_until_a_word_names_exactly_that_host() {
+    let scratch = Scratch::new("check-retire");
+    let config = scratch.config(|_| {});
+    let host = |number| Host::new(number).unwrap();
+    let retiring = candidate(&scratch, |directory| {
+        directory["version"] = json!(2);
+        directory["hosts"][1]["state"] = json!("retired");
+    });
+    let with = |retire: &[u64]| {
+        let retire = retire.iter().copied().map(host).collect();
+        let words = Words {
+            retire,
+            ..Words::default()
+        };
+        super::check(&config, &retiring, &words)
+    };
+    let refused = |retire: &[u64], text: &str| {
+        let refused = with(retire).unwrap_err();
+        assert!(matches!(refused, Refused::Retire { .. }), "{refused}");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "refused by the retirement rule: {text}; every later directory keeps a retired host retired"
+            )
+        );
+    };
+    let unnamed = "it sets host 12 to `retired` and no `--retire 12` names that host";
+    let other = "`--retire 11` names a host that it leaves in another state";
+    refused(&[], unnamed);
+    refused(&[11], &format!("{unnamed}; {other}"));
+    refused(&[12, 11], other);
+    let admitted = with(&[12]).unwrap();
+    let phrases = ["version 1 -> 2", "host 12 state active -> retired"];
+    assert_eq!(
+        admitted.change,
+        Change::Succeeds(phrases.map(str::to_owned).to_vec())
+    );
+    let plain = candidate(&scratch, |directory| directory["version"] = json!(2));
+    let words = Words {
+        retire: vec![host(12)],
+        ..Words::default()
+    };
+    let refused = super::check(&config, &plain, &words).unwrap_err();
+    assert!(
+        matches!(&refused, Refused::Retire { unnamed, unretired } if unnamed.is_empty() && *unretired == [host(12)]),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_host_that_stays_retired_and_a_host_added_retired_differ_in_the_word_they_need() {
+    let scratch = Scratch::new("check-retire-added");
+    let config = scratch.config(|_| {});
+    scratch.directory(|directory| directory["hosts"][0]["state"] = json!("retired"));
+    let host = |number| Host::new(number).unwrap();
+    let next = candidate(&scratch, |directory| {
+        directory["version"] = json!(2);
+        directory["hosts"][0]["state"] = json!("retired");
+        directory["hosts"].as_array_mut().unwrap().push(json!({
+            "host": 13, "instance": "i-0000000000000000d", "zone": 1, "partition": 3, "color": 0, "state": "retired"
+        }));
+        for (list, digit) in [("report_keys", "3"), ("request_keys", "4")] {
+            let key = json!({ "host": 13, "key": digit.repeat(64) });
+            directory[list].as_array_mut().unwrap().push(key);
+        }
+    });
+    let refused = check(&config, &next, None).unwrap_err();
+    assert!(
+        matches!(&refused, Refused::Retire { unnamed, unretired } if *unnamed == [host(13)] && unretired.is_empty()),
+        "{refused}"
+    );
+    let words = Words {
+        retire: vec![host(13)],
+        ..Words::default()
+    };
+    assert!(super::check(&config, &next, &words).is_ok());
+}
+
+#[test]
+fn the_word_uncompared_admits_a_candidate_over_a_compared_file_that_fails_a_check_and_over_no_other()
+ {
+    let scratch = Scratch::new("check-uncompared-word");
+    let config = scratch.config(|_| {});
+    let next = candidate(&scratch, |directory| directory["version"] = json!(2));
+    let words = Words {
+        uncompared: true,
+        ..Words::default()
+    };
+    let configured = scratch.path().join("directory.json");
+    let passing = super::check(&config, &next, &words).unwrap_err();
+    let unneeded = format!(
+        "refused: `--uncompared` admits a candidate over a compared file that fails a check, and {} holds no such \
+         file",
+        configured.display()
+    );
+    assert_eq!(passing.to_string(), unneeded);
+    fs::remove_file(&configured).unwrap();
+    let absent = super::check(&config, &next, &words).unwrap_err();
+    assert_eq!(absent.to_string(), unneeded);
+    scratch.write("directory.json", "{}");
+    let checked = super::check(&config, &next, &words).unwrap();
+    let line = checked.to_string();
+    let opens = format!(
+        "uncompared: it passes the directory file's checks, and directory file {} fails one: missing field \
+         `format` at line 1 column 2; under `--uncompared` a run that starts on it admits it as its first \
+         directory, compared with no earlier directory: version 2; zone_hold false; host_roles_max 10; host 11 \
+         listed, active, ",
+        configured.display()
+    );
+    assert!(line.starts_with(&opens), "{line}");
+    assert!(
+        line.ends_with("shard 2 listed, units 64, slots 3, slot_units 3, entries 64"),
+        "{line}"
+    );
 }

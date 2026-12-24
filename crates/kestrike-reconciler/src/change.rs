@@ -1,6 +1,6 @@
 //! This module formats initial directory listings and changes between checked directories.
 
-use kestrike::failover::records::Layout;
+use kestrike::failover::records::{Host, Layout};
 use kestrike::failover::zone_loop::directory::{
     Directory, DirectoryState, HostEntry, ReconcilerProjection,
 };
@@ -146,6 +146,16 @@ pub fn listing(first: &Keyed) -> Vec<String> {
         out.push(format!("shard {number} listed, {}", values(entry.layout)));
     }
     out
+}
+
+pub fn retired(next: &Keyed, prior: Option<&Keyed>) -> Vec<Host> {
+    let retired = |entry: &HostEntry| entry.state == DirectoryState::Retired;
+    let before = |host| prior.and_then(|(prior, _)| prior.host(host));
+    let hosts = next.0.hosts().iter().filter(|entry| retired(entry));
+    hosts
+        .filter(|entry| !before(entry.host).is_some_and(retired))
+        .map(|entry| entry.host)
+        .collect()
 }
 
 #[cfg(test)]

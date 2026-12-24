@@ -2,7 +2,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use super::{Keyed, listing, phrases};
+use super::{Keyed, listing, phrases, retired};
 use crate::directory::read_keyed;
 use crate::fixture::{DIRECTORY, Scratch};
 
@@ -246,4 +246,30 @@ fn a_listing_names_every_value_of_a_directory_and_each_key_by_its_digest() {
             );
         }
     }
+}
+
+#[test]
+fn the_retired_hosts_of_a_change_are_those_it_newly_lists_retired() {
+    let scratch = Scratch::new("change-retired");
+    let numbers = |hosts: Vec<kestrike::failover::records::Host>| {
+        hosts.iter().map(|host| host.get()).collect::<Vec<_>>()
+    };
+    let prior = keyed(&scratch, "prior.json", |directory| {
+        directory["hosts"][0]["state"] = json!("retired");
+    });
+    let next = keyed(&scratch, "next.json", |directory| {
+        directory["version"] = json!(2);
+        directory["hosts"][0]["state"] = json!("retired");
+        directory["hosts"][1]["state"] = json!("retired");
+        directory["hosts"].as_array_mut().unwrap().push(json!({
+            "host": 13, "instance": "i-0000000000000000d", "zone": 1, "partition": 3, "color": 4, "state": "retired"
+        }));
+        for (list, digit) in [("report_keys", "3"), ("request_keys", "4")] {
+            let key = json!({ "host": 13, "key": digit.repeat(64) });
+            directory[list].as_array_mut().unwrap().push(key);
+        }
+    });
+    assert_eq!(numbers(retired(&next, Some(&prior))), [12, 13]);
+    assert_eq!(numbers(retired(&next, None)), [11, 12, 13]);
+    assert!(retired(&prior, Some(&prior)).is_empty());
 }

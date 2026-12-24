@@ -103,3 +103,57 @@ fn the_unit_restarts_every_exit_but_the_three_that_wait_for_an_operator() {
         .collect();
     assert_eq!(kept, [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE)]);
 }
+
+#[test]
+fn check_takes_its_optional_words_in_any_order_and_each_at_most_once() {
+    let parsed = |tail: &[&str]| {
+        let head = ["check", "--config", "/c", "--candidate", "/n"];
+        let words: Vec<String> = head
+            .iter()
+            .chain(tail)
+            .map(|word| (*word).to_owned())
+            .collect();
+        parse(&words)
+    };
+    let host = |number| kestrike::failover::records::Host::new(number).unwrap();
+    let words = |prior: Option<&str>, retire: &[u64], uncompared| {
+        Ok(Command::Check {
+            config: PathBuf::from("/c"),
+            candidate: PathBuf::from("/n"),
+            words: crate::check::Words {
+                prior: prior.map(PathBuf::from),
+                retire: retire.iter().copied().map(host).collect(),
+                uncompared,
+            },
+        })
+    };
+    assert_eq!(parsed(&[]), words(None, &[], false));
+    assert_eq!(parsed(&["--prior", "/k"]), words(Some("/k"), &[], false));
+    assert_eq!(
+        parsed(&[
+            "--retire",
+            "13",
+            "--uncompared",
+            "--prior",
+            "/k",
+            "--retire",
+            "7"
+        ]),
+        words(Some("/k"), &[13, 7], true)
+    );
+    let refused: [&[&str]; 10] = [
+        &["--prior"],
+        &["--prior", "/k", "--prior", "/k"],
+        &["--retire"],
+        &["--retire", "0"],
+        &["--retire", "+13"],
+        &["--retire", "13 "],
+        &["--retire", "18446744073709551616"],
+        &["--retire", "13", "--retire", "13"],
+        &["--uncompared", "--uncompared"],
+        &["--retired", "13"],
+    ];
+    for tail in refused {
+        assert!(parsed(tail).is_err(), "{tail:?}");
+    }
+}

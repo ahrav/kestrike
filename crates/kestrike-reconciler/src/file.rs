@@ -224,15 +224,28 @@ fn pinned(path: &Path, access: Access) -> Result<File, FileError> {
 }
 
 fn bytes(pin: &File, limit: u64) -> Result<Vec<u8>, FileError> {
+    held(pin, limit).map(|(_, bytes)| bytes)
+}
+
+fn held(pin: &File, limit: u64) -> Result<(File, Vec<u8>), FileError> {
     let file = reopened(pin).map_err(FileError::Io)?;
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
+    (&file)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(FileError::Io)?;
     if bytes.len() as u64 > limit {
         return Err(FileError::TooLarge(limit));
     }
-    Ok(bytes)
+    Ok((file, bytes))
+}
+
+pub(crate) fn read_held(
+    path: &Path,
+    limit: u64,
+    access: Access,
+) -> Result<(File, Vec<u8>), FileError> {
+    held(&pinned(path, access)?, limit)
 }
 
 /// The `format` field of the JSON object `bytes` holds, read with every other field ignored, so a file of another

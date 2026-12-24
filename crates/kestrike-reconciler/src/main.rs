@@ -20,9 +20,10 @@ use kestrike::failover::report::status::SCHEMA;
 use kestrike::failover::rollout::Family;
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
-use kestrike_reconciler::check::{self, Refused};
+use kestrike_reconciler::check::{self, Refused, Words};
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, Service};
+use kestrike_reconciler::install::{self, Order, Real, Stopped};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
@@ -64,8 +65,24 @@ fn main() -> ExitCode {
         Command::Check {
             config,
             candidate,
-            prior,
-        } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
+            words,
+        } => return ExitCode::from(check(&config, &candidate, &words)),
+        Command::Install {
+            config,
+            candidate,
+            sha256,
+            lock,
+            words,
+        } => {
+            let order = Order {
+                config: &config,
+                candidate: &candidate,
+                sha256: &sha256,
+                lock: &lock,
+                words: &words,
+            };
+            return ExitCode::from(install(&order));
+        }
         Command::Init { config } => (config, init),
         Command::Run { config } => (config, run),
         Command::Verdict { config } => (config, verdict),
@@ -80,13 +97,15 @@ fn main() -> ExitCode {
     ExitCode::from(serve(&service))
 }
 
-fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> u8 {
+fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
     let shown = candidate.display();
-    match check::check(config, candidate, prior) {
+    match check::check(config, candidate, words) {
         Ok(checked) => {
             let _ = writeln!(
                 std::io::stdout(),
-                "kestrike-reconciler: candidate {shown}: {checked}"
+                "kestrike-reconciler: candidate {shown}: {checked}\nkestrike-reconciler: candidate {shown}: \
+                 SHA-256 of its bytes {}",
+                checked.digest
             );
             cli::EXIT_OK
         }
@@ -97,6 +116,28 @@ fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> u8 {
         Err(refused) => {
             cli::report(format_args!("candidate {shown}: {refused}"));
             cli::EXIT_CONFIG
+        }
+    }
+}
+
+fn install(order: &Order<'_>) -> u8 {
+    let shown = order.candidate.display();
+    match install::install(order, &mut Real) {
+        Ok(installed) => {
+            let _ = writeln!(
+                std::io::stdout(),
+                "kestrike-reconciler: candidate {shown}: {}\nkestrike-reconciler: candidate {shown}: {installed}",
+                installed.checked
+            );
+            cli::EXIT_OK
+        }
+        Err(Stopped::Refused(None, Refused::Config(error))) => {
+            cli::report(format_args!("{}: {error}", order.config.display()));
+            cli::EXIT_CONFIG
+        }
+        Err(stopped) => {
+            cli::report(format_args!("candidate {shown}: {stopped}"));
+            stopped.code()
         }
     }
 }
