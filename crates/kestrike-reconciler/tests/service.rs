@@ -2616,8 +2616,8 @@ mod long_ticks {
     }
 
     /// Runs the child over `shards` shards under `shape` and returns its exit code, its standard error and
-    /// shard 1's state in each tick's `status.json`.
-    fn run(
+    /// each tick's `status.json`.
+    fn documents(
         name: &str,
         shards: u32,
         tick_us: u64,
@@ -2650,7 +2650,7 @@ mod long_ticks {
         let mut child = ServiceChild(command.spawn().unwrap());
         let code = exit_code(&mut child);
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        let states = (1..=LAST_TICK).map(|tick| {
+        let documents = (1..=LAST_TICK).map(|tick| {
             let document = match tick {
                 LAST_TICK => read_json(&scratch.path().join("state").join("status.json")),
                 _ => read_json(&scratch.path().join(format!("status-{tick}.json"))),
@@ -2658,11 +2658,26 @@ mod long_ticks {
             assert_eq!(document["tick"], json!(tick), "{name}: {document}");
             assert_eq!(document["overran"], json!(true), "{name}: {document}");
             assert_eq!(document["complete"]["volumes"], json!(true), "{name}");
-            let rows = document["shards"].as_array().unwrap();
-            let first = rows.iter().find(|row| row["shard"] == json!(1)).unwrap();
-            first["state"].clone()
+            document
         });
-        (code, log, states.collect())
+        (code, log, documents.collect())
+    }
+
+    fn state(document: &Value) -> Value {
+        let rows = document["shards"].as_array().unwrap();
+        let first = rows.iter().find(|row| row["shard"] == json!(1)).unwrap();
+        first["state"].clone()
+    }
+
+    /// `run` returns the child's exit code, standard error, and shard 1's state for each tick.
+    fn run(
+        name: &str,
+        shards: u32,
+        tick_us: u64,
+        shape: Shape,
+    ) -> (Option<i32>, String, Vec<Value>) {
+        let (code, log, documents) = documents(name, shards, tick_us, shape);
+        (code, log, documents.iter().map(state).collect())
     }
 
     const CONTINUED: [&str; LAST_TICK] = ["VolumeImpaired", "Replacing", "Replacing", "Replacing"];
@@ -2693,11 +2708,19 @@ mod long_ticks {
             ),
         ];
         for (name, shape) in shapes {
-            let (code, log, states) = run(name, 2, TICK_US, shape);
+            let (code, log, documents) = documents(name, 2, TICK_US, shape);
             assert_eq!(code, Some(0), "{name}: {log}");
+            let states: Vec<Value> = documents.iter().map(state).collect();
             assert_eq!(states, CONTINUED, "{name}: {log}");
+            let seven = "the census and three reads a shard";
+            for document in &documents {
+                let took = |field: &str| document[field].as_u64().unwrap();
+                let length_us = took("ended_us") - took("observed_us");
+                assert_eq!(length_us, 7 * READ_US, "{name}, {seven}: {document}");
+                let store = &document["complete"]["store"];
+                assert_eq!(store, &json!(true), "{name}: {document}");
+            }
             for tick in 1..=LAST_TICK {
-                let seven = "the census and three reads a shard";
                 let overrun =
                     format!("tick {tick} took 2800000 us, longer than tick_us (1000000 us)");
                 assert!(log.contains(&overrun), "{name}, {seven}: {log}");
@@ -2851,6 +2874,29 @@ mod long_ticks {
             "tick started {} us after the previous one",
             7 * READ_US + print_us
         );
+        assert_eq!(log.matches(&gap).count(), LAST_TICK - 1, "{log}");
+    }
+
+    #[test]
+    fn a_line_on_a_slow_publish_that_blocks_past_the_bound_restarts_the_error_run() {
+        let (publish_us, line_us) = (1_500_000, 2 * DEADLINE_US + TICK_US + 1);
+        let shape = Shape {
+            read_us: READ_US,
+            publish_us,
+            line_us,
+            ..Shape::default()
+        };
+        let (code, log, states) = run("line-still", 2, TICK_US, shape);
+        assert_eq!(code, Some(0), "{log}");
+        assert_eq!(states, ["VolumeImpaired"; LAST_TICK], "{log}");
+        let slow = "published and printed its status for 1500000 us, longer than tick_us";
+        assert_eq!(log.matches(slow).count(), LAST_TICK, "{log}");
+        for tick in 1..=LAST_TICK {
+            let line = format!("tick {tick} made no progress for {line_us} {STILL}");
+            assert!(log.contains(&line), "{log}");
+        }
+        let started_us = 7 * READ_US + publish_us + line_us;
+        let gap = format!("tick started {started_us} us after the previous one");
         assert_eq!(log.matches(&gap).count(), LAST_TICK - 1, "{log}");
     }
 
