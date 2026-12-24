@@ -1,18 +1,32 @@
 //! The second judgment starts a judge after every catalog record passes the shape rule, and
 //! `receipt` and `credit` take the last of two modules.
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::{Checkout, Rejudges, request};
 use crate::args::Parsed;
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::python;
+use crate::restart::{Start, started_again};
 use crate::verify_receipts::arguments::parse;
+use crate::verify_receipts::children::{JUDGE, READ};
 use crate::verify_receipts::credit::Refused;
 use crate::verify_receipts::quint_cases::Runner;
 use crate::verify_receipts::quint_declaration::QuintDeclaration;
-use crate::verify_receipts::rejudge::{Expectation, recredit};
+use crate::verify_receipts::rejudge::{Expectation, LaneJudges, recredit};
 use crate::verify_receipts::starts::Starts;
 
 fn checkout() -> PathBuf {
@@ -30,7 +44,8 @@ fn again(records: &str) -> Vec<Refused> {
     let evidence = Scratch::new("verify-receipts-rejudges");
     let inventory = json::parse(r#"{"qualified": {"fuzz": {"rows": []}}}"#).unwrap();
     let judges = Rejudges {
-        checkout: Ok(Checkout {
+        top: &top,
+        checkout: OnceCell::from(Ok(Checkout {
             top: &top,
             quint: Runner::new(Starts::own(&top)),
             declaration: QuintDeclaration::new(&top),
@@ -38,7 +53,7 @@ fn again(records: &str) -> Vec<Refused> {
             inventory: inventory.clone(),
             fuzz: vec![Text::from("fuzz")],
             qualified: Vec::new(),
-        }),
+        })),
         starts: Starts::own(&top),
     };
     let [revision, run, attempt] = ["r1", "77", "2"].map(Text::from);
@@ -216,4 +231,173 @@ fn the_second_judgment_refuses_a_record_whose_id_passes_256_characters_ahead_of_
         named,
         [("malformed-record", &text(at), &text(reason.to_owned()))]
     );
+}
+
+/// The judges read the checkout at their first judgment and keep that read: a checkout that
+/// reads answers from its catalog, and a top that holds no checkout answers each judgment with
+/// the fault of its one read.
+#[test]
+fn the_judges_read_the_checkout_at_their_first_judgment_and_keep_that_read() {
+    let top = checkout();
+    let judges = Rejudges::new(&top);
+    assert!(judges.checkout.get().is_none());
+    assert_eq!(judges.malformed_records(), Ok(Vec::new()));
+    assert!(matches!(judges.checkout.get(), Some(Ok(_))));
+
+    let bare = Scratch::new("verify-receipts-rejudges-bare");
+    let judges = Rejudges::new(&bare.0);
+    assert!(judges.checkout.get().is_none());
+    let fault = judges
+        .malformed_records()
+        .expect_err("the top holds no inventory");
+    assert!(
+        fault.to_string().starts_with("Crash: unreadable "),
+        "{fault}"
+    );
+    fs::create_dir(bare.0.join("scripts")).expect("the directory is made");
+    fs::write(bare.0.join("scripts/test-inventory.json"), "{}").expect("the file is written");
+    assert_eq!(judges.malformed_records(), Err(fault));
+}
+
+const STARTED: &str = "KESTRIKE_REJUDGE_CHILD_STARTED";
+const ROLE: &str = "KESTRIKE_REJUDGE_CHILD_ROLE";
+
+/// The inventory a case writes into the FIFO at the checkout's inventory path.
+const FED: &str = r#"{"qualified": {"fuzz": {"rows": []}}}"#;
+
+/// `WAIT` bounds the role's run and the feeder's loop.
+const WAIT: Duration = Duration::from_secs(120);
+
+/// The role serves the aggregate's child that the lines of `words` spell, for the checkout `top`,
+/// both in the directory `ROLE` names. It writes its process id there ahead of the child's first
+/// step, and the child's exit code and document behind its last.
+#[test]
+fn role_of_a_child_of_the_aggregate() {
+    if started_again(STARTED).is_none() {
+        return;
+    }
+    let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
+    let id = std::process::id().to_string();
+    fs::write(directory.join("pid"), id).expect("the role writes its id");
+    let words = fs::read_to_string(directory.join("words")).expect("the words are read");
+    let words: Vec<OsString> = words.lines().map(OsString::from).collect();
+    let mut out = Vec::new();
+    let code = super::child(&directory.join("top"), &words, &mut out);
+    let document = format!("exit {code}: {}", String::from_utf8_lossy(&out));
+    fs::write(directory.join("document"), document).expect("the role writes the document");
+}
+
+/// The soft limit of the address space that the `limits` file of a process states.
+fn address_space(limits: &Path) -> String {
+    let limits = fs::read_to_string(limits).expect("the limits are read");
+    let line = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max address space"));
+    let soft = line.and_then(|line| line.split_whitespace().next());
+    soft.expect("the limits state the address space").to_owned()
+}
+
+/// `fed` offers the FIFO `inventory` a writer once each millisecond until `done` holds. The
+/// kernel admits a writer that does not block only while a reader holds the FIFO open, so each
+/// writer it admits shows an open by the role, whose id stands in `pid`. For the first writer of
+/// each open that `fed` tells apart, it notes whether the role's address-space limit differs from
+/// the limit of this process, which the role started with, and writes [`FED`].
+fn fed(inventory: PathBuf, pid: PathBuf, done: Arc<AtomicBool>) -> thread::JoinHandle<Vec<bool>> {
+    thread::spawn(move || {
+        let own = address_space(Path::new("/proc/self/limits"));
+        let ends = Instant::now() + WAIT;
+        let mut bounded = Vec::new();
+        let mut held = false;
+        let mut writing = OpenOptions::new();
+        writing.write(true).custom_flags(libc::O_NONBLOCK);
+        while !done.load(Ordering::Relaxed) && Instant::now() < ends {
+            match writing.open(&inventory) {
+                Ok(mut end) if !held => {
+                    let role = fs::read_to_string(&pid).expect("the role wrote its id");
+                    let limits = PathBuf::from(format!("/proc/{role}/limits"));
+                    bounded.push(address_space(&limits) != own);
+                    end.write_all(FED.as_bytes())
+                        .expect("the role holds the FIFO");
+                    held = true;
+                }
+                Ok(_) => {}
+                Err(_) => held = false,
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        bounded
+    })
+}
+
+/// `served` runs the role on `words` for a checkout whose inventory is a FIFO, with the evidence
+/// directory `evidence` beside it holding `receipt` as its `receipt.json` where one is given.
+/// `words` holds `EVIDENCE` for the directory's path. It returns what [`fed`] noted at each open
+/// of the inventory, and the role's document.
+fn served(evidence: &str, receipt: Option<&str>, words: &[&str]) -> (Vec<bool>, String) {
+    let scratch = Scratch::new("verify-receipts-child");
+    let inventory = scratch.0.join("top/scripts/test-inventory.json");
+    fs::create_dir_all(inventory.parent().expect("a directory")).expect("the directory is made");
+    let mode = Mode::from_raw_mode(0o600);
+    mknodat(CWD, inventory.as_path(), FileType::Fifo, mode, 0).expect("the FIFO is made");
+    let lane = scratch.0.join(evidence);
+    fs::create_dir(&lane).expect("the evidence directory is made");
+    if let Some(receipt) = receipt {
+        fs::write(lane.join("receipt.json"), receipt).expect("the receipt is written");
+    }
+    let lane = lane.to_str().expect("the scratch path is text");
+    let words: Vec<&str> = words
+        .iter()
+        .map(|word| if *word == "EVIDENCE" { lane } else { word })
+        .collect();
+    fs::write(scratch.0.join("words"), words.join("\n")).expect("the words are written");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
+        .args([
+            "--exact",
+            "verify_receipts::command::tests::role_of_a_child_of_the_aggregate",
+            "--test-threads=1",
+        ])
+        .env(ROLE, &scratch.0);
+    let start = Start::of(&mut command, STARTED);
+    let done = Arc::new(AtomicBool::new(false));
+    let feeder = fed(inventory, scratch.0.join("pid"), Arc::clone(&done));
+    let output = crate::restart::bounded(command, WAIT);
+    done.store(true, Ordering::Relaxed);
+    let bounded = feeder.join().expect("the feeder ends");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    start.expect_taken();
+    let document = fs::read_to_string(scratch.0.join("document")).expect("the role served");
+    (bounded, document)
+}
+
+/// A reading child runs no judge, so it opens no committed input of the checkout: no writer
+/// finds a reader at the inventory's FIFO while the child reads its artifact.
+#[test]
+fn a_reading_child_opens_no_inventory_of_the_checkout() {
+    let words = [READ, "EVIDENCE", "r1", "unselected", "classify"];
+    let (opens, document) = served("evidence-x-77-2", None, &words);
+    assert_eq!(opens, [false; 0], "the child opened the inventory");
+    assert_eq!(document, "exit 0: {\"value\": {\"unread\": true}}\n");
+}
+
+/// A judging child opens the checkout's inventory under its address-space bound alone: at each
+/// open the feeder tells apart, the child's limit differs from the limit it started with. The
+/// lane's judge then reads the checkout, whose inventory is no regular file, and the child
+/// answers with that read's fault as the lane's refusal.
+#[test]
+fn a_judging_child_reads_the_checkout_under_its_address_space_bound() {
+    let receipt = r#"{"job": "fuzz", "module": null}"#;
+    let digest = python::hexdigest(br#"{"job":"fuzz","module":null}"#);
+    let words = [JUDGE, "EVIDENCE", "r1", "77", "2", digest.as_str()];
+    let (opens, document) = served("evidence-fuzz-77-2", Some(receipt), &words);
+    assert!(!opens.is_empty(), "the child opened no inventory");
+    assert_eq!(opens, vec![true; opens.len()], "an open ahead of the bound");
+    let refused = "exit 0: {\"value\": [{\"code\": \"unbound-input\", \"record\": null, \
+                   \"reason\": \"the lane's evidence cannot be judged again: unreadable ";
+    assert!(document.starts_with(refused), "{document}");
 }
