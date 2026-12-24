@@ -3798,7 +3798,7 @@ fn the_preparation_makes_no_entry_under_tmpdir() {
     File::open(&scratch)
         .and_then(|opened| opened.set_modified(past))
         .expect("the directory's time is set");
-    let version = Command::new(bash())
+    let version = Command::new("/bin/bash")
         .args([
             "-c",
             r#"printf '%s' "$((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))""#,
@@ -3809,25 +3809,54 @@ fn the_preparation_makes_no_entry_under_tmpdir() {
         .parse()
         .expect("bash prints its version");
     let scratch_text = scratch.to_str().expect("the scratch path reads as UTF-8");
-    let mut env = vec![("TMPDIR", scratch_text)];
     if version >= 501 {
-        env.push(("BASH_COMPAT", "5.0"));
+        patch(
+            &tree,
+            "the compatibility level",
+            "\n  POSIXLY_CORRECT=1\n",
+            "\n  POSIXLY_CORRECT=1 BASH_COMPAT=5.0\n",
+            1,
+        );
     }
-    let output = tree.start(
-        &tree.launcher(),
-        &tree.at("caller"),
-        &tree.default_path(),
-        &env,
-        &["scan-weakened-tests"],
-    );
+    let start = || {
+        tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[("TMPDIR", scratch_text)],
+            &["scan-weakened-tests"],
+        )
+    };
+    let modified = || {
+        fs::metadata(&scratch)
+            .and_then(|status| status.modified())
+            .expect("the directory's time reads")
+    };
+    let output = start();
     ran("a call with its own TMPDIR", &output, 1);
-    let modified = fs::metadata(&scratch)
-        .and_then(|status| status.modified())
-        .expect("the directory's time reads");
-    assert_eq!(modified, past, "an entry was made or removed under TMPDIR");
+    assert_eq!(
+        modified(),
+        past,
+        "an entry was made or removed under TMPDIR"
+    );
     assert_eq!(
         fs::read_dir(&scratch).expect("the directory lists").count(),
         0
+    );
+
+    patch(
+        &tree,
+        "the control",
+        "  export RUSTUP_AUTO_INSTALL=0\n",
+        "  export RUSTUP_AUTO_INSTALL=0\n  : <<<x\n",
+        1,
+    );
+    let output = start();
+    ran("the control", &output, 1);
+    assert_ne!(
+        modified(),
+        past,
+        "the control: a here-string of the preparation makes an entry under TMPDIR"
     );
 }
 
