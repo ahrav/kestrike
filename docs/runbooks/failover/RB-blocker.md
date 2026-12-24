@@ -365,7 +365,8 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   (`entries.store.unavailable` rises), a registrant outside them is the unread case of the invariant and no
   deviation until a poll reads the record. While the entry reads as in the Precondition,
   it shows on the device read of this step's Action alone; a later judgment of each path can read it. A parked
-  restart issues only role reads, and its park has three ends: a stop request, a changed role, and a role read
+  restart issues only role reads, and its park has these ends, beside the two further ones that
+  [What the code does](#what-the-code-does) lists: a stop request, a changed role, and a role read
   that fails on a store client that has withdrawn, which ends the process as a rerun (`wait` and `wait_with` in
   `host/serve.rs`). That rerun runs the restart again, its Report #1 judges the holder, and the entry then
   reads that rerun's check, which step 3 routes. A tenure withdrawn `unheld` keeps its poll's cadence, with a
