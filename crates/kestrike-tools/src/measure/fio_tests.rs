@@ -2201,9 +2201,8 @@ fn a_random_section_of_more_than_u32_max_least_blocks_names_the_64_bit_generator
     );
 }
 
-#[test]
-fn a_write_rate_job_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
-    let workload = workload_with(&[
+fn restarted() -> Workload {
+    workload_with(&[
         (
             "\"large_object_bytes\": 1048576",
             "\"large_object_bytes\": 491520",
@@ -2212,7 +2211,12 @@ fn a_write_rate_job_that_restarts_its_pass_counts_one_more_sync_at_each_restart(
         ("[0, 1]", "[1, 1]"),
         ("\"raw_flush\": false", "\"raw_flush\": true"),
         ("\"saturation_s\": 1", "\"saturation_s\": 30"),
-    ]);
+    ])
+}
+
+#[test]
+fn a_write_rate_job_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
+    let workload = restarted();
     let verdict = judge(&workload, RESTARTED.as_bytes()).expect("the run is judged");
     assert_eq!(verdict.lines().len(), 7);
     let stands = moved(RESTARTED, "write-rate", "write", 8788, 3_237_888_000);
@@ -3350,6 +3354,7 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     let workload = flushed_mixed();
     let slow = latency(FLUSHED, "write-rate", "write", "max", 1_500_000);
     let slow = latency(&slow, "write-rate", "sync", "max", 2_500_000);
+    let slow = synced(&slow, "write-rate", 949);
     for (total, held) in [(1014u128, true), (1015, false)] {
         let output = whole(&slow, "write-rate", "job_runtime", total);
         let output = member(&output, "write-rate", "write", "runtime", total + 1);
@@ -3406,6 +3411,7 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     let busy = latency(FLUSHED, "write-rate", "write", "max", 887_000);
     let busy = latency(&busy, "write-rate", "write", "mean", "850000.000000");
     let busy = latency(&busy, "write-rate", "sync", "max", 6_198_000);
+    let busy = synced(&busy, "write-rate", 949);
     for (total, held) in [(1009u128, true), (1017, true), (1018, false)] {
         let output = whole(&busy, "write-rate", "job_runtime", total);
         let output = member(&output, "write-rate", "write", "runtime", total + 1);
@@ -3421,11 +3427,50 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     }
     assert_eq!(
         Refusal::Overtime("read".to_owned()).to_string(),
-        "job read: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds"
+        "job read: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, twice where its syncs are below the most its writes and passes give, and 1 percent of its seconds"
     );
 }
 
 const MARK: u128 = 987_654_321_987_654_321;
+
+#[test]
+fn a_write_rate_job_whose_syncs_leave_room_for_an_uncounted_final_sync_takes_its_longest_sync_twice()
+ {
+    let first = latency(FLUSHED, "write-rate", "write", "max", 1_500_000);
+    let first = latency(&first, "write-rate", "sync", "max", 2_500_000);
+    let again = moved(RESTARTED, "write-rate", "write", 8788, 3_237_888_000);
+    assert_eq!(
+        again, RESTARTED,
+        "three passes begun again: 8,791 syncs at the most"
+    );
+    let again = latency(&again, "write-rate", "write", "max", 11_500_000);
+    let again = latency(&again, "write-rate", "sync", "max", 18_500_000);
+    for (workload, output, syncs, total, held) in [
+        (flushed_mixed(), &first, 949u128, 1014u128, true),
+        (flushed_mixed(), &first, 949, 1015, false),
+        (flushed_mixed(), &first, 948, 1016, true),
+        (flushed_mixed(), &first, 948, 1017, false),
+        (restarted(), &again, 8791, 30_330, true),
+        (restarted(), &again, 8791, 30_331, false),
+        (restarted(), &again, 8790, 30_348, true),
+        (restarted(), &again, 8790, 30_349, false),
+        (restarted(), &again, 8788, 30_348, true),
+        (restarted(), &again, 8788, 30_349, false),
+    ] {
+        let output = synced(output, "write-rate", syncs);
+        let output = whole(&output, "write-rate", "job_runtime", total);
+        let output = member(&output, "write-rate", "write", "runtime", total + 1);
+        let judged = judge(&workload, output.as_bytes());
+        match held {
+            true => assert!(judged.is_ok(), "{syncs} syncs at {total} ms: {judged:?}"),
+            false => assert_eq!(
+                judged,
+                Err(Refusal::Overtime("write-rate".to_owned())),
+                "{syncs} syncs at {total} ms"
+            ),
+        }
+    }
+}
 
 fn unshaped(marked: &str, key: &str) -> [String; 2] {
     let value = format!("\"{key}\" : {MARK}");

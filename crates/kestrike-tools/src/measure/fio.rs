@@ -635,7 +635,7 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Overtime(job) => write!(
                 f,
-                "job {job}: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds"
+                "job {job}: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, twice where its syncs are below the most its writes and passes give, and 1 percent of its seconds"
             ),
             Refusal::Behind(job) => write!(
                 f,
@@ -1231,8 +1231,22 @@ fn judged(
             }
         };
         let mut grace = longest(driven(job))? + seconds * 10_000_000;
+        let mut counted = None;
         if syncing(job) {
-            grace += longest("sync")?;
+            let (sync, path) = side(&job.name, "sync")?;
+            let syncs = integer(sync, "total_ios", &path)?;
+            let pass_syncs = match whole_passes {
+                true => 0,
+                false => bytes / (span - least + 1),
+            };
+            let most_syncs = requests + pass_syncs;
+            let longest_sync = longest("sync")?;
+            let final_sync_uncounted = syncs < most_syncs;
+            grace += match final_sync_uncounted {
+                true => 2 * longest_sync,
+                false => longest_sync,
+            };
+            counted = Some((syncs, most_syncs));
         }
         let one_job = seconds * 1_000_000_000 + grace;
         if total * 1_000_000 > job_count * one_job || (runtime - 1) * 1_000_000 > one_job {
@@ -1244,18 +1258,13 @@ fn judged(
         if requests == 0 {
             return Err(Refusal::NoBytes(job.name.clone()));
         }
-        if syncing(job) {
+        if let Some((syncs, most_syncs)) = counted {
             let (sync, path) = side(&job.name, "sync")?;
-            let syncs = integer(sync, "total_ios", &path)?;
             let (latency, path) = child(sync, "lat_ns", &path)?;
             if integer(latency, "N", &path)? != syncs {
                 return Err(Refusal::Samples(job.name.clone()));
             }
-            let pass_syncs = match whole_passes {
-                true => 0,
-                false => bytes / (span - least + 1),
-            };
-            if syncs + 1 < requests || syncs > requests + pass_syncs {
+            if syncs + 1 < requests || syncs > most_syncs {
                 return Err(Refusal::Sync(job.name.clone()));
             }
         }
