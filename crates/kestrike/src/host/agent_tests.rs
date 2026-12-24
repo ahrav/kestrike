@@ -5358,6 +5358,70 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
     assert_eq!(read(&own[0]), carried);
 }
 
+/// A status whose entry names the cause `clock` with no class, or a class beside another cause or none, gives the
+/// report no entry, and the report seals with the entry of the host's other volume: the agent's seal is not refused,
+/// at the first turn behind the status and again one report past the freshness bound with the other volume alone
+/// refreshed. The status is the final one of a held load and, in a second pass, a serving one with its tenure. An
+/// agent that hands such an entry to its writer has the whole report refused for it.
+#[test]
+fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s_entry_seals() {
+    use crate::failover::report::ClockClass;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let other = reporting_status(2);
+    let held = held_load_final(&records[0], run(7));
+    let serving = reporting_status(1);
+    let unpaired = |status: Status, cause, class| Status {
+        entry: status.entry.map(|entry| VolumeEntry {
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            load_cause: cause,
+            clock_class: class,
+            ..entry
+        }),
+        ..status
+    };
+    let clocked = Some(LoadCause::Clock);
+    let cases = [
+        (
+            "a held load, clock with no class",
+            unpaired(held, clocked, None),
+        ),
+        (
+            "a held load, a class beside saved",
+            unpaired(held, Some(LoadCause::Saved), Some(ClockClass::Contract)),
+        ),
+        (
+            "a tenure, clock with no class",
+            unpaired(serving, clocked, None),
+        ),
+        (
+            "a tenure, a class beside no cause",
+            unpaired(serving, None, Some(ClockClass::Other)),
+        ),
+    ];
+    for (name, status) in cases {
+        let mut agent = synced(&records, &[status, other]);
+        for (now, fresh) in [
+            (REPORT_US, &[][..]),
+            (STALE_US + 2 * REPORT_US, &[other][..]),
+        ] {
+            let inputs = Inputs {
+                statuses: fresh,
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            let out = agent.turn(now, inputs);
+            assert_eq!(out.seal_refused, None, "{name} at {now}");
+            let report = out.report.expect("a report is due");
+            let sealed = Reader::default().accept(&report, reader_key).unwrap();
+            let shards: Vec<u32> = (sealed.entries.iter())
+                .map(|entry| entry.shard.get())
+                .collect();
+            assert_eq!(shards, [2], "{name} at {now}");
+        }
+    }
+}
+
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
 /// status seals its entry; the same status with a serving state on the entry, a served count above zero, no
 /// refusal, a tenure other than its target's, no exit label or no target seals none.
@@ -5511,6 +5575,31 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         ),
         "the held entry carries the load's cause and the clock's class"
     );
+    let unpaired = [
+        RefusedLoad {
+            refusal: LoadRefusal::Unrestorable,
+            cause: Some(crate::storage::LoadCause::Clock),
+            class: None,
+            ..load
+        },
+        RefusedLoad {
+            cause: Some(crate::storage::LoadCause::Saved),
+            class: Some(crate::failover::report::ClockClass::Contract),
+            ..load
+        },
+        RefusedLoad {
+            cause: None,
+            class: Some(crate::failover::report::ClockClass::MissingInput),
+            ..load
+        },
+    ];
+    for load in unpaired {
+        assert_eq!(
+            built(&held, Some(load), completed),
+            None,
+            "{load:?}: a cause and a class the entry's code cannot hold"
+        );
+    }
     assert_eq!(built(&Exit::Stopped, Some(load), completed), None);
     assert_eq!(built(&Exit::Retire(target), Some(load), completed), None);
     assert_eq!(built(&held, None, completed), None);

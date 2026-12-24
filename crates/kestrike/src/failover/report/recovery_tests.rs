@@ -1119,6 +1119,48 @@ fn a_cold_fallback_record_stands_through_refused_and_completed_attempts_until_an
     );
 }
 
+/// A cold-fallback record holds the cause `saved` or `limit` alone. A recording of the cause `clock` leaves the
+/// status as it stood, with no record where none stood and with the earlier record and its acknowledgment state
+/// where one stood, and an open entry that reads the cause `clock` with a class reports no cold fallback. A
+/// recorder or a reader that takes every cause fails the first or the last comparison.
+#[test]
+fn a_cold_fallback_record_holds_saved_or_limit_and_a_clock_cause_records_none() {
+    use crate::failover::report::{ClockClass, Metadata};
+    let target = Target::of(&shard_record(4));
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, target);
+    assert_eq!(status.fallen_back(), None, "clock records nothing");
+    assert_eq!(status, RecoveryStatus::NO_ATTEMPT);
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        let recorded = FellBack {
+            refusal: LoadRefusal::StaleWrite,
+            cause,
+        };
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        status.fell_back(recorded.refusal, cause, target);
+        assert_eq!(status.fallen_back(), Some(recorded), "{cause:?}");
+        let kept = status;
+        status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, target);
+        assert_eq!(status, kept, "{cause:?}: a clock recording changes nothing");
+        let open = cold_entry(target, Some(recorded));
+        assert_eq!(open.fell_back(), Some(recorded), "{cause:?}");
+    }
+    let clocked = VolumeEntry {
+        tenure: cold_entry(target, None).tenure,
+        metadata: Some(Metadata::Open),
+        load_refusal: Some(LoadRefusal::Unrestorable),
+        load_cause: Some(LoadCause::Clock),
+        clock_class: Some(ClockClass::MissingInput),
+        ..cold_entry(target, None)
+    };
+    assert_eq!(clocked.encode().map(|_| ()), Ok(()), "the entry encodes");
+    assert_eq!(
+        clocked.fell_back(),
+        None,
+        "an open entry of the cause clock"
+    );
+}
+
 fn cold_entry(attach: Target, reported: Option<super::FellBack>) -> VolumeEntry {
     use crate::failover::report::Metadata;
     use crate::net::ownership::ActivatedEpoch;

@@ -34,7 +34,8 @@ pub struct RecoveryStatus {
     dropped: Option<Target>,
 }
 
-/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped.
+/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
+/// drops behind ([`LoadCause::droppable`]), so a record names no clock class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FellBack {
     pub refusal: LoadRefusal,
@@ -160,8 +161,10 @@ impl RecoveryStatus {
     /// The cold-fallback record persists until the first start after [`RecoveryStatus::acknowledge`] takes an entry
     /// that reports the record.
     pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause, dropped: Target) {
-        self.fell_back = Some((FellBack { refusal, cause }, false));
-        self.dropped = Some(dropped);
+        if cause.droppable() {
+            self.fell_back = Some((FellBack { refusal, cause }, false));
+            self.dropped = Some(dropped);
+        }
     }
 
     pub fn fallen_back(&self) -> Option<FellBack> {

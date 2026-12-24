@@ -1294,14 +1294,14 @@ listed! {
 
 const _: () = assert!(
     LOAD_CAUSES.len() == 3,
-    "cause codes 1 to 3 fill bits 3 and 4 of the flags byte; a fourth code would land on the spent bit, bit 5"
+    "cause codes 1 to 3 stand below the clock class's codes; a fourth cause would take the code of a class"
 );
 
 /// The first code of the cause `Clock` in the three-bit code that bits 3, 4 and 7 of the flags byte hold, bit 7 its
 /// high bit: 0 is no cause, 1 and 2 are `Saved` and `Limit`, [`CLOCK`] to 6 are the cause `Clock` with the class at
 /// each position of [`CLOCK_CLASSES`], and [`REFUSED`] names no pair.
 const CLOCK: u8 = 3;
-/// The one value of the three-bit code that names no cause and no class; the decoder refuses it.
+/// The one value of the three-bit code that stands for none of the seven pairs; the decoder refuses it.
 const REFUSED: u8 = 7;
 
 const _: () = assert!(
@@ -1520,11 +1520,19 @@ impl VolumeEntry {
         activated && self.recovery.refused_bump_hold() && *self == diagnostic
     }
 
-    /// An entry reports a cold fallback when `load_refusal` and `load_cause` are present and `metadata` is
-    /// `Some(Metadata::Open)`.
+    /// An entry reports a cold fallback when `load_refusal` is present, `load_cause` is a cause the fallback drops
+    /// behind ([`LoadCause::droppable`]) and `metadata` is `Some(Metadata::Open)`.
     pub fn fell_back(&self) -> Option<FellBack> {
         let (refusal, cause) = (self.load_refusal?, self.load_cause?);
-        (self.metadata == Some(Metadata::Open)).then_some(FellBack { refusal, cause })
+        let dropped = cause.droppable() && self.metadata == Some(Metadata::Open);
+        dropped.then_some(FellBack { refusal, cause })
+    }
+
+    /// Whether the entry names a clock class exactly beside the load cause `Clock`, the one pairing the code of
+    /// its flags byte holds. The encoder refuses an entry that fails it, and a seal refuses the whole report for
+    /// one such entry, so [`VolumeEntry::held_load`] and the host agent admit an entry only where this holds.
+    pub fn classed(&self) -> bool {
+        (self.load_cause == Some(LoadCause::Clock)) == self.clock_class.is_some()
     }
 
     /// Returns `true` when `tenure` identifies a waiting standby's takeover target (WAITING-TARGET).
@@ -1565,7 +1573,7 @@ impl VolumeEntry {
         };
         let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
         let refused = self.load_refusal.is_some() && !bump;
-        activated && refused && *self == held
+        activated && refused && self.classed() && *self == held
     }
 
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts

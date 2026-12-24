@@ -1749,8 +1749,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// The warm load's refusal, when the attach's metadata outcome is `Unloadable`, with what the tenure reports
     /// beside it: the cause the load recorded, the class of the clock's reason beside the cause `Clock`, the
     /// retention account once the load's stage recorded one, and the attach's completed reads. A load refused with
-    /// the cause `Clock` records its reason, since `ClockReason::of` names one for every verdict the recovery
-    /// clock's checks return, so the class stands beside that cause. [`Self::report_entry_at`] takes the refusal,
+    /// the cause `Clock` records its reason: the warm load gives that cause only for the verdicts `ClockReason::of`
+    /// names, a malformed pair reading `Saved` and an expired one being left out, so the class stands beside that
+    /// cause. [`Self::report_entry_at`] takes the refusal,
     /// the cause and the class from this value, so the owner's entry and the final entry of a bring-up held on the
     /// refusal agree.
     pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
@@ -1759,6 +1760,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return None;
         };
         let warm = self.volume.recovery_report().warm;
+        debug_assert!(
+            warm.cause != Some(crate::storage::LoadCause::Clock) || warm.reason.is_some(),
+            "a load refused with the cause `Clock` records its reason"
+        );
         Some(crate::failover::report::RefusedLoad {
             refusal,
             cause: warm.cause,

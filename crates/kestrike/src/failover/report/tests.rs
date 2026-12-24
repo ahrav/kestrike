@@ -3481,7 +3481,7 @@ fn a_sealed_schema_5_report_refuses_by_schema() {
     let bytes = unhex(refusal["bytes"].as_str().unwrap());
     assert_eq!(
         (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x05"[..], report_len(1))
+        (&b"HRPT\0\x05"[..], 48 + 226 + 509 + TAG_LEN)
     );
     let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
     assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
