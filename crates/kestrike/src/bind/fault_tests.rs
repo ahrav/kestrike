@@ -1684,23 +1684,11 @@ fn the_declared_cases_carry_the_required_names_and_the_bound() {
     }
 }
 
-static SLOW: Gate = Gate::new();
-
-/// The control models a 20-second return time.
 #[test]
 fn a_case_that_returns_behind_ten_seconds_is_witnessed() {
-    const RETURNS_AT: Duration = Duration::from_secs(20);
-    let slow = case("control/slow", || SLOW.hold());
-    let mut run = Run::start(&slow);
-    run.wait = Box::new(|returned, bound| {
-        SLOW.open();
-        let arrived = returned.recv_timeout(WATCHDOG);
-        if bound < RETURNS_AT {
-            return Err(RecvTimeoutError::Timeout);
-        }
-        arrived
-    });
-    run.judge();
+    witness(&case("control/slow", || {
+        thread::sleep(Duration::from_secs(20))
+    }));
 }
 
 #[test]
