@@ -106,6 +106,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     or /tmp where it names none: a TMPDIR inside the tree, its Git directories or the evidence, or\n\
     one at or under a directory that a user other than the caller and root owns, or that its group\n\
     or others can write with no sticky bit, is exit 2.\n\
+    A stored run of the workspace, the loom or the tlc lane is judged where its evidence\n\
+    holds commit.txt, which the lane writes ahead of its first build, with HEAD's commit and\n\
+    one line feed: evidence with no such record, or with another commit, is exit 2.\n\
     For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
     exit 2, and exact tests are exit 2. A run of one job is judged in the evidence directory\n\
     its runner wrote, and a join of shards as the run its shards name: the caller's\n\
@@ -131,14 +134,20 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     its steps; a LOOM_ entry at either reading is exit 2, and its detail states both readings.\n\
     A stored run's detail says that Cargo's env table is unread, and neither detail claims\n\
     the bounds a model ran under. Evidence with no loom-env.txt or with a variable recorded\n\
-    there, and a receipt whose pins name no one version of Loom, are exit 2. --mutant reruns\n\
+    there, a lane receipt that binds no digest of that file or another digest than its bytes\n\
+    give, and a receipt whose pins name no one version of Loom, are exit 2. --mutant reruns\n\
     each test of the selection through reproduce-test --release under --cfg loom and no\n\
     LOOM_ variable, with a watchdog of 3600 seconds a test.\n\
     For the tlc lane row judges a record of the judge's own profile; exact tests, a record of\n\
     another profile and a record of another job are exit 2. EVIDENCE names the lane's evidence\n\
     directory or an intact copy of it, with the receipt the lane's judge saved there. A run\n\
-    that the lane's judge refused as a whole attributes no case, so it is exit 2 with the\n\
-    lane's reason. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\
+    that the lane's judge refused as a whole attributes no case: one that the lane's limit\n\
+    stopped is exit 3, and every other is exit 2 with the lane's reason, under --mutant as\n\
+    well. A credited receipt gives a verdict where the lane ended on it: an\n\
+    exit.txt of the evidence that records another exit than 0, and a failure.txt there, are\n\
+    exit 2. An entry directly under tla/ whose name ends in .tla or .cfg and that is no\n\
+    regular file of the checkout and of HEAD is exit 2, ahead of the lane and at the run's\n\
+    close. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\
     under the caller's home directory, where the lane keeps the pinned JDK and TLA+ tools jar\n\
     and checks both against the digests of verification/tlc/expected.json; a cold cache needs\n\
     GH_TOKEN, and the run takes the lane's whole time. A case's entry in a detail is its name\n\
