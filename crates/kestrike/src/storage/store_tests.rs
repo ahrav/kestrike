@@ -125,6 +125,18 @@ pub(crate) fn seeded_under(session: &crate::storage::Session) -> Shared {
     store
 }
 
+pub(crate) fn naming_store(session: &crate::storage::Session) -> Shared {
+    let target = session.target();
+    planted(&instance_reach(ShardRecord {
+        shard: session.shard(),
+        generation: target.generation,
+        owner: target.owner,
+        attempts: target.attempts,
+        active: session.active(),
+        ..record()
+    }))
+}
+
 /// One attempt: read the shard record, refuse unless `host` owns it, and bump `E`.
 pub(crate) fn attempt(
     client: &mut Client<Shared, MemLog>,
@@ -1874,7 +1886,7 @@ fn watermark_round_trips_through_its_file_log() {
     };
     owner.replace(&read, fenced).unwrap();
     let mark = owner.watermark().clone();
-    let bytes = mark.encode();
+    let bytes = mark.encode().unwrap();
     assert_eq!(
         bytes.len(),
         64 * (1 + 64),
@@ -1915,20 +1927,36 @@ fn watermark_round_trips_through_its_file_log() {
     );
 
     let directory = fresh_directory("watermark");
-    for path in [
-        directory.join("mark.tmp"),
-        directory.join(".tmp"),
-        PathBuf::new(),
-        directory.join(".."),
-    ] {
-        assert_eq!(
-            FileLog::new(path.clone())
-                .map(|_| ())
-                .map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::InvalidInput),
-            "{path:?}: a log never takes another log's staging name"
-        );
-    }
+    let refused = [
+        ("mark.tmp", true),
+        ("mark.TMP", true),
+        ("mark.Tmp", true),
+        (".tmp", true),
+        ("mark.t\u{ad}mp", true),
+        ("mark.tmp\u{200b}", true),
+        ("mark.tmp.", true),
+        ("", false),
+        ("..", false),
+        ("mark/", false),
+        ("mark/.", false),
+    ];
+    let seen = refused.map(|(name, _)| {
+        let path = match name {
+            "" => PathBuf::new(),
+            name => directory.join(name),
+        };
+        let log = FileLog::new(path).map(|_| ()).map_err(|error| {
+            let text = error.to_string();
+            let named = text.contains(&format!("{name:?}")) && text.contains("\".tmp\"");
+            (error.kind(), named)
+        });
+        (name, log)
+    });
+    assert_eq!(
+        seen,
+        refused.map(|(name, staging)| (name, Err((std::io::ErrorKind::InvalidInput, staging)))),
+        "(the path's last name, (the refusal, the error names the staging name and the suffix))"
+    );
     for name in ["mark", "mark.next"] {
         let mut log = FileLog::new(directory.join(name)).unwrap();
         assert_eq!(
@@ -1952,6 +1980,54 @@ fn watermark_round_trips_through_its_file_log() {
         Err(std::io::ErrorKind::InvalidData)
     );
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
+    use super::store::{FileLog, Watermark, WatermarkLog};
+
+    let directory = fresh_directory("watermark-long");
+    let limit = libc::PATH_MAX as usize;
+    let room = |parent: &std::path::Path| limit.saturating_sub(parent.as_os_str().len() + 1);
+    let mut parent = directory.clone();
+    while room(&parent) > 250 {
+        parent.push("d".repeat(200));
+    }
+    std::fs::create_dir_all(&parent).unwrap();
+    let of = |bytes: usize| parent.join("w".repeat(bytes - (limit - room(&parent))));
+    let (longest, past) = (of(limit - 1), of(limit));
+    let mark = Watermark::default();
+
+    let mut log = FileLog::new(longest.clone()).unwrap();
+    let recorded = log.record(&mark).map_err(|error| error.kind());
+    let loaded = log.load().map_err(|error| error.kind());
+    let reloaded = log.reload().map_err(|error| error.kind());
+    let refused = FileLog::new(past.clone())
+        .map(drop)
+        .map_err(|error| error.kind());
+    let written = crate::bind::Mappings::write_kept(&past, &mark.encode().unwrap())
+        .map(drop)
+        .map_err(|error| error.kind());
+    let opened = std::fs::File::open(&past)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    assert_eq!(
+        (longest.as_os_str().len(), recorded, loaded, reloaded),
+        (limit - 1, Ok(()), Ok(mark.clone()), Ok(mark)),
+        "(the bytes of the longest path, its record, its load, its reload)"
+    );
+    assert_eq!(
+        (past.as_os_str().len(), refused, written, opened),
+        (
+            limit,
+            Err(std::io::ErrorKind::InvalidInput),
+            Ok(()),
+            Err(Some(libc::ENAMETOOLONG))
+        ),
+        "(the bytes of the path one byte longer, a log at it, the record writer at it, an open of it)"
+    );
 }
 
 /// The file log raises a mark by rewriting its slot in place: across a fence of every page and repeated proofs the
@@ -2014,8 +2090,8 @@ fn file_log_raises_each_mark_in_place() {
         .unwrap();
     assert_eq!(FileLog::new(fresh).unwrap().load().unwrap(), mark);
 
-    let mut bytes = Watermark::encode(&mark);
-    let free = Watermark::default().encode();
+    let mut bytes = Watermark::encode(&mark).unwrap();
+    let free = Watermark::default().encode().unwrap();
     bytes[64 * 2..64 * 3].copy_from_slice(&free[64 * 2..64 * 3]);
     assert_eq!(Watermark::decode(&bytes), Err(CodecError::Flag));
     std::fs::remove_dir_all(&directory).unwrap();
@@ -3364,6 +3440,84 @@ fn a_failed_log_write_fails_every_result_of_a_raised_key_in_the_batch() {
     withdrawn(&mut owner);
 }
 
+/// [`Client::read_until`] ends its reads at the result its caller refuses. The caller refuses the third of four
+/// pages: the fourth receives no request, the results of the three keys read return, and one log write records the
+/// marks the second and third reads raised, the first page's mark being held from an earlier read (the first row).
+/// Where that one log write fails, each result of a raised key answers the log's error, the refused one among them,
+/// the held page's result returns its value, the log keeps what it held and the client is withdrawn (the second
+/// row). A read that returns no value is shown to the caller as any result is: the caller refuses it, the two keys
+/// behind it receive no request, the error returns in its place, and with no mark raised no log write is made (the
+/// third row).
+#[test]
+fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_log_write() {
+    let log_error = Err(StoreError::Log);
+    let unavailable = Err(StoreError::Unavailable);
+    for (row, fails, faulted, answered, writes) in [
+        ("the log records", false, false, &[Ok(()); 3][..], 1),
+        (
+            "the log fails",
+            true,
+            false,
+            &[Ok(()), log_error, log_error],
+            1,
+        ),
+        (
+            "an error is refused",
+            false,
+            true,
+            &[Ok(()), unavailable],
+            0,
+        ),
+    ] {
+        let store = Shared::new();
+        let keys = paged(&store, 4);
+        let log = Counted::default();
+        let mut owner = Client::open(store.clone(), log.clone()).unwrap();
+        owner.read::<CoveragePage>(keys[0]).unwrap();
+        let (opened, held) = (log.writes.get(), log.log.held());
+        let asked = |key: &Key| store.0.borrow().requests(key);
+        let unread: Vec<u64> = keys.iter().map(asked).collect();
+        if faulted {
+            store.schedule(Arm::Pass);
+            store.schedule(Arm::Unavailable);
+        }
+        log.log.fail.set(fails);
+        let mut shown = 0;
+        let results = owner.read_until::<CoveragePage>(&keys, |read| {
+            shown += 1;
+            read.is_err() || shown == 3
+        });
+        log.log.fail.set(false);
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.as_ref().map(|_| ()).map_err(|&error| error))
+                .collect::<Vec<_>>(),
+            answered,
+            "{row}: the results of the keys read"
+        );
+        assert_eq!(
+            shown,
+            answered.len(),
+            "{row}: the results shown to the caller"
+        );
+        for at in shown..keys.len() {
+            assert_eq!(
+                asked(&keys[at]),
+                unread[at],
+                "{row}: key {at}, behind the refusal, receives no request"
+            );
+        }
+        assert_eq!(log.writes.get(), opened + writes, "{row}: the log writes");
+        if fails {
+            assert_eq!(log.log.held(), held, "{row}: the log keeps what it held");
+            withdrawn(&mut owner);
+        } else {
+            assert_eq!(&log.log.held(), owner.watermark(), "{row}");
+        }
+    }
+}
+
 /// A regression in the middle of a batched write withdraws the client: the earlier write returns with its mark
 /// durable, the regressed write returns the regression, and the later write returns [`StoreError::Withdrawn`]
 /// without reaching the store.
@@ -4171,6 +4325,7 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
                 Ok(Watermark::default())
             }
         };
+        let displaced = std::fs::read(&aside).unwrap();
         let raised = owner.bump(&read).map(|_| ());
         if raised != Err(StoreError::Log) {
             unreported.push((case, raised, load()));
@@ -4180,6 +4335,11 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
         }
         withdrawn(&mut owner);
         assert_eq!(load(), survivor, "{case}: the path holds none of the raise");
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            displaced,
+            "{case}: the file under the other name holds none of the raise"
+        );
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(&aside).unwrap();
     }
@@ -4522,6 +4682,48 @@ fn a_batch_read_that_unwinds_after_a_raise_withdraws_the_client() {
             later,
             Err(StoreError::Withdrawn),
             "the log does not hold the mark the unwound batch raised"
+        );
+    }
+}
+
+/// The step as the batch read above (WATERMARK): its first read raised a mark in memory and the caller it shows that
+/// result to unwinds, ahead of the log write, so once the unwind is caught the client is withdrawn and no later call
+/// returns the key's value. The sibling is shown the same results with no unwind: the log holds the raised marks and
+/// the later read returns the value.
+#[test]
+fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
+    for unwinds in [false, true] {
+        let store = Shared::new();
+        let keys = paged(&store, 2);
+        let log = MemLog::default();
+        let mut reader = Client::open(store.clone(), log.clone()).unwrap();
+        let held = log.held();
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let shown = |read: Result<&CoveragePage, StoreError>| {
+                assert!(read.is_ok() && !unwinds, "the caller unwinds");
+                false
+            };
+            reader.read_until(&keys, shown).len()
+        }));
+        let later = reader.read::<CoveragePage>(keys[0]).map(drop);
+        if !unwinds {
+            assert_eq!(step.ok(), Some(2), "the step returned");
+            assert_ne!(log.held(), held, "the log holds the raised marks");
+            assert_eq!(later, Ok(()));
+            assert_eq!(reader.alarm(), super::store::Alarm::Clear);
+            continue;
+        }
+        assert!(step.is_err(), "the caller unwound on the first result");
+        assert_eq!(log.held(), held, "the unwound step recorded nothing");
+        assert_eq!(
+            reader.alarm(),
+            super::store::Alarm::Log,
+            "the unwound step withdraws the client"
+        );
+        assert_eq!(
+            later,
+            Err(StoreError::Withdrawn),
+            "the log does not hold the mark the unwound step raised"
         );
     }
 }
@@ -5121,8 +5323,8 @@ fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
 /// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` for format 4 before the
 /// first store request.
 #[test]
-fn a_create_commits_only_a_format_inside_the_declared_write_range() {
-    use crate::failover::records::Reach;
+fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
+    use crate::failover::records::{Reach, SHARD_CREATE_MAX};
     use crate::failover::rollout::{Family, FormatSet};
     type Create =
         fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
@@ -5144,11 +5346,19 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
     for (version, record) in records {
         let encoded = record.encode();
         assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]), version);
-        let declared = (lowest..=highest).contains(&u32::from(version));
-        assert_eq!(declared, version < 4, "the declared range is 2 to 3");
+        assert!(
+            (lowest..=highest).contains(&u32::from(version)),
+            "the declared range holds format {version}"
+        );
+        let creatable = version <= SHARD_CREATE_MAX;
+        assert_eq!(
+            creatable,
+            version < 4,
+            "a create introduces formats 2 and 3"
+        );
         for (at, create) in creates.into_iter().enumerate() {
             let store = Shared::new();
-            if !declared {
+            if !creatable {
                 store.schedule(Arm::Unavailable);
             }
             let created = create(&mut client(&store), record);
@@ -5156,7 +5366,7 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
                 let held = store.0.borrow();
                 held.keys().map(|key| held.commit_count(key)).sum::<usize>()
             };
-            if declared {
+            if creatable {
                 assert_eq!(created.map(Read::into_value), Ok(record), "{version} {at}");
                 let stored = store.0.borrow().current(&key).cloned().unwrap();
                 assert_eq!(stored.value, encoded, "{version} {at}");
@@ -5175,19 +5385,18 @@ fn a_create_commits_only_a_format_inside_the_declared_write_range() {
 }
 
 #[test]
-fn a_format_4_create_is_refused_under_the_declared_write_range() {
-    use crate::failover::records::Reach;
+fn a_format_4_create_is_refused_below_the_end_of_the_declared_write_range() {
+    use crate::failover::records::{Reach, SHARD_CREATE_MAX, SHARD_SUCCESSOR_MAX};
     use crate::failover::rollout::{Family, FormatSet};
     let declared = FormatSet::current().versions(Family::ShardRecord).writes;
     assert_eq!(
         declared,
-        (2, 3),
-        "premise: the rollout gate declares shard writes 2 to 3"
+        (2, u32::from(SHARD_SUCCESSOR_MAX)),
+        "premise: the rollout gate declares shard writes up to the successor's format"
     );
-    assert_eq!(
-        declared.1,
-        u32::from(crate::failover::records::SHARD_CREATE_MAX),
-        "the client's create ceiling is the one the rollout gate declares"
+    assert!(
+        u32::from(SHARD_CREATE_MAX) < declared.1,
+        "the client's create ceiling lies below the end of the declared range"
     );
     let store = Shared::new();
     store.schedule(Arm::Unavailable);
@@ -5196,7 +5405,7 @@ fn a_format_4_create_is_refused_under_the_declared_write_range() {
             .create_shard(single_reach(Reach::Instance))
             .map(drop),
         Err(StoreError::Codec(CodecError::Version)),
-        "a format-4 create is refused under the range 2 to 3"
+        "a format-4 create is refused above the create ceiling"
     );
     unused_arm(&store);
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);

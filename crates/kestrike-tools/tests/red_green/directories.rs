@@ -141,17 +141,16 @@ fn the_runner_copy_and_the_worktrees_are_created_in_the_checked_temporary_direct
 }
 
 /// A receipt whose path a directory, a file or a link already takes cannot be written: the proven run
-/// is refused with the receipt's path and its result, and the planted file stays as it was.
+/// is refused with the receipt's path and its result, and the planted file stays as it was. At the
+/// path the refusal names stands what the row plants: a directory, a file of the planted bytes or a
+/// link to the planted file.
 #[test]
 fn a_receipt_that_cannot_be_written_is_refused() {
     let fx = Fixture::new();
     let planted = fx.state.join("planted.txt");
     write(&planted, "planted\n");
-    let shape = regex_lite(
-        "red-green refused: the receipt ",
-        "/receipt.json could not be written: ",
-        "; proven",
-    );
+    let (opens, names) = ("red-green refused: the receipt ", " could not be written: ");
+    let shape = regex_lite(opens, "/receipt.json could not be written: ", "; proven");
     for outcome in ["block-receipt", "file-receipt", "link-receipt"] {
         fx.plan(&format!(r#"{{"head": {{"attempt": "{outcome}"}}}}"#));
         let done = fx.red_green(&Call::default());
@@ -159,6 +158,26 @@ fn a_receipt_that_cannot_be_written_is_refused() {
         assert!(shape(done.line()), "{outcome}: {}", done.line());
         assert!(!done.stderr.contains("receipt: "), "{outcome}");
         assert_eq!(read(&planted), "planted\n");
+        let named = done.line().strip_prefix(opens);
+        let (receipt, _) = named
+            .and_then(|rest| rest.split_once(names))
+            .expect("the refusal names the receipt");
+        let receipt = Path::new(receipt);
+        let kind = fs::symlink_metadata(receipt)
+            .unwrap_or_else(|error| panic!("{outcome}: {}: {error}", receipt.display()))
+            .file_type();
+        match outcome {
+            "block-receipt" => assert!(kind.is_dir(), "{outcome}: {kind:?}"),
+            "file-receipt" => {
+                assert!(kind.is_file(), "{outcome}: {kind:?}");
+                assert_eq!(read(receipt), "planted\n", "{outcome}");
+            }
+            _ => {
+                assert!(kind.is_symlink(), "{outcome}: {kind:?}");
+                let aim = fs::read_link(receipt).expect("the planted link reads");
+                assert_eq!(aim, planted, "{outcome}");
+            }
+        }
         fx.assert_checkout_unchanged();
     }
 }

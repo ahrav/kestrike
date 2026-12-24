@@ -15,8 +15,8 @@ use crate::failover::evidence::{
     Census, Holding, NotSole, Pair, Registrant, Report, ReservationType, find_from,
 };
 use crate::failover::poll::{self, Holder, Reads, Verdict};
-use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{RecordedPair, Registration, VolumeRecord};
+use crate::failover::reconcile::{StandbyGate, foreign};
+use crate::failover::records::{Layout, RecordedPair, Registration, VolumeRecord};
 use crate::failover::retire::Target;
 use crate::failover::serving::{self, Cause, Event, Machine, Operation, Outcome, State, Token};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
@@ -146,6 +146,11 @@ pub struct ServingAuthority {
     pub(super) pending_fence: Option<super::fence::Fenced>,
     /// The warm source a restart's or takeover's record names, which the attach moves into its metadata owner.
     pub(super) warm: Option<Box<super::warm::WarmSource>>,
+    /// The layout of the volume record the restart, takeover or fresh activation judged before it built this
+    /// authority, which the attach binds where the authority carries no warm source
+    /// ([`bound_layout`](Self::bound_layout)); `None` for an authority built from no volume record, whose volume
+    /// admits no checkpoint unit and no suffix work.
+    pub(super) layout: Option<Layout>,
     pub(super) label: crate::storage::recovery::Labeled,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
@@ -418,6 +423,7 @@ impl ServingAuthority {
             held: false,
             pending_fence: None,
             warm: None,
+            layout: None,
             label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
@@ -433,36 +439,47 @@ impl ServingAuthority {
         }
     }
 
-    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and on a driver that states reservation limits the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach reads the named slot in place of the probes. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
+    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and on a driver that states reservation limits the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach's bootstrap probes both root slots and then reads the named slot and its suffix blocks in place of the cold RESET, and the volume record's layout moves in beside it, so a cold attach binds the layout a warm attach would read under. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
     pub fn restarted(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
         restarted: crate::failover::restart::Restarted,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
         let attach = restarted.attach();
-        let (session, fenced, (recorded, ended), fencing, warm, ended_pairs) =
+        let (session, fenced, (recorded, ended), fencing, (layout, warm), ended_pairs) =
             restarted.into_parts();
         let mut authority = Self::crossed(bounds, clock, session, fenced, (recorded, ended_pairs));
         authority.attach = attach;
         authority.ended_admitted = ended;
         authority.warm = warm.map(Box::new);
+        authority.layout = Some(layout);
         (authority, fencing)
     }
 
     /// Creates the authority for a fresh activation that reached the fencing boundary and returns its coverage
-    /// fencing.
+    /// fencing. The authority carries the layout of the enrollment's volume record, which its cold attach binds.
     pub fn activated(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
         activated: crate::failover::fresh::Activated,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
         let attach = activated.attach();
-        let (session, fenced, fencing, recorded, ended) = activated.into_parts();
+        let (session, fenced, fencing, (recorded, ended), layout) = activated.into_parts();
         let authority = Self {
             attach,
+            layout: Some(layout),
             ..Self::crossed(bounds, clock, session, fenced, (recorded, ended))
         };
         (authority, fencing)
+    }
+
+    /// The layout the attach binds for its volume's checkpoint units and suffix blocks: the layout the warm source
+    /// reads the named slot and the suffix blocks under, and with no warm source the volume record's layout the
+    /// authority carries. A restart or takeover builds both from one volume record, so they are one value. `None`
+    /// for an authority that carries neither, whose volume admits no layout.
+    pub(crate) fn bound_layout(&self) -> Option<Layout> {
+        let read = self.warm.as_deref().map(|source| *source.layout());
+        read.or(self.layout)
     }
 
     pub(crate) fn labeled(self, label: crate::storage::recovery::Labeled) -> Self {
@@ -479,8 +496,17 @@ impl ServingAuthority {
         self.warm.take()
     }
 
+    /// This authority carrying `layout` as its volume record's layout, as a restart, a takeover and a fresh
+    /// activation carry theirs, so its cold attach binds `layout`.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn laid_out(self, layout: Layout) -> Self {
+        Self {
+            layout: Some(layout),
+            ..self
+        }
+    }
+
     /// The warm source a restart or takeover named, until the attach takes it.
-    #[cfg(test)]
     pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
         self.warm.as_deref()
     }
@@ -507,7 +533,7 @@ impl ServingAuthority {
     }
 
     /// The fixture authority of [`fixture`](Self::fixture) under `session`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn fixture_under(session: Session) -> Self {
         Self::fixture_limits_under(super::gate_fixture::limits(), session)
     }
@@ -538,7 +564,7 @@ impl ServingAuthority {
     }
 
     /// A serving authority over `limits` whose machine holds the token for the fixture's own pair before the fencing boundary, under `session`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn fixture_limits_under(
         limits: super::super::device::ReservationLimits,
         session: Session,
@@ -548,7 +574,7 @@ impl ServingAuthority {
 
     /// A serving authority over `limits` whose machine holds the token for `pair` before the fencing boundary, under `session`; a volume
     /// attached under a persisted local record takes that record's pair, which the gate's Report shows as holder.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn fixture_pair_under(
         limits: super::super::device::ReservationLimits,
         session: Session,
@@ -876,6 +902,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     }
 
     /// Requires that no Report is pending: the periodic path checks [`authority_report_due`](Self::authority_report_due), and the gate submits its Report only while no gate command is outstanding, before any periodic Report.
+    ///
+    /// Every Report requires a reading above any recorded clock-fault sample. In `PreBoundary`, `Recovering` and `Serving`, a judged Report can open or renew a window, so the reading must also exceed any recorded close. In `Withdrawn`, every judgment keeps the window closed, so only the clock-fault cutoff applies. In `Closed`, [`authority_report_due`](Self::authority_report_due) returns `false`, and the gate exits before its submission step.
+    ///
+    /// # Errors
+    ///
+    /// Clock unavailability, a reading below the last sample and ordinal exhaustion yield `Unsent::Deferred`. A reading at or below the last clock fault's sample also yields `Unsent::Deferred`, as does a reading at or below the recorded close in `PreBoundary`, `Recovering` or `Serving`. `Unsent::Refused` carries the driver's refusal of the submit.
     pub(super) fn submit_report(&mut self) -> Result<CommandToken, Unsent> {
         let a = &mut self.authority;
         debug_assert!(a.report.is_none(), "one Report at a time");
@@ -884,7 +916,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .now_us()
             .filter(|now| *now >= a.now)
             .ok_or(Unsent::Deferred)?;
-        if (a.machine.expired_at().max(a.faulted_at)).is_some_and(|at| now <= at) {
+        let renews = matches!(
+            a.machine.state(),
+            State::PreBoundary | State::Recovering | State::Serving
+        );
+        let close = a.machine.expired_at().filter(|_| renews);
+        if close.max(a.faulted_at).is_some_and(|at| now <= at) {
             return Err(Unsent::Deferred);
         }
         let token = self.submit_ordered(|ordinal| ReservationCommand::Report {
@@ -910,7 +947,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         let submitted = self.table.submit_reservation(command(ordinal), ordinal);
         withdrawal.returned();
-        let token = submitted.map_err(Unsent::Refused)?;
+        let token = match submitted {
+            Ok(token) => token,
+            Err(refusal) => {
+                self.queue_full |= super::tick::queue_full(refusal);
+                return Err(Unsent::Refused(refusal));
+            }
+        };
         self.authority.ordinal = ordinal;
         Ok(token)
     }
@@ -1226,6 +1269,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 self.authority.refusal = telemetry;
             }
         }
+        // If `observe_driver_loss` unwinds, the turn treats the device as lost before resuming the panic.
+        let loss_read =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.observe_driver_loss()));
+        let device_lost = !matches!(loss_read, Ok(false));
+        // A Report can renew the window only when `loss_read` is `Ok(false)`. If `device_lost` is set and `trigger` is `None`, a current Report closes the window at the latest deadline sample.
         match (trigger, refusal, own) {
             (Some(_), ..) if let Some(cause) = hold => {
                 self.authority_apply(Event::Withdraw(cause));
@@ -1233,7 +1281,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             (Some(trigger), ..) => {
                 self.authority_apply(Event::Withdraw(Cause::Report(trigger)));
             }
-            (None, None, Some(pair)) if current && judged => {
+            (None, None, Some(pair)) if current && judged && !device_lost => {
                 self.authority_apply(Event::OwnHolder(serving::OwnReport {
                     pair,
                     lineage,
@@ -1248,6 +1296,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             }
             _ => {}
         }
+        if let Err(payload) = loss_read {
+            std::panic::resume_unwind(payload);
+        }
         true
     }
 
@@ -1255,38 +1306,45 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     ///
     /// WINDOW-IS-AVAILABILITY: a Report-basis window starts at the submission time of a Report this volume submitted and judged, so [`Self::authority_terminal`] applies that Report's [`Event::OwnHolder`] and this dispatcher rejects every [`Event::OwnHolder`] as [`serving::Rejection::Unsupported`].
+    ///
+    /// After the deadline pass and the [`Event::OwnHolder`] check, the dispatcher reads the fencing basis once. The record basis caps an [`Event::Expire`] stamp at the latest deadline sample. On the Report basis, if the stamp exceeds the sample, the dispatcher applies the expiry first at the sample to bound the window end, then at the stamp to keep the recorded close at or above the stamp.
+    ///
+    /// Both expiry steps act in `PreBoundary`, `Recovering` and `Serving`; in `Withdrawn` and `Closed`, each step preserves the window fields and the recorded close. In `Serving`, [`Self::submit_report`] defers a due Report when the reading is at or below the recorded close. After withdrawal, [`Self::submit_report`] can submit a rejudge Report at or below the close recorded before withdrawal.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;
+        if let Event::OwnHolder(_) = event {
+            let state = self.authority.machine.state();
+            return Outcome::Rejected(serving::Rejection::Unsupported { state });
+        }
+        let record = self.record_basis();
         let event = match event {
-            Event::OwnHolder(_) => {
-                let state = self.authority.machine.state();
-                return Outcome::Rejected(serving::Rejection::Unsupported { state });
-            }
-            Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
-                Event::Metadata {
-                    token,
-                    now: now.max(own),
-                    kind,
-                }
-            }
+            Event::Metadata { token, now, kind } if faulted || record => Event::Metadata {
+                token,
+                now: now.max(own),
+                kind,
+            },
             Event::Metadata { token, now, kind } => {
-                let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
                 let live = self.authority.machine.metadata(&token, own, kind);
                 if !matches!(live, Outcome::Admitted(_)) {
                     return live;
                 }
+                let faulted_at = self.authority.faulted_at;
                 Event::Metadata {
                     token,
-                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
-                    // stamp from before that close.
-                    now: closed.map_or(now, |at| now.max(at)),
+                    now: faulted_at.map_or(now, |at| now.max(at)),
                     kind,
                 }
             }
-            _ if !self.record_basis() => event,
+            Event::Expire { now } if record => Event::Expire { now: now.min(own) },
+            Event::Expire { now } => {
+                if now > own {
+                    self.authority_apply(Event::Expire { now: own });
+                }
+                event
+            }
+            event if !record => event,
             Event::Refresh { at } => Event::Refresh { at: at.min(own) },
-            Event::Expire { now } => Event::Expire { now: now.min(own) },
             Event::ReadFailed { sent_at } if sent_at > own => {
                 self.authority_apply(Event::ReadFailed { sent_at: own });
                 Event::Expire { now: own }
@@ -1307,7 +1365,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let renews = a.machine.renews_on_reads();
         let ahead = self.record_basis() && naming.sent_at() > a.now;
         let shared = renews && !naming.single_reach();
-        if ahead || shared || !naming.names(self.tenure()) {
+        // When `record_basis` falls back to `self.table.single_reach()`, `observe_loss_between_ticks` can detect device loss triggered by that query.
+        // `observe_loss_between_ticks` also follows the clock reading of `authority_deadlines`, so while the table's admission is `Open` a device loss latched at that reading rejects the renewal.
+        let device_lost = self.observe_loss_between_ticks();
+        if device_lost || ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();
             return Outcome::Rejected(serving::Rejection::Unsupported { state });
         }
@@ -1404,6 +1465,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// Report with a conclusive count, submitted after the last Report the lapse judged and every later conclusive
     /// Report that listed a deferred pair, lists none of the pairs still deferred. A `report` submitted at or before
     /// the last clock fault's deadline sample reads as `NotSole::Unreadable`, as [`Self::poll_report`] reads it.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a volume record that names another shard than the serving
+    /// session's is no record of this tenure's volume to the admission refresh. The poll takes none of its pairs
+    /// into the recorded pairs, carries none of them and counts it as no record that admits a deferred pair;
+    /// [`poll::poll`] still judges it, and retires on it beside a shard read.
     pub fn owner_poll(
         &mut self,
         holder: &Holder,
@@ -1443,7 +1509,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             Ok(report) if unverified && !fresh(report) => Err(NotSole::Unreadable),
             report => report,
         };
-        let volume = reads.volume.filter(|record| record.volume == holder.volume);
+        let shard = self.authority.session().shard();
+        let volume = (reads.volume)
+            .filter(|record| record.volume == holder.volume && !foreign(record, shard));
         if let Some(record) = volume {
             let a = &mut self.authority;
             a.pending
@@ -1579,11 +1647,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             reclaim_plant::submitted(preempt.ended());
             let submitted = self.submit_ordered(|_| ReservationCommand::PreemptEnded(preempt));
             self.authority.preempt = submitted.as_ref().ok().copied();
-            let armed = self.armed.replace(true);
-            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-            let _ = self.sent(submitted);
-            withdrawal.returned();
-            self.armed.set(armed);
+            Self::with_arm(&mut *self, |this| this.sent(submitted));
             if self.lost {
                 return Vec::new();
             }

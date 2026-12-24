@@ -14,8 +14,8 @@
 //! So each test runs its body in a fresh child process of the test executable. The steps run
 //! once in that child, in order, and the test asserts there on the plain values that run
 //! recorded; the process that runs the other tests keeps its latch, its ops table and its log
-//! as they were. The branches that need SPDK's init to run (an init failure, a timer failure,
-//! a wrong core, a success) need hugepages or a scripted step and are not here.
+//! unchanged. These tests exercise the pre-init hook's failure alone; the branches past DPDK's init
+//! (a timer failure, a wrong core, a success) need hugepages or a scripted step.
 
 use std::path::Path;
 use std::sync::OnceLock;

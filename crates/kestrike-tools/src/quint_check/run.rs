@@ -251,9 +251,8 @@ fn deadline(given: Option<&Integer>, default_seconds: u64) -> Result<Duration, S
 }
 
 fn plain(name: &str) -> Result<&Path, String> {
-    let path = Path::new(name);
-    if path.file_name() == Some(path.as_os_str()) {
-        Ok(path)
+    if crate::paths::single(OsStr::new(name)) {
+        Ok(Path::new(name))
     } else {
         Err(format!("{name:?} is not a plain file name"))
     }
@@ -283,12 +282,25 @@ fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> 
     })();
     result.map_err(|e| at(path, e))
 }
+
+/// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
+/// the shim of the selected binary and stands first on the case's `PATH`. A search path splits at
+/// each colon and quotes none: under a `directory` whose path holds one, `bin` would be no entry
+/// of `PATH`, and the search would miss the shim: it could start a `quint` of a piece of the split
+/// entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
+/// making of `bin`.
 fn replay_environment(
     quint: &OsStr,
     session: bool,
     directory: &Path,
     environ: &Environ,
 ) -> Result<Environ, String> {
+    if directory.as_os_str().as_encoded_bytes().contains(&b':') {
+        return Err(at(
+            directory,
+            "holds a colon, so its bin cannot be one entry of the case's PATH",
+        ));
+    }
     let bin = directory.join("bin");
     mkdir(&bin)?;
     let script = shim(quint, session);
@@ -509,7 +521,8 @@ impl<'a> Runner<'a> {
                 let model = loaded
                     .model("session")
                     .ok_or_else(|| format!("{}: the load holds no session model", f.name))?;
-                super::SessionModel::new(model).map_err(|e| e.0)?
+                let path = source.join(super::session::MODEL);
+                super::SessionModel::new(model, &path).map_err(|e| e.0)?
             }
             _ => super::SessionModel::no_session(),
         };

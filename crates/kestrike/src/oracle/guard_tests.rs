@@ -264,13 +264,103 @@ fn block_comment_end(source: &str, mut at: usize) -> usize {
     bytes.len()
 }
 
+/// `token` must be a subslice of `source`. After `token`, `string_value` expects `=` followed by a
+/// string literal, past white space and comments, and decodes a plain literal with its escapes or a
+/// raw literal. `string_value` returns `None` if either expected lexeme is missing or decoding fails.
+pub(crate) fn string_value(source: &str, token: &str) -> Option<String> {
+    let start = token.as_ptr().addr().checked_sub(source.as_ptr().addr())?;
+    let mut at = start.checked_add(token.len())?;
+    let mut next = || {
+        while at < source.len() {
+            let (kind, end) = lexeme(source, at);
+            let text = &source[at..end];
+            at = end;
+            if !matches!(kind, Lexeme::Space | Lexeme::Comment) {
+                return Some((kind, text));
+            }
+        }
+        None
+    };
+    match next()? {
+        (Lexeme::Punct, "=") => {}
+        _ => return None,
+    }
+    match next()? {
+        (Lexeme::Str, literal) => decoded(literal),
+        _ => None,
+    }
+}
+
+fn decoded(literal: &str) -> Option<String> {
+    if let Some(raw) = literal.strip_prefix('r') {
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        let body = raw.get(hashes..)?.strip_prefix('"')?;
+        let body = body.strip_suffix("#".repeat(hashes).as_str())?;
+        return body.strip_suffix('"').map(str::to_owned);
+    }
+    let body = literal.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            '0' => out.push('\0'),
+            quoted @ ('\\' | '\'' | '"') => out.push(quoted),
+            'x' => {
+                let digits: String = chars.by_ref().take(2).collect();
+                let value = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
+                out.push(char::from(value));
+            }
+            'u' => {
+                (chars.next()? == '{').then_some(())?;
+                let mut digits = String::new();
+                loop {
+                    match chars.next()? {
+                        '}' => break,
+                        '_' => {}
+                        digit => digits.push(digit),
+                    }
+                }
+                (1..=6).contains(&digits.len()).then_some(())?;
+                out.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
+            }
+            '\r' if chars.next_if_eq(&'\n').is_none() => return None,
+            '\n' | '\r' => {
+                while chars
+                    .next_if(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+                    .is_some()
+                {}
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 /// Splits `source` into identifier, `::` and single-character tokens,
-/// dropping whitespace and comments. Each closed string or char literal,
-/// including its suffix, yields one token: `""` for strings and `''` for
-/// chars. An unclosed string becomes `UNTERMINATED`. A lifetime yields its
-/// tick and its name. Raw identifiers and raw lifetimes lose their `r#`
-/// prefix.
+/// dropping whitespace and comments. Each closed string literal, including
+/// its suffix, yields `""` and each closed char literal `''`. A cooked byte
+/// or C string yields its `b` or `c` ahead of the `""`, and a byte char its
+/// `b` ahead of the `''`. An unclosed string becomes `UNTERMINATED`. A
+/// lifetime yields its tick and its name. Raw identifiers and raw lifetimes
+/// lose their `r#` prefix.
 pub(crate) fn tokens(source: &str) -> Vec<&str> {
+    projected(source, false)
+}
+
+/// Splits `source` as [`tokens`] does, except that each closed string or char literal, with its prefix and
+/// suffix, yields one token of its source text and each raw identifier keeps its `r#`.
+pub(crate) fn literal_tokens(source: &str) -> Vec<&str> {
+    projected(source, true)
+}
+
+fn projected(source: &str, literals: bool) -> Vec<&str> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < source.len() {
@@ -278,6 +368,7 @@ pub(crate) fn tokens(source: &str) -> Vec<&str> {
         let text = &source[at..end];
         match kind {
             Lexeme::Space | Lexeme::Comment => {}
+            Lexeme::Str | Lexeme::Char | Lexeme::Word if literals => out.push(text),
             Lexeme::Str => {
                 if text.starts_with("b\"") || text.starts_with("c\"") {
                     out.push(&text[..1]);
@@ -505,6 +596,10 @@ pub(crate) fn sources_within(
             let entered = fs::metadata(&path).unwrap();
             assert!(same(&seen, &entered), "{name}: replaced behind its type");
             sources_within(root, &path, limit, found);
+            // A directory moved out from under its name while the scan
+            // read its entries leaves the read entries' parent unknown.
+            let left = fs::symlink_metadata(&path).unwrap();
+            assert!(same(&seen, &left), "{name}: replaced during its listing");
             continue;
         }
         assert!(kind.is_file(), "{name}: no regular file");
@@ -664,15 +759,15 @@ fn oracle_sources_import_only_std_and_oracle_submodules() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// Each crate of the list stands in one dependency table of the manifest,
-/// but `kept_threads`, which stands in two: the library takes it with no
-/// feature, and the test targets add the feature `child`.
+/// All but three crates in `EXTERNAL_CRATES` appear in exactly one manifest
+/// dependency table; `kept_threads`, `serde` and `serde_json` each appear in
+/// two.
 #[test]
 fn external_crates_list_every_manifest_dependency() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = fs::read_to_string(path).unwrap();
     let mut expected = EXTERNAL_CRATES.map(str::to_string).to_vec();
-    expected.push("kept_threads".to_owned());
+    expected.extend(["kept_threads", "serde", "serde_json"].map(str::to_owned));
     expected.sort();
     assert_eq!(manifest_crates(&manifest), expected);
 }
@@ -910,7 +1005,23 @@ fn cooked_prefixes_share_a_lexeme_and_project_a_separate_token() {
     ] {
         assert_eq!(lexeme(text, 0), (kind, text.len()), "{text}");
         assert_eq!(tokens(text), [mark, placeholder], "{text}");
+        assert_eq!(literal_tokens(text), [text], "{text}");
     }
+}
+
+#[test]
+fn literal_tokens_differ_from_tokens_only_at_closed_literals_and_raw_identifiers() {
+    let source = "f(b\"a\"x, 'c', r#\"d\"#, b'e', r#type, 'r#g, \"h";
+    let kept = ["b\"a\"x", "'c'", "r#\"d\"#", "b'e'", "r#type"];
+    let open = ["'", "g", ",", UNTERMINATED];
+    let head = [
+        "f", "(", kept[0], ",", kept[1], ",", kept[2], ",", kept[3], ",", kept[4], ",",
+    ];
+    assert_eq!(literal_tokens(source), [&head[..], &open[..]].concat());
+    let erased = [
+        "f", "(", "b", "\"\"", ",", "''", ",", "\"\"", ",", "b", "''", ",", "type", ",",
+    ];
+    assert_eq!(tokens(source), [&erased[..], &open[..]].concat());
 }
 
 #[test]

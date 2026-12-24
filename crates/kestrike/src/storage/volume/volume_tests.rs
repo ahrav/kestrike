@@ -3,9 +3,9 @@ use super::super::device::sim::{
     Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
 };
 use super::super::device::{
-    BufferArena, BufferConfig, CommandToken, Completion, DeviceStatus, IO_UNIT, Operation,
-    PoolKind, PoolSpec, QuiesceProgress, Quiesced, Refusal, RefusalReason, Released, SECTOR,
-    SubmitRefusal, TableError,
+    Admission, BufferArena, BufferConfig, Classification, CommandToken, Completion, DeviceStatus,
+    IO_UNIT, Operation, PoolKind, PoolSpec, QuiesceProgress, Quiesced, Refusal, RefusalReason,
+    Released, SECTOR, SubmitRefusal, TableError,
 };
 use std::sync::atomic::AtomicU64;
 
@@ -37,6 +37,8 @@ pub(super) const PAGE: usize = 4096;
 pub(super) const BUFFER: u32 = 16384;
 pub(super) const CHUNK: u32 = 8192;
 pub(super) const DEPTH: u16 = 8;
+pub(super) const SEEDED_READ_SLOTS: u32 = 3;
+pub(super) const SEEDED_WRITE_METADATA_SLOTS: u32 = DEPTH as u32 - SEEDED_READ_SLOTS;
 pub(super) use super::super::volume_fixture::SESSION;
 pub(super) const KEY: [u8; 32] = [0x4B; 32];
 pub(super) const CAPACITY: u64 = 1 << 22;
@@ -256,7 +258,23 @@ pub(super) fn device(seed: u64) -> (SimDisk, SimControl) {
 }
 
 fn device_sized(seed: u64, capacity: u64) -> (SimDisk, SimControl) {
-    attached(SimConfig {
+    attached(sim_config(seed, capacity))
+}
+
+/// The disk uses [`device`]'s configuration and reports the supplied `facts` at attach time.
+pub(super) fn device_reporting(
+    seed: u64,
+    facts: crate::storage::AttachFacts,
+) -> (SimDisk, SimControl) {
+    crate::storage::device::sim::sim_attached(
+        sim_config(seed, CAPACITY),
+        crate::storage::device::sim::media(CAPACITY),
+        facts,
+    )
+}
+
+fn sim_config(seed: u64, capacity: u64) -> SimConfig {
+    SimConfig {
         seed,
         capacity,
         queue_depth: u32::from(DEPTH),
@@ -264,7 +282,7 @@ fn device_sized(seed: u64, capacity: u64) -> (SimDisk, SimControl) {
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: crate::storage::device::sim::SCRIPT,
-    })
+    }
 }
 
 pub(super) fn attach<'s, 'a>(
@@ -272,14 +290,51 @@ pub(super) fn attach<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     tick: TickConfig,
 ) -> (TestVolume<'s, 'a>, SimControl) {
-    let (disk, control) = device(7);
+    attach_under(
+        storage,
+        arena,
+        tick,
+        crate::storage::ServingAuthority::fixture(),
+    )
+}
+
+/// [`attach`] under the fixture authority carrying
+/// [`default_prefix_layout`](super::placement_tests::default_prefix_layout), which the attach binds, for a case
+/// that stages a checkpoint unit under that layout.
+pub(super) fn attach_laid_out<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    tick: TickConfig,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let layout = super::placement_tests::default_prefix_layout();
+    let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
+    attach_under(storage, arena, tick, authority)
+}
+
+fn attach_under<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    tick: TickConfig,
+    authority: crate::storage::ServingAuthority,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    attach_over(storage, arena, tick, authority, device(7))
+}
+
+pub(super) fn attach_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    tick: TickConfig,
+    authority: crate::storage::ServingAuthority,
+    device: (SimDisk, SimControl),
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let (disk, control) = device;
     let mut budget = EngineBudget::new(1 << 24);
     let mut volume = Volume::attach(
         storage,
         arena,
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
-        crate::storage::ServingAuthority::fixture(),
+        authority,
         DEPTH,
         tick,
         &mut budget,
@@ -373,9 +428,9 @@ pub(super) const ATTEMPT_SERIAL: FillSerial = FillSerial::new(1).unwrap();
 pub(super) static ATTEMPT: AtomicU64 = AtomicU64::new(ATTEMPT_SERIAL.get() << 2);
 
 /// Reserves an extent of `units` units and begins its write set; the reservation keeps the slot filling, so the set's right can be installed.
-pub(super) fn write_set<'s>(
+pub(super) fn write_set<'s, D: super::super::device::Disk>(
     storage: &'s Storage<TestPlatform>,
-    volume: &mut TestVolume<'s, '_>,
+    volume: &mut Volume<'s, '_, TestPlatform, D>,
     units: u32,
 ) -> (ExtentReservation<'s, TestPlatform>, WriteSet) {
     // The shortest body whose record fills `units` units.
@@ -483,6 +538,37 @@ pub(super) fn write<'a>(
     let before = volume.write_progress(set).expect("live").submitted_units;
     volume.write_at(set, buffer, offset)?;
     Ok((volume.write_progress(set).expect("live").submitted_units - before) * IO_UNIT as u32)
+}
+
+/// Index `i` follows submission order: `reservations[i]` keeps the extent for `sets[i]` reserved, and `tokens[i]` identifies its write command.
+pub(super) struct OneUnitWrites<'s> {
+    pub(super) reservations: Vec<ExtentReservation<'s, TestPlatform>>,
+    pub(super) sets: Vec<WriteSet>,
+    pub(super) tokens: Vec<CommandToken>,
+}
+
+pub(super) fn one_unit_writes<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut TestVolume<'s, 'a>,
+    arena: &'a BufferArena<TestPlatform>,
+    control: &SimControl,
+    count: u32,
+) -> OneUnitWrites<'s> {
+    let mut writes = OneUnitWrites {
+        reservations: Vec::new(),
+        sets: Vec::new(),
+        tokens: Vec::new(),
+    };
+    for _ in 0..count {
+        let (reservation, set) = write_set(storage, volume, 1);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+        let written = write(volume, set, buffer, 0).map_err(|(_, refusal)| refusal);
+        assert_eq!(written, Ok(IO_UNIT as u32), "a free table slot");
+        writes.reservations.push(reservation);
+        writes.sets.push(set);
+        writes.tokens.push(last_submitted(control));
+    }
+    writes
 }
 
 pub(super) fn last_submitted(control: &SimControl) -> CommandToken {
@@ -2269,17 +2355,186 @@ fn write_faults_fail_the_set_and_never_count_as_complete() {
     }
 }
 
+/// One write a seeded harness follows to its end: its set, whose fill the harness ends once the command has, the
+/// command's token when the device accepted the submit, and whether the submit took a lent read slot.
+pub(super) struct Followed {
+    pub(super) set: WriteSet,
+    pub(super) token: Option<CommandToken>,
+    pub(super) lent: bool,
+}
+
+/// How the followed writes that took a lent read slot ended.
+#[derive(Default)]
+pub(super) struct Ends {
+    /// Lent writes that completed their units behind a whole-length completion.
+    pub(super) lent_written: u32,
+    /// Lent writes that ended failed with no unit completed.
+    pub(super) lent_failed: u32,
+    pub(super) lent_delivery_failures: u32,
+}
+
+/// Holds each write of `followed` to the rule that its units complete at its `Written` terminal alone, and ends the
+/// fill of each write whose command ended. A set with its command outstanding has completed no unit. A set with
+/// nothing outstanding either completed every submitted unit, behind a completion the device delivered with the
+/// whole length, or failed with no unit completed.
+pub(super) fn settle(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    followed: &mut Vec<Followed>,
+    ends: &mut Ends,
+    require_ready: bool,
+    at: &str,
+) {
+    followed.retain(|write| {
+        let progress = volume.write_progress(write.set).expect("a live fill's set");
+        if progress.outstanding_commands > 0 {
+            assert_eq!(
+                progress.completed_units, 0,
+                "{at}: a write completed units ahead of its terminal: {progress:?}"
+            );
+            return true;
+        }
+        let status = write
+            .token
+            .and_then(|token| control.delivered_status(token));
+        let bytes = progress.submitted_units * IO_UNIT as u32;
+        let stored = volume
+            .writes
+            .get(write.set.slot, write.set.generation)
+            .unwrap();
+        if progress.completed_units > 0 {
+            assert_eq!(
+                (
+                    progress.completed_units,
+                    status.map(|status| status.classify(bytes))
+                ),
+                (progress.submitted_units, Some(Classification::Success)),
+                "{at}: a write completed units the device delivered no whole-length completion for"
+            );
+            assert!(
+                !stored.progress.failed,
+                "{at}: a completed write set is marked failed"
+            );
+            if require_ready {
+                assert!(
+                    progress.is_ready(),
+                    "{at}: a completed write set is not ready"
+                );
+            }
+            ends.lent_written += u32::from(write.lent);
+        } else {
+            assert!(
+                stored.progress.failed,
+                "{at}: a write ended with no unit and no failure"
+            );
+            assert!(!require_ready, "{at}: a clean write ended failed");
+            let whole = DeviceStatus::Kernel(i32::try_from(bytes).unwrap());
+            let delivery_failure = status.is_some_and(|status| status != whole);
+            let explained = match (write.token, status) {
+                (None, None) => volume.quiesced,
+                (_, None) => volume.table_report().admission == Admission::Stopped,
+                (_, Some(_)) => {
+                    delivery_failure
+                        || (!stored.device_failed
+                            && volume
+                                .admit_authority_at_sample(
+                                    crate::failover::serving::Operation::Fill,
+                                    stored.authority,
+                                )
+                                .is_err())
+                }
+            };
+            assert!(
+                explained,
+                "{at}: a write failed without a failed delivery, authority refusal, or proven stop"
+            );
+            ends.lent_failed += u32::from(write.lent);
+            ends.lent_delivery_failures += u32::from(write.lent && delivery_failure);
+        }
+        volume.end_fill(write.set);
+        false
+    });
+}
+
+fn settle_a_plant_of_failed_progress(credited: u32, require_ready: bool) {
+    let storage = storage(3);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let writes = one_unit_writes(&storage, &mut volume, &arena, &control, 1);
+    let set = writes.sets[0];
+    turn(&mut volume, &control, 8, &mut Vec::with_capacity(2));
+    let progress = &mut volume
+        .writes
+        .get_mut(set.slot, set.generation)
+        .unwrap()
+        .progress;
+    assert!(progress.is_ready());
+    progress.completed_units = credited;
+    progress.failed = true;
+    let mut followed = vec![Followed {
+        set,
+        token: Some(writes.tokens[0]),
+        lent: credited > 0,
+    }];
+    settle(
+        &mut volume,
+        &control,
+        &mut followed,
+        &mut Ends::default(),
+        require_ready,
+        "control",
+    );
+}
+
+#[test]
+#[should_panic(expected = "a completed write set is marked failed")]
+fn settle_rejects_a_completed_write_set_marked_failed() {
+    settle_a_plant_of_failed_progress(1, false);
+}
+
+#[test]
+#[should_panic(expected = "a clean write ended failed")]
+fn settle_rejects_a_failed_share_write_in_the_clean_schedule() {
+    settle_a_plant_of_failed_progress(0, true);
+}
+
 #[test]
 fn seeded_ticks_conserve_the_table_the_pools_and_every_command() {
+    seeded_ticks(false);
+}
+
+/// The seeded ticks with writes in read slots the idle read share lends (WRITE-ROOM): the writes draw from seven
+/// receive-write buffers and most stay held on the device past its step, so later writes run above the write and
+/// metadata shares. After every tick the harness's conservation checks hold, and with them: the read slots the
+/// writes hold, counted from the device's accepted and delivered writes, equal the volume's count and fit beside
+/// the reads' commands in the read share; a set with its command outstanding has completed no unit; and a set
+/// that completed its units did so behind a completion the device delivered with the whole length.
+#[test]
+fn seeded_ticks_hold_delayed_writes_in_lent_read_slots_to_the_same_conservation() {
+    seeded_ticks(true);
+}
+
+/// The body of the seeded tick harness. With `lends` the writes reach the read slots the idle read share lends.
+fn seeded_ticks(lends: bool) {
+    // The lending arm's counts: writes submitted into a lent read slot, reads admitted while a write held one, and
+    // how the lent writes ended.
+    let (mut lent_writes, mut lent_beside_reads) = (0u32, 0u32);
+    let mut ends = Ends::default();
     for seed in 0..8 {
-        let storage = storage(3);
-        let arena = arena_with(4, 3);
+        let storage = storage(SEEDED_READ_SLOTS);
+        // Three receive-write buffers keep the writes inside the write share of four. The lending arm has seven:
+        // the write share, the metadata slot and the two read slots the idle read share lends.
+        let arena = arena_with(4, if lends { 7 } else { 3 });
         let tick = TickConfig {
             submit_burst: 2,
             terminal_burst: 2,
             validate_bytes: 6000,
         };
         let (mut volume, control) = attach(&storage, &arena, tick);
+        assert_eq!(
+            volume.write_and_metadata_shares(),
+            SEEDED_WRITE_METADATA_SLOTS
+        );
         let mut rng = SplitMix64::new(seed);
         let records: Vec<Record> = (0..4)
             .map(|index| {
@@ -2293,13 +2548,34 @@ fn seeded_ticks_conserve_the_table_the_pools_and_every_command() {
         let mut live: Vec<ReadOp> = Vec::new();
         let mut out = Vec::with_capacity(8);
         let mut chunks = Vec::new();
+        // The lending arm's writes: the tokens the device holds, and the writes whose fill the harness has not
+        // ended.
+        let mut held_writes: Vec<CommandToken> = Vec::new();
+        let mut filling: Vec<Followed> = Vec::new();
         for step in 0..400 {
             let at = format!("seed {seed} step {step}");
-            match rng.below(6) {
+            // The lending arm admits a read on one draw of six and a write on two, and releases a held write on
+            // one, so its writes outnumber its reads and find the read share idle.
+            let action = match rng.below(6) {
+                1 if lends => 3,
+                4 if lends && !held_writes.is_empty() => {
+                    control.release(
+                        held_writes.swap_remove(rng.below(held_writes.len() as u64) as usize),
+                    );
+                    5
+                }
+                action => action,
+            };
+            match action {
                 0 | 1 if step < 300 => {
                     let record = &records[rng.below(4) as usize];
+                    let accepted = control.accepted(Operation::Read);
                     if let Ok(op) = volume.read_raw(&record.read, u64::MAX) {
                         live.push(op);
+                        lent_beside_reads += u32::from(
+                            control.accepted(Operation::Read) > accepted
+                                && volume.write_held > SEEDED_WRITE_METADATA_SLOTS,
+                        );
                     }
                 }
                 2 if !live.is_empty() => {
@@ -2318,11 +2594,27 @@ fn seeded_ticks_conserve_the_table_the_pools_and_every_command() {
                             reservation.locator(),
                             reservation.locator().len_units(),
                             &ATTEMPT,
-                            ATTEMPT_SERIAL,
+                            if lends {
+                                ATTEMPT_SERIAL
+                            } else {
+                                FillSerial::new(2).unwrap()
+                            },
                         )
                     {
                         if let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) {
-                            let _ = volume.write_at(set, buffer, 0);
+                            let written = volume.write_at(set, buffer, 0).is_ok();
+                            if lends && written {
+                                let lent = volume.write_held > SEEDED_WRITE_METADATA_SLOTS;
+                                lent_writes += u32::from(lent);
+                                let token = last_submitted(&control);
+                                // Three writes of four stay on the device until a later step releases them.
+                                if rng.below(4) != 0 {
+                                    control.hold(token);
+                                    held_writes.push(token);
+                                }
+                                let token = Some(token);
+                                filling.push(Followed { set, token, lent });
+                            }
                         }
                         volume.end_fill(set);
                         drop(reservation);
@@ -2375,16 +2667,68 @@ fn seeded_ticks_conserve_the_table_the_pools_and_every_command() {
             let reads_ended = (report.reads_done + report.reads_failed) as usize;
             assert_eq!(reads_ended, reads.1, "{at}");
             assert_eq!(report.writes_submitted as usize, writes.0, "{at}");
-            let writes_ended = (report.writes_done + report.writes_failed) as usize;
-            assert_eq!(writes_ended, writes.1, "{at}");
+            assert_eq!(report.writes_failed, 0, "{at}: a clean write failed");
+            assert_eq!(report.writes_done as usize, writes.1, "{at}");
             assert!(
-                reads.0 - reads.1 <= 3,
-                "reads hold at most read_ops slots, {at}"
+                reads.0 - reads.1 <= SEEDED_READ_SLOTS as usize,
+                "reads hold at most the configured read share, {at}"
             );
+            let borrowed =
+                (writes.0 - writes.1).saturating_sub(SEEDED_WRITE_METADATA_SLOTS as usize);
+            assert_eq!(volume.borrowed_read_slots() as usize, borrowed, "{at}");
+            assert!(
+                reads.0 - reads.1 + borrowed <= SEEDED_READ_SLOTS as usize,
+                "{at}: {borrowed} lent slots beside {} read commands",
+                reads.0 - reads.1
+            );
+            assert!(
+                lends || borrowed == 0,
+                "{at}: shared buffer cap keeps writes within the write and metadata shares"
+            );
+            settle(&mut volume, &control, &mut filling, &mut ends, true, &at);
         }
         assert!(
             live.is_empty(),
             "every admitted read ended once, seed {seed}"
+        );
+        for token in held_writes.drain(..) {
+            control.release(token);
+        }
+        for _ in 0..16 {
+            turn(&mut volume, &control, 8, &mut out);
+            out.clear();
+        }
+        let at = format!("seed {seed}");
+        settle(&mut volume, &control, &mut filling, &mut ends, true, &at);
+        let report = volume.report();
+        assert_eq!(
+            (report.writes_done as usize, report.writes_failed),
+            (control.accepted(Operation::Write), 0),
+            "{at}: every accepted clean write succeeded after the drain"
+        );
+        assert!(filling.is_empty(), "every released write ended, {at}");
+        assert_eq!(
+            volume.write_sets(),
+            0,
+            "a write set survived the drain, {at}"
+        );
+        if !lends {
+            assert!(
+                control.accepted(Operation::Write) > usize::from(DEPTH),
+                "writes reused the set array, {at}"
+            );
+        }
+    }
+    if lends {
+        assert!(lent_writes > 0, "a write took a lent read slot");
+        assert!(
+            lent_beside_reads > 0,
+            "the device accepted a read while a write held a lent slot"
+        );
+        assert_eq!(
+            (ends.lent_written, ends.lent_failed),
+            (lent_writes, 0),
+            "every lent write completed its units at its terminal"
         );
     }
 }
@@ -2542,11 +2886,7 @@ fn refused_for_room<'a>(
     buffer
 }
 
-/// WRITE-ROOM: with no metadata command staged, writes hold every slot of the write share,
-/// `depth - read_commands - metadata_commands`, and the metadata slot, then
-/// refuse the next write `TableFull` with its buffer back and the set
-/// unchanged, while the table still has the read share free. A set with
-/// nothing outstanding is refused the same way before its right is installed.
+/// When the metadata and read slots are idle, writes can fill the write share (`depth - read_commands - metadata_commands`) plus the metadata slot and one of the two read slots. The other slot stays available for a read. The volume refuses the next write with `Refusal::TableFull { abandoned: 0 }`, returns the original buffer, and leaves the set unchanged. For a set with nothing outstanding, the volume refuses the write before installing the set's right.
 #[test]
 fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     let storage = storage(2);
@@ -2555,8 +2895,8 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_share(), u32::from(DEPTH) - 3);
     assert_eq!(
         volume.write_room(),
-        u32::from(DEPTH) - 2,
-        "the write share and the unclaimed metadata slot"
+        u32::from(DEPTH) - 1,
+        "the write share, the unclaimed metadata slot and the lent read slot"
     );
     let staged = volume.report().metadata_submitted;
     let (_first, set) = write_set(&storage, &mut volume, 13);
@@ -2565,15 +2905,13 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
         let written = write(&mut volume, set, buffer, offset * 4).map_err(|(_, refusal)| refusal);
         assert_eq!(written, Ok(BUFFER), "a free table slot");
     }
-    let mut others = Vec::new();
-    // Two read commands leave the writes `DEPTH - 2` slots while no metadata command claims its slot.
-    for _ in 3..DEPTH - 2 {
-        let (reservation, other) = write_set(&storage, &mut volume, 1);
-        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-        let written = write(&mut volume, other, buffer, 0).map_err(|(_, refusal)| refusal);
-        assert_eq!(written, Ok(IO_UNIT as u32), "a free table slot");
-        others.push(reservation);
-    }
+    let _others = one_unit_writes(
+        &storage,
+        &mut volume,
+        &arena,
+        &control,
+        u32::from(DEPTH) - 1 - 3,
+    );
     let before = volume.write_progress(set).expect("live");
     assert_eq!(
         before.outstanding_units, 12,
@@ -2582,7 +2920,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_room(), 0, "the writes hold the whole room");
     assert_eq!(
         volume.table_report().pending,
-        u32::from(DEPTH) - 2,
+        u32::from(DEPTH) - 1,
         "every write is pending"
     );
     let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
@@ -2593,8 +2931,8 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_room(), 0);
     assert_eq!(
         volume.table_report().free_slots,
-        2,
-        "the read share stays free"
+        1,
+        "one read slot stays free"
     );
 
     // The refusal precedes the install of a set's right: a set with nothing outstanding gets the same
@@ -2617,7 +2955,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
     assert_eq!(
         control.accepted(Operation::Write),
-        usize::from(DEPTH) - 2,
+        usize::from(DEPTH) - 1,
         "the device holds the writes that filled the room and no other"
     );
     assert_eq!(
@@ -2642,7 +2980,7 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
 
     let storage = storage(2);
     let arena = arena_with(2, 9);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (mut volume, control) = attach_laid_out(&storage, &arena, TICK);
     let (_first, set) = write_set(&storage, &mut volume, 13);
     let mut held = Vec::new();
     for offset in 0..3 {
@@ -2661,10 +2999,14 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     for token in &held {
         control.hold(*token);
     }
-    assert_eq!(volume.write_room(), 0, "the writes hold the metadata slot");
+    assert_eq!(
+        volume.write_room(),
+        1,
+        "the writes hold the metadata slot and the read share lends one more"
+    );
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        super::placement_tests::test_layout(),
+        super::placement_tests::default_prefix_layout(),
         None,
     );
     volume.stage_unit_read(&possible, (0, 0)).expect("staged");
@@ -2717,11 +3059,9 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     assert_eq!(done, Some(UnitDone::Read { slot: 0, unit: 0 }));
     assert_eq!(
         volume.write_room(),
-        1,
-        "the ended command returns its slot to the writes"
+        2,
+        "the ended command returns its slot to the writes and the read share lends again"
     );
-    // The write with one slot of room is accepted, installs its set's right, reaches the device and
-    // takes the room's last slot.
     let writes = control.accepted(Operation::Write);
     let table = volume.table_report();
     assert_eq!(
@@ -2742,8 +3082,8 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     );
     assert_eq!(
         volume.write_room(),
-        0,
-        "the write takes the room's last slot"
+        1,
+        "the write takes one slot of the room"
     );
     let accepted = volume.write_progress(late).expect("live");
     assert_eq!(
@@ -3015,6 +3355,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     s5_a_held_command_does_not_block_another_operation,
     seeded_records_round_trip_at_unit_chunk_and_buffer_boundaries,
     seeded_ticks_conserve_the_table_the_pools_and_every_command,
+    seeded_ticks_hold_delayed_writes_in_lent_read_slots_to_the_same_conservation,
     write_faults_fail_the_set_and_never_count_as_complete,
 );
 

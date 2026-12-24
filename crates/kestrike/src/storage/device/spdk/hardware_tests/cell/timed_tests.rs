@@ -3,10 +3,11 @@
 use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::ops::{Class, Op, Ops, Outcome, Request};
 use super::owner::Cut;
-use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
+use super::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, run};
 
 /// Operations that each end `steps` steps behind their start: a get hits a key in `filled` and misses any other, and a fill adds its key.
 struct Scripted {
@@ -1815,4 +1816,262 @@ fn refused_starts_beside_an_operation_in_flight_for_over_a_second_are_no_barren_
     let mut beside = refused.filter(|sample| sample.end_us < hits[0].end_us);
     let (first, last) = (beside.next().unwrap(), beside.next_back().unwrap());
     assert!(last.end_us - first.start_us > 1_000_000);
+}
+
+struct Planted<F> {
+    spend: F,
+    flight: u32,
+    poll_us: u64,
+    settle_us: u64,
+    start_us: u64,
+    idle_us: u64,
+    marks: bool,
+    left: Option<(u64, u32)>,
+    due: bool,
+}
+
+impl<F: FnMut(u64)> Planted<F> {
+    fn new(spend: F, flight: u32, (poll_us, settle_us, start_us): (u64, u64, u64)) -> Self {
+        Self {
+            spend,
+            flight,
+            poll_us,
+            settle_us,
+            start_us,
+            idle_us: 0,
+            marks: true,
+            left: None,
+            due: false,
+        }
+    }
+}
+
+impl<F: FnMut(u64)> Ops for Planted<F> {
+    fn start(&mut self, id: u64, _: Request) -> Option<Outcome> {
+        assert!(self.left.is_none(), "one slot");
+        (self.spend)(self.start_us);
+        self.left = Some((id, self.flight));
+        None
+    }
+
+    fn poll(&mut self) {
+        if let Some((_, polls)) = &mut self.left {
+            *polls -= 1;
+        }
+        self.due = self.left.is_some_and(|(_, polls)| polls == 0);
+        (self.spend)(match self.due {
+            true => self.poll_us,
+            false => self.idle_us,
+        });
+    }
+
+    fn found(&self) -> bool {
+        self.due && self.marks
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        if self.due {
+            (self.spend)(self.settle_us);
+            ended.extend(self.left.take().map(|(id, _)| (id, Outcome::Hit)));
+        }
+    }
+}
+
+fn turned(
+    ops: &mut impl Ops,
+    clock: &mut impl FnMut() -> Option<u64>,
+    until_us: u64,
+) -> (u64, Turns) {
+    let long = Bounds {
+        cut_us: u64::MAX,
+        ..bounds(1)
+    };
+    let mut samples = Vec::new();
+    let (end_us, turns) = counted(
+        ops,
+        clock,
+        (&[row(None, Op::Get, 7)], &CLASSES),
+        Mode::Cycle { until_us },
+        long,
+        &mut kept(&mut samples),
+    )
+    .expect("the cycle closes");
+    let hits = (samples.iter()).filter(|sample| sample.outcome == Outcome::Hit);
+    assert_eq!(hits.count() as u64, turns.hits, "each hit is a sample");
+    (end_us, turns)
+}
+
+#[test]
+fn the_loop_counts_the_gets_that_read_hit_among_its_samples() {
+    let rows = [
+        row(Some(0), Op::Get, 1),
+        row(Some(500), Op::Get, 9),
+        row(Some(900), Op::Get, 9),
+    ];
+    let open = Mode::Open {
+        begin_us: 2_000,
+        until_us: None,
+    };
+    let mut ops = Scripted::new(3, &[1]);
+    ops.now.set(1_000);
+    let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+    let mut clock = || {
+        now.set(now.get() + 10);
+        Some(now.get())
+    };
+    let tape = (&rows[..], &CLASSES[..]);
+    let ended = counted(
+        &mut ops,
+        &mut clock,
+        tape,
+        open,
+        bounds(2),
+        &mut kept(&mut samples),
+    );
+    let (_, turns) = ended.expect("the rows end");
+    let read: Vec<_> = samples
+        .iter()
+        .map(|sample| (sample.op, sample.outcome))
+        .collect();
+    let four = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+        (Op::Get, Outcome::Hit),
+    ];
+    assert_eq!(read, four);
+    assert_eq!((turns.hits, turns.busy, turns.busy_us), (2, 0, 0));
+}
+
+#[test]
+fn an_idle_turn_takes_the_loop_s_two_readings_and_adds_no_busy_time() {
+    let (now, readings) = (Cell::new(1_000), Cell::new(0u64));
+    let mut ops = Planted::new(|us| now.set(now.get() + us), 50, (100, 0, 0));
+    (ops.idle_us, ops.marks) = (100, false);
+    let mut clock = || {
+        readings.set(readings.get() + 1);
+        now.set(now.get() + 10);
+        Some(now.get())
+    };
+    let (_, turns) = turned(&mut ops, &mut clock, 2_000);
+    let idle = Turns {
+        busy_us: 0,
+        busy: 0,
+        idle: 50,
+        hits: 1,
+    };
+    assert_eq!(turns, idle);
+    assert!(now.get() >= 1_000 + 50 * 100, "the idle polls took time");
+    let opening = 3;
+    assert_eq!(readings.get(), opening + 2 * turns.idle);
+}
+
+#[test]
+fn a_busy_turn_reads_its_poll_its_settle_and_the_start_behind_it_to_the_microsecond() {
+    let (poll, settle, start) = (7, 30, 5);
+    let counted = |idle_us: u64, span_us: u64| {
+        let now = Cell::new(1_000);
+        let mut ops = Planted::new(|us| now.set(now.get() + us), 3, (poll, settle, start));
+        ops.idle_us = idle_us;
+        let (_, turns) = turned(&mut ops, &mut || Some(now.get()), 1_000 + span_us);
+        (turns, now.get() - 1_000)
+    };
+
+    let (turns, elapsed) = counted(0, 200);
+    let whole = Turns {
+        busy_us: 4 * (poll + settle + start) + poll + settle,
+        busy: 5,
+        idle: 10,
+        hits: 5,
+    };
+    assert_eq!(turns, whole);
+    assert_eq!(elapsed, turns.busy_us + start, "all but the first start");
+
+    let (turns, elapsed) = counted(100, 1_100);
+    let cut = Turns {
+        busy_us: 4 * (poll + settle + start) + poll,
+        ..whole
+    };
+    assert_eq!(
+        turns, cut,
+        "the loop's last reading stands ahead of the last settle"
+    );
+    assert_eq!(elapsed, turns.busy_us + start + settle + turns.idle * 100);
+}
+
+fn thread_cpu_us() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_THREAD_CPUTIME_ID).map(|ns| ns / 1_000)
+}
+
+fn burn(us: u64) {
+    if us == 0 {
+        return;
+    }
+    let from = thread_cpu_us().expect("the thread's processor clock");
+    while thread_cpu_us().expect("the thread's processor clock") - from < us {
+        std::hint::spin_loop();
+    }
+}
+
+fn on_processor_ns() -> u64 {
+    std::thread::sleep(Duration::from_nanos(1));
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").expect("schedstat");
+    let fields: Vec<&str> = text.split_ascii_whitespace().collect();
+    let [ran, _, _] = fields.as_slice() else {
+        panic!("schedstat holds {text:?}");
+    };
+    ran.parse().expect("nanoseconds on a processor")
+}
+
+fn burned(flight: u32, marks: bool, work: (u64, u64, u64), span_us: u64) -> (Turns, u64) {
+    let mut ops = Planted::new(burn, flight, work);
+    ops.marks = marks;
+    let ahead = on_processor_ns();
+    let until_us = thread_cpu_us().expect("the thread's processor clock") + span_us;
+    let (_, turns) = turned(&mut ops, &mut thread_cpu_us, until_us);
+    let ran_ns = on_processor_ns() - ahead;
+    assert!(
+        ran_ns > 0,
+        "the kernel states the thread's time on a processor"
+    );
+    (turns, ran_ns)
+}
+
+#[test]
+fn a_planted_busy_share_matches_the_thread_s_schedstat_less_its_idle_turns() {
+    const WORK_US: u64 = 300;
+    const IDLE_NS: u64 = 225_000;
+    let idle_turn_ns = || {
+        let (turns, ran_ns) = burned(1_000, false, (0, 0, 0), 40_000);
+        assert_eq!((turns.busy, turns.busy_us), (0, 0));
+        ran_ns / turns.idle
+    };
+    let ahead = idle_turn_ns();
+    let flight = u32::try_from(IDLE_NS / ahead.max(1)).expect("a count of polls") + 1;
+    let (turns, ran_ns) = burned(flight, true, (WORK_US, WORK_US, WORK_US), 150_000);
+    let turn_ns = (ahead + idle_turn_ns()) / 2;
+
+    let planted_us = turns.hits * 2 * WORK_US + (turns.hits - 1) * WORK_US;
+    let least_us = planted_us - WORK_US;
+    assert!(
+        (least_us..=planted_us + planted_us / 25).contains(&turns.busy_us),
+        "{turns:?} against {planted_us} us of planted work, the last settle counted or cut"
+    );
+
+    let idle_ns = turns.idle * turn_ns;
+    let busy_ns = turns.busy_us * 1_000 + WORK_US * 1_000;
+    assert!(
+        busy_ns <= ran_ns,
+        "{turns:?} and the first start against {ran_ns} ns on a processor"
+    );
+    let rest_ns = ran_ns - busy_ns;
+    assert!(
+        (idle_ns / 2..=idle_ns * 2).contains(&rest_ns),
+        "{turns:?} leaves {rest_ns} ns of {ran_ns} ns on a processor beside {idle_ns} ns of idle turns"
+    );
+    let share_pct = turns.busy_us * 100_000 / ran_ns;
+    assert!(
+        (60..=90).contains(&share_pct),
+        "a busy share of {share_pct}"
+    );
 }

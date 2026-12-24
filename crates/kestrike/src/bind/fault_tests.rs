@@ -13,9 +13,8 @@
 //! loss, writeback error or a crash image needs a crash-image test.
 //!
 //! Every case's fixture tree and publication directory lie under
-//! [`tmpfs_or_temp_dir`]: `/dev/shm` where it is a
-//! writable tmpfs, so a case's steps wait on no disk that other work on the
-//! host writes to, and `TMPDIR` on a machine without one.
+//! [`tmpfs_or_temp_dir`], which selects `/dev/shm` when it is a writable tmpfs
+//! and [`temp_base`] otherwise.
 //!
 //! Every case has a stable name and a bound it declares before it runs. The
 //! bound limits how long [`Run::judge`] waits for the case's completion. The
@@ -42,22 +41,19 @@ use super::binder_tests::{
     stale_gateway, untouched, with_secondary_under,
 };
 use super::fixture::{
-    BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, group_of, on_writable_tmpfs,
-    tmpfs_or_temp_dir,
+    BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, euid, group_of, on_writable_tmpfs,
+    temp_base, tmpfs_or, tmpfs_or_temp_dir,
 };
 use super::host::{Host, Kernel};
 use super::lock::OwnerLock;
 use super::mappings::Mappings;
 use super::mappings_tests::{eni, sample};
-use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step};
+use super::record_step::{
+    Reached, RecordStep, Scripted, StepWriter, scripted_run as scripted, step,
+};
 
-/// The errnos each per-step fault sweep scripts: an I/O error, two
-/// exhaustion errors, and an interruption. Some pairs are defensive faults
-/// the standard library cannot surface: it retries `EINTR` from `open` and
-/// `fsync` itself, and `unlink` and a directory's read-only `open` document
-/// neither `ENOSPC` nor `EDQUOT`. Those cases check that the binder returns
-/// such an errno from a failing step, and that a failed best-effort staging
-/// unlink leaves the exclusive create to refuse any file it left.
+/// `HeldDirectory::unnamed` retries `EINTR` at `Create` up to `OPEN_RETRIES` times, `write_all` retries it at
+/// `Write`, and `Link` calls `linkat` once.
 const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 
 /// How long [`Run::judge`] waits for a case's completion before it reports
@@ -100,14 +96,15 @@ macro_rules! cases {
 }
 
 /// The frozen inventory of the binder's filesystem-fault and refusal cases.
-const REQUIRED: [&str; 29] = [
+const REQUIRED: [&str; 30] = [
     "publication/fault-free",
-    "publication/stale-temporary",
-    "publication/temporary-unlink",
+    "publication/standing-staging",
+    "publication/unnamed-refused",
     "publication/create",
     "publication/write",
     "publication/short-write",
     "publication/file-sync",
+    "publication/link",
     "publication/rename",
     "publication/directory-open",
     "publication/directory-sync",
@@ -132,14 +129,15 @@ const REQUIRED: [&str; 29] = [
     "exclusion/guards-before-restore",
 ];
 
-const CASES: [Case; 29] = cases![
+const CASES: [Case; 30] = cases![
     case("publication/fault-free", publication_fault_free),
-    case("publication/stale-temporary", publication_stale_temporary),
-    case("publication/temporary-unlink", publication_temporary_unlink),
+    case("publication/standing-staging", publication_standing_staging),
+    case("publication/unnamed-refused", publication_unnamed_refused),
     case("publication/create", publication_create),
     case("publication/write", publication_write),
     case("publication/short-write", publication_short_write),
     case("publication/file-sync", publication_file_sync),
+    case("publication/link", publication_link),
     case("publication/rename", publication_rename),
     case("publication/directory-open", publication_directory_open),
     case("publication/directory-sync", publication_directory_sync),
@@ -353,34 +351,6 @@ fn witness_all(cases: &[Case], required: &[&str]) {
     }
 }
 
-/// The steps one scripted run reached, each with the outcome it took.
-type Reached = Vec<(RecordStep, Option<Scripted>)>;
-
-/// Installs `outcomes` and `observe` on this thread, runs `body`, and returns
-/// its result with the steps it reached; every scripted outcome must have
-/// been consumed.
-fn scripted<T>(
-    outcomes: &[(RecordStep, Scripted)],
-    observe: impl FnMut(RecordStep) + 'static,
-    body: impl FnOnce() -> T,
-) -> (T, Reached) {
-    SCRIPT.with(|script| {
-        *script.borrow_mut() = Some(Script {
-            outcomes: outcomes.to_vec(),
-            reached: Vec::new(),
-            observe: Box::new(observe),
-        })
-    });
-    let result = body();
-    let script = SCRIPT.with(|script| script.borrow_mut().take()).unwrap();
-    assert!(
-        script.outcomes.is_empty(),
-        "every scripted outcome was reached: {:?}",
-        script.outcomes
-    );
-    (result, script.reached)
-}
-
 fn errno(step: RecordStep, errno: i32) -> (RecordStep, Scripted) {
     (step, Scripted::Errno(errno))
 }
@@ -405,6 +375,24 @@ fn staging(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".tmp");
     PathBuf::from(name)
+}
+
+/// Procfs identifies an open unnamed file in `dir` by its descriptor's link target, `<dir>/#<inode> (deleted)`.
+fn unnamed_bytes(dir: &Path) -> Option<Vec<u8>> {
+    let prefix = format!("{}/#", dir.display());
+    let mut held = fs::read_dir("/proc/self/fd").unwrap().filter_map(|entry| {
+        let link = entry.ok()?.path();
+        let target = fs::read_link(&link).ok()?;
+        let target = target.to_str()?;
+        (target.starts_with(&prefix) && target.ends_with(" (deleted)")).then_some(link)
+    });
+    let link = held.next()?;
+    assert!(
+        held.next().is_none(),
+        "one unnamed file of {}",
+        dir.display()
+    );
+    Some(fs::read(link).unwrap())
 }
 
 fn listing(dir: &Path) -> Vec<OsString> {
@@ -545,10 +533,10 @@ fn publication_fault_free() {
         assert_eq!(
             steps,
             [
-                RecordStep::TemporaryUnlink,
                 RecordStep::Create,
                 RecordStep::Write,
                 RecordStep::FileSync,
+                RecordStep::Link,
                 RecordStep::Rename,
                 RecordStep::DirectoryOpen,
                 RecordStep::DirectorySync,
@@ -563,12 +551,10 @@ fn publication_fault_free() {
 /// truncates the record's own path where the write creates a staging file,
 /// and its rename step returns success without a filesystem call.
 fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let _ = step(RecordStep::TemporaryUnlink, || {
-        fs::remove_file(staging(path))
-    });
     let file = step(RecordStep::Create, || File::create(path))?;
     StepWriter(&file).write_all(bytes)?;
     step(RecordStep::FileSync, || file.sync_all())?;
+    step(RecordStep::Link, || Ok(()))?;
     step(RecordStep::Rename, || Ok(()))?;
     Mappings::sync_directory_of(path)
 }
@@ -589,27 +575,52 @@ fn negative_control_an_in_place_record_write_shows_a_reader_a_truncated_record()
     });
 }
 
-/// A staging file a failed attempt left is replaced by the next write.
-fn publication_stale_temporary() {
+#[test]
+#[should_panic(expected = "the write over a standing staging entry succeeded")]
+fn negative_control_a_writer_that_unlinks_the_staging_name_first_removes_a_standing_entry() {
     let publication = Publication::new(true);
-    fs::write(staging(&publication.path), b"format=4\ninstance=stale").unwrap();
-    let (result, _) = publication.publish(&[]);
-    result.unwrap();
+    standing_staging_kept(&publication, || {
+        let _ = fs::remove_file(staging(&publication.path));
+        publication.next.write(&publication.path)
+    });
 }
 
-/// The stale staging file's unlink is best effort: the write proceeds past
-/// its failure and succeeds, and the exclusive creation refuses a staging
-/// file that unlink left, keeping the old record and that file.
-fn publication_temporary_unlink() {
-    for code in ERRNOS {
-        let publication = Publication::new(true);
-        let (result, _) = publication.publish(&[errno(RecordStep::TemporaryUnlink, code)]);
-        result.unwrap();
-        let publication = Publication::new(true);
-        let stale = b"format=4\ninstance=stale".to_vec();
-        fs::write(staging(&publication.path), &stale).unwrap();
-        let (result, _) = publication.publish(&[errno(RecordStep::TemporaryUnlink, code)]);
-        publication.failed(result, libc::EEXIST, Some(&stale));
+/// Publication treats the planted `mappings.tmp` as a name collision and preserves its contents.
+fn publication_standing_staging() {
+    let publication = Publication::new(true);
+    standing_staging_kept(&publication, || publication.next.write(&publication.path));
+}
+
+fn standing_staging_kept(publication: &Publication, write: impl FnOnce() -> io::Result<()>) {
+    let planted = b"format=4\ninstance=stale".to_vec();
+    fs::write(staging(&publication.path), &planted).unwrap();
+    let (result, reached) = publication.publish_with(&[], write);
+    let Err(error) = result else {
+        panic!("the write over a standing staging entry succeeded");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    assert!(error.to_string().contains("\"mappings.tmp\""), "{error}");
+    assert_eq!(call_index(&reached, RecordStep::Rename), None);
+    assert_eq!(bytes(&staging(&publication.path)), Some(planted));
+    assert_eq!(
+        listing(&publication.dir.join("state")),
+        ["mappings", "mappings.tmp"]
+    );
+}
+
+/// An `O_TMPFILE` creation failure with `EOPNOTSUPP` or `EISDIR` preserves the directory's original entries.
+fn publication_unnamed_refused() {
+    for (code, cause) in [(libc::EOPNOTSUPP, "EOPNOTSUPP"), (libc::EISDIR, "EISDIR")] {
+        for old in [false, true] {
+            let publication = Publication::new(old);
+            let (result, _) = publication.publish(&[errno(RecordStep::Create, code)]);
+            let error = result.unwrap_err();
+            let text = error.to_string();
+            assert_eq!(error.kind(), io::Error::from_raw_os_error(code).kind());
+            assert!(text.contains(cause) && text.contains("O_TMPFILE"), "{text}");
+            let expected: &[&str] = if old { &["mappings"] } else { &[] };
+            assert_eq!(listing(&publication.dir.join("state")), expected);
+        }
     }
 }
 
@@ -651,7 +662,7 @@ fn publication_short_write() {
         let (result, reached) = publication.publish(&[(RecordStep::Write, short)]);
         result.unwrap();
         assert_eq!(
-            reached[2..4],
+            reached[1..3],
             [(RecordStep::Write, Some(short)), (RecordStep::Write, None)]
         );
         let publication = Publication::new(true);
@@ -662,7 +673,7 @@ fn publication_short_write() {
         publication.failed(result, libc::EIO, None);
         let publication = Publication::new(true);
         let staged = Rc::new(RefCell::new(Vec::new()));
-        let (log, at) = (staged.clone(), staging(&publication.path));
+        let (log, at) = (staged.clone(), publication.dir.join("state"));
         let (result, _) = scripted(
             &[
                 (RecordStep::Write, short),
@@ -670,7 +681,7 @@ fn publication_short_write() {
             ],
             move |step| {
                 if step == RecordStep::Write {
-                    log.borrow_mut().push(bytes(&at));
+                    log.borrow_mut().push(unnamed_bytes(&at));
                 }
             },
             || publication.next.write(&publication.path),
@@ -690,6 +701,17 @@ fn publication_file_sync() {
         let publication = Publication::new(true);
         let (result, _) = publication.publish(&[errno(RecordStep::FileSync, code)]);
         publication.failed(result, code, None);
+    }
+}
+
+/// A failed staging link preserves the directory's original entries.
+fn publication_link() {
+    for code in ERRNOS {
+        for old in [false, true] {
+            let publication = Publication::new(old);
+            let (result, _) = publication.publish(&[errno(RecordStep::Link, code)]);
+            publication.failed(result, code, None);
+        }
     }
 }
 
@@ -769,13 +791,13 @@ fn a_fault_free_publication_syncs_the_file_before_its_rename() {
 }
 
 #[test]
-fn a_stale_staging_file_is_replaced_by_the_next_publication() {
-    run_case("publication/stale-temporary");
+fn a_standing_staging_entry_refuses_the_publication_and_stays() {
+    run_case("publication/standing-staging");
 }
 
 #[test]
-fn a_failed_stale_staging_unlink_leaves_the_exclusive_create_to_refuse() {
-    run_case("publication/temporary-unlink");
+fn a_refused_unnamed_open_names_its_cause_and_leaves_no_entry() {
+    run_case("publication/unnamed-refused");
 }
 
 #[test]
@@ -796,6 +818,11 @@ fn a_short_record_write_changes_exactly_its_returned_prefix() {
 #[test]
 fn a_failed_staging_sync_keeps_the_old_record() {
     run_case("publication/file-sync");
+}
+
+#[test]
+fn a_failed_staging_link_keeps_the_old_record() {
+    run_case("publication/link");
 }
 
 #[test]
@@ -1715,10 +1742,10 @@ fn a_witnessed_name_s_later_invocation_fails_with_its_own_panic() {
     );
 }
 
-/// The cases' base is `/dev/shm` only where it is a tmpfs directory this process may write to and search: an absent
-/// path, a directory on another filesystem, a file on the tmpfs and, for a real user other than root, a directory
-/// on the tmpfs without its owner's write bit or search bit are refused, so a machine without that mount runs the
-/// cases under `TMPDIR`.
+/// The cases use `/dev/shm` when it resolves to a writable, searchable tmpfs directory and passes
+/// [`crate::scratch::checked`]. [`tmpfs_or`] takes a private tmpfs directory at mode `0o700` and the target of a
+/// link to one; it takes the fallback at mode `0o777`, at mode `0o1777` unless root owns the directory, and for a
+/// checked base on another filesystem.
 #[test]
 fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
     use std::os::unix::fs::PermissionsExt;
@@ -1726,19 +1753,63 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
         "/dev/shm/bind-faults-absent/none"
     )));
     assert!(!on_writable_tmpfs(Path::new("/proc")));
-    let shm = Path::new("/dev/shm");
-    if on_writable_tmpfs(shm) {
+    let fallback = || PathBuf::from("/the-fallback");
+    assert_eq!(
+        crate::scratch::checked(Path::new("/proc"), euid()),
+        Err(PathBuf::from("/proc")),
+        "procfs is no file system type the base rule accepts"
+    );
+    assert_eq!(
+        tmpfs_or(Path::new("/proc"), fallback),
+        fallback(),
+        "a refused base gives the fallback"
+    );
+    let other = Path::new("/");
+    assert!(
+        crate::scratch::checked(other, euid()).is_ok() && !on_writable_tmpfs(other),
+        "premise: / passes the base rule and is no writable tmpfs directory"
+    );
+    assert_eq!(
+        tmpfs_or(other, fallback),
+        fallback(),
+        "a checked base on no tmpfs gives the fallback"
+    );
+    let shm = crate::scratch::checked(Path::new("/dev/shm"), euid())
+        .ok()
+        .filter(|shm| on_writable_tmpfs(shm));
+    if let Some(shm) = shm {
+        let shm = shm.as_path();
         assert_eq!(tmpfs_or_temp_dir(), shm);
+        let wrapper = crate::scratch::own_dir(shm, "bind-faults-open", 0o700);
+        let dir = wrapper.join("candidate");
+        fs::create_dir(&dir).unwrap();
+        let taken = [0o700, 0o777, 0o1777].map(|mode| {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            tmpfs_or(&dir, fallback)
+        });
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        // `set_permissions` gives the link's target mode `0o700` regardless of the creation umask.
+        let target = wrapper.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&target, wrapper.join("link")).unwrap();
+        let linked = tmpfs_or(&wrapper.join("link"), fallback);
+        fs::remove_dir_all(&wrapper).unwrap();
+        let sticky = if euid() == 0 { dir.clone() } else { fallback() };
+        assert_eq!(
+            taken,
+            [dir, fallback(), sticky],
+            "a tmpfs directory another account can write gives the fallback"
+        );
+        assert_eq!(linked, target, "a link gives its canonical target");
         let dir = crate::scratch::own_dir(shm, "bind-faults-file", 0o700);
         let file = dir.join("file");
         fs::write(&file, b"").unwrap();
         let taken = on_writable_tmpfs(&file);
         fs::remove_dir_all(&dir).unwrap();
         assert!(!taken, "a file on the tmpfs is no base");
-        // The mode cases run for a real user other than root: `access` judges by the real user ID, and root's
-        // capabilities can grant both bits whatever the mode.
-        // SAFETY: reads the real user ID.
-        if unsafe { libc::getuid() } != 0 {
+        // Root's capabilities can permit directory writes and searches regardless of the permission bits.
+        if euid() != 0 {
             let dir = crate::scratch::own_dir(shm, "bind-faults-mode", 0o700);
             let taken = [0o700, 0o500, 0o600].map(|mode| {
                 fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
@@ -1760,6 +1831,6 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
             );
         }
     } else {
-        assert_eq!(tmpfs_or_temp_dir(), std::env::temp_dir());
+        assert_eq!(tmpfs_or_temp_dir(), temp_base());
     }
 }

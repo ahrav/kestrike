@@ -21,6 +21,7 @@ use crate::rust_lane_workflows::workflow::{WORKFLOW, read, workflow_jobs};
 const SCRIPT: &str = "scripts/rust-lane.sh";
 const INVENTORY: &str = "scripts/test-inventory.json";
 const PORTABLE: &str = "x86_64-unknown-linux-gnu-x86-64-v2";
+const BUILT: &str = "aarch64-unknown-linux-gnu-neoverse-v2";
 const GENERATED: &str = "crates/spdk-sys/src/generated";
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 const TWO_MINUTES: Duration = Duration::from_secs(120);

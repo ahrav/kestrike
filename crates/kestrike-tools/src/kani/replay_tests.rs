@@ -15,12 +15,11 @@
 //! values in the scratch directory, and [`fits`] matches the clock marks of a `command` row.
 //! [`stated`] turns a row's recorded result into the tool's side of each stated difference.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -29,12 +28,14 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::json::{self, Object, Value};
+use crate::kani::INCLUDED;
 use crate::kani::command::command;
 use crate::kani::judge::judge_sources;
 use crate::kani::run::Clock;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::restart::{bounded, passes_under, rerun, started_again};
+use crate::restart::{Holder, bounded, install_beside, passes_under, rerun, started_again};
+use crate::stand_in::{assert_written, install};
 use crate::tools::judge_kani::NAME;
 
 const COMMIT: &str = "db18ff4326c17afd40a04306a15c3aaf24d5a175";
@@ -132,7 +133,59 @@ fn cut(reference: &str, cuts: &[Value]) -> Checked<String> {
     Ok(out)
 }
 
-static BLOBS: LazyLock<HashMap<String, Content>> = LazyLock::new(|| {
+/// `LIBRARY` identifies the `--lib` transformation applied by [`library_form`].
+const LIBRARY: u8 = 16;
+
+thread_local! {
+    static LIBRARY_READ: Cell<bool> = const { Cell::new(false) };
+}
+
+const ARGUMENT_HEAD: &str = "cargo\nkani\n-p\n";
+const LISTED_HEAD: &str = "['cargo', 'kani', '-p', ";
+
+fn library_form(recorded: &str) -> Option<String> {
+    let mut text = recorded.to_owned();
+    if let Some(rest) = text.strip_prefix(ARGUMENT_HEAD)
+        && let Some(end) = rest.find('\n')
+    {
+        text.insert_str(ARGUMENT_HEAD.len() + end + 1, "--lib\n");
+    }
+    let mut from = 0;
+    while let Some(found) = text[from..].find("kani -p ") {
+        let word = from + found + "kani -p ".len();
+        let Some(length) = text[word..].find(' ') else {
+            break;
+        };
+        let end = word + length;
+        if text[end..].starts_with(" --exact") {
+            text.insert_str(end, " --lib");
+        }
+        from = end;
+    }
+    let mut from = 0;
+    while let Some(found) = text[from..].find(LISTED_HEAD) {
+        let item = from + found + LISTED_HEAD.len();
+        let Some(quote) = text[item..]
+            .chars()
+            .next()
+            .filter(|c| *c == '\'' || *c == '"')
+        else {
+            from = item;
+            continue;
+        };
+        let Some(length) = text[item + 1..].find(quote) else {
+            break;
+        };
+        let end = item + 1 + length + 1;
+        if text[end..].starts_with(", ") {
+            text.insert_str(end + 2, "'--lib', ");
+        }
+        from = end;
+    }
+    (text != recorded).then_some(text)
+}
+
+static BLOBS: LazyLock<HashMap<String, (Content, bool)>> = LazyLock::new(|| {
     let recorded = object(member(head(), "blobs").expect("the head holds the blobs"))
         .expect("the blobs are an object");
     let mut blobs = HashMap::new();
@@ -158,15 +211,70 @@ static BLOBS: LazyLock<HashMap<String, Content>> = LazyLock::new(|| {
             }
             other => panic!("a blob is a text or an object, not {other:?}"),
         };
-        blobs.insert(name, content);
+        let formed = match &content {
+            Content::Text(recorded) => library_form(recorded),
+            _ => None,
+        };
+        blobs.insert(name, (content, formed));
     }
+    redigested(&mut blobs);
     blobs
+        .into_iter()
+        .map(|(name, (content, formed))| {
+            let changed = formed.is_some();
+            (name, (formed.map_or(content, Content::Text), changed))
+        })
+        .collect()
 });
 
+const MARKS: [&str; 5] = ["{base}", "{top}", "{kit}", "{revision}", "{sha256 "];
+
+/// `redigested` updates SHA-256 references in text blobs to reflect changes to blobs whose
+/// recorded text is free of `MARKS`.
+fn redigested(blobs: &mut HashMap<String, (Content, Option<String>)>) {
+    let library: HashMap<String, Option<String>> = blobs
+        .iter()
+        .map(|(name, (_, formed))| (name.clone(), formed.clone()))
+        .collect();
+    let mut mapped: BTreeMap<String, String> = BTreeMap::new();
+    for _ in 0..16 {
+        let wanted: BTreeMap<String, String> = blobs
+            .values()
+            .filter_map(|(content, formed)| match (content, formed) {
+                (Content::Text(recorded), Some(formed))
+                    if !MARKS.iter().any(|mark| recorded.contains(mark)) =>
+                {
+                    Some((hexdigest(recorded.as_bytes()), hexdigest(formed.as_bytes())))
+                }
+                _ => None,
+            })
+            .collect();
+        if wanted == mapped {
+            return;
+        }
+        mapped = wanted;
+        for (name, (content, formed)) in blobs.iter_mut() {
+            let Content::Text(recorded) = content else {
+                continue;
+            };
+            let mut text = library[name].clone().unwrap_or_else(|| recorded.clone());
+            for (from, to) in &mapped {
+                text = text.replace(from, to);
+            }
+            *formed = (text != *recorded).then_some(text);
+        }
+    }
+    panic!("the digests of the changed blobs settle in 16 rounds");
+}
+
 fn blob(name: &str) -> Checked<&'static Content> {
-    BLOBS
+    let (content, changed) = BLOBS
         .get(name)
-        .ok_or_else(|| format!("the document holds no blob {name}"))
+        .ok_or_else(|| format!("the document holds no blob {name}"))?;
+    if *changed {
+        LIBRARY_READ.set(true);
+    }
+    Ok(content)
 }
 
 /// `Places` supplies the values of the marks `{base}`, `{top}` and `{revision}` in one case's
@@ -336,15 +444,12 @@ fn path_of(places: &Places, key: &str) -> PathBuf {
     Path::new(root).join(below)
 }
 
-fn executable(path: &Path, bytes: &[u8], mode: u32, forked: &dyn Fn()) {
-    use crate::stand_in::{assert_written, install};
-    assert_written(path, install(path, bytes, mode, |_| forked()));
-}
+type Writer<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> io::Result<()>;
 
 /// `placed` applies a row's changes: it removes each entry recorded as null, a directory's
 /// entries before the directory, then makes each recorded entry, a directory before its entries.
-/// It writes a file with an execute bit through [`executable`], with `forked`.
-fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, forked: &dyn Fn()) {
+/// It writes a file with an execute bit through `writer`.
+fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, writer: Writer<'_>) {
     let present = |path: &Path| fs::symlink_metadata(path).ok();
     for (key, _) in edits.iter().rev().filter(|(_, entry)| entry.is_none()) {
         let path = path_of(places, key);
@@ -385,7 +490,7 @@ fn placed(edits: &BTreeMap<String, Option<Entry>>, places: &Places, forked: &dyn
                 symlink(OsString::from_vec(target.clone()), &path).expect("the link is made");
             }
             Entry::File { mode, bytes } if mode & 0o111 != 0 => {
-                executable(&path, bytes, *mode, forked);
+                assert_written(&path, writer(&path, bytes, *mode));
             }
             Entry::File { mode, bytes } => {
                 let mut file = OpenOptions::new()
@@ -459,6 +564,20 @@ impl Case {
             fs::write(&path, text(content).expect("a text")).expect("the file is written");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("the mode is set");
         }
+        // The head's `top` holds no file from outside the two packages, and the listing the judge
+        // reads is whole only with the one a build of them includes: the case commits the
+        // checkout's own.
+        let crate_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for included in INCLUDED {
+            let path = Path::new(&top).join(included);
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path.parent().expect("a file has a parent"))
+                .expect("the parents are made");
+            fs::copy(crate_root.join(included), &path).expect("the included file is copied");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("the mode is set");
+        }
         git(&top, &["init", "-q", "-b", "fixture"]);
         git(&top, &["add", "--", "."]);
         git(
@@ -473,7 +592,6 @@ impl Case {
             ],
         );
         let revision = git(&top, &["rev-parse", "HEAD"]).trim().to_owned();
-        let crate_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for source in judge_sources() {
             let path = Path::new(&top).join(&source);
             DirBuilder::new()
@@ -1053,6 +1171,7 @@ fn stated(
             .find("\n    \"crates/kestrike/")
             .ok_or("the recorded receipt binds no file of the compiled package")?;
         let mut sources = judge_sources();
+        sources.extend(INCLUDED.map(String::from));
         sources.sort_unstable();
         let mut lines = String::new();
         for source in sources {
@@ -1139,12 +1258,17 @@ fn compared(
 }
 
 fn row_replayed(row: &Object, places: &Places) -> Checked<Vec<u8>> {
+    LIBRARY_READ.set(false);
     if text(member(row, "script")?)? != SCRIPT {
         return Err(format!(
             "the row was recorded from another blob than {SCRIPT}"
         ));
     }
-    placed(&entries(member(row, "edits")?, places)?, places, &|| ());
+    placed(
+        &entries(member(row, "edits")?, places)?,
+        places,
+        &mut |path, bytes, mode| install(path, bytes, mode, |_| {}),
+    );
     if let Some(added) = row.get("add") {
         for path in list(added)? {
             git(&places.top, &["add", "--", text(path)?]);
@@ -1157,8 +1281,11 @@ fn row_replayed(row: &Object, places: &Places) -> Checked<Vec<u8>> {
         other => return Err(format!("no runner takes the seam {other}")),
     };
     let written = changed(&before, &scanned(places));
-    let (expected, taken) = stated(row, places, &before, recorded(row, places)?)?;
+    let (expected, mut taken) = stated(row, places, &before, recorded(row, places)?)?;
     compared(&expected, &ended, &written)?;
+    if LIBRARY_READ.get() {
+        taken.push(LIBRARY);
+    }
     Ok(taken)
 }
 
@@ -1257,11 +1384,11 @@ const COMMAND_CASES: [Listed; 9] = [
     ("command_bands", 2, &[(1, 1)]),
     ("command_batches", 2, &[]),
     ("command_cases", 2, &[]),
-    ("command_compare", 3, &[]),
+    ("command_compare", 3, &[(16, 2)]),
     ("command_identity", 2, &[]),
-    ("command_inventory", 2, &[]),
-    ("command_judge", 5, &[(4, 4)]),
-    ("command_record", 10, &[]),
+    ("command_inventory", 2, &[(16, 1)]),
+    ("command_judge", 5, &[(4, 4), (16, 4)]),
+    ("command_record", 10, &[(16, 3)]),
 ];
 
 const COMMAND_CASE: &str = "the_tool_started_by_its_command_line_gives_each_recorded_result";
@@ -1330,37 +1457,37 @@ macro_rules! replays {
 
 replays! {
     rows_of_a_budget_of_a_profiles_summed_weight_runs_it_as_one_batch_in_the_one_file_form: "test_a_budget_of_a_profiles_summed_weight_runs_it_as_one_batch_in_the_one_file_form", 1, [];
-    rows_of_a_changed_or_other_kani_installation_is_refused: "test_a_changed_or_other_kani_installation_is_refused", 8, [(4, 6)];
-    rows_of_a_judgment_on_the_host_hashes_only_the_provisioned_install: "test_a_judgment_on_the_host_hashes_only_the_provisioned_install", 2, [(14, 1)];
-    rows_of_a_package_whose_harnesses_differ_from_the_declaration_is_refused: "test_a_package_whose_harnesses_differ_from_the_declaration_is_refused", 3, [(4, 2)];
+    rows_of_a_changed_or_other_kani_installation_is_refused: "test_a_changed_or_other_kani_installation_is_refused", 8, [(4, 6), (16, 6)];
+    rows_of_a_judgment_on_the_host_hashes_only_the_provisioned_install: "test_a_judgment_on_the_host_hashes_only_the_provisioned_install", 2, [(14, 1), (16, 1)];
+    rows_of_a_package_whose_harnesses_differ_from_the_declaration_is_refused: "test_a_package_whose_harnesses_differ_from_the_declaration_is_refused", 3, [(4, 2), (16, 2)];
     rows_of_a_pr_profile_of_two_batches_is_judged_batch_by_batch_and_its_receipt_binds_both: "test_a_pr_profile_of_two_batches_is_judged_batch_by_batch_and_its_receipt_binds_both", 1, [];
-    rows_of_a_pr_run_never_stands_in_for_the_scheduled_domain: "test_a_pr_run_never_stands_in_for_the_scheduled_domain", 5, [(4, 4)];
-    rows_of_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone: "test_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone", 88, [(4, 87)];
+    rows_of_a_pr_run_never_stands_in_for_the_scheduled_domain: "test_a_pr_run_never_stands_in_for_the_scheduled_domain", 5, [(4, 4), (16, 4)];
+    rows_of_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone: "test_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone", 88, [(4, 87), (16, 86)];
     rows_of_an_unreadable_listing_or_source_refuses_with_a_report_and_an_uncredited_receipt: "test_an_unreadable_listing_or_source_refuses_with_a_report_and_an_uncredited_receipt", 1, [];
-    rows_of_cargo_configuration_that_shapes_the_build_is_refused: "test_cargo_configuration_that_shapes_the_build_is_refused", 9, [(4, 8)];
+    rows_of_cargo_configuration_that_shapes_the_build_is_refused: "test_cargo_configuration_that_shapes_the_build_is_refused", 9, [(4, 8), (16, 8)];
     rows_of_cases_prints_each_profiles_harnesses_in_order: "test_cases_prints_each_profiles_harnesses_in_order", 2, [];
-    rows_of_complete_runs_credit_the_profile: "test_complete_runs_credit_the_profile", 2, [(4, 1)];
+    rows_of_complete_runs_credit_the_profile: "test_complete_runs_credit_the_profile", 2, [(4, 1), (16, 1)];
     rows_of_each_profile_runs_in_the_declared_batches_of_its_sorted_harnesses: "test_each_profile_runs_in_the_declared_batches_of_its_sorted_harnesses", 1, [];
-    rows_of_each_unusable_or_mismatched_run_is_refused: "test_each_unusable_or_mismatched_run_is_refused", 61, [(4, 60)];
-    rows_of_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report: "test_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report", 23, [(1, 5), (4, 22)];
-    rows_of_evidence_judged_away_from_its_host_reads_no_install: "test_evidence_judged_away_from_its_host_reads_no_install", 2, [(4, 1)];
-    rows_of_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused: "test_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused", 7, [(4, 6)];
-    rows_of_only_the_repository_lse_target_table_is_admitted: "test_only_the_repository_lse_target_table_is_admitted", 19, [(4, 18)];
-    rows_of_pins_that_contradict_the_identity_are_refused_on_and_off_the_host: "test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host", 2, [(4, 1)];
+    rows_of_each_unusable_or_mismatched_run_is_refused: "test_each_unusable_or_mismatched_run_is_refused", 61, [(4, 60), (16, 60)];
+    rows_of_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report: "test_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report", 23, [(1, 5), (4, 22), (16, 22)];
+    rows_of_evidence_judged_away_from_its_host_reads_no_install: "test_evidence_judged_away_from_its_host_reads_no_install", 2, [(4, 1), (16, 1)];
+    rows_of_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused: "test_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused", 7, [(4, 6), (16, 6)];
+    rows_of_only_the_repository_lse_target_table_is_admitted: "test_only_the_repository_lse_target_table_is_admitted", 19, [(4, 18), (16, 18)];
+    rows_of_pins_that_contradict_the_identity_are_refused_on_and_off_the_host: "test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host", 2, [(4, 1), (16, 1)];
     rows_of_record_refuses_a_record_or_option_it_cannot_judge_and_leaves_the_record: "test_record_refuses_a_record_or_option_it_cannot_judge_and_leaves_the_record", 73, [(1, 4)];
-    rows_of_the_comparison_accepts_only_a_dropped_successful_unwinding_assertion: "test_the_comparison_accepts_only_a_dropped_successful_unwinding_assertion", 18, [];
-    rows_of_the_comparison_reads_the_two_runs_the_lane_recorded: "test_the_comparison_reads_the_two_runs_the_lane_recorded", 17, [(2, 1)];
+    rows_of_the_comparison_accepts_only_a_dropped_successful_unwinding_assertion: "test_the_comparison_accepts_only_a_dropped_successful_unwinding_assertion", 18, [(16, 4)];
+    rows_of_the_comparison_reads_the_two_runs_the_lane_recorded: "test_the_comparison_reads_the_two_runs_the_lane_recorded", 17, [(2, 1), (16, 14)];
     rows_of_the_cut_follows_the_weights_and_a_run_of_another_cut_is_refused: "test_the_cut_follows_the_weights_and_a_run_of_another_cut_is_refused", 1, [];
-    rows_of_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness: "test_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness", 24, [(1, 1), (14, 4)];
+    rows_of_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness: "test_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness", 24, [(1, 1), (14, 4), (16, 1)];
     rows_of_the_judgment_refuses_a_kani_use_the_source_rule_refuses: "test_the_judgment_refuses_a_kani_use_the_source_rule_refuses", 1, [];
-    rows_of_the_judgment_takes_the_cbmc_version_from_the_identified_kani: "test_the_judgment_takes_the_cbmc_version_from_the_identified_kani", 8, [(4, 4)];
-    rows_of_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape: "test_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape", 2, [(4, 1)];
-    rows_of_boundary_a_manifest_that_configures_kani: "boundary_a_manifest_that_configures_kani", 3, [(4, 2)];
-    rows_of_boundary_a_kani_name_outside_the_source_rule: "boundary_a_kani_name_outside_the_source_rule", 4, [(4, 3)];
-    rows_of_boundary_a_declaration_the_loader_refuses: "boundary_a_declaration_the_loader_refuses", 9, [(3, 1)];
+    rows_of_the_judgment_takes_the_cbmc_version_from_the_identified_kani: "test_the_judgment_takes_the_cbmc_version_from_the_identified_kani", 8, [(4, 4), (16, 4)];
+    rows_of_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape: "test_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape", 2, [(4, 1), (16, 1)];
+    rows_of_boundary_a_manifest_that_configures_kani: "boundary_a_manifest_that_configures_kani", 3, [(4, 2), (16, 2)];
+    rows_of_boundary_a_kani_name_outside_the_source_rule: "boundary_a_kani_name_outside_the_source_rule", 4, [(4, 3), (16, 3)];
+    rows_of_boundary_a_declaration_the_loader_refuses: "boundary_a_declaration_the_loader_refuses", 9, [(3, 1), (16, 2)];
     rows_of_boundary_an_installation_identity_refuses: "boundary_an_installation_identity_refuses", 4, [];
-    rows_of_boundary_an_identity_the_judgment_refuses: "boundary_an_identity_the_judgment_refuses", 6, [(4, 5)];
-    rows_of_boundary_the_lane_runs_its_commands_in_order: "boundary_the_lane_runs_its_commands_in_order", 33, [(4, 3)];
+    rows_of_boundary_an_identity_the_judgment_refuses: "boundary_an_identity_the_judgment_refuses", 6, [(4, 5), (16, 5)];
+    rows_of_boundary_the_lane_runs_its_commands_in_order: "boundary_the_lane_runs_its_commands_in_order", 33, [(4, 3), (16, 16)];
     rows_of_boundary_an_evidence_directory_that_is_absent: "boundary_an_evidence_directory_that_is_absent", 5, [(2, 3), (15, 1)];
 }
 
@@ -1500,39 +1627,17 @@ fn the_rows_replay_under_a_caller_whose_umask_is_077() {
         return;
     }
     let cases: [Listed; 2] = [
-        ("test_complete_runs_credit_the_profile", 2, &[(4, 1)]),
-        ("command_judge", 5, &[(4, 4)]),
+        (
+            "test_complete_runs_credit_the_profile",
+            2,
+            &[(4, 1), (16, 1)],
+        ),
+        ("command_judge", 5, &[(4, 4), (16, 4)]),
     ];
     for (case, count, taken) in cases {
         let found = masked(0o077, || replayed(case, &case_rows(case)));
         assert_eq!(found, Ok((count, taken.to_vec())), "{case}");
     }
-}
-
-/// `holder` forks a child that closes `release_fd` and keeps the other inherited descriptors
-/// while waiting on `wait_fd`, as a child that another test thread forks keeps them until its
-/// `execve`. The child exits when the returned end of its pipe closes.
-fn holder() -> (libc::pid_t, io::PipeWriter) {
-    let (wait, release) = io::pipe().expect("the pipe is made");
-    let (wait_fd, release_fd) = (wait.as_raw_fd(), release.as_raw_fd());
-    // SAFETY: after `fork`, the child calls `close`, `read` and `_exit`, which are
-    // async-signal-safe, on its inherited descriptors and a byte of its own stack, and reads
-    // `errno` through `last_os_error`, which allocates nothing on this path.
-    let id = unsafe { libc::fork() };
-    if id == 0 {
-        // SAFETY: `close`, `read` and `_exit` are async-signal-safe; `_exit` bypasses the exit
-        // handlers the child inherited.
-        unsafe {
-            libc::close(release_fd);
-            let mut byte = 0u8;
-            while libc::read(wait_fd, (&raw mut byte).cast(), 1) < 0
-                && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
-            {}
-            libc::_exit(0);
-        }
-    }
-    assert!(id > 0, "the holder forks: {}", io::Error::last_os_error());
-    (id, release)
 }
 
 #[test]
@@ -1552,22 +1657,16 @@ fn an_executable_entry_starts_while_a_child_forked_during_its_write_lives() {
         ("base".to_owned(), Some(Entry::Directory)),
         ("base/stand-in".to_owned(), Some(script)),
     ]);
-    let held = RefCell::new(Vec::new());
-    placed(&edits, &places, &|| held.borrow_mut().push(holder()));
+    let mut held = Vec::new();
+    placed(&edits, &places, &mut |path, bytes, mode| {
+        install_beside(path, bytes, mode, || held.push(Holder::forked()))
+    });
     let started = Command::new(format!("{root}/base/stand-in"))
         .stdin(Stdio::null())
         .status();
-    let held = held.take();
     assert_eq!(held.len(), 1, "the entry's write forks one holder");
-    for (id, release) in held {
-        drop(release);
-        let mut status = 0;
-        // SAFETY: `waitpid` writes the status into a local of this frame; the holder is a child
-        // of this process that no other call reaps.
-        while unsafe { libc::waitpid(id, &mut status, 0) } != id {
-            let error = io::Error::last_os_error();
-            assert_eq!(error.raw_os_error(), Some(libc::EINTR), "{error}");
-        }
+    for holder in held {
+        holder.released();
     }
     assert_eq!(started.map(|status| status.code()).ok(), Some(Some(7)));
 }

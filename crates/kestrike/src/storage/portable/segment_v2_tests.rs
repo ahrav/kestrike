@@ -10,8 +10,8 @@ use super::clock::{ClockScale, Reading, Trust, Untrusted};
 use super::expiry::NANOS_PER_SECOND;
 use super::plant::{Plant, plant};
 use super::segment_v2::{
-    Attempt, BODY_LEN, Body, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, Reader, SegmentV2Error,
-    body, header,
+    Attempt, BODY_LEN, Body, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, MarkerRead, Reader,
+    SegmentV2Error, body, header,
 };
 
 const REAL: u64 = 1_700_000_000 * NANOS_PER_SECOND;
@@ -77,6 +77,8 @@ pub(super) struct Fake {
     clocks: [VecDeque<u64>; 3],
     last: [u64; 3],
     segment_reads: usize,
+    /// The count of clock samples taken, each bracket's among them.
+    clock_reads: usize,
     /// The offset and the length of each segment read, in order.
     reads: Vec<(u64, usize)>,
     /// `true` means the reader can observe the segment writer's body stores before its odd generation store.
@@ -143,6 +145,7 @@ impl Host for Fake {
     }
 
     fn clock(&mut self, clock: ClockId) -> Option<u64> {
+        self.clock_reads += 1;
         let at = slot(clock);
         if let Some(sample) = self.clocks[at].pop_front() {
             self.last[at] = sample;
@@ -641,12 +644,82 @@ fn a_zero_boot_offset_stays_trusted_across_read_gaps() {
     assert_eq!(cause(reader.read()), Some(Untrusted::Suspended));
 }
 
+/// A scratch directory of one case's own, for this user alone: mode 0o700 under the suite's checked base.
+fn scratch_dir(prefix: &str) -> std::path::PathBuf {
+    crate::scratch::own_dir(&crate::bind::fixture::temp_base(), prefix, 0o700)
+}
+
+/// The directory a case of this file writes in by name admits this user alone, and each directory from the root down to it is one that the suite's check of a scratch base admits, so no other account can lead such a write elsewhere. The mode's assertion reads the nine access bits: a directory made under a base with the set-group bit takes that bit, which grants no account access.
+///
+/// The case judges both by inputs of its own and by none of its runner's: it runs its body in two children of the test executable, each under a file-creation mask of zero, so a directory asked at another mode than 0o700 keeps that mode. The first child's temporary directory is one the case made for others to write, which the check refuses: a `scratch_dir` that took the temporary directory unchecked would stand in it. There the body passes on a directory under another, checked base, or, on a host that gives no fallback base, on `scratch_dir`'s refusal to make one. The second child's temporary directory is the checked base itself, where a directory is made on every host.
+#[test]
+fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    const CASE: &str = "storage::portable::segment_v2_tests::a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base";
+    /// Set for the child whose temporary directory the check refuses.
+    const REFUSED: &str = "KESTRIKE_SEGMENT_V2_REFUSED_TEMPORARY_DIRECTORY";
+    let euid = crate::bind::fixture::euid();
+    if is_child(CASE) {
+        report(&entered(CASE));
+        let dir = match std::panic::catch_unwind(|| scratch_dir("segment-v2-own")) {
+            Ok(dir) => dir,
+            Err(refusal) => {
+                let said = refusal.downcast_ref::<String>().map_or("", String::as_str);
+                assert!(
+                    std::env::var_os(REFUSED).is_some() && said.starts_with("scratch base "),
+                    "no directory is made only where the temporary directory is refused: {said}"
+                );
+                return;
+            }
+        };
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(mode, 0o700, "{}", dir.display());
+        let base = dir.parent().unwrap();
+        assert_eq!(crate::scratch::checked(base, euid).as_deref(), Ok(base));
+        return;
+    }
+    let base = crate::bind::fixture::temp_base();
+    let refused = crate::scratch::own_dir(&base, "segment-v2-refused", 0o700);
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(
+        crate::scratch::checked(&refused, euid).is_err(),
+        "premise: the check refuses a directory that others can write: {}",
+        refused.display()
+    );
+    let under = |temporary: &std::path::Path, marker: &[(&str, &str)]| {
+        let shell = ["-c", r#"umask 0 && exec "$@""#, "sh"];
+        let temporary = temporary.to_str().expect("the scratch base is UTF-8");
+        let env: Vec<(&str, &str)> = [("TMPDIR", temporary)]
+            .into_iter()
+            .chain(marker.iter().copied())
+            .collect();
+        ExactChild::spawn_under("sh", &shell, CASE, &env)
+            .expect("the child starts")
+            .finish(Instant::now() + Duration::from_secs(60))
+    };
+    let outcomes = [
+        (
+            "a refused temporary directory",
+            under(&refused, &[(REFUSED, "1")]),
+        ),
+        ("the checked base", under(&base, &[])),
+    ];
+    let _ = std::fs::remove_dir_all(&refused);
+    for (temporary, outcome) in outcomes {
+        assert!(credited(CASE, &outcome), "under {temporary}: {outcome:?}");
+    }
+}
+
 fn production_reading_of_a_fresh_segment() -> Reading {
     use super::super::os::clock_ticks;
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2", 0o777);
+    let dir = scratch_dir("segment-v2");
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
     device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
@@ -691,7 +764,7 @@ fn a_reader_over_absent_files_constructs_and_reads_missing() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-absent", 0o777);
+    let dir = scratch_dir("segment-v2-absent");
     let mut reader = SegmentV2::open(
         &dir.join("shm0"),
         &dir.join("vmclock0"),
@@ -1056,5 +1129,359 @@ fn a_refused_consistent_body_leaves_no_older_snapshot_to_trust() {
     assert!(
         trusted.is_empty(),
         "refused at generation 6, then every attempt torn at generation 7, yet trusted: {trusted:?}"
+    );
+}
+
+/// A reader whose daemon wrote `image` after construction, as [`reader`] builds one from fields.
+fn reader_over(image: Vec<u8>) -> Reader<Fake> {
+    let mut host = Fake::holding(before_construction(SYNCED));
+    host.then([Some(image)]);
+    Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader")
+}
+
+/// A reading names only its first failing check, and the marker's check stands behind the status, age and support checks. Behind a snapshot that fails one of those three the reading keeps that check's cause whatever the marker device holds, and `inputs` still answers for the device: equal, another marker, or unreadable.
+#[test]
+fn the_inputs_answer_for_the_marker_behind_a_snapshot_whose_status_age_or_support_check_fails() {
+    for (fields, expected) in [
+        (
+            Fields {
+                status: 3,
+                ..SYNCED
+            },
+            Untrusted::Disrupted,
+        ),
+        (
+            Fields {
+                status: 0,
+                ..SYNCED
+            },
+            Untrusted::Unknown,
+        ),
+        (
+            Fields {
+                void_after: MONO - 1,
+                ..SYNCED
+            },
+            Untrusted::Stale,
+        ),
+        (
+            Fields {
+                support: 0,
+                ..SYNCED
+            },
+            Untrusted::DisruptionSupportOff,
+        ),
+    ] {
+        for (device, answer) in [
+            (Some(MARKER), MarkerRead::Equal),
+            (Some(MARKER + 1), MarkerRead::Mismatch),
+            (Some(MARKER ^ (1 << 63)), MarkerRead::Mismatch),
+            (None, MarkerRead::Unreadable),
+        ] {
+            let mut reader = reader(fields);
+            reader.host_mut().marker = device;
+            assert_eq!(
+                cause(reader.read()),
+                Some(expected),
+                "the reading keeps the earlier check's cause with the device at {device:?}"
+            );
+            assert_eq!(
+                reader.inputs(),
+                (true, answer),
+                "behind {expected:?} with the device at {device:?}"
+            );
+        }
+    }
+    // One reader over one snapshot answers by the device as it stands at each call, over the marker's whole width.
+    let mut reader = reader(SYNCED);
+    reader.host_mut().marker = Some(MARKER);
+    reader.read();
+    assert_eq!(reader.inputs(), (true, MarkerRead::Equal));
+    reader.host_mut().marker = Some(MARKER ^ (1 << 63));
+    assert_eq!(reader.inputs(), (true, MarkerRead::Mismatch));
+}
+
+/// With no snapshot a marker the device gives has nothing to be compared with and reads unjudged, and a device that gives none reads unreadable. No snapshot stands before the first reading, over an absent segment, and behind a consistent body the reader refused.
+#[test]
+fn the_inputs_of_a_reader_with_no_snapshot_leave_a_readable_marker_unjudged() {
+    let mut unread = reader(SYNCED);
+    assert_eq!(
+        unread.inputs(),
+        (false, MarkerRead::Unjudged),
+        "no attempt has read the segment yet"
+    );
+    assert_eq!(
+        cause(unread.read()),
+        None,
+        "premise: the reading is trusted"
+    );
+    assert_eq!(unread.inputs(), (true, MarkerRead::Equal));
+
+    let absent = Fake {
+        marker: Some(MARKER),
+        last: [REAL, MONO, MONO + BOOT_OFFSET],
+        ..Fake::default()
+    };
+    let mut reader = Reader::new(absent, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
+    assert_eq!(reader.inputs(), (false, MarkerRead::Unjudged));
+    reader.host_mut().marker = None;
+    assert_eq!(reader.inputs(), (false, MarkerRead::Unreadable));
+
+    let mut refused = reader_over(image(Fields {
+        support: 2,
+        ..SYNCED
+    }));
+    assert_eq!(cause(refused.read()), Some(Untrusted::Malformed));
+    assert_eq!(
+        refused.inputs(),
+        (false, MarkerRead::Unjudged),
+        "a refused body leaves no snapshot"
+    );
+}
+
+/// `inputs` reads the marker device and changes nothing a reading reads. Two readers run one script of daemon updates, torn attempts, a refused body and a changed marker device, and one of them asks for its inputs before and after every reading. Both take the same readings, make the same segment reads in the same order and take the same count of clock samples, so the call takes no bracket of its own.
+#[test]
+fn readings_and_segment_reads_are_the_same_with_and_without_the_inputs_call() {
+    let torn = image(Fields {
+        generation: 7,
+        ..SYNCED
+    });
+    let later = image(Fields {
+        generation: 8,
+        ..SYNCED
+    });
+    let refused = image(Fields {
+        generation: 10,
+        version: 3,
+        ..SYNCED
+    });
+    let steps: [(Option<Vec<u8>>, Option<u64>); 7] = [
+        (None, Some(MARKER)),
+        (Some(torn.clone()), Some(MARKER)),
+        (Some(later), Some(MARKER + 1)),
+        (None, None),
+        (Some(refused), Some(MARKER)),
+        (Some(torn), Some(MARKER)),
+        (Some(image(SYNCED)), Some(MARKER)),
+    ];
+    let run = |asks: bool| {
+        let mut reader = reader(SYNCED);
+        let mut readings = Vec::with_capacity(steps.len());
+        for (update, device) in &steps {
+            if let Some(update) = update {
+                reader.host_mut().then([Some(update.clone())]);
+            }
+            reader.host_mut().marker = *device;
+            if asks {
+                let _ = reader.inputs();
+            }
+            readings.push(reader.read());
+            if asks {
+                let _ = reader.inputs();
+            }
+        }
+        let host = reader.host_mut();
+        (
+            readings,
+            std::mem::take(&mut host.reads),
+            host.segment_reads,
+            host.clock_reads,
+        )
+    };
+    let (without, with) = (run(false), run(true));
+    assert_eq!(
+        without, with,
+        "the call changed a reading, a segment read or the count of clock samples"
+    );
+    let causes: Vec<_> = without.0.iter().map(|reading| cause(*reading)).collect();
+    assert_eq!(
+        causes,
+        [
+            None,
+            None,
+            Some(Untrusted::MarkerMismatch),
+            Some(Untrusted::MarkerUnavailable),
+            Some(Untrusted::Unsupported),
+            Some(Untrusted::NoSnapshot),
+            None,
+        ],
+        "premise: the script reaches a trusted reading, a re-evaluated snapshot, both marker causes, a refused body and a reading with no snapshot"
+    );
+}
+
+/// Control for the rule that a viewer's verdict comes from the bytes its files hold. One byte of a trusted segment's body is changed, at the status, at the support flag and at the marker, and the reading is no longer trusted and names the changed field by its cause.
+#[test]
+fn one_changed_byte_of_a_trusted_body_reads_untrusted_by_that_byte_s_cause() {
+    let trusted = image(SYNCED);
+    assert_eq!(
+        cause(reader_over(trusted.clone()).read()),
+        None,
+        "premise: the unchanged image reads trusted"
+    );
+    for (at, byte, expected) in [
+        (HEADER_LEN + 52, 3, Untrusted::Disrupted),
+        (HEADER_LEN + 52, 0, Untrusted::Unknown),
+        (HEADER_LEN + 56, 0, Untrusted::DisruptionSupportOff),
+        (HEADER_LEN + 56, 2, Untrusted::Malformed),
+        (HEADER_LEN + 40, 0x5D, Untrusted::MarkerMismatch),
+    ] {
+        let mut changed = trusted.clone();
+        assert_ne!(changed[at], byte, "premise: offset {at} changes");
+        changed[at] = byte;
+        assert_eq!(
+            cause(reader_over(changed).read()),
+            Some(expected),
+            "one changed byte of the body, at offset {at}, left the reading trusted or named another cause"
+        );
+    }
+}
+
+/// A reader over files its caller opened reads as the one that opens the same two paths: with neither file, with the segment alone, with the marker device alone and with both, the first reading's cause and the inputs' answer are equal. A file the caller does not hand over stays absent though its path holds one: over a whole segment and no marker device the pair did not open and the marker reads unreadable.
+#[test]
+fn a_reader_over_files_its_caller_opened_reads_as_one_that_opens_them() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::{MarkerRead, SegmentV2, SegmentV2Inputs};
+    use std::fs::File;
+
+    let dir = scratch_dir("segment-v2-files");
+    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
+    // A snapshot written before every reader's construction and not yet void, whatever the host's uptime.
+    let whole = Fields {
+        as_of: 0,
+        void_after: (u64::MAX / NANOS_PER_SECOND) * NANOS_PER_SECOND,
+        ..SYNCED
+    };
+    let mut device = [0; MARKER_LEN];
+    device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
+    device[16..].copy_from_slice(&MARKER.to_le_bytes());
+    let read = |mut reader: SegmentV2| (cause(reader.read()), reader.inputs());
+    let over = |segment: Option<File>, marker: Option<File>| {
+        read(
+            SegmentV2::from_files(segment, marker, ClockScale::UtcSmeared, 3, 100_000_000)
+                .expect("a reader on an admitted target"),
+        )
+    };
+    let mut found = Vec::new();
+    for (with_segment, with_marker) in [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let _ = std::fs::remove_file(&segment);
+        let _ = std::fs::remove_file(&marker);
+        if with_segment {
+            std::fs::write(&segment, image(whole)).unwrap();
+        }
+        if with_marker {
+            std::fs::write(&marker, device).unwrap();
+        }
+        let by_path = read(
+            SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000)
+                .expect("a reader on an admitted target"),
+        );
+        assert_eq!(
+            over(File::open(&segment).ok(), File::open(&marker).ok()),
+            by_path,
+            "segment {with_segment}, marker {with_marker}"
+        );
+        found.push(by_path.0);
+    }
+    let alone = over(File::open(&segment).ok(), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        found,
+        [
+            Some(Untrusted::Missing),
+            Some(Untrusted::MarkerUnavailable),
+            Some(Untrusted::Missing),
+            Some(Untrusted::NoWriterUpdate),
+        ]
+    );
+    assert_eq!(
+        alone,
+        (
+            Some(Untrusted::MarkerUnavailable),
+            SegmentV2Inputs {
+                opened: false,
+                snapshot: true,
+                marker: MarkerRead::Unreadable,
+            }
+        )
+    );
+}
+
+/// The production reader answers for its two files beside a reading, and judges the marker device as the reading's verdict does. With neither file nothing opened and no snapshot stands. Over a whole segment, an absent device, a device one byte short and a device with another magic number read `MarkerUnavailable` and unreadable, another marker reads `MarkerMismatch` and mismatch, in its lowest bit and in its highest alike, and the snapshot's marker reads equal behind a reading whose marker check passed. With the marker device alone the pair did not open, and its marker reads unjudged.
+#[test]
+fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_gave() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::{SegmentV2, SegmentV2Inputs};
+
+    let dir = scratch_dir("segment-v2-inputs");
+    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
+    let read = || {
+        let mut reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000)
+            .expect("a reader on an admitted target");
+        (cause(reader.read()), reader.inputs())
+    };
+    let gave = |opened, snapshot, marker| SegmentV2Inputs {
+        opened,
+        snapshot,
+        marker,
+    };
+    let mut found = vec![read()];
+    // A snapshot stamped at the monotonic clock's origin and void at the last instant the reader decodes: written before every reader's construction, and neither ahead of a host's clock nor stale on it, whatever the host's uptime.
+    let whole = Fields {
+        as_of: 0,
+        void_after: (u64::MAX / NANOS_PER_SECOND) * NANOS_PER_SECOND,
+        ..SYNCED
+    };
+    std::fs::write(&segment, image(whole)).unwrap();
+    found.push(read());
+    let device = |magic: u32, marker: u64| {
+        let mut device = [0; MARKER_LEN];
+        device[..4].copy_from_slice(&magic.to_le_bytes());
+        device[16..].copy_from_slice(&marker.to_le_bytes());
+        device
+    };
+    let magic = 0x4B4C_4356;
+    for bytes in [
+        &device(magic, MARKER)[..MARKER_LEN - 1],
+        &device(magic + 1, MARKER),
+        &device(magic, MARKER + 1),
+        &device(magic, MARKER ^ (1 << 63)),
+        &device(magic, MARKER),
+    ] {
+        std::fs::write(&marker, bytes).unwrap();
+        found.push(read());
+    }
+    std::fs::remove_file(&segment).unwrap();
+    found.push(read());
+    std::fs::remove_dir_all(&dir).unwrap();
+    let unavailable = Some(Untrusted::MarkerUnavailable);
+    assert_eq!(
+        found,
+        [
+            (
+                Some(Untrusted::Missing),
+                gave(false, false, MarkerRead::Unreadable)
+            ),
+            (unavailable, gave(false, true, MarkerRead::Unreadable)),
+            (unavailable, gave(true, true, MarkerRead::Unreadable)),
+            (unavailable, gave(true, true, MarkerRead::Unreadable)),
+            (
+                Some(Untrusted::MarkerMismatch),
+                gave(true, true, MarkerRead::Mismatch)
+            ),
+            (
+                Some(Untrusted::MarkerMismatch),
+                gave(true, true, MarkerRead::Mismatch)
+            ),
+            (
+                Some(Untrusted::NoWriterUpdate),
+                gave(true, true, MarkerRead::Equal)
+            ),
+            (
+                Some(Untrusted::Missing),
+                gave(false, false, MarkerRead::Unjudged)
+            ),
+        ]
     );
 }

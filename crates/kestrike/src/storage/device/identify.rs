@@ -20,6 +20,10 @@ pub const IDENTIFY_LEN: usize = 4096;
 const _: () = assert!(size_of::<sys::spdk_nvme_ctrlr_data>() == IDENTIFY_LEN);
 const _: () = assert!(size_of::<sys::spdk_nvme_ns_data>() == IDENTIFY_LEN);
 const _: () = assert!(offset_of!(sys::spdk_nvme_ns_data, vendor_specific) + 3712 == IDENTIFY_LEN);
+const _: () = assert!(
+    offset_of!(sys::spdk_nvme_ctrlr_data, mn) - offset_of!(sys::spdk_nvme_ctrlr_data, sn)
+        == crate::bind::SERIAL_MAX
+);
 
 /// Owned copies of a controller's and one namespace's Identify data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +75,45 @@ impl IdentifyRaw {
         })
     }
 
+    /// The two live Identify structures as bytes, for a comparison in place with no copy, or `None` when
+    /// `namespace` is null.
+    ///
+    /// # Safety
+    ///
+    /// `namespace` is null or points at a readable structure, and nothing writes that structure or
+    /// `controller` while the returned bytes are in use.
+    pub(crate) unsafe fn live(
+        controller: &sys::spdk_nvme_ctrlr_data,
+        namespace: *const sys::spdk_nvme_ns_data,
+    ) -> Option<(&[u8; IDENTIFY_LEN], &[u8; IDENTIFY_LEN])> {
+        if namespace.is_null() {
+            return None;
+        }
+        // SAFETY: both structures are `IDENTIFY_LEN` bytes of plain data with no padding, as `capture` states, so each is readable as that many bytes at alignment 1. The caller's contract keeps `namespace` readable and both structures unwritten while the bytes are in use.
+        Some(unsafe {
+            (
+                &*std::ptr::from_ref(controller).cast::<[u8; IDENTIFY_LEN]>(),
+                &*namespace.cast::<[u8; IDENTIFY_LEN]>(),
+            )
+        })
+    }
+
+    /// Whether `controller` and `namespace`, later bytes of the two structures this capture holds, still hold
+    /// every byte [`IdentifyFacts::decode`] reads of the capture, whose active format is the one at index
+    /// `format`. It compares in place and allocates nothing, so a driver's owner thread can ask it while it
+    /// serves. A byte that decodes to the same fact, as the padding of a text field does, still has to be equal.
+    pub(crate) fn decoded_bytes_hold(
+        &self,
+        format: u8,
+        controller: &[u8; IDENTIFY_LEN],
+        namespace: &[u8; IDENTIFY_LEN],
+    ) -> bool {
+        let entry = offset_of!(sys::spdk_nvme_ns_data, lbaf) + 4 * usize::from(format);
+        spans_equal(controller, &self.controller, &CONTROLLER_DECODED)
+            && spans_equal(namespace, &self.namespace, &NAMESPACE_DECODED)
+            && spans_equal(namespace, &self.namespace, &[(entry, 3, 0xFF)])
+    }
+
     /// Owned copies of `record`'s structures, when both are present and whole.
     pub fn from_record(record: IdentifyRecord<'_>) -> Option<Self> {
         let whole = |bytes: Option<&[u8]>| bytes?.try_into().ok().map(Box::new);
@@ -82,7 +125,7 @@ impl IdentifyRaw {
     }
 
     /// Both structures from bytes a caller already holds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn from_parts(
         nsid: u32,
         controller: Box<[u8; IDENTIFY_LEN]>,
@@ -120,6 +163,48 @@ impl IdentifyRaw {
     pub fn namespace(&self) -> &[u8; IDENTIFY_LEN] {
         &self.namespace
     }
+}
+
+/// The bytes [`IdentifyFacts::decode`] reads of the controller structure: each span's offset, its length and the
+/// bits of each of its bytes. In order: VID, SN, MN, FR, MDTS, VER, CTRATT, ONCS, the three bits of VWC, AWUN,
+/// AWUPF and ACWU.
+const CONTROLLER_DECODED: [(usize, usize, u8); 12] = [
+    (0, 2, 0xFF),
+    (4, 20, 0xFF),
+    (24, 40, 0xFF),
+    (64, 8, 0xFF),
+    (77, 1, 0xFF),
+    (80, 4, 0xFF),
+    (96, 4, 0xFF),
+    (520, 2, 0xFF),
+    (525, 1, 0x07),
+    (526, 2, 0xFF),
+    (528, 2, 0xFF),
+    (532, 2, 0xFF),
+];
+
+/// The bytes [`IdentifyFacts::decode`] reads of the namespace structure beside the active format's entry, whose
+/// place the format index gives. In order: NSZE, NSFEAT bits 1 and 6, NLBAF, the format index in FLBAS bits 3:0
+/// and 6:5, and NAWUN, NAWUPF, NACWU, NABSN, NABO, NABSPF and NOIOB.
+const NAMESPACE_DECODED: [(usize, usize, u8); 5] = [
+    (0, 8, 0xFF),
+    (24, 1, 0x42),
+    (25, 1, 0xFF),
+    (26, 1, 0x6F),
+    (34, 14, 0xFF),
+];
+
+/// Whether `live` and `kept` agree in every span of `spans`: `(offset, length, bits)`, the bits applying to each
+/// byte of the span.
+fn spans_equal(
+    live: &[u8; IDENTIFY_LEN],
+    kept: &[u8; IDENTIFY_LEN],
+    spans: &[(usize, usize, u8)],
+) -> bool {
+    spans.iter().all(|&(at, len, bits)| {
+        let span = at..at + len;
+        (live[span.clone()].iter().zip(&kept[span])).all(|(live, kept)| (live ^ kept) & bits == 0)
+    })
 }
 
 /// The NVMe version the controller reports in its Identify data.
@@ -365,6 +450,17 @@ pub struct AttachFacts {
     pub identify: IdentifySnapshot,
     /// `block_write` determines how the metadata prefix is divided into blocks and how each block qualifies for a write.
     pub block_write: BlockWrite,
+    /// `read_share` states whether the volume's fill writes may hold the read share's idle slots.
+    pub read_share: ReadShare,
+}
+
+/// `ReadShare` determines whether fill writes may borrow idle read slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadShare {
+    /// Fill writes may borrow idle read slots.
+    Lent,
+    /// The read share retains its idle slots.
+    Kept,
 }
 
 /// `BlockWrite` specifies the metadata block size and write qualification rule.

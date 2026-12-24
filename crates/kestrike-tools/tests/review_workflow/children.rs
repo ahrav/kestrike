@@ -1,5 +1,5 @@
 //! The `bash` runs of the review workflow cases. Each call of [`fetch`] and [`tree`] builds a new
-//! [`Scratch`] and writes each stand-in with [`executable`]; before a child starts, each stand-in it
+//! [`Tree`] and writes each stand-in with [`executable`]; before a child starts, each stand-in it
 //! needs must be the first program of its name on the child's `PATH` that this process may execute.
 //! [`bounded`] starts the child with the null device as standard input, pipes for both output streams
 //! and a process group of its own.
@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -15,20 +15,49 @@ use kestrike_tools::text::newlines;
 
 use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
-use crate::scratch_support::executable_on;
+use crate::scratch_support::{executable_on, scratch_root};
 
-use super::workflow::{BASE_SHA, HEAD_SHA, REPO};
-use super::{Scratch, directory, write};
+use super::workflow::{BASE_REF, HEAD_SHA, REPO};
+use super::{Tree, directory, write};
 
 /// The longest run of a child, on the monotonic clock.
-const LIMIT: Duration = Duration::from_secs(120);
+pub const LIMIT: Duration = Duration::from_secs(120);
 
-/// The commit id that the `gh` stand-in prints as the merge base. It differs from `BASE_SHA` and
+/// The commit id that the `gh` stand-in prints as the tip of the base branch. It differs from
+/// `MERGE_BASE` and `HEAD_SHA`, and the stand-in answers the compare of this id alone, so a compare
+/// that got its answer took its base from the stand-in's first answer.
+pub const BASE_TIP: &str = "3f8a6c1d9e2b47050a1c8e6f4b2d9073c5e1a8f6";
+
+/// The commit id that the `gh` stand-in prints as the merge base. It differs from `BASE_TIP` and
 /// `HEAD_SHA`, so a `git` call that names it took it from the stand-in's output.
 pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 
+/// The `gh` stand-in first appends one line to `$GH_CALLS`: the count of its arguments, a space and the
+/// arguments joined with spaces. It answers a call of four arguments, `api <endpoint> --jq <filter>`,
+/// by its endpoint and its filter, each whole: `BASE_TIP` for the reference of the branch `BASE_REF` by
+/// its full name with the filter `.object.sha`, and `MERGE_BASE` for the compare of `BASE_TIP` and
+/// `HEAD_SHA` with the filter `.merge_base_commit.sha`. For any other arguments it names them on
+/// standard error and exits 1, and it exits 1 where the write of its answer fails. Where `$GH_FAILS`
+/// is set and not empty, it counts the lines of `$GH_CALLS` and exits 1 where that count fails;
+/// where `$GH_FAILS` is the count, the call has printed its answer and exits 1, so a body that
+/// passes over that status goes on with a usable id.
 fn gh() -> String {
-    format!("#!/bin/sh\nprintf '%s\\n' {MERGE_BASE}\n")
+    format!(
+        "#!/bin/sh\n\
+         printf '%s %s\\n' \"$#\" \"$*\" >> \"$GH_CALLS\" || exit 1\n\
+         refused() {{ echo \"gh: the stand-in answers no call of: $*\" >&2; exit 1; }}\n\
+         [ \"$#\" -eq 4 ] && [ \"$1\" = api ] && [ \"$3\" = --jq ] || refused \"$@\"\n\
+         case \"$2\" in\n\
+         'repos/{REPO}/git/ref/heads/{BASE_REF}')\n\
+         [ \"$4\" = .object.sha ] || refused \"$@\"; printf '%s\\n' {BASE_TIP} || exit 1 ;;\n\
+         'repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA}')\n\
+         [ \"$4\" = .merge_base_commit.sha ] || refused \"$@\"; printf '%s\\n' {MERGE_BASE} || exit 1 ;;\n\
+         *) refused \"$@\" ;;\n\
+         esac\n\
+         [ -n \"${{GH_FAILS-}}\" ] || exit 0\n\
+         asked=$(wc -l < \"$GH_CALLS\") || exit 1\n\
+         [ \"$GH_FAILS\" != \"$(( asked ))\" ] || exit 1\n"
+    )
 }
 
 /// The `git` stand-in first appends one byte to `$GIT_CALLS.started` with the shell's builtin `printf`,
@@ -39,7 +68,8 @@ fn gh() -> String {
 /// with `>|` to permit replacement under `noclobber`, and appends the record with one `cat` under
 /// `flock` on `$GIT_CALLS.lock`. It exits 1 before it appends the record if `grep` returns a status
 /// other than 0 or 1 or `od` or `tr` fails, and exits 1 after appending the record if it receives no
-/// arguments. It prints `$GIT_INFO` for `rev-parse`.
+/// arguments. It prints `$GIT_INFO` for `rev-parse` and exits 1 where that write fails. Where
+/// `$GIT_FAILS` is set and is its first argument, it exits 1 behind its record.
 const GIT: &str = "#!/bin/sh\n\
 printf x >> \"$GIT_CALLS.started\" || exit 1\n\
 own=\"$GIT_CALLS.$$\"\n\
@@ -53,7 +83,8 @@ printf 'call\\nargs %s\\nconfig %s\\nend\\n' \"$args\" \"$config\" >| \"$own.rec
 flock \"$GIT_CALLS.lock\" cat \"$own.record\" >> \"$GIT_CALLS\" || exit 1\n\
 rm -f -- \"$own.config\" \"$own.args\" \"$own.hex\" \"$own.record\" || exit 1\n\
 [ \"$#\" -gt 0 ] || exit 1\n\
-if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\"; fi\n";
+if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\" || exit 1; fi\n\
+[ \"${GIT_FAILS+set}\" != set ] || [ \"$GIT_FAILS\" != \"$1\" ] || exit 1\n";
 
 /// The `python3` stand-in takes the validator's path from its own: a child that finds it on `PATH`
 /// starts it as `<root>/bin/python3`, and the validator is `<root>/chaos/tools/validate_contract.py`.
@@ -100,7 +131,7 @@ pub struct Call {
 /// # Panics
 ///
 /// `decoded` panics where a stream holds bytes outside UTF-8.
-fn decoded(output: std::process::Output) -> Run {
+pub fn decoded(output: std::process::Output) -> Run {
     let text = |bytes: Vec<u8>, name: &str| {
         let text = String::from_utf8(bytes);
         newlines(text.unwrap_or_else(|error| panic!("the child's {name} is no UTF-8: {error}")))
@@ -201,6 +232,11 @@ pub fn calls(record: &[u8]) -> Vec<Call> {
 pub struct Transcript {
     pub record: Result<Vec<u8>, String>,
     pub started: usize,
+    /// The lines the `gh` stand-in appended to its record, one for each of its starts, in their order.
+    pub requests: Vec<String>,
+    /// The scratch tree that the run made, started its child in and read both records from. The run
+    /// removes it at its end.
+    pub tree: PathBuf,
 }
 
 impl Transcript {
@@ -225,7 +261,16 @@ impl Transcript {
 /// `binaries` holds a `:`, which would cut it into two entries of `PATH`.
 pub fn on_path(binaries: &Path) -> OsString {
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
-    let entries = std::iter::once(binaries.to_path_buf()).chain(std::env::split_paths(&path));
+    ahead_of(binaries, &path)
+}
+
+/// `ahead_of` returns the `PATH` that holds `binaries` and then each entry of `caller`, a `PATH`.
+///
+/// # Panics
+///
+/// `binaries` holds a `:`, which would cut it into two entries of `PATH`.
+pub fn ahead_of(binaries: &Path, caller: &OsStr) -> OsString {
+    let entries = std::iter::once(binaries.to_path_buf()).chain(std::env::split_paths(caller));
     std::env::join_paths(entries)
         .unwrap_or_else(|error| panic!("{} stands on no PATH: {error}", binaries.display()))
 }
@@ -240,12 +285,21 @@ pub fn first(binaries: &Path, path: &OsStr, name: &str) {
 }
 
 /// `fetch` runs `body` as `bash --noprofile --norc -eo pipefail -c <body>` in a scratch tree with the
-/// `gh` and `git` stand-ins first on `PATH`. The child gets the test process's environment less each
-/// `GIT_CONFIG_*` variable, with the variables of the workflow's step set to one pull request and
-/// `GH_TOKEN` to `token`. A record that was never created reads as the error of its read, and a
-/// missing file of starts as no start.
+/// `gh` and `git` stand-ins first on `PATH`. The child gets `PATH`, the variables of the workflow's
+/// step set to one pull request, `GH_TOKEN` as `token`, the stand-ins' `GH_CALLS`, `GIT_CALLS` and
+/// `GIT_INFO`, and no other variable of the test process: under these options noninteractive `bash`
+/// still runs the file a caller's `BASH_ENV` names, and a caller's `GIT_CONFIG_*` would stand in the
+/// record. A
+/// record of `git` that was never created reads as the error of its read, a missing file of starts as
+/// no start, and a missing record of `gh` as no request.
 pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
-    let scratch = Scratch::new();
+    fetch_under(scratch_root(), body, token)
+}
+
+/// `fetch_under` is [`fetch`] with its scratch tree under `root`. The tree's paths reach the child
+/// in its environment and its working directory, as the file system holds them.
+pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
+    let scratch = Tree::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
     directory(&binaries);
@@ -257,26 +311,28 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
     first(&binaries, &path, "gh");
     first(&binaries, &path, "git");
     let record = root.join("git-calls");
+    let asked = root.join("gh-calls");
     let mut command = Command::new("bash");
     command
         .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", body])
-        .current_dir(root);
-    for (name, _) in std::env::vars_os() {
-        if name.as_encoded_bytes().starts_with(b"GIT_CONFIG_") {
-            command.env_remove(name);
-        }
-    }
-    command
+        .current_dir(root)
+        .env_clear()
         .env("PATH", path)
         .env("GH_TOKEN", token)
         .env("GITHUB_REPOSITORY", REPO)
         .env("GITHUB_SERVER_URL", "https://github.com")
-        .env("BASE_SHA", BASE_SHA)
+        .env("BASE_REF", BASE_REF)
         .env("HEAD_SHA", HEAD_SHA)
         .env("RUNNER_TEMP", root)
+        .env("GH_CALLS", &asked)
         .env("GIT_CALLS", &record)
         .env("GIT_INFO", &info);
     let run = decoded(bounded(command, LIMIT));
+    let requests = match fs::read_to_string(&asked) {
+        Ok(lines) => lines.lines().map(str::to_owned).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("{}: {error}", asked.display()),
+    };
     let recorded = fs::read(&record);
     let recorded = recorded.map_err(|error| format!("{}: {error}", record.display()));
     let marks = root.join("git-calls.started");
@@ -288,6 +344,8 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
     let transcript = Transcript {
         record: recorded,
         started,
+        requests,
+        tree: root.to_path_buf(),
     };
     (run, transcript)
 }
@@ -306,8 +364,13 @@ pub enum Claim {
 /// `tree` builds a scratch tree that holds `chaos/tools/validate_contract.py`, the file `target.md` with
 /// `target\n`, the file `staged.md` with `staged\n`, a link `chaos/READINESS.md.new` to `staged.md`,
 /// `claim` at `chaos/READINESS.md` and the `python3` stand-in under `bin/`.
-pub fn tree(claim: Claim) -> Scratch {
-    let scratch = Scratch::new();
+pub fn tree(claim: Claim) -> Tree {
+    tree_under(scratch_root(), claim)
+}
+
+/// `tree_under` is [`tree`] with the scratch tree under `root`.
+pub fn tree_under(root: &Path, claim: Claim) -> Tree {
+    let scratch = Tree::under(root);
     let root = scratch.path();
     directory(&root.join("chaos/tools"));
     write(&root.join("chaos/tools/validate_contract.py"), "");
@@ -335,17 +398,27 @@ pub fn tree(claim: Claim) -> Scratch {
     scratch
 }
 
-/// `render` runs `script` as `bash -c <script>` in `tree` with `FAIL` set to `1` or `0` and the tree's
-/// `bin/` first on `PATH`; the rest of the environment is the test process's.
-pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
+/// `render` runs `script` as `bash -c <script>` in `tree` with the tree's `bin/` first on `PATH`. The
+/// child gets `PATH`, `FAIL` as `1` or `0`, and no other variable of the test process: noninteractive
+/// `bash` would run the file a caller's `BASH_ENV` names ahead of the script, take the shell options
+/// of a caller's `SHELLOPTS` and `BASHOPTS`, and define each function a caller exports, which then
+/// runs in place of the program of its name on `PATH`.
+pub fn render(tree: &Tree, script: &str, fail: bool) -> Run {
+    let caller = std::env::var_os("PATH").expect("the test process has a PATH");
+    render_from(tree, script, fail, &caller)
+}
+
+/// `render_from` is [`render`] with `caller` in the place of the test process's `PATH`.
+pub fn render_from(tree: &Tree, script: &str, fail: bool, caller: &OsStr) -> Run {
     let root = tree.path();
     let binaries = root.join("bin");
-    let path = on_path(&binaries);
+    let path = ahead_of(&binaries, caller);
     first(&binaries, &path, "python3");
     let mut command = Command::new("bash");
     command
         .args(["-c", script])
         .current_dir(root)
+        .env_clear()
         .env("FAIL", if fail { "1" } else { "0" })
         .env("PATH", path);
     decoded(bounded(command, LIMIT))

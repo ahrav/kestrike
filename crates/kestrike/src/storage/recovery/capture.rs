@@ -6,7 +6,7 @@
 //!
 //! # Side-list bound
 //!
-//! The side list holds at most `cap.entries` entries and `cap.words` extent words. A removal that needs saving and would exceed either bound abandons the pass while retaining its saved entries, so the overflowing removal frees at most its own entry. Every later `batch`, `advance`, `take_saved` and `submission_allowed` fails `Abandoned` until `finish`, which hands the saved entries to the caller.
+//! The side list holds at most `cap.entries` entries and `cap.words` extent words. A removal that needs saving and would exceed either bound abandons the pass while retaining its saved entries, so the overflowing removal frees at most its own entry. The overflowing removal also marks the pass, and [`Capture::side_overflowed`] reads the mark; an abandonment for any other cause leaves it clear. Every later `batch`, `advance`, `take_saved` and `submission_allowed` fails `Abandoned` until `finish`, which hands the saved entries to the caller.
 //!
 //! # Publication
 //!
@@ -117,8 +117,10 @@ pub struct SideCap {
 pub enum CaptureError {
     /// A pass is already in flight.
     InFlight,
-    /// The caller reported no free checkpoint slot to write into: a stage holds the reservation, the layout fails its
-    /// floor, or every slot is possibly named or quarantined.
+    /// No checkpoint slot can be written. The caller reported none free: a stage holds the reservation, the layout
+    /// fails its floor, or every slot is possibly named or quarantined. Or the storage's attached volume bound no
+    /// layout over the storage's metadata units, so it stages no checkpoint unit and opens no suffix; a capture
+    /// start and a proof both refuse there.
     NoFreeCheckpointSlot,
     /// The membership count exceeds `n_max`.
     TooManyEntries,
@@ -187,8 +189,10 @@ struct Pass {
     word_cap: usize,
     words: usize,
     saved: Vec<CaptureEntry>,
-    // set by the removal that would exceed `cap`; cleared only by `finish`
+    // `abandon` and a removal that would take the side list past `cap` or `word_cap` set `abandoned`. The flag stays set until `finish`.
     abandoned: bool,
+    // A removal that would take the side list past `cap` or `word_cap` sets `overflowed` together with `abandoned`. `abandon` leaves `overflowed` unchanged.
+    overflowed: bool,
     // set when a member with step `<= t0` leaves the membership, or a member joins it, unrecorded in the suffix
     released: bool,
     // the suffix LSN sealed at `t0`
@@ -257,6 +261,12 @@ impl Capture {
     /// Whether a holder called [`poison`](Self::poison).
     pub(crate) fn poisoned(&self) -> bool {
         self.poisoned
+    }
+    /// Settles the guard of a poisoned capture mutex for a holder that goes on: the in-flight pass is abandoned, that pass's hold of the suffix log ended and the log closed, with its open block dropped and its sealed blocks kept for the delta writer. No pass starts or proves under a poisoned mutex, so no cut can omit a change the ended hold lets through.
+    pub(crate) fn settle_poisoned(&mut self) {
+        self.abandon();
+        self.suffix.close();
+        self.suffix.hold(false);
     }
     /// Records that the close's drain ended a mapping, under the guard of the removal that ended it: every later
     /// [`start`](Self::start) refuses `Drained`. A pass in flight whose snapshot holds the mapping is released by the
@@ -353,6 +363,7 @@ impl Capture {
             words: 0,
             saved,
             abandoned: false,
+            overflowed: false,
             released: false,
             cut: self.suffix.seal_cut(),
         });
@@ -404,7 +415,7 @@ impl Capture {
         };
         let words = pass.words.saturating_add(entry.extents.len());
         if (pass.saved.len() == pass.cap || words > pass.word_cap) && !uncapped_side_list() {
-            pass.abandoned = true;
+            (pass.abandoned, pass.overflowed) = (true, true);
         } else {
             pass.words = words;
             pass.saved.push(entry);
@@ -498,6 +509,13 @@ impl Capture {
     pub fn side_len(&self) -> Result<usize, CaptureError> {
         Ok(self.active()?.saved.len())
     }
+    /// # Errors
+    ///
+    /// `Idle` with no pass in flight.
+    pub fn side_overflowed(&self) -> Result<bool, CaptureError> {
+        let pass = self.pass.as_ref().ok_or(CaptureError::Idle)?;
+        Ok(pass.overflowed)
+    }
     /// Records that a member whose step was `step` left the membership, its removal `recorded` in the suffix or not:
     /// an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the
     /// pass's cut, which every record after the start does, so a replay from the cut excludes the member and the
@@ -563,7 +581,7 @@ impl Capture {
             pass.cut = cut;
         }
     }
-    /// Marks the in-flight pass abandoned, as an overflow does; a no-op with no pass in flight.
+    /// When a pass is in flight, `abandon` sets `abandoned` and preserves `overflowed`.
     pub(crate) fn abandon(&mut self) {
         if let Some(pass) = self.pass.as_mut() {
             pass.abandoned = true;

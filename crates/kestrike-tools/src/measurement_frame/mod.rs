@@ -72,10 +72,17 @@
 //! is undecided, also where it has one value in every build without `test`, as
 //! `any(test, all(unix, not(unix)))`. The symbol must be one of the listed declarations, and a
 //! producer's must be one the lister tags `production`
-//! and stand in a production file; `check` refuses a Rust file that does not parse. A Python
-//! source declares the symbol by a `def` or a `class` at module level or in a class body, in the
-//! syntax tree that the Python command of [`Sources`] parses in a child. `check` accepts Rust and
-//! Python sources only.
+//! and stand in a production file. `check` gives the lister the file's text with each byte
+//! sequence that is no UTF-8 replaced by U+FFFD, and refuses a Rust file whose text, so decoded,
+//! does not parse. `check` reads Rust sources alone and starts no interpreter. It judges the path
+//! and the symbol of such a source in one order: a path or a symbol that is no filled text is
+//! refused first, with `names no path and symbol`; then a symbol that has no declaration's or
+//! variant's form; then a cited path that ends in `.py`, with `source <path> is a Python file, and
+//! this check reads Rust sources alone`, whatever the file holds and whether or not it exists;
+//! then a path that does not resolve inside the repository; then a path that resolves to a name
+//! ending in `.py`, with the same sentence; and then a path that resolves to a name that is `.rs`
+//! alone or does not end in `.rs`, with `source <path> is no Rust file, and this check reads Rust
+//! sources alone`.
 //!
 //! A producer's Rust file must also be a module of a build without `test`: a chain of ungated
 //! `mod name;` lines leads from a crate root down to the file. `check` recognizes these crate
@@ -429,7 +436,6 @@ mod columns;
 mod command;
 mod comparison;
 mod controls;
-mod declarations;
 #[cfg(test)]
 pub(crate) mod edits_support;
 mod floors;
@@ -493,7 +499,6 @@ pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
 pub(crate) use command::unresolved;
 pub use command::{checkout_sources, run};
 pub use comparison::check_comparison;
-pub use declarations::python_declarations;
 pub use floors::floor_kind;
 pub use frame::{TERM_KEYS, check_frame, check_term};
 pub use gates::parent_gates;

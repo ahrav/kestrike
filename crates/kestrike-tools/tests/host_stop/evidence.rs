@@ -4,9 +4,13 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use kestrike_tools::host_stop::{Disk, LockError, ProbeError, lock, probe, stands};
+use kestrike_tools::host_stop::{
+    Disk, Files, LockError, ProbeError, in_memory, lock, probe, stands,
+};
 
-use super::{Fault, Observed, Scratch, listing, passed, start_window, window};
+use crate::host_stop_support::tmpfs_mount;
+
+use super::{Fault, Observed, dir_in, listing, passed, scratch, start_window, window};
 
 /// `held_twice` takes the lock of a new directory under `place`, is refused twice, drops the lock and
 /// takes it again.
@@ -41,7 +45,7 @@ fn a_second_holder_is_refused_and_the_lock_frees_on_drop() {
         held_twice(&place);
         return;
     }
-    let scratch = Scratch::new("lock");
+    let scratch = scratch("lock");
     let output = start_window(
         "host_stop::evidence::a_second_holder_is_refused_and_the_lock_frees_on_drop",
         "lock",
@@ -61,8 +65,8 @@ fn a_second_holder_is_refused_and_the_lock_frees_on_drop() {
 /// directory are both failures of the open, and neither takes the lock.
 #[test]
 fn the_lock_opens_the_directory_without_following_a_link() {
-    let scratch = Scratch::new("lock-open");
-    let directory = scratch.dir("real");
+    let scratch = scratch("lock-open");
+    let directory = dir_in(&scratch, "real");
     symlink(&directory, scratch.0.join("link")).expect("the link is made");
     for (path, errno) in [("link", libc::ENOTDIR), ("missing", libc::ENOENT)] {
         let files = Observed::default();
@@ -90,8 +94,8 @@ fn the_lock_opens_the_directory_without_following_a_link() {
 /// path does not resolve, naming that path.
 #[test]
 fn the_probe_refuses_a_directory_without_unnamed_files_or_their_link() {
-    let scratch = Scratch::new("probe");
-    let root = scratch.dir("evidence");
+    let scratch = scratch("probe");
+    let root = dir_in(&scratch, "evidence");
     let files = Observed::default();
     probe(&files, &root).expect("the directory takes unnamed files");
     assert_eq!(files.steps(), ["open_unnamed", "exists"]);
@@ -135,11 +139,42 @@ fn the_probe_refuses_a_directory_without_unnamed_files_or_their_link() {
     }
 }
 
+#[test]
+fn the_systems_read_gives_a_file_systems_magic_number_and_two_of_them_keep_files_in_memory() {
+    let status = fs::File::open("/proc/self/status").expect("the status file opens");
+    let procfs = Disk.file_system(&status).expect("procfs answers fstatfs");
+    assert_eq!(procfs, 0x9fa0, "PROC_SUPER_MAGIC");
+    let kinds = [
+        (0x0102_1994, Some("tmpfs")),
+        (0x8584_58f6, Some("ramfs")),
+        (0x9fa0, None),
+        (0x794c_7630, None),
+        (0xef53, None),
+        (0, None),
+        (0x0102_1995, None),
+        (0x8584_58f5, None),
+        (u32::MAX, None),
+    ];
+    for (kind, name) in kinds {
+        assert_eq!(in_memory(kind), name, "{kind:#x}");
+    }
+    let Some(mount) = tmpfs_mount() else {
+        return;
+    };
+    let directory = fs::File::open(&mount).expect("the mount point opens");
+    assert_eq!(
+        Disk.file_system(&directory).expect("tmpfs answers fstatfs"),
+        0x0102_1994,
+        "TMPFS_MAGIC at {}",
+        mount.display()
+    );
+}
+
 /// The lookup reads a link as an entry: a file and a dangling link stand, a missing name does not, and
 /// a lookup that fails otherwise returns its error.
 #[test]
 fn the_lookup_answers_stands_absent_or_its_error() {
-    let scratch = Scratch::new("lookup");
+    let scratch = scratch("lookup");
     let base = &scratch.0;
     fs::write(base.join("file"), b"x").expect("the file is made");
     symlink("missing", base.join("dangling")).expect("the link is made");
@@ -164,14 +199,14 @@ fn the_lookup_answers_stands_absent_or_its_error() {
 /// and a name with no entry and a lookup that fails return the lookup's error.
 #[test]
 fn a_lock_reads_its_directory_at_the_name_as_itself_and_one_made_again_there_as_another() {
-    let scratch = Scratch::new("lock-name");
-    let directory = scratch.dir("injection");
+    let scratch = scratch("lock-name");
+    let directory = dir_in(&scratch, "injection");
     let held = lock(&Disk, &directory).expect("the holder locks");
     let files = Observed::default();
     assert!(held.stands_at(&files, &directory).expect("looks up"));
     assert_eq!(files.steps(), ["lstat"]);
     assert_eq!(files.seen()[0].path.as_deref(), Some(directory.as_path()));
-    let sibling = scratch.dir("sibling");
+    let sibling = dir_in(&scratch, "sibling");
     assert!(!held.stands_at(&Disk, &sibling).expect("looks up"));
 
     fs::remove_dir(&directory).expect("the directory is removed");

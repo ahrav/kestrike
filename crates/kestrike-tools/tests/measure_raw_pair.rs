@@ -1,0 +1,583 @@
+#![cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+
+//! The built tool `measure-raw-pair`: each exit status of a run with what the run writes.
+//!
+//! Three cases run `lines` on a made pair of samples files in a child with SIGXFSZ unblocked at its default
+//! action. In the first, standard error is a file at a soft file size limit: the tool's entry
+//! has caught SIGXFSZ, so each note's write returns `EFBIG` and is passed over, and the command exits 0 with
+//! its seven lines. In the second the limit is fewer bytes than the record holds: the record's write returns
+//! `EFBIG`, and the command exits 3 with no line. In the third both streams are one file: under a limit that
+//! holds the notes ahead of the lines and the lines, the file holds the seven lines whole, and with one open
+//! for each stream the notes, the lines and the observations stand in turn, also where the child may open
+//! three descriptors more and no further one.
+
+use std::fs;
+use std::io;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use kestrike_tools::measure::sha256;
+use kestrike_tools::measure::workload::Workload;
+use kestrike_tools::tools::measure_raw_pair::USAGE;
+use kestrike_tools::tools::measure_raw_pair::plan;
+use kestrike_tools::tools::measure_raw_pair::schedule::Schedule;
+
+use crate::hit_gate::{LIMIT as FULL, sized};
+use crate::paths::tests::Scratch;
+use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
+use crate::pre_push_checks::push::top;
+use crate::restart::{bounded, bounded_started, waitable};
+use crate::scratch_support::scratch_root;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+/// `WITHIN` bounds one run of the binary on the made pair.
+const WITHIN: Duration = Duration::from_secs(120);
+/// `LIMIT` is the soft file size limit of the record's case, in bytes: fewer than the record holds.
+const LIMIT: u64 = 64;
+
+/// A reference in the file's form: a commit of 40 digits, one space, a patch set's digest of 64 and a
+/// line feed. No case here reads a samples file as far as its comparison with the reference.
+const REFERENCE: &str = "0123456789abcdef0123456789abcdef01234567 \
+                         0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+
+/// The made workload of the measure cases.
+fn workload() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json")
+}
+
+fn tool(words: &[&str]) -> Command {
+    let mut command = Command::new(BINARY);
+    command.arg(top()).arg("measure-raw-pair").args(words);
+    command
+}
+
+/// The exit status, standard output and standard error of the tool started with `words`.
+fn ran(words: &[&str]) -> (Option<i32>, String, String) {
+    let output = tool(words).output().expect("the binary starts");
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes UTF-8");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// `plan` exits 0 with the workload's eight figures on standard output and nothing on standard error.
+#[test]
+fn plan_prints_the_workload_s_eight_figures_and_exits_0() {
+    let path = workload();
+    let (status, out, err) = ran(&["plan", "--workload", path.to_str().unwrap()]);
+    let plan = "object_bytes 4096 1048576
+metadata_bytes 64 256
+population_objects 8
+volume_gib 1
+concurrency 2
+steady_s 2
+saturation_s 1
+raw_flush false
+";
+    assert_eq!((status, out.as_str(), err.as_str()), (Some(0), plan, ""));
+}
+
+/// The four values an order passes `lines` for the kind's value rules.
+const GIVEN: [&str; 8] = [
+    "--sustained-bits-per-s",
+    "3750000000",
+    "--peak-bits-per-s",
+    "15000000000",
+    "--share",
+    "1/20",
+    "--rule",
+    "regime-by-counter-and-tenths",
+];
+
+/// A command line of another form exits 2 with the usage on standard error and standard output empty: among
+/// them a call of `lines` that names its three files and the four values and lacks the reference, and one
+/// that names the three files and the reference and lacks the four values.
+#[test]
+fn a_command_line_of_another_form_exits_2_with_the_usage() {
+    let path = workload();
+    let path = path.to_str().unwrap();
+    let files = [
+        "lines",
+        "--workload",
+        path,
+        "--volume",
+        path,
+        "--wire",
+        path,
+    ];
+    let unreferenced = [&files[..], &GIVEN].concat();
+    for words in [
+        &[][..],
+        &["plan"],
+        &["tape", "--workload", path],
+        &["lines", "--workload", path],
+        &["lines", "--workload", path, "--volume", path],
+        &["lines", "--volume", path, "--wire", path],
+        &unreferenced,
+        &[
+            "lines",
+            "--workload",
+            path,
+            "--volume",
+            path,
+            "--wire",
+            path,
+            "--reference",
+            path,
+        ],
+        &["plan", "--workload", path, "--seed", "6"],
+        &["plan", "--workload", path, "--workload", path],
+    ] {
+        let (status, out, err) = ran(words);
+        assert_eq!((status, out.as_str()), (Some(2), ""), "{words:?}");
+        assert!(
+            err.starts_with("measure-raw-pair: ") && err.ends_with(&format!("{USAGE}\n")),
+            "{words:?}: {err}"
+        );
+    }
+}
+
+/// A workload file that is absent or reads as no workload exits 1 with one sentence that names its path and
+/// standard output empty.
+#[test]
+fn a_workload_file_unread_or_refused_exits_1_with_no_output() {
+    let absent = top().join("crates/kestrike-tools/tests/measure/absent.json");
+    let refused = top().join("crates/kestrike-tools/tests/measure/samples.jsonl");
+    for path in [absent, refused] {
+        let (status, out, err) = ran(&["plan", "--workload", path.to_str().unwrap()]);
+        assert_eq!((status, out.as_str()), (Some(1), ""), "{path:?}");
+        let named = format!("measure-raw-pair: {path:?}: ");
+        assert!(err.starts_with(&named) && err.lines().count() == 1, "{err}");
+    }
+}
+
+/// `lines` with a samples file that is absent, or that is no raw samples file of the workload, exits 1 with one
+/// sentence that names the file, standard output empty and no record created, under a reference in the file's
+/// form: the scratch directory holds the case's reference alone behind the two runs, and is removed as an
+/// empty directory once the case has removed that file.
+#[test]
+fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
+    let path = workload();
+    let path = path.to_str().unwrap();
+    let scratch = crate::pre_push_checks::push::fresh(
+        crate::scratch_support::scratch_root(),
+        "measure-raw-pair-",
+    );
+    let record = scratch.join("record.json");
+    let absent = scratch.join("absent.samples");
+    let reference = scratch.join("reference");
+    fs::write(&reference, REFERENCE).expect("the reference is written");
+    for samples in [absent.to_str().unwrap(), path] {
+        let files = [
+            "lines",
+            "--workload",
+            path,
+            "--volume",
+            samples,
+            "--wire",
+            samples,
+            "--reference",
+            reference.to_str().unwrap(),
+            "--record",
+            record.to_str().unwrap(),
+        ];
+        let words = [&files[..], &GIVEN].concat();
+        let (status, out, err) = ran(&words);
+        assert_eq!((status, out.as_str()), (Some(1), ""), "{samples}");
+        let named = format!("measure-raw-pair: {samples:?}: ");
+        assert!(err.starts_with(&named) && err.lines().count() == 1, "{err}");
+        assert!(!record.exists(), "no record for a refused input");
+    }
+    fs::remove_file(&reference).expect("the reference is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory holds no entry and is removed");
+}
+
+/// `lines` with a reference that is absent, or that is of another form than the file's, exits 1 with one
+/// sentence that names the reference's path, standard output empty and no record created. The reference is
+/// read ahead of the samples files, which here are no samples files: the sentence names neither. The scratch
+/// directory holds the reference of another form alone behind the two runs.
+#[test]
+fn a_reference_unread_or_of_another_form_exits_1_with_no_output_and_no_record() {
+    let path = workload();
+    let path = path.to_str().unwrap();
+    let scratch = crate::pre_push_checks::push::fresh(
+        crate::scratch_support::scratch_root(),
+        "measure-raw-pair-",
+    );
+    let record = scratch.join("record.json");
+    let absent = scratch.join("absent.reference");
+    // The form's line without its line feed.
+    let other = scratch.join("reference");
+    fs::write(&other, REFERENCE.trim_end()).expect("the reference is written");
+    for reference in [&absent, &other] {
+        let reference = reference.to_str().unwrap();
+        let files = [
+            "lines",
+            "--workload",
+            path,
+            "--volume",
+            path,
+            "--wire",
+            path,
+            "--reference",
+            reference,
+            "--record",
+            record.to_str().unwrap(),
+        ];
+        let words = [&files[..], &GIVEN].concat();
+        let (status, out, err) = ran(&words);
+        assert_eq!((status, out.as_str()), (Some(1), ""), "{reference}");
+        let named = format!("measure-raw-pair: {reference:?}: ");
+        assert!(err.starts_with(&named) && err.lines().count() == 1, "{err}");
+        assert!(!record.exists(), "no record for a refused reference");
+    }
+    fs::remove_file(&other).expect("the reference is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory holds no entry and is removed");
+}
+
+/// A standard output that takes no write exits 3 with a sentence, and the file it was opened on keeps its
+/// bytes.
+#[test]
+fn a_standard_output_open_for_reading_alone_exits_3() {
+    let path = workload();
+    let before = fs::read(&path).expect("the workload file reads");
+    let unwritable = fs::File::open(&path).expect("the workload file opens");
+    let mut command = tool(&["plan", "--workload", path.to_str().unwrap()]);
+    command.stdout(Stdio::from(unwritable));
+    let output = command.output().expect("the binary starts");
+    assert_eq!(output.status.code(), Some(3));
+    let err = String::from_utf8(output.stderr).expect("the tool writes UTF-8");
+    assert!(err.contains("the output is not written whole"), "{err}");
+    assert_eq!(fs::read(&path).expect("the workload file reads"), before);
+}
+
+/// The workload of the made pair of samples files: four classes, 500 requests a second over the 6 seconds of
+/// the open part, and rate parts at depth 4 over one second.
+const PAIR_WORKLOAD: &str = r#"{"kind":"io2","inputs":[],"sizes":{"object_bytes":[8192,15743,241011,8076],"metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"volume_gib":1,"population_objects":64,"keys":"uniform"},"rates":{"concurrency":4,"requests_per_second":500,"miss_share":0.25,"raw_flush":false},"durations":{"steady_s":6,"saturation_s":1,"restart_span_s":2,"refill_cap_s":1},"seeds":[3,5]}"#;
+/// The seed of the made pair's tape.
+const SEED: u64 = 3;
+/// The commit the made pair names and the digest of the patch set it states, which its reference holds.
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+/// A raw samples file of [`PAIR_WORKLOAD`] and [`SEED`] in the form the raw cases write, the volume's or,
+/// for `wire`, the wire's: the header; the open part, one row for each row of the tape's steady span, started
+/// 2 microseconds behind its intended send and ended a span of its operation and class behind that send; and
+/// the four rate parts, 10 microseconds apart, each with its rows at equal gaps over its one second and each
+/// row in flight for half its gap. The volume's file holds no page line.
+fn samples(wire: bool) -> String {
+    let workload = Workload::read(PAIR_WORKLOAD.as_bytes()).expect("the workload reads");
+    let schedule = Schedule::of(&workload, SEED).expect("the workload's tape is built");
+    let (half, names, ops) = match wire {
+        false => (
+            "volume",
+            ["read-1", "read", "write-1", "write"],
+            ["read", "write"],
+        ),
+        true => ("wire", ["hit-1", "hit", "fill-1", "fill"], ["hit", "fill"]),
+    };
+    let (facts, counters) = match wire {
+        false => (
+            r#""sector_bytes":512,"transfer_bytes":262144,"large_commands":1"#,
+            "",
+        ),
+        true => (
+            r#""data_datagrams":[2,2,30,1]"#,
+            r#","counters":{"client":[0,0,0,0,0],"owner":[0,0,0,0,0]}"#,
+        ),
+    };
+    let planned = sha256::hex(plan::text(&workload).as_bytes());
+    let mut text = format!(
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\",\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{}\"}}}}\n{{\"part\":\"open\",\"depth\":0,\"begin_us\":1000}}\n",
+        schedule.workload_sha256(),
+        schedule.tape_sha256()
+    );
+    let (read_us, write_us, class_us) = match wire {
+        false => (1000, 9000, 1000),
+        true => (100, 5000, 2000),
+    };
+    for entry in schedule.open() {
+        let intended = 1000 + entry.offset_us;
+        let span = match entry.above {
+            true => write_us,
+            false => read_us + class_us * u64::from(entry.class),
+        };
+        text.push_str(&format!(
+            "[{intended},{},{},\"{}\",{},\"ok\"]\n",
+            intended + 2,
+            intended + span,
+            ops[usize::from(entry.above)],
+            entry.class
+        ));
+    }
+    let mut end_us = 6_021_000;
+    text.push_str(&format!("{{\"part\":\"open\",\"end_us\":{end_us}}}\n"));
+    let rows: [u64; 4] = match wire {
+        false => [250, 1000, 250, 400],
+        true => [250, 500, 250, 800],
+    };
+    for (index, name) in names.into_iter().enumerate() {
+        let (depth, classes) = match index {
+            0 => (1, schedule.saturation()),
+            1 => (workload.concurrency(), schedule.saturation()),
+            2 => (1, schedule.load()),
+            _ => (workload.concurrency(), schedule.load()),
+        };
+        let (begin_us, gap) = (end_us + 10, 1_000_000 / rows[index]);
+        text.push_str(&format!(
+            "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{counters}}}\n"
+        ));
+        for k in 0..rows[index] {
+            let start = begin_us + k * gap;
+            let class = classes[usize::try_from(k).expect("a row's place") % classes.len()];
+            text.push_str(&format!(
+                "[{start},{start},{},\"{}\",{class},\"ok\"]\n",
+                start + gap / 2,
+                ops[index / 2]
+            ));
+        }
+        end_us = begin_us + 1_000_000;
+        text.push_str(&format!(
+            "{{\"part\":\"{name}\",\"end_us\":{end_us}{counters}}}\n"
+        ));
+    }
+    text
+}
+
+/// A scratch directory with the made pair, its workload and the reference the pair meets. It fails ahead of
+/// its first file where the test process's soft file size limit is below the longer samples file.
+fn planted() -> Scratch {
+    let pair = [samples(false), samples(true)];
+    let longest = pair.iter().map(String::len).max().expect("two files");
+    soft_file_size_at_least(u64::try_from(longest).expect("a length"));
+    let scratch = Scratch::within(scratch_root(), "measure-raw-pair");
+    let written = [
+        ("workload.json", PAIR_WORKLOAD),
+        ("volume.samples", pair[0].as_str()),
+        ("wire.samples", pair[1].as_str()),
+        ("reference", &format!("{COMMIT} {PATCHES}\n")),
+    ];
+    for (name, text) in written {
+        fs::write(scratch.0.join(name), text).expect("a file of the pair is written");
+    }
+    scratch
+}
+
+/// `lines` over the made pair of `scratch` under the four values `GIVEN`, with `--record` where `record`
+/// names one.
+fn lines(scratch: &Path, record: Option<&Path>) -> Command {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .args(["measure-raw-pair", "lines", "--workload"])
+        .arg(scratch.join("workload.json"))
+        .arg("--volume")
+        .arg(scratch.join("volume.samples"))
+        .arg("--wire")
+        .arg(scratch.join("wire.samples"))
+        .arg("--reference")
+        .arg(scratch.join("reference"))
+        .args(GIVEN);
+    if let Some(record) = record {
+        command.arg("--record").arg(record);
+    }
+    command
+}
+
+/// With standard error opened for append on a file of `FULL` bytes and that count as the child's soft file
+/// size limit, no note finds room: the tool has caught SIGXFSZ, so each note's write returns `EFBIG` and is
+/// passed over. The binary exits 0 and writes on standard output, a pipe, the seven `MEASURE` lines, byte
+/// for byte the lines of the same words under the test process's own limit, whose standard error holds the
+/// twelve notes; the notes' file keeps its length. Both children run with SIGXFSZ unblocked at its default
+/// action, and the case fails and names the signal where one ends a run, as SIGXFSZ does at the first note
+/// where the tool's entry leaves it at its default action. The case first holds the test process's own soft
+/// file size limit to `FULL` bytes or more, the length it gives the notes' file itself.
+#[test]
+fn notes_past_the_file_size_limit_are_passed_over_and_the_seven_lines_are_written() {
+    soft_file_size_at_least(FULL);
+    let scratch = planted();
+    let mut control = lines(&scratch.0, None);
+    started(&mut control, libc::SIG_DFL, None);
+    let control = bounded(control, WITHIN);
+    let (status, notes) = (control.status, String::from_utf8_lossy(&control.stderr));
+    assert_eq!((status.signal(), status.code()), (None, Some(0)), "{notes}");
+    let said = notes
+        .lines()
+        .filter(|line| line.starts_with("measure-raw-pair: "));
+    assert_eq!((said.count(), notes.lines().count()), (12, 12), "{notes}");
+    let printed = String::from_utf8(control.stdout).expect("the lines are UTF-8");
+    let measured = printed.lines().filter(|line| line.starts_with("MEASURE {"));
+    assert_eq!(
+        (measured.count(), printed.lines().count()),
+        (7, 7),
+        "{printed}"
+    );
+
+    let full = scratch.0.join("notes");
+    let mut limited = lines(&scratch.0, None);
+    limited
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(sized(&full));
+    started(&mut limited, libc::SIG_DFL, Some(FULL));
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let limited = bounded_started(limited.spawn().expect("the run starts"), WITHIN);
+    let status = limited.status;
+    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+    assert_eq!(
+        (status.code(), String::from_utf8_lossy(&limited.stdout)),
+        (Some(0), printed.as_str().into())
+    );
+    let kept = fs::metadata(&full).expect("the notes' file's length reads");
+    assert_eq!(kept.len(), FULL, "no note is written");
+}
+
+/// Under a soft file size limit of `LIMIT` bytes in the child, fewer than the record holds, the record's
+/// write stops at the limit: the tool has caught SIGXFSZ, so the write returns `EFBIG`, and the binary exits
+/// 3 with standard output empty and, behind its three notes on standard error, the sentence that the record
+/// is not written whole with the system's text for `EFBIG`, with the nine observations behind it. The record
+/// stands in part, with no byte past the
+/// limit. The child runs with SIGXFSZ unblocked at its default action and both streams on pipes, and the case
+/// fails and names the signal where one ends the run.
+#[test]
+fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
+    let scratch = planted();
+    let record = scratch.0.join("record.json");
+    let mut command = lines(&scratch.0, Some(&record));
+    started(&mut command, libc::SIG_DFL, Some(LIMIT));
+    let output = bounded(command, WITHIN);
+    let status = output.status;
+    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+    let notes = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        (status.code(), output.stdout.as_slice()),
+        (Some(3), &b""[..]),
+        "{notes}"
+    );
+    let unwritten = format!(
+        "measure-raw-pair: {record:?}: the record is not written whole: File too large (os error 27)"
+    );
+    assert_eq!(
+        (notes.lines().nth(3), notes.lines().count()),
+        (Some(unwritten.as_str()), 13),
+        "{notes}"
+    );
+    let kept = fs::metadata(&record).expect("the record stands in part");
+    assert!(kept.len() <= LIMIT, "{} bytes", kept.len());
+}
+
+/// With both streams on one file, one open file description for the two, and a soft file size limit of the
+/// bytes of the notes ahead of the lines and of the seven lines, the binary exits 0 and the file holds those
+/// notes and the seven lines whole: the observations, the arrival's form and the slot time, are written
+/// behind the lines, find no room and are passed over. The notes and the lines are those of a run of the
+/// same words with each stream on a pipe of its own, the notes being its sentences that are no observation.
+/// A command that writes an observation ahead of the lines fills the file with it, and the lines' write
+/// returns `EFBIG`: exit 3 with no line.
+///
+/// With one open of the file for each stream, each at an offset of its own, and no limit, the file holds the
+/// notes, the seven lines and the observations in turn, each whole: the lines are written behind what
+/// standard error holds there, and the observations behind the lines. A command that writes the lines at
+/// standard output's own offset writes them over the notes, and one that writes an observation at standard
+/// error's own offset writes it over the lines.
+///
+/// With one open for each stream and a soft limit of three open descriptors beyond the child's three
+/// streams, the file holds the same three in turn: the tool compares the two streams once, behind its
+/// reads, which takes two of the three, and writes the lines through that pair. A command that compares the
+/// streams once more at the lines' write finds one descriptor free where it asks for two, takes the streams
+/// for two files and writes the lines at standard output's own offset, over the notes, at exit 0.
+#[test]
+fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_behind_them() {
+    let scratch = planted();
+    let mut apart = lines(&scratch.0, None);
+    started(&mut apart, libc::SIG_DFL, None);
+    let apart = bounded(apart, WITHIN);
+    assert_eq!(apart.status.code(), Some(0), "{}", apart.status);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+    let (out, err) = (text(apart.stdout), text(apart.stderr));
+    let observed = |line: &&str| {
+        let named = |word: &str| line.starts_with(&format!("measure-raw-pair: {word}: "));
+        named("arrival") || named("slots")
+    };
+    let (reading, notes): (Vec<&str>, Vec<&str>) = err.split_inclusive('\n').partition(observed);
+    let (notes, reading) = (notes.concat(), reading.concat());
+    let counts = [&out, &notes, &reading].map(|text| text.lines().count());
+    assert_eq!(counts, [7, 3, 9], "{err}");
+    type Limits = (Option<u64>, Option<libc::c_int>);
+    let on = |name: &str, [out, err]: [fs::File; 2], (bytes, free): Limits| {
+        let mut command = lines(&scratch.0, None);
+        command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(err);
+        started(&mut command, libc::SIG_DFL, bytes);
+        if let Some(free) = free {
+            free_descriptors(&mut command, free);
+        }
+        waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+        let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+        let status = output.status;
+        assert_eq!(
+            (status.signal(), status.code()),
+            (None, Some(0)),
+            "{name}: {status}"
+        );
+        fs::read_to_string(scratch.0.join(name)).expect("the file reads")
+    };
+    let bounded_log = fs::File::options()
+        .append(true)
+        .create_new(true)
+        .open(scratch.0.join("bounded"))
+        .expect("the file is made");
+    let both = [
+        bounded_log.try_clone().expect("the descriptor is copied"),
+        bounded_log,
+    ];
+    let limit = u64::try_from(notes.len() + out.len()).expect("a length");
+    assert_eq!(
+        on("bounded", both, (Some(limit), None)),
+        format!("{notes}{out}")
+    );
+    let opened = |name: &str| {
+        [(); 2].map(|()| fs::File::create(scratch.0.join(name)).expect("the file opens"))
+    };
+    let turned = format!("{notes}{out}{reading}");
+    assert_eq!(on("apart", opened("apart"), (None, None)), turned);
+    assert_eq!(on("few", opened("few"), (None, Some(3))), turned);
+}
+
+/// The child starts with `free` descriptor numbers free below its soft limit on open descriptors, which the
+/// hook sets to 3 and `free`: it asks `FD_CLOEXEC` for each number from 3 up to that limit, so a descriptor
+/// the child inherits there is closed at `exec`, and the child holds its three streams and may open `free`
+/// descriptors more.
+fn free_descriptors(command: &mut Command, free: libc::c_int) {
+    let soft = libc::rlim_t::try_from(3 + free).expect("a count of descriptors");
+    // SAFETY: the hook runs in the forked child ahead of `exec`. It calls `getrlimit`, `fcntl` with integer
+    // arguments and `setrlimit`, each a single system call that takes no lock and allocates nothing, on a
+    // local `rlimit` and on the two numbers it captured, and `last_os_error` where a limit's call fails.
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for descriptor in 3..3 + free {
+                libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            limit.rlim_cur = soft;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}

@@ -12,7 +12,8 @@ use kestrike_tools::orderings::check::check_built;
 use kestrike_tools::orderings::sites::EXTERNAL;
 
 use super::check::listing;
-use super::{Scratch, tool};
+use super::{scratch, tool};
+use crate::paths::tests::Scratch;
 
 const SOURCES: &str = "crates/kestrike/src";
 const RECORD: &str = "built/debug/deps/kestrike-0123456789abcdef.d";
@@ -147,7 +148,7 @@ struct Tree {
 impl Tree {
     /// `listed` puts the leaf among the catalog's `files`.
     fn new(label: &str, leaf: &str, listed: bool, sources: Sources) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = scratch(label);
         let top = scratch.0.join("top");
         let leaf = format!("{SOURCES}/{leaf}");
         let files = if listed {

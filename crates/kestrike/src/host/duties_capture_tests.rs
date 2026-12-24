@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use super::capture::{ADMIT_ARENA, Pass, STALE_EPOCH, Unit};
+use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
 use super::tests::{Filling, fill_bytes_until, fill_step, log_open, periods, records};
 use super::view_tests::{Events, Listing};
 use super::{CaptureRefusal, Duties, Open, Uncaptured};
@@ -57,7 +57,8 @@ use crate::storage::warm_sim::{
 use crate::storage::{
     AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
     EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
-    LoadRefusal, LookupError, MetadataOutcome, Readiness, SlotIndex, SlotState, Storage,
+    LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex, SlotState,
+    Storage,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -72,8 +73,17 @@ pub(super) fn policy_every(time_ceiling_ns: u64) -> CapturePolicy {
 
 /// [`policy_every`] whose starts admit at most `slot_bound` storage slots.
 pub(crate) fn policy_bounded(time_ceiling_ns: u64, slot_bound: usize) -> CapturePolicy {
+    policy_sized(time_ceiling_ns, (1 << 12, slot_bound), 1 << 12)
+}
+
+/// [`policy_bounded`] whose passes checkpoint at most `n_max` members and whose side list holds `q_cap` entries.
+pub(super) fn policy_sized(
+    time_ceiling_ns: u64,
+    (n_max, slot_bound): (usize, usize),
+    q_cap: usize,
+) -> CapturePolicy {
     let config = CaptureConfig {
-        n_max: 1 << 12,
+        n_max,
         slot_bound,
         byte_trigger: u64::MAX,
         time_ceiling_ns,
@@ -81,7 +91,7 @@ pub(crate) fn policy_bounded(time_ceiling_ns: u64, slot_bound: usize) -> Capture
         fast_unit_ns: 100_000,
         decision_ns: 1,
         max_removals_per_second: 1,
-        q_cap: 1 << 12,
+        q_cap,
         extent_words: 1 << 12,
     };
     CapturePolicy::new(config, 0, &mut EngineBudget::unlimited()).unwrap()
@@ -174,14 +184,14 @@ fn served_after_restart_on(
 }
 
 /// GETs of `keys` in order, each sent once the client's session is active and the GET before it ended.
-struct GetRun<'k> {
+pub(super) struct GetRun<'k> {
     keys: &'k [u8],
     sent: Option<(u8, RequestId, Vec<u8>)>,
-    done: Vec<(u8, Fetched, Vec<u8>)>,
+    pub(super) done: Vec<(u8, Fetched, Vec<u8>)>,
 }
 
 impl<'k> GetRun<'k> {
-    fn new(keys: &'k [u8]) -> Self {
+    pub(super) fn new(keys: &'k [u8]) -> Self {
         Self {
             keys,
             sent: None,
@@ -191,7 +201,7 @@ impl<'k> GetRun<'k> {
 
     /// One round of the stage's script: sends the next GET or collects the one in flight, and reads true once every
     /// GET ended.
-    fn turn(&mut self, rounds: &Rounds<'_>) -> bool {
+    pub(super) fn turn(&mut self, rounds: &Rounds<'_>) -> bool {
         let active = rounds.client.borrow().state() == SessionState::Active;
         if active && self.sent.is_none() && self.done.len() < self.keys.len() {
             let n = self.keys[self.done.len()];
@@ -326,6 +336,8 @@ struct Filled {
     absent: u64,
     published: u64,
     published_after: u64,
+    /// The name of the thread that ran each encode, in the order the passes adopted their terminals.
+    encoded_on: Vec<Option<String>>,
     volume: (Shared, Media),
     registry: Control,
 }
@@ -385,6 +397,7 @@ fn fill_then_publish_until(
     let (mut fill, mut id, mut published_at, mut removed) = (None, None, 0, None);
     let mut written = false;
     let mut absent = 0;
+    let mut encoded_on = Vec::new();
     let ended = Cell::new(false);
     let opened = matches!(
         lands,
@@ -401,7 +414,14 @@ fn fill_then_publish_until(
             }
         },
         |owner, now| {
+            let encoding = |duties: &CaptureDuties<'_>| {
+                matches!(duties.capture.as_ref().unwrap().pass, Pass::Encoding { .. })
+            };
+            let was_encoding = encoding(&duties);
             let exit = duties.turn(owner, now);
+            if was_encoding && !encoding(&duties) {
+                encoded_on.push(duties.capture.as_ref().unwrap().encoded_on.clone());
+            }
             let due = opened || published(&duties) >= 1;
             if duties.open == Open::Opened && due && fill.is_none() && !written {
                 if untrusted && filling.is_none() {
@@ -485,6 +505,7 @@ fn fill_then_publish_until(
         absent,
         published: published(&duties),
         published_after: published(&duties) - published_at,
+        encoded_on,
         volume: (stage.store.clone(), stage.media.clone()),
         registry: stage.registry.clone(),
     }
@@ -860,6 +881,16 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
         let filled = fill_then_publish_until(&mut stage, fill, LIVE_NS, (policy(), Lands::Cut));
         assert_eq!(filled.fill, Some(Ok(())));
         assert!(filled.published_after >= 2, "W's cut holds object 9");
+        let on_helper = |thread: &Option<String>| {
+            (thread.as_deref()).is_some_and(|name| name.starts_with("recovery-"))
+        };
+        assert!(
+            filled.encoded_on.len() as u64 == filled.published
+                && filled.encoded_on.iter().all(on_helper),
+            "each of W's {} Publishes encoded on a recovery helper: {:?}",
+            filled.published,
+            filled.encoded_on
+        );
         let named = shard_record(&stage.store)
             .checkpoint
             .expect("W's record names a checkpoint");
@@ -915,21 +946,6 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
         pair_verdicts(storage, (&LATER, SAMPLE), pair),
         [expired, expired]
     );
-    let from = |earliest| Reading {
-        earliest,
-        latest: earliest + 2_000_000,
-        trust: Trust::Trusted,
-    };
-    assert_eq!(
-        pair_verdicts(storage, (&from(pair.0), SAMPLE), pair),
-        [expired, expired],
-        "a reading whose earliest bound is the deadline"
-    );
-    assert_eq!(
-        pair_verdicts(storage, (&from(pair.0 - 1), SAMPLE), pair),
-        [expired, Ok(0)],
-        "a reading whose earliest bound lies a nanosecond below the deadline"
-    );
     let holders = Holders::of(storage);
     assert!(
         !slot_resident(storage, slot),
@@ -947,6 +963,26 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
     );
     assert_eq!(residents(storage), 4);
     assert_eq!(load_counts(stage), (4, 1, 0));
+}
+
+/// `Recovery::retained` treats the pair's expiration deadline as inclusive.
+fn retained_withholds_from_the_deadline(storage: &Storage<TestPlatform>, pair: (u64, u32)) {
+    let expired = Err(Withheld::Expired);
+    let from = |earliest| Reading {
+        earliest,
+        latest: earliest + 2_000_000,
+        trust: Trust::Trusted,
+    };
+    assert_eq!(
+        pair_verdicts(storage, (&from(pair.0), SAMPLE), pair),
+        [expired, expired],
+        "a reading whose earliest bound is the deadline"
+    );
+    assert_eq!(
+        pair_verdicts(storage, (&from(pair.0 - 1), SAMPLE), pair),
+        [expired, Ok(0)],
+        "a reading whose earliest bound lies a nanosecond below the deadline"
+    );
 }
 
 /// A fill over an expired, omitted entry's units supersedes the entry at a later load that alone would keep it.
@@ -970,6 +1006,7 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
     let a = staged_reading_on(w.volume, w.registry, LATER, |staged| {
         let mut stage = staged.unwrap_or_else(|short| panic!("A ended short of Live: {short:?}"));
         omitted_at_a(&stage, (nine, run, pair));
+        retained_withholds_from_the_deadline(stage.storage, pair);
         let fill = (10, &content(10, 10)[..], false);
         fill_then_publish(&mut stage, fill, policy_every(20_000_000), Lands::Certified)
     });
@@ -1067,14 +1104,12 @@ fn gets_over<T>(
 struct Retired {
     after_gets: (bool, Holders),
     first: Option<Commit>,
-    uncertified: ((usize, usize, usize, usize), Holders),
+    uncertified: (ServiceReport, Holders),
     second: Option<Commit>,
     /// The suffix session and head LSN sampled before the first expiry step, with the durable prefix sampled when the
     /// run first reads free and unheld.
     removal: (u64, u64, Option<u64>),
-    /// `removal_records` holds the block records for `removal`'s session and head LSN when the sampled durable prefix
-    /// exceeds that LSN; otherwise the vector is empty.
-    removal_records: Vec<SuffixRecord>,
+    suffix_blocks: Vec<(u64, Vec<SuffixRecord>)>,
     turns: u32,
     before: Holders,
     after: Holders,
@@ -1115,16 +1150,11 @@ fn retired_after_gets(
         let report = (storage.service(&mut WorkBudget::new(1 << 12))).expect("a service pass");
         serviced += report.serviced;
         reclaimed_bytes += report.reclaimed_bytes;
-        (
-            report.released,
-            report.serviced,
-            report.held,
-            report.awaiting_journal,
-        )
+        report
     };
     let (mut first, mut second, mut turns) = (None, None, 0);
     let (mut opened_at, mut durable_at_return, mut uncertified) = (None, None, None);
-    let mut removal_unit = None;
+    let mut returned_units = None;
     let (mut after_gets, mut before, mut after, mut last) = (None, None, None, None);
     let (served, _) = stage.serve_until(
         |rounds, _, stop| {
@@ -1143,8 +1173,11 @@ fn retired_after_gets(
             after_gets.get_or_insert_with(|| (slot_resident(storage, nine), Holders::of(storage)));
             if first.is_none() {
                 if duties.open == Open::Opened {
-                    opened_at =
-                        (storage.with_suffix(|log| (log.recorded().session, log.head()))).ok();
+                    opened_at = (storage.with_suffix(|log| {
+                        let recorded = log.recorded();
+                        (recorded.session, recorded.start, log.head())
+                    }))
+                    .ok();
                     first = Some(step());
                     uncertified = Some((pass(false), Holders::of(storage)));
                 }
@@ -1155,9 +1188,15 @@ fn retired_after_gets(
                 let freed = returned(&holders);
                 if freed {
                     durable_at_return = storage.with_suffix(|log| log.durable()).ok();
-                    removal_unit = opened_at.map(|(_, lsn)| {
-                        let at = block_unit(lsn) as usize * IO_UNIT;
-                        media.borrow()[at..at + IO_UNIT].to_vec()
+                    let start = opened_at.map(|(_, start, _)| start);
+                    returned_units = durable_at_return.zip(start).map(|(durable, start)| {
+                        let media = media.borrow();
+                        (start..durable)
+                            .map(|at| {
+                                let unit = block_unit(at) as usize * IO_UNIT;
+                                (at, media[unit..unit + IO_UNIT].to_vec())
+                            })
+                            .collect::<Vec<_>>()
                     });
                 }
                 if freed || turns == 400 {
@@ -1178,18 +1217,17 @@ fn retired_after_gets(
         },
     );
     assert_eq!(served.exit, Exit::Stopped);
-    let (session, lsn) = opened_at.expect("the suffix log read at the first step");
-    let removal_records = match (durable_at_return, removal_unit) {
-        (Some(durable), Some(unit)) if durable > lsn => block_records_at(&unit, 0, session, lsn),
-        _ => Vec::new(),
-    };
+    let (session, _, lsn) = opened_at.expect("the suffix log read at the first step");
+    let suffix_blocks = (returned_units.into_iter().flatten())
+        .map(|(at, unit)| (at, block_records_at(&unit, 0, session, at)))
+        .collect();
     let retired = Retired {
         after_gets: after_gets.expect("the GETs ended"),
         first: first.expect("the open reached Opened"),
         uncertified: uncertified.expect("the open reached Opened"),
         second: second.expect("the turns ended"),
         removal: (session, lsn, durable_at_return),
-        removal_records,
+        suffix_blocks,
         turns,
         before: before.expect("the turns ended"),
         after: after.expect("the turns ended"),
@@ -1224,6 +1262,7 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
     let a = staged_reading_on(w.volume, w.registry, LATER, |staged| {
         let mut stage = staged.unwrap_or_else(|short| panic!("A ended short of Live: {short:?}"));
         omitted_at_a(&stage, (nine, run, pair));
+        retained_withholds_from_the_deadline(stage.storage, pair);
         let served = stage.serve(|_, _, stop| stop.store(true, Ordering::Release), |_, _| {});
         assert_eq!(served.exit, Exit::Stopped);
         (
@@ -1277,15 +1316,25 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         "the first expiry step removed object 9: {:?}",
         retired.first
     );
-    let (uncertified, holders) = &retired.uncertified;
+    let (report, holders) = &retired.uncertified;
+    let expected = ServiceReport {
+        released: 0,
+        serviced: 0,
+        held: 1,
+        awaiting_journal: 0,
+        ..*report
+    };
     assert_eq!(
-        *uncertified,
-        (0, 0, 1, 0),
-        "the service pass ahead of any certification, as (released, serviced, held, awaiting the journal): {holders:?}"
+        *report, expected,
+        "the service pass ahead of any certification: {holders:?}"
     );
     assert!(
         !holders.free(run) && holders.of_run(run) == [nine as u32],
         "{holders:?}"
+    );
+    assert!(
+        holders.conserved() && holders.extent_count() == 5,
+        "the tables after the service pass ahead of any certification: {holders:?}"
     );
     for holders in [&retired.before, &retired.after] {
         assert!(
@@ -1304,9 +1353,9 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         "the REMOVE's block at {lsn} was durable when the run returned: {durable:?}"
     );
     assert_eq!(
-        retired.removal_records,
-        [removal],
-        "the REMOVE of object 9's checkpoint identity is the block's one record"
+        retired.suffix_blocks,
+        [(lsn, vec![removal])],
+        "each durable block of B's suffix by LSN: the REMOVE of object 9's checkpoint identity is the one record"
     );
     assert_eq!(
         retired.second, None,
@@ -1458,7 +1507,7 @@ fn the_encode_runs_on_a_helper_and_the_publish_on_the_lane_thread() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                locked_client(&store),
+                &mut Some(locked_client(&store)),
                 storage,
                 crate::storage::CpuSet::current().unwrap(),
             )
@@ -2403,6 +2452,38 @@ fn a_budget_below_the_copys_first_reservation_is_refused_before_the_tenure_serve
     });
 }
 
+#[test]
+fn a_side_list_below_the_snapshot_is_refused_before_the_tenure_serves() {
+    staged_over(warm_volume_certified(0), |stage| {
+        let sized = |bounds: (usize, usize), q_cap: usize| {
+            capturing_over(&stage, policy_sized(1_000_000, bounds, q_cap))
+        };
+        for (bounds, least) in [((4096, 4096), 4096), ((4096, 64), 64), ((64, 4096), 64)] {
+            let Err(refused) = sized(bounds, least - 1) else {
+                panic!(
+                    "{bounds:?}: the duties admitted a side list of {} entries",
+                    least - 1
+                );
+            };
+            assert_eq!(refused.cause, CaptureRefusal::SideList, "{bounds:?}");
+            assert!(
+                refused.duties.capture.is_none(),
+                "{bounds:?}: the duties keep no policy"
+            );
+            let admitted = sized(bounds, least);
+            assert!(
+                admitted.is_ok_and(|duties| duties.capture.is_some()),
+                "{bounds:?}: a side list of {least} entries holds the snapshot"
+            );
+        }
+        ADMIT_SIDE_LIST.with(|admit| admit.set(true));
+        let planted = sized((4096, 4096), 2);
+        ADMIT_SIDE_LIST.with(|admit| admit.set(false));
+        assert!(planted.is_ok(), "the plant admits a side list of two");
+        assert!(stage.owner.is_some(), "no serve took the owner");
+    });
+}
+
 /// A proved pass waits while the lane holds a listing: a listing submitted on the turn the pass would publish stays
 /// the lane's one outstanding job until its completion is adopted, and the Publish goes out on a later turn to an
 /// idle lane. So a view that falls due waits behind one lane job, the listing or the Publish, which is the delay
@@ -2822,7 +2903,7 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
                 match walk_turn(storage, held, counter, cut) {
                     Walked::More(more) => cut = more,
                     Walked::Done(done, input) => break Ok((done.len(), input)),
-                    Walked::Abandoned(_) => break Err(()),
+                    Walked::Abandoned(..) => break Err(()),
                 }
             };
             storage.finish_capture(&mut policy, counter).unwrap();
@@ -2906,7 +2987,7 @@ fn a_walk_that_takes_the_kept_units_bytes_waits_for_their_discard_to_land() {
     });
 }
 
-fn capturing_on<'w, S: Store>(
+pub(super) fn capturing_on<'w, S: Store>(
     stage: &Stage<'w>,
     store: S,
     log: MemLog,
@@ -3318,6 +3399,16 @@ fn reserved_under(
     session: u64,
     write: crate::storage::device::BlockWrite,
 ) -> (PossiblyNamed, StagedCheckpoint) {
+    reserved_over(named, (session, layout()), write)
+}
+
+/// A set of `session` under the layout `over` and a stage of `named`'s capture that holds the set's reservation of
+/// `named`'s slot.
+fn reserved_over(
+    named: NamedCheckpoint,
+    (session, over): (u64, crate::failover::records::Layout),
+    write: crate::storage::device::BlockWrite,
+) -> (PossiblyNamed, StagedCheckpoint) {
     let checkpoint = Checkpoint {
         shard: shard(),
         session,
@@ -3325,7 +3416,7 @@ fn reserved_under(
     };
     let units = units_of(checkpoint, write);
     assert_eq!(units.len(), 2, "unit 0 and one data unit");
-    let mut set = PossiblyNamed::new((shard(), session), layout(), None);
+    let mut set = PossiblyNamed::new((shard(), session), over, None);
     let staged = StagedCheckpoint::reserved_at(&mut set, checkpoint, named.slot, units);
     assert_eq!(staged.block_write(), write, "premise");
     (set, staged)
@@ -3460,11 +3551,20 @@ fn unit_zero_of(slot: u32) -> crate::storage::device::DeviceRange {
 }
 
 fn unit_write_under(session: impl Fn(u64) -> u64) -> (UnitWritten, u32) {
+    unit_write_over(layout(), session)
+}
+
+/// [`unit_write_of`] over a stage and a set rebuilt under the layout `over` for `session` of the pass's session.
+fn unit_write_over(
+    over: crate::failover::records::Layout,
+    session: impl Fn(u64) -> u64,
+) -> (UnitWritten, u32) {
     use crate::storage::device::BlockWrite;
     let slot = Cell::new(None);
     let written = unit_write_of(|named, duties| {
         slot.set(Some(named.slot));
-        let (set, staged) = reserved_under(named, session(named.session), BlockWrite::Atomic);
+        let tenure = (session(named.session), over);
+        let (set, staged) = reserved_over(named, tenure, BlockWrite::Atomic);
         duties.returned(set);
         staged
     });
@@ -3491,21 +3591,63 @@ fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
     );
 }
 
+/// [`layout`] with one entry fewer: the same units, slots and slot width, and another entry cap.
+fn other_entry_cap() -> crate::failover::records::Layout {
+    let other = crate::failover::records::Layout {
+        entries: layout().entries - 1,
+        ..layout()
+    };
+    assert_eq!(other.check_floor(), Ok(()), "premise: a valid layout");
+    other
+}
+
+/// Appends to the stored shard record a suffix of the tenure `pair` one block longer than the delta region of
+/// [`layout`], through a set under a layout whose region holds it, as a tenure under that other layout records it.
+fn record_overlong_own_suffix(
+    store: &Shared,
+    own: crate::failover::retire::Target,
+    pair: (crate::net::ownership::Shard, u64),
+) {
+    use crate::failover::records::{Layout, ShardRecord};
+    use crate::storage::checkpoint::{required_history, reserve_unbound, suffix_start};
+    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let (required, region) = required_history(read.value(), &layout());
+    let wide = Layout {
+        units: layout().units + required + 1,
+        ..layout()
+    };
+    let start = suffix_start(read.value());
+    let long = Suffix {
+        session: pair.1,
+        start,
+        certified: start,
+        end: start + region + 1,
+    };
+    let mut set = PossiblyNamed::new(pair, wide, read.value().checkpoint);
+    reserve_unbound(&mut client, &mut set, (&read, own), long)
+        .expect("premise: the wider layout's region holds the suffix");
+}
+
 /// `open_under` returns the final `duties.open`, `log_open(storage)`, and a per-turn trace of `duties.open` with the
 /// shard record's commit count. The trace starts on the first turn that leaves `duties.open` in `Open::Stopped` or `Open::Opened`.
 /// The run ends on the first turn at least `12 * VIEW_US` after the first turn.
-/// When `foreign` is true, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
-fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
+/// For `Some(WriteRefused::Tenure)`, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
+/// For `Some(WriteRefused::Layout)`, `storage` records [`other_entry_cap`] as its warm layout ahead of the first turn that finds the duty in `Open::Confirming`: the duty built its set, and the lane has not run the open.
+/// For `Some(WriteRefused::Manifest)`, the store's record holds an own suffix longer than the delta region before the first View.
+/// The lane runs one open, which returns `refusing`, or opens for `None`.
+fn open_under(refusing: Option<WriteRefused>) -> (Open, bool, Vec<(Open, usize)>) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         let (store, storage) = (stage.store.clone(), stage.storage);
         let (attached, session) = storage.attached_pair().expect("premise: a published pair");
-        if foreign {
+        if refusing == Some(WriteRefused::Tenure) {
             storage.set_attached_pair((attached, session + 2)).unwrap();
         }
         let first = Cell::new(None::<u64>);
         let ended = Cell::new(false);
         let mut settled = Vec::new();
+        let mut relaid = false;
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 if ended.get() {
@@ -3513,6 +3655,21 @@ fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
                 }
             },
             |owner, now| {
+                if refusing == Some(WriteRefused::Manifest) && first.get().is_none() {
+                    record_overlong_own_suffix(
+                        &store,
+                        owner.tenure().target(),
+                        (attached, session),
+                    );
+                }
+                if refusing == Some(WriteRefused::Layout)
+                    && duties.open == Open::Confirming
+                    && !relaid
+                {
+                    assert!(duties.layout.is_some(), "premise: the duty built its set");
+                    storage.set_attached_layout(other_entry_cap()).unwrap();
+                    relaid = true;
+                }
                 let exit = duties.turn(owner, now);
                 assert_eq!(owner.tenure().get(), session, "premise");
                 let began = first.get().unwrap_or(now);
@@ -3527,32 +3684,94 @@ fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
         );
         assert_eq!(served.exit, Exit::Stopped);
         let opens = duties.lane.inline_mut().opens();
-        if foreign {
-            assert_eq!(
+        match refusing {
+            Some(refused) => assert_eq!(
                 opens,
-                [Err(WriteRefused::Tenure)],
-                "the lane runs one open, refused for its tenure"
-            );
-        } else {
-            assert_eq!(opens, [Ok(true)], "the control's lane runs one open");
+                [Err(refused)],
+                "the lane runs one open, which the storage refuses"
+            ),
+            None => assert_eq!(opens, [Ok(true)], "the control's lane runs one open"),
         }
         (duties.open, log_open(storage), settled)
     })
 }
 
-#[test]
-fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other() {
-    let (open, log, settled) = open_under(true);
-    assert_eq!(open, Open::Stopped, "the refused open stops");
-    assert!(!log, "the log stays closed");
+/// The lane's open returns `refused` and the duty stops its open with the log closed. From the turn of the stop to
+/// the run's end, twelve view periods after the first turn, the open stays stopped and the shard record takes no
+/// commit, and the lane ran that one open, so the duty submits no Confirm and no second open.
+fn stops_the_open(refused: WriteRefused) {
+    let (open, log, settled) = open_under(Some(refused));
+    assert_eq!(open, Open::Stopped, "{refused:?}: the refused open stops");
+    assert!(!log, "{refused:?}: the log stays closed");
     let stopped = settled.first().copied().expect("the open stopped");
-    assert!(settled.len() > 1, "turns follow the stop");
+    assert!(settled.len() > 1, "{refused:?}: turns follow the stop");
     assert!(
         settled.iter().all(|turn| *turn == stopped),
-        "the open stays stopped and the record takes no write: {settled:?}"
+        "{refused:?}: the open stays stopped and the record takes no write: {settled:?}"
     );
-    let (open, log, _) = open_under(false);
+}
+
+#[test]
+fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other() {
+    stops_the_open(WriteRefused::Tenure);
+    let (open, log, _) = open_under(None);
     assert_eq!((open, log), (Open::Opened, true), "the control opens");
+}
+
+/// The storage records another layout than the duty's set once the set is built, and the lane's open returns
+/// `WriteRefused::Layout`. A retry of the open would read the same storage, so the duty stops.
+#[test]
+fn an_open_refused_for_its_layout_stops_the_open_and_the_duty_submits_no_other() {
+    stops_the_open(WriteRefused::Layout);
+}
+
+/// The viewed record holds a suffix of the tenure longer than the delta region, and the lane's open returns
+/// `WriteRefused::Manifest`. A retry of the open would read the same record, so the duty stops.
+#[test]
+fn an_open_refused_for_its_manifest_stops_the_open_and_the_duty_submits_no_other() {
+    stops_the_open(WriteRefused::Manifest);
+}
+
+/// An opening that ends `Layout` or `Manifest` stops the open; one that ends with a store error of unknown outcome
+/// returns the open to its View.
+#[test]
+fn a_settled_layout_or_manifest_refusal_stops_the_open_and_a_store_error_views_again() {
+    staged_over(warm_volume_certified(0), |stage| {
+        let rows = [
+            (WriteRefused::Layout, Open::Stopped),
+            (WriteRefused::Manifest, Open::Stopped),
+            (WriteRefused::Store(StoreError::Unknown), Open::Viewing),
+        ];
+        for (refused, settled) in rows {
+            let mut duties = capture_duties(&stage);
+            (duties.open, duties.writing) = (Open::Opening, true);
+            duties.settle((Err(refused), false), Open::Opened, 0);
+            assert_eq!(duties.open, settled, "{refused:?}");
+            assert!(!duties.writing, "{refused:?}: the write ended");
+        }
+    });
+}
+
+/// A warm volume admits its source's layout alone. A stage whose set is under a layout of another entry cap, with
+/// the session, the reservation and the unit's address of the control, ends the pass abandoned with no unit write.
+#[test]
+fn a_stage_under_another_layout_ends_the_pass_abandoned_with_no_unit_write() {
+    let (refused, _) = unit_write_over(other_entry_cap(), |own| own);
+    assert!(refused.finishing, "the pass ends as it finishes");
+    assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
+    assert_eq!(refused.writes, [], "no unit write reaches the device");
+    let (control, slot) = unit_write_over(layout(), |own| own);
+    assert_eq!(
+        control.step,
+        (4, Some(Unit::Written(0))),
+        "the control stages its unit"
+    );
+    assert_eq!(control.abandoned, 0, "the control's pass goes on");
+    assert_eq!(
+        control.writes,
+        [unit_zero_of(slot)],
+        "the control's one write is unit 0 of its reserved slot"
+    );
 }
 
 /// Where the duty's next open comes from: a Confirm, its own Publish, or an open that returned the log closed.
@@ -3664,3 +3883,6 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
         assert!(log_open(storage), "the retry opens the log");
     });
 }
+
+#[path = "duties_capture_side_list_tests.rs"]
+mod side_list_tests;

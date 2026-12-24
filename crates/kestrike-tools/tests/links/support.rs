@@ -5,9 +5,10 @@ use std::sync::LazyLock;
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::links::{Outcome, check};
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use kestrike_tools::tla_check::{Case, cases, completes};
+
+use crate::paths::tests::Scratch;
 
 pub(crate) const REGISTRY: &str = "verification/models/links.json";
 pub(super) const MODEL: &str = "tla/Lifecycle.tla";
@@ -137,22 +138,8 @@ pub(crate) fn object(value: &mut Value) -> &mut Object {
     }
 }
 
-pub(crate) struct Scratch(pub(crate) PathBuf);
-
-impl Scratch {
-    pub(super) fn new(label: &str) -> Self {
-        let parent = std::env::temp_dir()
-            .canonicalize()
-            .expect("the temporary directory resolves");
-        let prefix = format!("kestrike-tools-links-{label}-");
-        Self(make_temp_dir(&prefix, &parent).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+pub(super) fn scratch(label: &str) -> Scratch {
+    Scratch::new(&format!("links-{label}"))
 }
 
 fn copied(from: &Path, to: &Path) {
@@ -301,7 +288,7 @@ fn made_cases(runner: &str, target: &str) -> Vec<Case> {
 
 impl Tree {
     pub(crate) fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = scratch(label);
         let root = scratch.0.join("root");
         copied(&here().join("tree"), &root);
         Self {

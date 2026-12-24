@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-scenarios-end-in-their-required-outcomes-fifth",
+  "kind": "contract-change",
+  "changed": "Four counts of the invariant of fleet-scenarios-end-in-their-required-outcomes in verification/obligations.json. The fleet catalog gains one legal entry, supervised-kill, so the record counts 123 entries where it counted 122, 1968 member lines where it counted 1952, 1888 of them legal where it counted 1872, and 113 required situations where it counted 111: the entry requires two situations no other entry requires, final-status-handed-over and supervised-restart-served. The record's transition follows the catalog in the same change: 123 entries, of which 118 run the legal profile, where it named 122 and 117.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-kill-restart-holds-in-the-fleet-world",
+    "reason": "The property the new entry judges is stated by the obligation record a-kill-restart-holds-in-the-fleet-world, which this change adds: a killed owner's supervisor closes the hand-over of the final status the owner left before its core starts the next incarnation, under a greater number, and the shard serves again on the same host. For the counts of fleet-scenarios-end-in-their-required-outcomes no property is added. The record's rule is unchanged: every legal run ends with credit pass and every member line is judged by the row's table. The counts follow the catalog, which fleet::catalog::catalog lists and the fleet-scenarios row of scripts/test-inventory.json carries with the entry's 16 members, its judged verdicts and its two situations."
+  }
+}

@@ -21,14 +21,32 @@
 # which starts with the name of the program that failed. It leaves out the two errors that a process which
 # ended during the read produces under its own /proc/PID. No scan opens a directory named `net`.
 #
+# A holder's line starts with a mark, by the scan that printed it. `device confirmed: ` starts a line of the scan
+# by device number: the descriptor or the mapping is open on one of the device numbers of the second heading.
+# `name match only: ` starts a line of the scan of a task's `maps` and a line of the scan of a ring's registered
+# files. A line of `maps` ends in one of the looked-for names behind a `/` or a blank, and in a ring's slot the
+# path is that name alone or ends in `/` and that name, each with or without the kernel's mark of an unlinked
+# file behind the name. Both scans compare text and no device number, so a file of that name on another device
+# can print with the same mark. A process can choose a file's name, so behind the mark of a line of those two
+# scans each byte outside printable ASCII prints as `?`, each run of blanks prints as one blank, and then the
+# texts `device confirmed:` and `name match only:` print as `device?confirmed:` and `name?match?only:`: no
+# carriage return or escape sequence of a name redraws the mark on a terminal, and no name puts one of those
+# two texts at the start of a terminal's row. A name that holds them in another spelling, as with a capital
+# letter or with no colon, prints as it is. An error's line carries no mark. The script makes no read of its
+# own to confirm a name match, so that a read it missed never passes for no holder: step 2 of the runbook
+# states the read the operator makes of the mapping that a line of `maps` names, which alone confirms such a
+# line. A ring's line names no mapping and has no such read.
+#
 # Exit 0: no line behind the two headings: the four passes, each over one listing of the process table, matched
 # no descriptor, mapping or registered file, and no scan printed an error that the filter keeps. The script reads
-# no program's exit status. Exit 1: at least one line behind the headings, a holder's or an error's; do not bind.
+# no program's exit status. Exit 1: at least one line behind the headings,
+# a holder's of either mark or an error's; do not bind.
 # Every refusal of the kernel that the tests below do not name ends here, as a scan's error line beside the
 # holders found. Exit 2: no scan ran, and one line on standard error says why: the script does not run as root in
 # the host's PID and user namespaces with CAP_SYS_PTRACE and one of CAP_SYS_ADMIN and CAP_CHECKPOINT_RESTORE, the
 # mount table does not show the two trees as the host's own, the argument names no controller with exactly one
-# namespace on this host, or a node the read looks for has no device number that could be read.
+# namespace on this host, a node the read looks for has no device number that could be read, or no node is left
+# to look for, as where the device leaves while the script reads its names and numbers.
 #
 # The read stands for its own moment. It does not see a process that opens the namespace after it, a task the
 # host is still starting, a ring that no task holds as a descriptor, a file a ring holds registered through a
@@ -117,17 +135,24 @@ names=$(ls -d /sys/block/$ns /sys/block/$ns/$ns* /sys/class/nvme/$ctrl /sys/clas
 # descriptor on it would print no line: each name the read looks for has its device number, or nothing is read.
 [ "$(printf '%s\n' "$want" | grep -c .)" -eq "$(printf '%s\n' "$names" | tr '|' '\n' | grep -c .)" ] ||
   refuse "of the nodes $names, $(printf '%s\n' "$want" | grep -c .) have a device number that could be read"
+# Where the device left behind the tests above, no name and no number was read, and the two counts agree at 0.
+# The scan by device number would then match every line: `grep -F` with no pattern text prints each descriptor
+# and each mapping of the process table as a confirmed holder. So the read has a name and a number to look
+# for, or nothing is read.
+[ -n "$want" ] && [ -n "$names" ] || refuse "no node of $ns and $ctrl has a device number that could be read"
 echo "looks for: $names"; echo "$want" | sed 's, /proc$,,' | paste -s -d ';'
 found=$(
 { errors=$( export LC_ALL=C
     { ( find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' -print0
         find /proc -maxdepth 3 -name net -prune -o -path '/proc/[0-9]*/map_files/*' -print0 ) |
-        xargs -0 -r stat -L -c '%F %t:%T %n' | grep -F "$want"
-      find /proc -maxdepth 4 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/maps' -print |
-        xargs -r grep -H -E "[ /]($names)( \\(deleted\\))?\$"
-      find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' \
-        -lname 'anon_inode:\[io_uring\]' -print |
-        sed 's,/fd/,/fdinfo/,' | xargs -r grep -H -E "^ *[0-9]+: (.*/)?($names)(\\\\040\\(deleted\\))?\$"
+        xargs -0 -r stat -L -c '%F %t:%T %n' | grep -F "$want" | sed 's/^/device confirmed: /'
+      { find /proc -maxdepth 4 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/maps' -print |
+          xargs -r grep -H -E "[ /]($names)( \\(deleted\\))?\$"
+        find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' \
+          -lname 'anon_inode:\[io_uring\]' -print |
+          sed 's,/fd/,/fdinfo/,' | xargs -r grep -H -E "^ *[0-9]+: (.*/)?($names)(\\\\040\\(deleted\\))?\$"
+      } | sed -e 's/[^ -~]/?/g; s/ \{2,\}/ /g; s/device confirmed:/device?confirmed:/g' \
+          -e 's/name match only:/name?match?only:/g; s/^/name match only: /'
     } 2>&1 >&3 | grep -v -E "/proc/[0-9]+.*: No such (file or directory|process)\$" ); } 3>&1
 [ -z "$errors" ] || printf '%s\n' "$errors"
 )

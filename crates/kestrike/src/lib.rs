@@ -42,8 +42,18 @@
 //! approved write-combining VFIO modules and a dedicated dataplane ENI per
 //! process, and, at an owner, an EBS volume whose namespace is unmounted and
 //! reserved for exclusive access by the owning process's [`storage::SpdkDisk`];
-//! the bind tool and the endpoints run as root. The `net` module's
-//! documentation lists the production gates by subject.
+//! the bind tool and the endpoints run as root. An owner's volume of kind `ebs`,
+//! the kind whose reach is shared, is a Multi-Attach io2 volume. The kind's
+//! ownership rests on NVMe reservations, and its attach requires the extended
+//! form of the Reservation Report, which a controller offers where
+//! bit 0 of CTRATT (support for a 128-bit host identifier) is set; the attach
+//! refuses a controller that reports that bit clear with
+//! [`ExtendedReportUnsupported`](storage::SpdkAttachError::ExtendedReportUnsupported).
+//! So the attach refuses a gp3 volume and an io2 volume without Multi-Attach,
+//! which the requirement takes to report that bit clear. Under kinds `nvme` and
+//! `hdd`, whose ownership is a single reach or none, the attach makes no such
+//! check. The `net` module's documentation lists the production gates by
+//! subject.
 //!
 //! On 64-bit Linux, the [`net`] module holds the network GET and PUT endpoints' substrate: exclusive owner-thread leases over the arena's packet pools, generation-checked request slots with a conserved census, shared request admission and wire routing, the checked fragment-to-buffer geometry, the one datagram seam both endpoint roles drive, which holds transmit sources until the device returns them, the frame codec, authenticated sessions, the owner and client transfer cores, the run-to-completion client endpoint, and the owner endpoint serving GETs and PUTs from a cache, a registration and a volume. Both endpoints run over the DPDK transport, and the client on its caller's thread, which polls it.
 //!
@@ -62,10 +72,7 @@
         reason = "unit tests can exercise host code outside the simulation harness"
     )
 )]
-// The crate's unit tests build as four test targets from this one module
-// tree, so that no one compiler holds them all: this library target,
-// `net_unit`, whose root is `net_unit.rs`, `failover_unit`, whose root
-// is `failover_unit.rs`, and `storage_unit`, whose root is `storage_unit.rs`. Under `cfg(test)` the attribute
+// Under `cfg(test)` the attribute
 // brought in below stands ahead of the standard `#[test]` in every module
 // and hands each test function to the `unit_test!` macro in scope where the
 // function stands. `mod.rs` defines that macro for the tree, and a module
@@ -74,17 +81,13 @@
 // own target's tests as standard tests and drops the others' ahead of type
 // checking. A dropped test's fixtures still compile, so a root that drops
 // tests allows the dead code they leave.
-//
-// Clippy lints the tests and their fixtures together here: under
-// `cfg(clippy)` this target keeps every test, `net_unit` and `failover_unit`
-// keep none, and no allowance for dead code applies to this target.
 #![cfg_attr(
-    all(test, not(clippy)),
+    test,
     allow(
         dead_code,
         unused_imports,
         unused_macros,
-        reason = "the fixtures of the tests `net_unit`, `failover_unit` and `storage_unit` keep compile here without those tests"
+        reason = "the fixtures of the tests `net_unit`, `failover_unit`, `storage_unit` and `cell_unit` keep compile here without those tests"
     )
 )]
 
@@ -106,41 +109,40 @@ macro_rules! library_unit_test {
 #[cfg(test)]
 pub(crate) use library_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! net_unit_test {
     ($($test:tt)*) => {};
-}
-
-#[cfg(all(test, clippy))]
-macro_rules! net_unit_test {
-    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
 pub(crate) use net_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! failover_unit_test {
     ($($test:tt)*) => {};
-}
-
-#[cfg(all(test, clippy))]
-macro_rules! failover_unit_test {
-    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
 pub(crate) use failover_unit_test;
 
-#[cfg(all(test, not(clippy)))]
+#[cfg(test)]
 macro_rules! storage_unit_test {
     ($($test:tt)*) => {};
 }
+#[cfg(test)]
+pub(crate) use storage_unit_test;
 
-#[cfg(all(test, clippy))]
-macro_rules! storage_unit_test {
+#[cfg(test)]
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => {};
+}
+#[cfg(test)]
+pub(crate) use cell_unit_test;
+
+#[cfg(test)]
+macro_rules! command_unit_test {
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
-pub(crate) use storage_unit_test;
+pub(crate) use command_unit_test;
 
 // `cargo fmt` formats only modules declared outside macros, so this
 // declaration, which no build compiles, gives it the module tree the

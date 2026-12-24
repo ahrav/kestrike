@@ -4,7 +4,7 @@
 //! limit, under which the first refused attempt ends as held with no sleep, so a lock left behind fails
 //! the case. A case whose probe would block if a lock attempt blocked runs the probe under [`within`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
@@ -17,7 +17,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{EventError, Held, Observer, ObserverError, settled};
@@ -794,31 +794,133 @@ fn a_shared_holder_admits_a_read_and_holds_off_an_append() {
     assert_eq!(fs::read_to_string(&log).expect("reads"), "");
 }
 
-/// Eight threads, each with an observer and opens of its own, append 25 events each to one log under
-/// the system's clocks; the log then holds 200 lines whose ordinals are 1 to 200 in the order of the
-/// lines.
-#[test]
-fn writers_at_once_give_each_ordinal_once() {
-    let scratch = Scratch::new("observer-writers");
-    let directory = scratch.0.as_os_str().to_owned();
-    let writers: Vec<_> = (0..8)
+#[derive(Default)]
+struct Turns {
+    turn: Mutex<Turn>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct Turn {
+    /// Appends returned plus writers ended.
+    returned: usize,
+    remaining: usize,
+    waiting: usize,
+    stuck: bool,
+}
+
+const STUCK: &str =
+    "every remaining writer waits behind a refused attempt: a lock outlived its append";
+
+impl Turns {
+    fn of(writers: usize) -> Arc<Self> {
+        let turns = Self::default();
+        turns.turn().remaining = writers;
+        Arc::new(turns)
+    }
+
+    fn turn(&self) -> MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn returned(&self, ended: bool) -> usize {
+        let mut turn = self.turn();
+        turn.returned += 1;
+        turn.remaining -= usize::from(ended);
+        turn.waiting = 0;
+        self.moved.notify_all();
+        turn.returned
+    }
+
+    /// Blocks until the count differs from `seen`, the count the caller read before its refused
+    /// attempt.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`STUCK`] in each waiting writer once every remaining writer waits.
+    fn refused(&self, seen: usize) -> usize {
+        let mut turn = self.turn();
+        if turn.returned == seen {
+            turn.waiting += 1;
+            if turn.waiting == turn.remaining {
+                turn.stuck = true;
+                self.moved.notify_all();
+            }
+            while turn.returned == seen && !turn.stuck {
+                turn = self
+                    .moved
+                    .wait(turn)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        let (stuck, returned) = (turn.stuck, turn.returned);
+        drop(turn);
+        assert!(!stuck, "{STUCK}");
+        returned
+    }
+}
+
+struct Writer {
+    turns: Arc<Turns>,
+    seen: Cell<usize>,
+}
+
+impl Writer {
+    fn refused(&self) {
+        self.seen.set(self.turns.refused(self.seen.get()));
+    }
+
+    fn returned(&self) {
+        self.seen.set(self.turns.returned(false));
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.turns.returned(true);
+    }
+}
+
+fn written(
+    directory: &OsStr,
+    writers: usize,
+    appends: usize,
+) -> Vec<std::thread::Result<Result<(), String>>> {
+    let turns = Turns::of(writers);
+    let started: Vec<_> = (0..writers)
         .map(|_| {
-            let directory = directory.clone();
+            let directory = directory.to_owned();
+            let writer = Writer {
+                turns: Arc::clone(&turns),
+                seen: Cell::new(0),
+            };
             std::thread::spawn(move || {
                 let delivered = Delivered::new();
                 let mut record = Record::new(&delivered);
                 let observer = observer(&directory, "e");
-                (0..25).try_for_each(|_| {
-                    observer
-                        .append(&mut System, &mut record, "x", Object::new())
+                let writer = Rc::new(writer);
+                let mut clocks = Scripted::constant(READING);
+                let refused = Rc::clone(&writer);
+                clocks.on_sleep = Box::new(move |_| refused.refused());
+                (0..appends).try_for_each(|_| {
+                    let appended = observer
+                        .append(&mut clocks, &mut record, "x", Object::new())
                         .map(drop)
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| error.to_string());
+                    writer.returned();
+                    appended
                 })
             })
         })
         .collect();
-    let ended: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
-    for writer in ended {
+    started.into_iter().map(|writer| writer.join()).collect()
+}
+
+#[test]
+fn writers_at_once_give_each_ordinal_once() {
+    let scratch = Scratch::new("observer-writers");
+    let directory = scratch.0.as_os_str().to_owned();
+    for writer in written(&directory, 8, 25) {
         writer
             .expect("the writer ends")
             .expect("each append succeeds");
@@ -832,6 +934,26 @@ fn writers_at_once_give_each_ordinal_once() {
     );
     let expected: Vec<String> = (1..=200).map(|ordinal: u32| ordinal.to_string()).collect();
     assert_eq!(ordinals, expected);
+}
+
+#[test]
+fn writers_behind_a_lock_that_no_append_holds_end_as_stuck() {
+    let scratch = Scratch::new("observer-stuck");
+    let log = scratch.0.join("e.jsonl");
+    let _held = Shared::new(holder(&log));
+    let directory = scratch.0.as_os_str().to_owned();
+    let ended = within("two writers behind a held lock", move || {
+        written(&directory, 2, 1)
+    });
+    for writer in ended {
+        let panic = writer.expect_err("the writer panics");
+        let sentence = panic.downcast_ref::<String>().map(String::as_str);
+        assert_eq!(
+            sentence.or(panic.downcast_ref::<&str>().copied()),
+            Some(STUCK)
+        );
+    }
+    assert_eq!(fs::read_to_string(&log).expect("reads"), "");
 }
 
 /// A lock freed before the limit is taken: the wait reads the clock once before the first attempt and

@@ -8,17 +8,20 @@
 
 use super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyRaw, IdentifySnapshot,
-    TransferLimits,
+    ReadShare, TransferLimits,
 };
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
+#[cfg(test)]
 pub(crate) const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// 64 GiB of 512-byte blocks.
+#[cfg(test)]
 pub(crate) const SECTORS: u64 = 1 << 27;
 /// SPDK's PCIe transport caps each command at 503 controller memory pages.
 /// The fixtures use 4,096-byte pages. A namespace's largest transfer is the
 /// smaller of this cap and the transfer MDTS admits.
+#[cfg(test)]
 pub(crate) const PCIE_MAX_TRANSFER: u32 = 503 * 4096;
 
 /// The Identify fields a fixture sets beside its fixed firmware and version and its size.
@@ -77,6 +80,7 @@ pub(crate) const EBS: Fields = Fields {
 
 /// An [`EBS`] volume that reports extended host IDs (CTRATT bit 0) and
 /// reservations (ONCS bit 5).
+#[cfg(test)]
 pub(crate) const RESERVING_EBS: Fields = Fields {
     ctratt: 1,
     oncs: 1 << 5,
@@ -84,6 +88,7 @@ pub(crate) const RESERVING_EBS: Fields = Fields {
 };
 
 /// The `nvme` device at PCI ID `1d0f:cd01`.
+#[cfg(test)]
 pub(crate) const NVME_CD01: Fields = Fields {
     vid: 0x1d0f,
     serial: "AWS1F2E3D4C5B6A79801",
@@ -110,6 +115,7 @@ pub(crate) const NVME_CD01: Fields = Fields {
 
 /// The `hdd` device at PCI ID `1d0f:cd02`. MDTS 9 admits 2,097,152 bytes;
 /// the namespace maximum is [`PCIE_MAX_TRANSFER`], the smaller of the two.
+#[cfg(test)]
 pub(crate) const HDD_CD02: Fields = Fields {
     vid: 0x1d0f,
     serial: "AWS1F2E3D4C5B6A79802",
@@ -136,6 +142,7 @@ pub(crate) const HDD_CD02: Fields = Fields {
 
 /// The `hdd` device at PCI ID `1d0f:8061`, an EBS volume. The fixture
 /// assumes [`EBS`]'s vendor unit triple, so NTWPU equals NAWUPF.
+#[cfg(test)]
 pub(crate) const HDD_8061: Fields = Fields {
     vid: 0x1d0f,
     serial: SERIAL,
@@ -164,6 +171,56 @@ fn put(page: &mut [u8; IDENTIFY_LEN], at: usize, bytes: &[u8]) {
     page[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
+/// These Identify fields describe namespace sharing and reservation
+/// capabilities.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct Sharing {
+    pub(crate) nmic: u8,
+    pub(crate) rescap: u8,
+    pub(crate) cmic: u8,
+    pub(crate) ctratt: u32,
+    pub(crate) oncs: u16,
+}
+
+#[cfg(test)]
+pub(crate) const MULTI_ATTACH_IO2: Sharing = Sharing {
+    nmic: 0x1,
+    rescap: 0x7f,
+    cmic: 0,
+    ctratt: 0x1,
+    oncs: 0x20,
+};
+
+#[cfg(test)]
+pub(crate) fn shared(read: Sharing) -> AttachFacts {
+    let fields = Fields {
+        ctratt: read.ctratt,
+        oncs: read.oncs,
+        ..EBS
+    };
+    edited(facts(fields), |controller, namespace| {
+        controller[76] = read.cmic;
+        (namespace[30], namespace[31]) = (read.nmic, read.rescap);
+    })
+}
+
+/// `edit` receives the Identify Controller page, then the Identify Namespace
+/// page.
+#[cfg(test)]
+pub(crate) fn edited(
+    mut facts: AttachFacts,
+    edit: impl FnOnce(&mut [u8; IDENTIFY_LEN], &mut [u8; IDENTIFY_LEN]),
+) -> AttachFacts {
+    let raw = facts.identify.raw();
+    let mut controller = Box::new(*raw.controller());
+    let mut namespace = Box::new(*raw.namespace());
+    edit(&mut controller, &mut namespace);
+    let raw = IdentifyRaw::from_parts(raw.record().nsid, controller, namespace);
+    facts.identify = IdentifySnapshot::new(raw, facts.identify.transfer());
+    facts
+}
+
 fn padded(text: &str, width: usize) -> Vec<u8> {
     assert!(text.len() <= width, "{text:?} exceeds {width} bytes");
     let mut field = text.as_bytes().to_vec();
@@ -177,6 +234,7 @@ fn padded(text: &str, width: usize) -> Vec<u8> {
 }
 
 /// [`facts_sized`] over the 64 GiB [`SECTORS`].
+#[cfg(test)]
 pub(crate) fn facts(fields: Fields) -> AttachFacts {
     facts_sized(fields, SECTORS)
 }
@@ -221,5 +279,6 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_parts(1, c, n), fields.limits),
         block_write: BlockWrite::Atomic,
+        read_share: ReadShare::Lent,
     }
 }

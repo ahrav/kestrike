@@ -20,7 +20,7 @@ use super::{
     CHILD, COPY, Case, child, guardrails, killed_run, listing, listing_top, set, started_again,
     tail, text_of,
 };
-use crate::host_stop_support::{START, Scratch, TARGET, free_lock};
+use crate::host_stop_support::{START, TARGET, free_lock, scratch};
 use crate::restart::bounded;
 
 const ALL: [&str; 4] = ["roles", "stop", "stopped", "abort"];
@@ -449,7 +449,7 @@ fn an_ignored_hangup_stays_ignored() {
         assert_eq!(disposition(libc::SIGHUP), libc::SIG_IGN);
         return;
     }
-    let place = Scratch::new("ignored-child");
+    let place = scratch("ignored-child");
     let (status, shown) = child(IGNORED, &place.0, &[]);
     assert!(status.success(), "{shown}");
     assert!(shown.contains("1 passed"), "{shown}");
@@ -542,7 +542,7 @@ fn a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_t
         (Vec::new(), vec![COPY.to_owned()])
     );
 
-    let place = Scratch::new("read-ignored-child");
+    let place = scratch("read-ignored-child");
     let (status, shown) = child(READ, &place.0, &[]);
     assert!(status.success(), "{shown}");
     assert!(shown.contains("1 passed"), "{shown}");
@@ -556,7 +556,7 @@ fn a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_t
 /// starts for its ignored hangup finds the token and prints no count.
 #[test]
 fn the_child_variable_without_the_parents_token_runs_the_signal_rows() {
-    let scratch = Scratch::new("read-variable");
+    let scratch = scratch("read-variable");
     let mut command = Command::new(std::env::current_exe().expect("the test executable"));
     command
         .args(["--exact", &format!("host_stop_controller::{READ}")])
@@ -603,6 +603,19 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
         .fold(f64::MIN, f64::max);
     let observe = operator_seconds(&case, "observe_seconds");
     assert!(log.last().and_then(|l| l.time).expect("dated") >= shown + observe);
+    let wall = case.plane.borrow().wall();
+    assert!(
+        wall > 411.0,
+        "premise: the wall reads past the bound, {wall}"
+    );
+    assert!(
+        case.stdout().ends_with(
+            "the alarms are no longer watched: start the instance, then run restore. A start \
+             before 411 may end the judge's observation before the run window's end\n"
+        ),
+        "a wall reading past the bound names no wait: {}",
+        case.stdout()
+    );
 
     let mut case = Case::new("step-back");
     case.faulted(
@@ -630,6 +643,52 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
         .fold(f64::MIN, f64::max);
     let effect = operator_seconds(&case, "effect_timeout_seconds");
     assert!(last <= sent + effect + 1.0, "{last} {sent}");
+}
+
+#[test]
+fn the_wait_is_the_seconds_left_to_the_bound_rounded_up_and_none_at_or_past_it() {
+    let mut clean = Case::new("wait-clean");
+    assert_eq!(clean.run(), 0, "{}", clean.output());
+    let end = clean.plane.borrow().wall();
+    assert!(end < 400.0, "premise: a clean run ends ahead of the bound");
+    let rows = [
+        (409.8, Some("2")),
+        (410.5, Some("1")),
+        (411.0, None),
+        (f64::NAN, None),
+        (f64::NEG_INFINITY, None),
+    ];
+    for (reading, wait) in rows {
+        let mut case = Case::new("wait-row");
+        case.faulted(
+            Action::Hook(Box::new(move |state| {
+                state.step = reading - end;
+                Action::Answer
+            })),
+            false,
+        );
+        assert_eq!(case.run(), 0, "{reading}: {}", case.output());
+        let wall = case.plane.borrow().wall();
+        assert!(
+            wall == reading || (wall.is_nan() && reading.is_nan()),
+            "premise: the run ends at the wall reading {reading}, not {wall}"
+        );
+        let bound =
+            "A start before 411 may end the judge's observation before the run window's end";
+        let ended = match wait {
+            Some(wait) => format!(
+                "no longer watched: wait {wait} s, then start the instance and run restore. \
+                 {bound}. The wait counts from this line on this host's wall clock, and the \
+                 bound is a POSIX second on that clock\n"
+            ),
+            None => format!("no longer watched: start the instance, then run restore. {bound}\n"),
+        };
+        assert!(
+            case.stdout().ends_with(&ended),
+            "{reading}: {}",
+            case.stdout()
+        );
+    }
 }
 
 /// An abort mark whose directory sync fails after its link is removed, and the removal's own sync

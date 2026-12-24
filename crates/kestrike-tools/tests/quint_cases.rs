@@ -1,6 +1,8 @@
 #![cfg(target_os = "linux")]
 //! These tests compare `quint-check cases` with the listing that `quint/check.py` gave at the commit
 //! `sweep_listing_recorded.json` names: each case's name in order and the SHA-256 of its JSON text.
+//! One row is the tool's own: the capture family declares its replay case, `capture-replay`, which
+//! the script never listed, and the positions of the join cases behind it count that row.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,12 +10,13 @@ use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
+const RECORD_SHA256: &str = "a332e38faec4e5371c26c4331118ee583972b33972255f18525361d67d1e251e";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -22,24 +25,11 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-/// `Scratch` owns a directory under the scratch root. On drop, `Scratch` attempts recursive removal
-/// and ignores errors.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// `copied` makes a scratch top whose `quint` holds a copy of each file of the checkout's `quint` but
 /// `skipped`, and whose `crates` links to the checkout's `crates`, where the replay inputs read their
 /// committed traces.
 fn copied(skipped: &str) -> Scratch {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let top = Scratch(make_temp_dir("quint-cases-", &root).expect("the scratch directory is made"));
+    let top = Scratch::within(scratch_root(), "quint-cases");
     fs::create_dir(top.0.join("quint")).expect("quint is made");
     std::os::unix::fs::symlink(tree().join("crates"), top.0.join("crates"))
         .expect("the link to the committed traces is made");
@@ -67,6 +57,7 @@ fn cases(top: &Path, operands: &[&str]) -> Output {
 }
 
 fn rows(member: &str) -> Vec<Value> {
+    assert_eq!(hexdigest(RECORD.as_bytes()), RECORD_SHA256);
     let Ok(Value::Object(document)) = json::parse_unique(RECORD) else {
         panic!("the recording is a JSON object");
     };
@@ -90,27 +81,175 @@ fn pair(row: &Value) -> (&str, &str) {
     }
 }
 
+pub(crate) fn added() -> Vec<String> {
+    let document = include_str!("../src/quint_check/added_cases.json");
+    let Ok(Value::Object(document)) = json::parse_unique(document) else {
+        panic!("the added cases are a JSON object");
+    };
+    let Some(Value::Array(cases)) = document.get("cases") else {
+        panic!("the added cases hold an array of cases");
+    };
+    cases
+        .iter()
+        .map(|case| match case {
+            Value::Object(case) => text(case.get("name").expect("an added case's name")).to_owned(),
+            other => panic!("an added case is an object: {other:?}"),
+        })
+        .collect()
+}
+
+/// For a listed directed reach twin whose `trace` is its recipe's length plus one, `untraced` returns the
+/// JSON text the frozen listing digests: the same members with a null `trace`. Such a twin expects a
+/// violation of the invariant its `extra` defines as `not(turn == N and (outcome))` under a recipe of N
+/// actions.
+fn untraced(case: &Value) -> Option<String> {
+    let Value::Object(members) = case else {
+        return None;
+    };
+    let actions = match members.get("recipe") {
+        Some(Value::Array(actions)) if !actions.is_empty() => actions.len(),
+        _ => return None,
+    };
+    let stated = |member: &str| match members.get(member) {
+        Some(value @ Value::String(_)) => Some(text(value)),
+        _ => None,
+    };
+    let witness = format!(
+        "  val {} = not(turn == {actions} and (",
+        stated("invariant")?
+    );
+    let twin = stated("expected") == Some("violation")
+        && stated("extra")?
+            .lines()
+            .any(|line| line.starts_with(&witness));
+    if !twin || members.get("trace") != Some(&Value::Integer((actions + 1).into())) {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("trace", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
+/// For a listed reach case of the session family whose `after` is the recorded states of its witness's
+/// shortest trace less one, `unfloored` returns the JSON text the frozen listing digests: the same
+/// members with a null `after`.
+fn unfloored(case: &Value) -> Option<String> {
+    let Value::Object(members) = case else {
+        return None;
+    };
+    let stated = |member: &str| match members.get(member) {
+        Some(value @ Value::String(_)) => Some(text(value)),
+        _ => None,
+    };
+    let witness = stated("name")?.strip_prefix("reach-")?;
+    let recorded = crate::quint_family_cli::least_traces();
+    let (_, least) = recorded.into_iter().find(|(name, _)| name == witness)?;
+    let floor = Value::Integer((least - 1).into());
+    let extra = format!("  val unreached = not({witness})\n");
+    if stated("family") != Some("session")
+        || stated("extra") != Some(extra.as_str())
+        || members.get("after") != Some(&floor)
+    {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("after", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
+/// Rejects a comparison that passes a session reach row at another floor than its witness's recorded
+/// one, a row of two states at `after` 0 among them, or a row of another family, name or witness.
+#[test]
+fn the_unfloored_text_is_a_session_reach_case_s_at_its_recorded_floor_and_changes_its_after_alone()
+{
+    let row = |family: &str, name: &str, witness: &str, after: &str| {
+        json::parse_unique(&format!(
+            r#"{{"name": "{name}", "family": "{family}", "expected": "violation", "invariant": "unreached", "extra": "  val unreached = not({witness})\n", "recipe": [], "trace": null, "after": {after}}}"#
+        ))
+        .expect("the case parses")
+    };
+    let restart = |after: &str| row("session", "reach-witnessRestart", "witnessRestart", after);
+    assert_eq!(
+        unfloored(&restart("11")),
+        Some(json::text(&restart("null")))
+    );
+    for after in ["null", "10", "12"] {
+        assert_eq!(unfloored(&restart(after)), None, "{after}");
+    }
+    let reboot = |after: &str| row("session", "reach-witnessReboot", "witnessReboot", after);
+    assert_eq!(unfloored(&reboot("1")), Some(json::text(&reboot("null"))));
+    assert_eq!(unfloored(&reboot("0")), None);
+    for other in [
+        row("mint", "reach-witnessRestart", "witnessRestart", "11"),
+        row("session", "witnessRestart", "witnessRestart", "11"),
+        row("session", "reach-witnessRestart", "witnessRekey", "11"),
+        row("session", "reach-witnessOther", "witnessOther", "11"),
+    ] {
+        assert_eq!(unfloored(&other), None, "{other:?}");
+    }
+    assert_eq!(unfloored(&Value::Null), None);
+}
+
+/// The frozen listing holds 176 directed reach twins with a null `trace`; each lists with its recipe's
+/// length plus one, and its text with a null `trace` has the frozen digest. It holds the 29 reach cases
+/// of the session family with a null `after`; each lists with a floor under its trace, and its text with
+/// a null `after` has the frozen digest.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
-    let listing = cases(&tree(), &[]);
-    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
-    assert!(listing.stderr.is_empty(), "{listing:?}");
-    let text = std::str::from_utf8(&listing.stdout).expect("the listing is text");
-    let Ok(Value::Array(listed)) = json::parse_unique(text) else {
-        panic!("the listing is an array");
-    };
+    let listed = without_added(recorded_only(listed(&cases(&tree(), &[]))));
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2607);
+    assert_eq!(recorded.len(), 2723);
     assert_eq!(listed.len(), recorded.len());
+    let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
+    let (mut twins, mut floored) = (0, 0);
     for (case, row) in listed.iter().zip(&recorded) {
         let (name, digest) = pair(row);
-        let Value::Object(members) = case else {
-            panic!("{name}: a listed case is an object");
+        assert_eq!(text(member(case, "name")), name);
+        if digest_of(&json::text(case)) == digest {
+            continue;
+        }
+        let (frozen, departed) = match untraced(case) {
+            Some(untraced) => (Some(untraced), &mut twins),
+            None => (unfloored(case), &mut floored),
         };
-        assert_eq!(members.get("name").map(self::text), Some(name));
-        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
-        assert_eq!(actual, digest, "{name}");
+        let frozen = frozen.map(|text| digest_of(&text));
+        assert_eq!(frozen.as_deref(), Some(digest), "{name}");
+        *departed += 1;
     }
+    assert_eq!((twins, floored), (176, 29));
+}
+
+#[test]
+fn the_untraced_text_is_a_directed_reach_twin_s_alone_and_changes_its_trace_alone() {
+    let listed = |expected: &str, invariant: &str, extra: &str, trace: &str| {
+        json::parse_unique(&format!(
+            r#"{{"name": "gate-run-given-reached", "family": "gate", "expected": "{expected}", "invariant": {invariant}, "extra": "  val runWitness = not({extra}(lost))\n", "recipe": ["seal", "lose"], "trace": {trace}, "after": null}}"#
+        ))
+        .expect("the case parses")
+    };
+    let (property, turned) = (r#""runWitness""#, "turn == 2 and ");
+    assert_eq!(
+        untraced(&listed("violation", property, turned, "3")),
+        Some(json::text(&listed("violation", property, turned, "null")))
+    );
+    for (expected, invariant, extra, trace) in [
+        ("violation", property, turned, "null"),
+        ("violation", property, turned, "2"),
+        ("violation", property, turned, "4"),
+        ("ok", property, turned, "3"),
+        ("violation", "null", turned, "3"),
+        ("violation", r#""runSafety""#, turned, "3"),
+        ("violation", property, "", "3"),
+        ("violation", property, "turn == 3 and ", "3"),
+    ] {
+        let case = listed(expected, invariant, extra, trace);
+        assert_eq!(untraced(&case), None, "{case:?}");
+    }
+    let empty = json::parse_unique(
+        r#"{"name": "gate-run-given-reached", "expected": "violation", "invariant": "runWitness", "extra": "  val runWitness = not(turn == 0 and (lost))\n", "recipe": [], "trace": 1}"#,
+    )
+    .expect("the case parses");
+    assert_eq!(untraced(&empty), None);
 }
 
 #[test]
@@ -180,13 +319,44 @@ fn member<'a>(case: &'a Value, name: &str) -> &'a Value {
     }
 }
 
+fn without_added(listed: Vec<Value>) -> Vec<Value> {
+    let mut added = added();
+    added.sort_unstable();
+    let (mut found, mut recorded) = (Vec::new(), Vec::new());
+    for case in listed {
+        let name = text(member(&case, "name"));
+        if added
+            .binary_search_by(|held| held.as_str().cmp(name))
+            .is_ok()
+        {
+            found.push(name.to_owned());
+        } else {
+            recorded.push(case);
+        }
+    }
+    found.sort_unstable();
+    assert_eq!(found, added);
+    recorded
+}
+
+fn recorded_only(listed: Vec<Value>) -> Vec<Value> {
+    let born = crate::quint_starts::born_in_rust();
+    let own = |case: &Value| {
+        born.iter()
+            .any(|b| b.family == text(member(case, "family")))
+    };
+    listed.into_iter().filter(|case| !own(case)).collect()
+}
+
 /// `cases --fields` lists every case of the frozen listing in its order, each with empty inputs
 /// and a null module. `cases --case NAME` pairs list the named cases alone, in the runner's order,
-/// each as the frozen listing records it.
+/// each with the fields the whole listing gives it: the frozen listing records such a case with a null
+/// `trace` where it is a directed reach twin and a null `after` where it is a reach case of the session
+/// family.
 #[test]
 fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
     let recorded = rows("rows");
-    let fields = listed(&cases(&tree(), &["--fields"]));
+    let fields = without_added(recorded_only(listed(&cases(&tree(), &["--fields"]))));
     assert_eq!(fields.len(), recorded.len());
     for (case, row) in fields.iter().zip(&recorded) {
         let (name, _) = pair(row);
@@ -212,6 +382,20 @@ fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
         let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
         assert_eq!(actual, digest, "{name}");
     }
+    let twin = "fill-run-replacement-reached";
+    let eight = Value::Integer(8usize.into());
+    let among = fields
+        .iter()
+        .find(|case| text(member(case, "name")) == twin);
+    assert_eq!(among.map(|case| member(case, "trace")), Some(&eight));
+    let alone = listed(&cases(&tree(), &["--case", twin]));
+    let [case] = alone.as_slice() else {
+        panic!("one named case lists alone: {alone:?}")
+    };
+    assert_eq!(member(case, "trace"), &eight);
+    let frozen = recorded.iter().map(pair).find(|(name, _)| *name == twin);
+    let digest = untraced(case).map(|text| format!("sha256:{}", hexdigest(text.as_bytes())));
+    assert_eq!(digest.as_deref(), frozen.map(|(_, digest)| digest));
 }
 
 /// The fields and a listing of named cases read the input texts of no case they leave out: in a
@@ -223,7 +407,7 @@ fn a_listing_reads_the_input_texts_of_the_cases_it_holds_alone() {
     let top = copied("tenure.qnt");
     let place = top.0.to_str().expect("the scratch path is text");
     let sentence = "{top}/quint/tenure.qnt: No such file or directory (os error 2)\n";
-    let fields = listed(&cases(&top.0, &["--fields"]));
+    let fields = without_added(recorded_only(listed(&cases(&top.0, &["--fields"]))));
     assert_eq!(fields.len(), rows("rows").len());
     let tenure = fields
         .iter()

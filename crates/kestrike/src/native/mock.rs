@@ -1,7 +1,9 @@
 //! A heap-backed arena with packet kinds, mock native pools served by the Rust ops, and a mock port, for the ops and burst tests.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +11,7 @@ use spdk_sys as sys;
 
 use std::num::NonZeroU32;
 
-use super::burst::{Health, Port, Prepared, Translation, TxBurst, Unproven};
+use super::burst::{Health, Port, PortCounts, Prepared, Translation, TxBurst, Unproven};
 use super::wire::{RxMeta, Station, Wire};
 use crate::net::FRAME_OVERHEAD;
 
@@ -53,7 +55,15 @@ pub(crate) fn arena_sized(sizes: [u32; 3]) -> &'static BufferArena<TestPlatform>
 }
 
 /// An arena a test can move or drop. `sources`, `receives` and `headers` count its read-response, packet receive and header buffers.
-pub(crate) fn owned_arena([sources, receives, headers]: [u32; 3]) -> BufferArena<TestPlatform> {
+pub(crate) fn owned_arena(sizes: [u32; 3]) -> BufferArena<TestPlatform> {
+    strided_arena(sizes, [16384, 4096])
+}
+
+/// [`owned_arena`] whose packet receive and header buffers have the strides `receive` and `header`.
+pub(crate) fn strided_arena(
+    [sources, receives, headers]: [u32; 3],
+    [receive, header]: [u32; 2],
+) -> BufferArena<TestPlatform> {
     let pools = [
         PoolSpec {
             kind: PoolKind::ReadResponse,
@@ -63,12 +73,12 @@ pub(crate) fn owned_arena([sources, receives, headers]: [u32; 3]) -> BufferArena
         PoolSpec {
             kind: PoolKind::PacketReceive,
             count: receives,
-            buffer_len: 16384,
+            buffer_len: receive,
         },
         PoolSpec {
             kind: PoolKind::PacketHeader,
             count: headers,
-            buffer_len: 4096,
+            buffer_len: header,
         },
     ];
     let config = BufferConfig {
@@ -122,11 +132,36 @@ pub(super) fn unarmed_pool(
     kind: PoolKind,
     role: Role,
 ) -> MockPool {
+    let pool = arena.pools().pool(kind);
+    assert_eq!(
+        pool.free_count(),
+        arena.config().pool(kind).count,
+        "every buffer of the kind is free"
+    );
+    // SAFETY: the arena is leaked, so it and its backing outlive the state and every handle made through it. The assertion above shows every buffer of the kind free, so no handle of one is out and no reference into the kind's bytes is live while the mbufs are written.
+    unsafe { unarmed_pool_over(arena, kind, role) }
+}
+
+/// [`unarmed_pool`] over an arena its owner may release.
+///
+/// # Safety
+///
+/// - No reference into the bytes of `kind`'s buffers is live while this
+///   writes each buffer's mbuf and private area.
+/// - The arena lives, with its backing mapped, for as long as the returned
+///   pool's state or objects are read: every pool over the state and every
+///   buffer handle made through it is made, used and dropped ahead of the
+///   arena's release or drop.
+pub(super) unsafe fn unarmed_pool_over(
+    arena: &BufferArena<TestPlatform>,
+    kind: PoolKind,
+    role: Role,
+) -> MockPool {
     let spec = arena.config().pool(kind);
     let layout = PacketLayout::of(spec.buffer_len as usize).unwrap();
     let base =
         arena.backing().base().as_ptr().addr() + arena.config().start(kind) + layout.mbuf_offset;
-    // SAFETY: the arena is leaked, so its backing stays mapped.
+    // SAFETY: the caller keeps the arena and its backing live while the state is read.
     let state: &'static OpsState = Box::leak(Box::new(unsafe {
         OpsState::new(
             role,
@@ -138,7 +173,7 @@ pub(super) fn unarmed_pool(
     }));
     let pool = mock(state);
     for index in 0..spec.count {
-        // SAFETY: each object's mbuf lies at its buffer's mbuf offset inside the live arena.
+        // SAFETY: each object's mbuf lies at its buffer's mbuf offset inside the live arena, and the caller holds no reference into the kind's buffers.
         unsafe {
             init_mbuf(
                 object(base, spec.buffer_len as usize, index),
@@ -152,11 +187,25 @@ pub(super) fn unarmed_pool(
 
 /// A mock pool of `count` payload descriptors in leaked memory.
 pub(crate) fn payload_pool(arena: &'static BufferArena<TestPlatform>, count: u32) -> MockPool {
+    // SAFETY: the arena is leaked, so it outlives the state and every handle made through it.
+    unsafe { payload_pool_over(arena, count) }
+}
+
+/// [`payload_pool`] over an arena its owner may release.
+///
+/// # Safety
+///
+/// The arena lives for as long as the returned pool's state is read: the
+/// state anchors the arena's response pool, so every pool over the state and
+/// every buffer handle made through it is made, used and dropped ahead of
+/// the arena's release or drop. The descriptors lie in leaked memory of
+/// their own.
+pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count: u32) -> MockPool {
     let stride = (64 + size_of::<sys::rte_mbuf>() + PRIVATE).next_power_of_two();
     let memory: &'static mut [u64] =
         Box::leak(vec![0u64; stride / 8 * count as usize + 8].into_boxed_slice());
     let base = memory.as_mut_ptr().expose_provenance().next_multiple_of(64) + 64;
-    // SAFETY: the arena is leaked, so its backing stays mapped.
+    // SAFETY: the caller keeps the arena live while the state is read.
     let state: &'static OpsState = Box::leak(Box::new(unsafe {
         OpsState::new(
             Role::Payload,
@@ -478,6 +527,21 @@ pub(crate) struct MockPort {
     pub(crate) stall: Option<(RecoveryStage, Box<dyn FnMut() -> bool>)>,
     /// The next burst unwinds after the device took and kept its packets, as a post that panics past its ownership point.
     pub(crate) unwind_after_post: bool,
+    /// The script of the port's counts, which a case that keeps a clone writes and reads while a burst holds the port. A port with none answers each count absent.
+    pub(crate) counted: Option<Rc<Counted>>,
+}
+
+/// What a case scripts of a mock port's counts, and reads of it, through a clone of its own.
+#[derive(Default)]
+pub(crate) struct Counted {
+    /// What a read of the port's counts answers.
+    pub(crate) counts: Cell<PortCounts>,
+    /// What a read of the port's counts does ahead of its answer, inside the read: a case moves its scripted clock here, as a device call takes time.
+    pub(crate) held: Cell<Option<fn()>>,
+    /// Reads of the port's counts made.
+    pub(crate) reads: Cell<u32>,
+    /// A reset the case asks for: the next service reports it pending, once.
+    pub(crate) reset: Cell<bool>,
 }
 
 impl MockPort {
@@ -653,9 +717,21 @@ unsafe impl Port for MockPort {
         self.ring
     }
 
+    fn counts(&self) -> PortCounts {
+        let Some(counted) = &self.counted else {
+            return PortCounts::default();
+        };
+        counted.reads.set(counted.reads.get() + 1);
+        if let Some(held) = counted.held.get() {
+            held();
+        }
+        counted.counts.get()
+    }
+
     fn service(&mut self) -> Health {
         self.calls += 1;
-        if std::mem::take(&mut self.reset) {
+        let asked = (self.counted.as_ref()).is_some_and(|counted| counted.reset.take());
+        if std::mem::take(&mut self.reset) | asked {
             Health::Reset
         } else {
             Health::Running

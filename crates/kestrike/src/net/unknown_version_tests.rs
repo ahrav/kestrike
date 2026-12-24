@@ -4,7 +4,7 @@
 //!
 //! The inputs are the byte-assembled golden frames of `net::frame_tests`, one or
 //! more for each shape of the bootstrap, GET and PUT kinds 1 to 20, and the
-//! version 3 vectors of the corpus, which hold a frame of each of the 28 kinds.
+//! version 3 vectors of the corpus, which hold a frame of each of the 29 kinds.
 //! Each test writes the version field of a frame
 //! at its literal offset and recomputes the header crc with the bitwise crc of
 //! `net::frame_tests`, so the fields a test names are the only ones that are
@@ -41,8 +41,8 @@ const OTHER_VERSIONS: [u16; 11] = [
     0, 1, 2, 4, 5, 0x0103, 0x0300, 0x0303, 0x7FFF, 0x8000, 0xFFFF,
 ];
 
-/// Kind bytes outside the listed kinds 1 to 28.
-const UNLISTED_KINDS: [u8; 3] = [0, 29, 0xFF];
+/// Kind bytes outside the listed kinds 1 to 29.
+const UNLISTED_KINDS: [u8; 3] = [0, 30, 0xFF];
 
 /// `frame` with `version` in its version field, `edit` applied, and the header crc recomputed.
 fn recast(frame: &[u8], version: u16, edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
@@ -79,7 +79,7 @@ fn golden_frames() -> Vec<(&'static str, Raw, Vec<u8>)> {
 }
 
 /// The version 3 vectors of the corpus as received datagrams, each with its name. They hold a frame of every kind,
-/// the ownership and invalidation kinds 21 to 28 among them, which the goldens lack.
+/// the ownership and invalidation kinds 21 to 28 and PARKED, kind 29, among them, which the goldens lack.
 fn corpus_frames() -> Vec<(&'static str, Vec<u8>)> {
     let frames = super::frame::tests::vectors();
     let mut kinds: Vec<u8> = frames.iter().map(|(_, bytes)| bytes[KIND_AT]).collect();
@@ -102,7 +102,7 @@ fn frames() -> Vec<(&'static str, Vec<u8>)> {
         .collect()
 }
 
-/// A golden or a corpus vector, of each of the 28 kinds, with another value in its version field fails at the version with the value written, for both readers: with the header crc recomputed, so nothing else is wrong, and with the crc of the version 3 header left in place, since the version check precedes the header crc. The control in the same loop writes 3: the bytes are the frame's again and both readers take the frame as its kind.
+/// A golden or a corpus vector, of each of the 29 kinds, with another value in its version field fails at the version with the value written, for both readers: with the header crc recomputed, so nothing else is wrong, and with the crc of the version 3 header left in place, since the version check precedes the header crc. The control in the same loop writes 3: the bytes are the frame's again and both readers take the frame as its kind.
 #[test]
 fn a_frame_of_every_kind_with_another_version_fails_naming_that_version() {
     let mut wrong = Vec::new();

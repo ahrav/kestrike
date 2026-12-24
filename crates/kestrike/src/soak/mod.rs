@@ -32,8 +32,12 @@ mod acceptance;
 #[cfg(test)]
 mod acceptance_tests;
 mod bound;
+mod inputs;
 mod monitor;
 mod open;
+mod output;
+#[cfg(test)]
+mod output_tests;
 mod policy;
 
 use monitor::{Publication, Read};
@@ -48,23 +52,31 @@ mod reach_tests;
 mod receipt;
 #[cfg(test)]
 mod scripted;
-mod store;
+pub(crate) mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
-pub use acceptance::{Judged, device_acceptance, exit_status};
-pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_bound};
-#[cfg(test)]
-pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
-pub use receipt::open_receipt;
-#[cfg(test)]
-pub(crate) use scripted::{FAULT, Fault};
-pub use store::STORE_DIR;
-#[cfg(test)]
-pub(crate) use store::{
-    Draw, Records, RecordsRefused, Tenancy, draw, gated_client, recorded_tenure_authority, tenancy,
-    tenure_authority,
+pub use acceptance::{
+    Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,
 };
+#[cfg(test)]
+pub(crate) use bound::complain_within;
+pub(crate) use bound::current_cpu;
+pub use bound::{
+    BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, soak_status, startup_notice,
+};
+pub use inputs::{Given, InForce, environment_refusal, no_iommu};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
+pub use receipt::Receipt;
+#[cfg(test)]
+pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
+#[cfg(test)]
+pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
+
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
+pub use store::{Locked, STORE_DIR};
 
 use std::io::Write;
 use std::num::NonZeroU8;
@@ -104,6 +116,7 @@ thread_local! {
     pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AT_FLUSH: std::cell::RefCell<Option<Box<dyn FnMut() -> bool>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
     pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -155,6 +168,7 @@ pub struct SoakConfig {
     /// The largest body a fill draws; every fill carries no metadata.
     pub body_cap: usize,
     /// Ledger capacity: held leases, live reads and the open fill at once.
+    /// `bound::admit` requires `capacity > pressure + SHAPE.read_ops + 1`.
     pub capacity: usize,
     /// Leases the soak holds at most, below `capacity`.
     pub pressure: usize,
@@ -171,7 +185,7 @@ pub const SMOKE: SoakConfig = SoakConfig {
     seed: 1,
     keys: NonZeroU8::new(32).unwrap(),
     body_cap: 200_000,
-    capacity: 12,
+    capacity: 16,
     pressure: 4,
     cut_every: 64,
     patience: Duration::from_secs(30),
@@ -406,7 +420,9 @@ struct Filling<'s, 'a, P: Platform> {
     taken: usize,
     bytes: Vec<u8>,
     begun: Instant,
-    /// When `pause()` finds an open fill, `paused` preserves pause handling after renewal: a write-set failure returns to `pause()` if `terminal_failed` is false.
+    /// Once `pause()` sets `paused`, the flag stays set for the lifetime of the fill.
+    /// During close, the soak calls `pause()` on the open fill.
+    /// Each poll of a paused fill returns to `pause()`.
     paused: bool,
 }
 
@@ -489,6 +505,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closed_total: u64,
     was_paused: bool,
     closing: bool,
+    unheard: bool,
     #[cfg(test)]
     clock: Option<u64>,
     #[cfg(test)]
@@ -521,6 +538,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         config: SoakConfig,
         receipt: W,
     ) -> Self {
+        // A `poll_storage` call can emit up to one chunk and one outcome per read operation. It applies terminals while the output has at least two spare slots.
+        let events = (2 * volume.read_shape().read_ops as usize + 2).max(8);
         Self {
             storage,
             volume,
@@ -565,11 +584,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             closed_total: 0,
             was_paused: false,
             closing: false,
+            unheard: false,
             #[cfg(test)]
             clock: None,
             #[cfg(test)]
             observe_cancel: None,
-            events: Vec::with_capacity(8),
+            events: Vec::with_capacity(events),
             #[cfg(test)]
             device: None,
             #[cfg(test)]
@@ -683,7 +703,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         } else {
             self.act()
         };
-        self.poll_with(records);
+        self.poll_with(records.as_deref_mut());
         if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
             self.witnesses.served |=
                 self.volume.authority_state() == crate::failover::serving::State::Serving;
@@ -697,7 +717,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             || self.stepped >= STEPS_PER_WINDOW
             || outcome.is_err()
         {
-            self.checkpoint();
+            self.cut(records);
         }
         outcome
     }
@@ -716,41 +736,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             Action::Invalidate => self.invalidate(n),
             _ => self.pressure(n),
         }
-    }
-
-    /// A terminal failure records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the soak checks an open fill's write terminals before applying the drain deadline.
-    /// During the close, an outstanding write keeps the fill open at any age until the drain's deadline.
-    fn pause(&mut self) {
-        let Some(mut filling) = self.filling.take() else {
-            return;
-        };
-        filling.paused = true;
-        #[cfg(test)]
-        if self.closing {
-            let inside = filling.begun.elapsed() <= self.config.patience;
-            IN_BUDGET.with_borrow_mut(|seen| seen.push(inside));
-        }
-        let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
-        let waits =
-            outstanding && (self.closing || filling.begun.elapsed() <= self.config.patience);
-        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
-            self.fail(SoakFailure::Fill { key: filling.key });
-        }
-        if waits {
-            self.filling = Some(filling);
-            return;
-        }
-        #[cfg(test)]
-        self.aborts(
-            &filling,
-            match AT_ENTRY.get() {
-                true => AbortSite::Entry,
-                false => AbortSite::Poll,
-            },
-        );
-        filling.fill.abort();
-        self.aborted_fill = true;
-        self.settled += 1;
     }
 
     #[cfg(test)]
@@ -1335,6 +1320,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     /// Checks the ledger against the storage's own counts and cuts the window.
     pub fn checkpoint(&mut self) {
+        self.cut(None);
+    }
+
+    fn cut(&mut self, records: Option<&mut Renewal<'_>>) {
         if !self.reads.is_empty() {
             self.witnesses.held_read = true;
         }
@@ -1368,24 +1357,117 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        if writeln!(self.receipt, "{line}").is_err() {
-            self.fail(SoakFailure::Receipt);
-        }
         self.window += 1;
         self.settled = 0;
         self.stepped = 0;
+        self.record(&line, records, true);
     }
 
-    /// Cuts the window the steps since the last cut make, releases every
-    /// held lease and polls terminals and overdue reads, then requests
-    /// cancellation of every live read and drains them, then closes the
-    /// volume until it quiesces within a fresh `patience` window, and writes
-    /// the final lifecycle line, which names the remaining logical records
-    /// and physical commands. The fill open at the close stays open until its
-    /// write terminals arrive or the drain's `patience` passes; a write whose
-    /// device terminal failed, or one still outstanding at the drain's end,
-    /// triggers [`SoakFailure::Fill`], and a write whose terminal the serving
-    /// token refused ends with the fill's abort.
+    fn record(&mut self, line: &str, mut records: Option<&mut Renewal<'_>>, serves: bool) {
+        if self.unheard {
+            return;
+        }
+        let begun = Instant::now();
+        let mut written = writeln!(self.receipt, "{line}");
+        while written.is_ok() {
+            let flushed = self.flushed();
+            if !matches!(&flushed, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock) {
+                written = flushed;
+                break;
+            }
+            self.unheard = begun.elapsed() > self.config.patience;
+            if self.unheard {
+                written = flushed;
+            } else if serves {
+                std::thread::yield_now();
+                self.serve(records.as_deref_mut());
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        if written.is_err() {
+            self.fail(SoakFailure::Receipt);
+        }
+    }
+
+    fn flushed(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if AT_FLUSH.with_borrow_mut(|hook| hook.as_mut().is_some_and(|pending| pending())) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.receipt.flush()
+    }
+
+    fn serve(&mut self, mut records: Option<&mut Renewal<'_>>) {
+        if self.closing {
+            self.pause();
+        } else if self.failure.is_none()
+            && let Some(records) = records.as_deref_mut()
+            && self.renew(records)
+        {
+            let _ = self.volume.close();
+        }
+        self.poll_with(records);
+    }
+
+    /// An outstanding write keeps the fill open while `filling.begun.elapsed() <= self.config.patience`, and at any
+    /// age during the close.
+    fn pause(&mut self) {
+        let Some(mut filling) = self.filling.take() else {
+            return;
+        };
+        filling.paused = true;
+        let inside = filling.begun.elapsed() <= self.config.patience;
+        #[cfg(test)]
+        if self.closing {
+            IN_BUDGET.with_borrow_mut(|seen| seen.push(inside));
+        }
+        #[cfg(test)]
+        let site = match AT_ENTRY.get() {
+            true => AbortSite::Entry,
+            false => AbortSite::Poll,
+        };
+        self.end_fill(
+            filling,
+            self.closing || inside,
+            #[cfg(test)]
+            site,
+        );
+    }
+
+    /// An outstanding write keeps `filling` open when `wait` is true. A failed write terminal, or an outstanding
+    /// write when `wait` is false, records [`SoakFailure::Fill`]. `end_fill` aborts the fill when `wait` is false
+    /// or the outstanding command count is zero.
+    fn end_fill(&mut self, filling: Filling<'s, 'a, P>, wait: bool, #[cfg(test)] site: AbortSite) {
+        let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
+        let waits = outstanding && wait;
+        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
+            self.fail(SoakFailure::Fill { key: filling.key });
+        }
+        if waits {
+            self.filling = Some(filling);
+            return;
+        }
+        #[cfg(test)]
+        self.aborts(&filling, site);
+        filling.fill.abort();
+        self.aborted_fill = true;
+        self.settled += 1;
+    }
+
+    /// `close` cuts the window when a step ran or an entry settled since the last cut, and releases every held lease.
+    /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
+    ///
+    /// At entry, `close` records [`SoakFailure::Unrenewed`] only when
+    /// `self.witnesses.served`, `self.failure.is_none()` and `self.paused()`
+    /// are all true. Then `close` sets `self.closing`, so `pause` passes
+    /// `wait` true to `end_fill`, which keeps the open fill while a write is
+    /// outstanding and, during the drain, records `SoakFailure::Fill` only for
+    /// a failed write terminal, whatever `paused()` returns by then.
+    ///
+    /// The drain polls while a read is live or the open fill has write
+    /// commands outstanding, up to the drain's `patience`.
+    /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {
@@ -1393,11 +1475,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 store: self.closed_store,
             });
         }
+        self.closing = true;
         if self.stepped > 0 || self.settled > 0 {
             self.checkpoint();
         }
         let _ = self.release(self.leases.len());
-        self.closing = true;
         #[cfg(test)]
         AT_ENTRY.set(true);
         self.pause();
@@ -1414,15 +1496,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.poll();
         }
         if let Some(filling) = self.filling.take() {
-            if filling.fill.terminal_failed(&self.volume)
-                || filling.fill.outstanding_commands(&self.volume) > 0
-            {
-                self.fail(SoakFailure::Fill { key: filling.key });
-            }
-            #[cfg(test)]
-            self.aborts(&filling, AbortSite::FinalTake);
-            filling.fill.abort();
-            self.aborted_fill = true;
+            self.end_fill(
+                filling,
+                false,
+                #[cfg(test)]
+                AbortSite::FinalTake,
+            );
         }
         let begun = Instant::now();
         let quiesced = loop {
@@ -1473,12 +1552,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        if writeln!(self.receipt, "{line}")
-            .and_then(|()| self.receipt.flush())
-            .is_err()
-        {
-            self.fail(SoakFailure::Receipt);
-        }
+        self.record(&line, None, false);
         Ended {
             closed: if drained {
                 Closed::Drained(self.volume)

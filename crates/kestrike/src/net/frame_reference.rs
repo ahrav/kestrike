@@ -7,7 +7,7 @@
 //! 3. The magic at bytes `[0, 8)` is `IMGNET01` (layout paragraph).
 //! 4. The header length, the `u16` at 12, is 192 (layout paragraph).
 //! 5. The version, the `u16` at 8, is 3 (layout paragraph).
-//! 6. The kind, the byte at 10, is 1 to 28 (sixth invariant's kind ranges).
+//! 6. The kind, the byte at 10, is 1 to 29 (sixth invariant's kind ranges).
 //! 7. The flags, the byte at 11, are 0 (layout paragraph).
 //! 8. The reserved `u16` fields at 14 and 122 are 0 (layout paragraph).
 //! 9. The datagram body length, the `u32` at 112, equals the byte count from offset 192 on (first invariant and layout paragraph).
@@ -85,7 +85,7 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     if be(bytes, 8, 2) != 3 {
         return Err(Refusal::Version);
     }
-    if bytes[10] < 1 || bytes[10] > 28 {
+    if bytes[10] < 1 || bytes[10] > 29 {
         return Err(Refusal::Kind);
     }
     if bytes[11] != 0 {

@@ -210,6 +210,7 @@ fn entries(row: &Object) -> Result<Form, String> {
     if !matches!(region.first(), Some(Cut::Member(_))) {
         return Err("an entries row's region opens with a member cut".to_owned());
     }
+    written_first("", &region)?;
     let Value::Array(ids) = required(row, "ids")? else {
         return Err("ids is no list".to_owned());
     };
@@ -278,6 +279,7 @@ fn words(row: &Object) -> Result<Form, String> {
     };
     let document = text(required(row, "document")?, "document")?;
     let region = cuts(required(row, "region")?)?;
+    written_first(&document, &region)?;
     if keys == Keys::default() {
         return Err("the row has none of the three forms: a word row holds no key".to_owned());
     }
@@ -286,6 +288,19 @@ fn words(row: &Object) -> Result<Form, String> {
         region,
         keys,
     })
+}
+
+fn written_first(document: &str, region: &[Cut]) -> Result<(), String> {
+    let first = matches!(region.first(), Some(Cut::Written));
+    let later = region.iter().skip(1).any(|cut| *cut == Cut::Written);
+    if later || (first && !document.ends_with(".rs")) {
+        return Err(
+            "the cut written stands elsewhere than first in the region of a row over a `.rs` \
+             document"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 fn known(row: &Object, keys: &[&str]) -> Result<(), String> {
@@ -375,6 +390,7 @@ fn cut_of(value: &Value) -> Result<Cut, String> {
         ["before"] => Cut::Before(mark("before")?),
         ["after_last"] => Cut::AfterLast(mark("after_last")?),
         ["flat"] if cut.get("flat") == Some(&Value::Bool(true)) => Cut::Flat,
+        ["written"] if cut.get("written") == Some(&Value::Bool(true)) => Cut::Written,
         _ => return Err(unknown()),
     })
 }

@@ -13,9 +13,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStringExt as _;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
+use std::os::unix::fs::{
+    FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -583,14 +585,17 @@ fn mode_of(entry: &Object) -> u32 {
     u32::from_str_radix(mode, 8).expect("a mode is octal digits")
 }
 
+/// A `Writer` writes an executable file of a tree: the path, the bytes and the mode.
+pub type Writer<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> io::Result<()>;
+
 /// A child forked by another test thread inherits any writable descriptor the test process holds.
 /// While the child holds that descriptor, the kernel rejects execution of the file.
-fn written(path: &Path, data: &[u8], mode: u32, started: &mut dyn FnMut()) {
+fn written(path: &Path, data: &[u8], mode: u32, writer: Writer<'_>) {
     if mode & 0o111 == 0 {
         fs::write(path, data).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
     } else {
-        assert_written(path, install(path, data, mode, |_| started()));
+        assert_written(path, writer(path, data, mode));
     }
 }
 
@@ -650,19 +655,14 @@ impl Tree {
     /// edits. It makes the base a repository with one commit if the base contains the `git` key,
     /// and then applies the row's edits in their order.
     pub fn build(document: &Document, row: &Object) -> Self {
-        Self::build_beside(document, row, &mut || {})
+        Self::build_with(document, row, &mut |path, data, mode| {
+            install(path, data, mode, |_| {})
+        })
     }
 
-    pub fn build_beside(document: &Document, row: &Object, started: &mut dyn FnMut()) -> Self {
-        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
-        let scratch = fresh(&parent, "chaos-recorded-");
-        let root = scratch.join("tree");
-        fs::create_dir(&root).expect("the tree's directory is made");
-        let mut tree = Self {
-            scratch,
-            root,
-            commit: None,
-        };
+    /// `build_with` is [`Tree::build`] with `writer` for each executable file.
+    pub fn build_with(document: &Document, row: &Object, writer: Writer<'_>) -> Self {
+        let mut tree = Self::empty();
         let base = document.base(text_of(row, "base"));
         for file in items_of(base, "files") {
             let file = object(file).expect("a base file is an object");
@@ -671,7 +671,7 @@ impl Tree {
                 fs::create_dir_all(&target).expect("a base directory is made");
             } else if let Some(key) = file.get("use").and_then(string) {
                 let data = document.text(key).as_bytes();
-                written(&target, data, mode_of(file), started);
+                written(&target, data, mode_of(file), writer);
             } else {
                 let path = text_of(file, "tree");
                 let data = from_checkout(path, document.blob(path));
@@ -679,12 +679,12 @@ impl Tree {
                     &target,
                     &data.unwrap_or_else(|why| panic!("{why}")),
                     mode_of(file),
-                    started,
+                    writer,
                 );
             }
         }
         for edit in base.get("edits").and_then(array).unwrap_or_default() {
-            tree.edit(object(edit).expect("an edit is an object"), started);
+            tree.edit(object(edit).expect("an edit is an object"), writer);
         }
         if base.get("git").is_some() {
             git(&tree.root, &["init", "-q", "-b", "main"]);
@@ -693,9 +693,21 @@ impl Tree {
             tree.commit = Some(git(&tree.root, &["rev-parse", "HEAD"]).trim().to_owned());
         }
         for edit in items_of(row, "edits") {
-            tree.edit(object(edit).expect("an edit is an object"), started);
+            tree.edit(object(edit).expect("an edit is an object"), writer);
         }
         tree
+    }
+
+    pub fn empty() -> Self {
+        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+        let scratch = fresh(&parent, "chaos-recorded-");
+        let root = scratch.join("tree");
+        fs::create_dir(&root).expect("the tree's directory is made");
+        Self {
+            scratch,
+            root,
+            commit: None,
+        }
     }
 
     /// `plain` accepts `.hidden` and `a/./b` because `Path::components` yields only normal
@@ -775,17 +787,17 @@ impl Tree {
         }
     }
 
-    fn edit(&self, edit: &Object, started: &mut dyn FnMut()) {
+    fn edit(&self, edit: &Object, writer: Writer<'_>) {
         let target = self.target(text_of(edit, "path"));
         let said = |key: &str| edit.get(key).and_then(string);
         if let Some(spans) = edit.get("splice").and_then(array) {
             let mode = fs::metadata(&target).expect("a spliced file stands").mode();
             let old = fs::read(&target).expect("a spliced file reads");
-            written(&target, &spliced(&old, spans), mode & 0o7777, started);
+            written(&target, &spliced(&old, spans), mode & 0o7777, writer);
         } else if let Some(text) = said("text") {
-            written(&target, self.fill(text).as_bytes(), mode_of(edit), started);
+            written(&target, self.fill(text).as_bytes(), mode_of(edit), writer);
         } else if let Some(digits) = said("hex") {
-            written(&target, &unhex(digits), mode_of(edit), started);
+            written(&target, &unhex(digits), mode_of(edit), writer);
         } else if edit.get("remove").is_some() {
             let status = fs::symlink_metadata(&target).expect("a removed entry stands");
             let removed = if status.is_dir() {
@@ -1207,4 +1219,38 @@ pub fn replayed(
         faults.join("\n")
     );
     executed
+}
+
+/// `regular` opens `path` once and returns an error if its final component is a symbolic link.
+/// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
+/// regular files of at most `bound` bytes and returns an error for a longer file and for every
+/// other file type.
+pub fn regular(path: &Path, bound: u64) -> io::Result<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    capped(file, bound)
+}
+
+/// `capped` uses the first byte beyond `bound` to detect oversized input.
+pub fn capped(reader: impl io::Read, bound: u64) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader
+        .take(bound.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > bound {
+        let error = format!("the file holds more than {bound} bytes");
+        return Err(io::Error::other(error));
+    }
+    Ok(data)
+}
+
+/// An entry that already stands at `path`, a symbolic link included, makes `created` fail with
+/// `AlreadyExists` and leaves that entry and any file it links to unchanged.
+pub fn created(path: &Path, data: &[u8]) -> io::Result<()> {
+    fs::File::create_new(path)?.write_all(data)
 }

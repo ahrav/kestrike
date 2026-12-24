@@ -237,6 +237,38 @@ fn only_an_id_of_the_active_namespace_list_is_listed() {
     assert_eq!((stuck, steps), (false, 1), "a step that fails to ascend");
 }
 
+/// The driver's read of the Changed Namespace List spares its namespace only where no entry names it and none
+/// names every namespace. An empty list and a list of other namespaces spare it, one whose bytes read the
+/// namespace's ID in the other byte order among them; its own ID in the first, a middle or the last of the 1,024
+/// entries, the entry that names every namespace, and its ID behind a zero entry do not.
+#[test]
+fn a_changed_namespace_list_spares_a_namespace_it_does_not_name() {
+    use super::checks::list_spares;
+    let list = |entries: &[(usize, u32)]| {
+        let mut list = [0u8; 4096];
+        for &(at, id) in entries {
+            list[4 * at..4 * at + 4].copy_from_slice(&id.to_le_bytes());
+        }
+        list
+    };
+    assert!(list_spares(&list(&[]), 5), "an empty list");
+    let others: &[(usize, u32)] = &[(0, 2), (1, 9), (2, 0x0500_0000)];
+    assert!(list_spares(&list(others), 5), "other namespaces alone");
+    let named: [(&str, &[(usize, u32)]); 5] = [
+        ("the first entry", &[(0, 5)]),
+        (
+            "an entry among other namespaces'",
+            &[(0, 2), (1, 5), (2, 9)],
+        ),
+        ("the last entry", &[(1023, 5)]),
+        ("every namespace", &[(0, u32::MAX)]),
+        ("an entry behind a zero one", &[(0, 2), (2, 5)]),
+    ];
+    for (name, entries) in named {
+        assert!(!list_spares(&list(entries), 5), "{name}");
+    }
+}
+
 fn mapping(nsid: u32, sector_size: u32, capacity: u64) -> crate::bind::NvmeBinding {
     crate::bind::NvmeBinding {
         nsid,
@@ -372,5 +404,46 @@ fn a_zero_depth_or_timeout_threshold_is_refused() {
         },
     ] {
         assert!(!bad.is_valid(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_binding_that_breaks_several_attach_rules_reads_the_first_in_the_kind_identity_namespace_geometry_order()
+ {
+    use super::checks::{Unattached, attaches_binding, unattached};
+    let sample = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let crossed = |nvme: crate::bind::NvmeBinding| crate::bind::NvmeBinding {
+        pci: (0x1d0f, 0xcd01),
+        ..nvme
+    };
+    let off_serial = |nvme: crate::bind::NvmeBinding| crate::bind::NvmeBinding {
+        serial: "vol0fedcba9876543210".into(),
+        ..nvme
+    };
+    let no_namespace =
+        |nvme: crate::bind::NvmeBinding| crate::bind::NvmeBinding { nsid: 0, ..nvme };
+    let no_sector = |nvme: crate::bind::NvmeBinding| crate::bind::NvmeBinding {
+        sector_size: 0,
+        ..nvme
+    };
+    let rows = [
+        (
+            crossed(off_serial(no_namespace(no_sector(sample.clone())))),
+            Some(Unattached::Kind),
+        ),
+        (
+            off_serial(no_namespace(no_sector(sample.clone()))),
+            Some(Unattached::Identity),
+        ),
+        (
+            no_namespace(no_sector(sample.clone())),
+            Some(Unattached::Namespace),
+        ),
+        (no_sector(sample.clone()), Some(Unattached::Geometry)),
+        (sample, None),
+    ];
+    for (binding, first) in rows {
+        assert_eq!(unattached(&binding), first, "{binding:?}");
+        assert_eq!(attaches_binding(&binding), first.is_none(), "{binding:?}");
     }
 }

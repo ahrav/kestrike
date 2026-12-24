@@ -5,6 +5,8 @@
 //! that holds the stand-ins `quint`, `bin/java` and `bin/git` and the row's `entries`. The row holds the
 //! exit status, both streams and `written`, each entry the start made under the scratch directory: a
 //! directory, a file's text, or the SHA-256 and byte length of a text longer than 4096 characters.
+//! The head's `note` names each row that the frozen script gave again over a model that changed after
+//! that commit, and `models` holds that model's blob.
 //!
 //! [`held`] builds one scratch copy of the tool's inputs: the checkout's `scripts/tool.sh`, a workflow
 //! file with one `STABLE` pin, each regular file of the checkout's `quint/`, and a link to the test
@@ -51,11 +53,12 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::red_green::tree::blob_id;
-use kestrike_tools::temp_dir::make_temp_dir;
 use regex::Regex;
 use sha1::Sha1;
 
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::top;
+use crate::quint_check::head_read;
 use crate::restart::{bounded, executable, shell_word};
 use crate::scratch_support::scratch_root;
 
@@ -72,8 +75,8 @@ const SCRIPT: &str = "quint/check.py";
 const START: [&str; 4] = ["python3", "-I", "-B", SCRIPT];
 const ROWS: usize = 66;
 const MACHINE: &str = "aarch64";
-/// The members of the document's head, in the recorder's order.
-const HEAD: [&str; 10] = [
+/// The members of the document's head, in the recorder's order, and the note behind them.
+const HEAD: [&str; 11] = [
     "commit",
     "blob",
     "python",
@@ -84,6 +87,7 @@ const HEAD: [&str; 10] = [
     "start",
     "environment",
     "models",
+    "note",
 ];
 /// The environment of each recorded start, to which a row's `environment` is added.
 const ENVIRONMENT: [(&str, &str); 2] =
@@ -306,7 +310,7 @@ fn row(value: &Value, at: usize) -> Result<Row, String> {
 
 /// `recorded` reads the document and refuses a head whose members differ from [`HEAD`], a head that
 /// names another commit, another blob of the script, another interpreter, machine, locale, recorder,
-/// start or environment, a list without rows, a row [`row`] refuses, a row name held twice, and a row
+/// start or environment, a note that is no text, a list without rows, a row [`row`] refuses, a row name held twice, and a row
 /// that names a model the head lacks.
 fn recorded(document: &Value) -> Result<Recorded, String> {
     let whole = object(document, "the document")?;
@@ -330,6 +334,7 @@ fn recorded(document: &Value) -> Result<Recorded, String> {
             ));
         }
     }
+    stated("note")?;
     let recorder = object(member(head, "recorder", "recorded")?, "recorded.recorder")?;
     if text(
         member(recorder, "name", "recorded.recorder")?,
@@ -387,15 +392,6 @@ fn recorded(document: &Value) -> Result<Recorded, String> {
 static RECORDED: LazyLock<Value> =
     LazyLock::new(|| json::parse_unique(DOCUMENT).expect("the recorded document is JSON"));
 
-/// `Scratch` removes its directory's tree on drop.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// The scratch copy the rows start in: `tree` is its top, `bin` holds the stand-in `rustup`, and
 /// `standins` maps each stand-in text of the rows to the one file that holds it.
 struct Launch {
@@ -447,12 +443,7 @@ fn copied(from: &Path, to: &Path) {
 /// test executable's binary with the tree as its top. `launch` writes each distinct stand-in text of
 /// `rows` once; [`start`] links a row's stand-ins to those files.
 fn launch(rows: &[&Row]) -> Launch {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let root = Scratch(
-        make_temp_dir("quint-check-command-", &root).expect("the scratch directory is made"),
-    );
+    let root = Scratch::within(scratch_root(), "quint-check-command");
     let (bin, toolchain) = (root.0.join("standin/bin"), root.0.join("standin/toolchain"));
     made(&bin);
     made(&toolchain);
@@ -484,7 +475,7 @@ fn launch(rows: &[&Row]) -> Launch {
     for text in rows.iter().flat_map(|row| row.standins.values()) {
         if !standins.contains_key(text) {
             let path = root.0.join(format!("standin/text-{}", standins.len()));
-            executable(&path, text);
+            executable(&path, &head_read(text));
             standins.insert(text.clone(), path);
         }
     }
@@ -604,7 +595,11 @@ fn start(launch: &Launch, row: &Row, number: usize) -> Started {
                 .get(&name)
                 .or(row.entries.get(&name).and_then(Option::as_ref));
             if let Some(given) = given {
-                assert_eq!(&text, given, "{}: the start changed {name}", row.name);
+                let given = match row.standins.contains_key(&name) {
+                    true => head_read(given),
+                    false => given.clone(),
+                };
+                assert_eq!(text, given, "{}: the start changed {name}", row.name);
                 continue;
             }
             let text = if name.ends_with("results.json") {

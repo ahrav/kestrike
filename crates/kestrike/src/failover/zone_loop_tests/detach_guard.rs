@@ -5,8 +5,8 @@
 //! Under `crates/*/src`, the rule skips `tests.rs`, files ending in `_tests.rs`, and directories ending in `_tests`.
 //! It counts a `detach` token immediately after `.` or `::` as a call.
 //!
-//! - Under `failover/zone_loop/`, the detach calls are exactly the two of [`SITES`], each in its file, after its
-//!   receiver and inside the function the site names, one call per site.
+//! - Under `failover/zone_loop/`, every detach call must match a [`SITES`] entry by path, receiver, and enclosing
+//!   function, with exactly one call per entry.
 //! - The gated site's function has a parameter of type `&StandbyGate`, read as the tokens `:`, `&`, `StandbyGate`
 //!   and then `,` or `)` in its signature, and the reclaim step's `fn detach` is `pub(super)`, visible to the zone
 //!   loop module and its descendants.
@@ -31,8 +31,7 @@ struct Site {
     gated: bool,
 }
 
-/// The reclaim step's `Attacher::detach` call and the gated actuation step's call of the reclaim step.
-const SITES: [Site; 2] = [
+const SITES: [Site; 3] = [
     Site {
         path: "crates/kestrike/src/failover/zone_loop/reclaim.rs",
         receiver: "effects",
@@ -43,6 +42,12 @@ const SITES: [Site; 2] = [
         path: "crates/kestrike/src/failover/zone_loop/actuate.rs",
         receiver: "self",
         within: "step",
+        gated: true,
+    },
+    Site {
+        path: "crates/kestrike/src/failover/zone_loop/replace.rs",
+        receiver: "effects",
+        within: "promote",
         gated: true,
     },
 ];
@@ -187,6 +192,7 @@ fn only_the_gated_actuation_calls_attacher_detach() {
 fn each_planted_detach_outside_the_gated_actuation_fails_the_rule() {
     const ROGUE: &str = "crates/kestrike-aws/src/ec2/rogue.rs";
     const ACTUATE: &str = "crates/kestrike/src/failover/zone_loop/actuate.rs";
+    const REPLACE: &str = "crates/kestrike/src/failover/zone_loop/replace.rs";
     let cases = [
         (
             planted(
@@ -245,6 +251,30 @@ fn each_planted_detach_outside_the_gated_actuation_fails_the_rule() {
                 "fn step<G: Into<StandbyGate>>(\n        &mut self,\n        gate: G,",
             ),
             format!("{ACTUATE} fn step takes no &StandbyGate parameter"),
+        ),
+        (
+            edited(
+                REPLACE,
+                "fn promote(\n        &mut self,\n        gate: &StandbyGate,",
+                "fn promote(\n        &mut self,\n        gate: &(),",
+            ),
+            format!("{REPLACE} fn promote takes no &StandbyGate parameter"),
+        ),
+        (
+            edited(
+                REPLACE,
+                "effects.detach(Witness::Displaced(bound))",
+                "DetachReply::Unknown",
+            ),
+            format!("{REPLACE} holds 0 detach calls in fn promote, expected 1"),
+        ),
+        (
+            edited(
+                REPLACE,
+                "    fn promote(",
+                "    fn fence_detach(effects: &mut impl Attacher, w: Witness<'_>) { effects.detach(w); }\n\n    fn promote(",
+            ),
+            format!("{REPLACE} calls detach outside the gated actuation's sites"),
         ),
     ];
     for (found, finding) in cases {

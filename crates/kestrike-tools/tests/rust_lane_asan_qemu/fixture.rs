@@ -13,7 +13,7 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::{cancel::cancel, receipt::credit_command};
 use crate::rust_lane_hosts::uname;
-use crate::rust_lane_workflows::workflow::lane_commands;
+use crate::rust_lane_workflows::workflow::job_lane_commands;
 
 const COPIED: &[&str] = &[
     SCRIPT,
@@ -26,6 +26,7 @@ const COPIED: &[&str] = &[
     GENERATED,
 ];
 pub(super) const ARCHIVES: [&str; 2] = ["libspdk_nvme.a", "librte_eal.a"];
+pub(super) const BUNDLED: [&str; 3] = [ARCHIVES[0], ARCHIVES[1], "libisal.a"];
 
 pub(super) struct Fixture {
     pub lane: Lane,
@@ -210,11 +211,73 @@ impl Fixture {
         hexdigest(ran.stdout.as_bytes())
     }
 
+    pub fn rows(&self) -> String {
+        let lib = self.lane.path("install/lib");
+        let mut names: Vec<String> = fs::read_dir(&lib)
+            .unwrap_or_else(|error| panic!("{}: {error}", lib.display()))
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".a"))
+            .collect();
+        names.sort_unstable();
+        let mut sum = self.lane.command("sha256sum");
+        sum.args(&names).env("LC_ALL", "C").current_dir(&lib);
+        let ran = self.lane.run(sum);
+        success(&ran);
+        ran.stdout
+            .lines()
+            .map(|line| format!("Archive: {line}\n"))
+            .collect()
+    }
+
+    pub fn rows_digest(&self) -> String {
+        hexdigest(self.rows().as_bytes())
+    }
+
+    /// After this call, the fixture's launcher copies `rows` over the lane's
+    /// `native-archive-rows.txt` ahead of each tool start whose first two words are `words`.
+    pub fn replace_rows_before(&self, words: &str, rows: &str) {
+        self.write("other-rows.txt", rows);
+        self.copy_before(
+            words,
+            &self.lane.path("other-rows.txt"),
+            &self.lane.path("evidence/native-archive-rows.txt"),
+        );
+    }
+
+    /// After this call, the fixture's launcher copies `from` over `to` ahead of each tool start
+    /// for which `$1 ${2-} ` starts with `words` followed by a space.
+    pub fn copy_before(&self, words: &str, from: &Path, to: &Path) {
+        let launcher = self.root.join("scripts/tool.sh");
+        let hook = format!(
+            "case \"$1 ${{2-}} \" in {}' '*) cp -- {} {} ;; esac\nexec ",
+            shell_word(Path::new(words)),
+            shell_word(from),
+            shell_word(to),
+        );
+        replaced(
+            &launcher,
+            file(&launcher).replacen("exec ", &hook, 1).as_bytes(),
+        );
+    }
+
+    pub fn rebuild(&self, name: &str) {
+        write_at(&self.lane, "install/y.c", "int y;\n");
+        let mut cc = self.lane.command("cc");
+        cc.current_dir(self.lane.path("install"));
+        cc.args(["-c", "y.c", "-o", "y.o"]);
+        success(&self.lane.run(cc));
+        let mut ar = self.lane.command("ar");
+        ar.current_dir(self.lane.path("install"));
+        ar.args(["rcs", &format!("lib/{name}"), "y.o"]);
+        success(&self.lane.run(ar));
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = self.lane.lane(&self.root, Path::new(SCRIPT), args);
         command
             .env("HOME", self.lane.path("home"))
-            .env("RUNNER_TEMP", self.lane.path("tmp"));
+            .env("RUNNER_TEMP", self.lane.path("tmp"))
+            .envs(source_pins());
         command
     }
 
@@ -240,12 +303,14 @@ impl Fixture {
 
     pub fn cancel(&self, job: &str, env: &[(&str, OsString)]) -> String {
         let workflow = read(WORKFLOW);
-        let commands = lane_commands(&workflow);
+        let commands = job_lane_commands(&workflow, job)
+            .unwrap_or_else(|refusal| panic!("the workflow's lane steps: {refusal}"));
         let mut env = env.to_vec();
         env.extend([
             ("HOME", self.lane.path("home").into()),
             ("RUNNER_TEMP", self.lane.path("tmp").into()),
         ]);
+        env.extend(source_pins().map(|(name, commit)| (name, commit.into())));
         let borrowed: Vec<_> = env
             .iter()
             .map(|(key, value)| (*key, value.as_os_str()))
@@ -259,6 +324,22 @@ impl Fixture {
         contains(&pins, "rustc 1.99.0");
         pins
     }
+}
+
+pub(super) fn source_pins() -> [(&'static str, String); 2] {
+    let workflow = read(WORKFLOW);
+    ["SPDK_COMMIT", "DPDK_COMMIT"].map(|name| {
+        let prefix = format!("  {name}: ");
+        let mut pinned = workflow
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix));
+        let commit = pinned.next().map(str::to_owned);
+        assert!(pinned.next().is_none(), "the workflow pins {name} twice");
+        (
+            name,
+            commit.unwrap_or_else(|| panic!("the workflow pins no {name}")),
+        )
+    })
 }
 
 pub(crate) fn install_unsanitized(lane: &Lane) {
@@ -281,6 +362,12 @@ pub(super) fn made(path: &Path) {
 
 pub(super) fn success(run: &Run) {
     assert_eq!(run.code, Some(0), "{run:?}");
+}
+
+pub(super) fn replaced(path: &Path, bytes: &[u8]) {
+    let staged = path.with_extension("staged");
+    new_file(&staged, bytes);
+    fs::rename(&staged, path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 pub(super) fn refusal_codes(credit: &Value, expected: &[&str], case: &str) {

@@ -13,38 +13,48 @@
 //!
 //! In the held run the interval's first command is held on the device while the other two reach their
 //! terminals, the fill is aborted, storage service runs once and reservations are taken until one is
-//! refused; those reservations are then cancelled, so each extent returns at once and the last service has
-//! the fill's slot alone to act on; then the command is released and the device settles. In the counterpart
-//! run nothing is held: the second interval reaches its last terminal before the abort.
+//! refused, which the volume's [`UNITS`] payload units make a refusal for want of units; those reservations
+//! are then cancelled, so each extent returns at once and the last service has the fill's slot alone to act
+//! on; then the command is released and the device settles. In the counterpart run nothing is held: the
+//! second interval reaches its last terminal before the abort.
 //!
-//! The run reads the slot's count, the set's progress, the service report, the slot's state and the
-//! reservations' extents into a value. Every step from the second interval's first submit on runs under
-//! `catch_unwind`, so a debug assertion of the system that fires there is part of the value, and the
-//! fixtures are left undropped in that case. The judgments follow the run. A test judges the first interval
-//! before it reads the second, and reads each value of the second through `Run::took`, which names the panic
-//! of the step that unwound before that value was read.
+//! The run reads the slot's count, the set's progress, the service report, the slot's state, the
+//! reservations' extents, the refusal and the pool ledger's free units into a value. Every step from the
+//! second interval's first submit on runs under `catch_unwind`, so a debug assertion of the system that
+//! fires there is part of the value, and the fixtures are left undropped in that case. The judgments follow
+//! the run. A test judges the first interval before it reads the second, and reads each value of the second
+//! through `Run::took`, which names the panic of the step that unwound before that value was read.
 //!
 //! Judgments:
 //! - the count is 0 before the first submit, 1 through interval one, 0 between the intervals, 1 from the
 //!   second interval's first submit until its last terminal, and 0 after it;
 //! - with the second interval's command held and the fill aborted, service returns nothing and holds the
-//!   slot, and no reservation overlaps the fill's extent; after the last terminal service frees the slot;
+//!   slot, no reservation overlaps the fill's extent, and the storage refuses the next reservation for want
+//!   of units with fewer units free than the extent holds, so an extent returned early would have been
+//!   granted in part wherever the allocator places a grant; after the last terminal service frees the slot;
 //! - the counterpart, with nothing in flight at the abort: service returns the extent and frees the slot.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use super::ReserveError;
 use super::budget::WorkBudget;
 use super::device::IO_UNIT;
 use super::owner::Storage;
 use super::owner_fixture::write_tokens;
-use super::publish_tests::{budget, key};
+use super::publish_tests::key;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{BUFFER, Device, ample_io, arena_with, settle, step};
-use super::writable_tests::{bytes, reserve, wide};
+use super::writable_tests::{bytes, partition, reserve, reserve_until_refused, wide_over};
 
 /// Payload bytes of the fill: three receive buffers, so the record is four write segments.
 const LEN: usize = 3 * BUFFER as usize;
+
+/// Payload units of the run's volume: the fill's thirteen, one reservation of two and the clean reserve's one.
+/// With the fill's extent held, the reservations therefore end for want of units behind the first grant, with the
+/// reserve's unit alone left free: a second would charge two units beside that reserve. A smaller volume grants
+/// none beside the held extent.
+const UNITS: usize = 13 + 2 + 1;
 
 /// The slot's count and the set's outstanding commands at one point of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +80,8 @@ struct Second {
     pass: Option<(usize, usize, SlotState)>,
     /// Reservations taken after that service, and whether one overlapped the fill's extent.
     reservations: Option<(usize, bool)>,
+    /// Why the storage refused the next reservation, and the units the pool ledger counted free at that refusal.
+    refused: Option<(ReserveError, usize)>,
     /// The service after the last terminal: obligations returned and slots held.
     last_pass: Option<(usize, usize)>,
     /// The slot's count after the last terminal, and its state after that service.
@@ -116,7 +128,7 @@ fn count(storage: &Storage<TestPlatform>, slot: usize) -> usize {
 
 /// One fill of two write intervals; `held` holds the second interval's first command across the abort.
 fn run(held: bool) -> Run {
-    let storage = wide(4, 8);
+    let storage = wide_over(4, 8, UNITS);
     let buffers = arena_with(4, 5);
     let mut dev = Device::new(&storage, &buffers);
     let payload = bytes(LEN, 1);
@@ -187,15 +199,14 @@ fn run(held: bool) -> Run {
         second.aborted = Some((count(&storage, slot), state(&storage)));
         let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
         second.pass = Some((pass.serviced, pass.held, state(&storage)));
-        let mut others = Vec::new();
-        let mut overlap = false;
-        while let Ok(other) = storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
+        let (others, refusal) = reserve_until_refused(&storage);
+        let overlap = others.iter().any(|other| {
             let taken = other.locator();
-            overlap |= taken.start_unit() < locator.start_unit() + u64::from(locator.len_units())
-                && locator.start_unit() < taken.start_unit() + u64::from(taken.len_units());
-            others.push(other);
-        }
+            taken.start_unit() < locator.start_unit() + u64::from(locator.len_units())
+                && locator.start_unit() < taken.start_unit() + u64::from(taken.len_units())
+        });
         second.reservations = Some((others.len(), overlap));
+        second.refused = Some((refusal, partition(&storage).0.free / IO_UNIT));
         // A dropped reservation is retired for service to return; a cancelled one returns here.
         for other in others {
             other
@@ -273,8 +284,36 @@ fn second_premises(run: &Run) {
     );
 }
 
+/// The held run's reservations, judged from readings the run took while the grants were held: the storage
+/// granted a reservation beside the fill's extent, none shares a unit with it, the storage refused the next one
+/// for want of units, and the pool ledger counted fewer units free than the extent holds.
+fn held_reservations(run: &Run) {
+    let second = &run.second;
+    let (taken, overlap) = run.took(second.reservations);
+    assert!(
+        taken > 0,
+        "premise: the storage grants reservations beside the held extent"
+    );
+    assert!(
+        !overlap,
+        "a reservation received the extent under a write in flight"
+    );
+    let (refusal, free) = run.took(second.refused);
+    assert_eq!(
+        refusal,
+        ReserveError::CleanReserve,
+        "the storage refuses the next reservation for want of free units"
+    );
+    assert!(
+        free < run.len_units as usize,
+        "fewer units stay free than the held extent holds: {free} free, {} held",
+        run.len_units
+    );
+}
+
 /// The slot counts the set's right through the first interval, not between the intervals, and again
-/// from the second interval's first submit until its last terminal.
+/// from the second interval's first submit until its last terminal. Behind those counts the held run's
+/// reservations are judged as [`held_reservations`] states.
 #[test]
 fn the_slot_counts_one_right_from_the_second_intervals_first_submit_to_its_last_terminal() {
     let run = run(true);
@@ -327,10 +366,12 @@ fn the_slot_counts_one_right_from_the_second_intervals_first_submit_to_its_last_
         0,
         "the second interval's last terminal releases the right"
     );
+    held_reservations(&run);
 }
 
-/// With the second interval's command held and the fill aborted, service returns nothing and no
-/// reservation overlaps the fill's extent; the last terminal lets service free the slot.
+/// With the second interval's command held and the fill aborted, service returns nothing, no reservation
+/// overlaps the fill's extent and the storage refuses the next one for want of units, with fewer units free
+/// than the extent holds; the last terminal lets service free the slot.
 #[test]
 fn an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight() {
     let run = run(true);
@@ -359,15 +400,7 @@ fn an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight
         SlotState::Free,
         "service leaves the slot whose write is in flight"
     );
-    let (taken, overlap) = run.took(second.reservations);
-    assert!(
-        taken > 0,
-        "premise: the storage grants reservations beside the held extent"
-    );
-    assert!(
-        !overlap,
-        "a reservation received the extent under a write in flight"
-    );
+    held_reservations(&run);
     assert_eq!(run.unwound, None, "no step of the second interval unwinds");
     assert_eq!(
         run.took(second.last_pass),

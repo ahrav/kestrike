@@ -1,0 +1,679 @@
+//! The Kani harness checks each ticket returned by [`Table`](super::table::Table) against the caller-held model's lent entry and generation.
+//!
+//! The harness samples `DEADLINE_US - 1` and `DEADLINE_US` to check behavior immediately before and at the request deadline.
+//!
+//! `any_call_on_a_fresh_table_keeps_the_bound_and_each_ticket_to_its_own_request` runs one symbolic call on a two-entry table, then takes each request a ticket still names. On a fresh table nine of the thirteen calls reach the table: `lend`, `submit`, `next`, `close`, `stop`, `take`, `cancel`, `admitted` and `retired`. No caller holds a lent buffer or a taken terminal there and the polling side holds no request, so `unlend`, a `put` through a lend, `release` and `publish` have no path in it.
+//!
+//! Each proof covers one symbolic call from its own starting state.
+//!
+//! `a_polling_call_for_a_driven_request_keeps_the_bound_and_its_ticket_to_its_own_request` starts from a request the polling side holds and runs one symbolic call of `next`, `admitted`, `retired` or `publish`; `publish` reaches the table for the driven entry alone. `a_stale_ticket_of_a_reused_entry_reads_gone` runs the table's own calls to a reused entry, and `a_planted_take_that_ignores_the_generation_reads_another_request_s_terminal` runs the same calls on [`Table::forgetting_generations`], where its cover shows the stale ticket's take returning the second request's terminal. `a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal` runs the planted table of one entry through the polling side's calls to the same cover.
+//!
+//! Bounds: two entries, any initial generation, buffers of no byte, gets alone. Two symbolic calls in sequence and a symbolic call behind any other prefix exceed 12 GiB in the solver; `net::driver::table_sequences_tests` walks every sequence of six calls over a closed argument set. Neither piece holds two or more symbolic calls in sequence, or a symbolic call from a state other than the fresh and the driven one. No path of the two one-call proofs has a `Busy` refusal, a late result, `unlend`, `release` or a put through a lend: the walk alone holds those.
+
+#[cfg(kani)]
+mod verification {
+    use super::super::operation::{Limits, Outcome, Refusal, Request, Submit, Terminal};
+    use super::super::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
+
+    const ENTRIES: usize = 2;
+
+    const LIMITS: Limits = Limits {
+        metadata_cap: 0,
+        body_cap: 0,
+    };
+
+    const KEY: [u8; 32] = [0; 32];
+
+    const DEADLINE_US: u64 = 10;
+
+    const EARLY_US: u64 = DEADLINE_US - 1;
+
+    const STALE_MARKER: u64 = 10;
+
+    #[derive(Clone, Copy)]
+    enum Stage {
+        Queued,
+        Driven,
+        Ended { outcome: Outcome, end_us: u64 },
+    }
+
+    impl Stage {
+        fn queued(self) -> bool {
+            matches!(self, Self::Queued)
+        }
+
+        fn driven(self) -> bool {
+            matches!(self, Self::Driven)
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Live {
+        generation: u64,
+        marker: u64,
+        deadline_us: u64,
+        stage: Stage,
+    }
+
+    struct Holders {
+        generation: u64,
+        ticketed: bool,
+        retired: bool,
+        issued: Option<u64>,
+        lent: Option<Lent>,
+        live: Option<Live>,
+        done: Option<Done>,
+        started: Option<Submit>,
+        unretired: bool,
+        notice: bool,
+    }
+
+    impl Holders {
+        fn new(generation: u64) -> Self {
+            Self {
+                generation,
+                ticketed: false,
+                retired: false,
+                issued: None,
+                lent: None,
+                live: None,
+                done: None,
+                started: None,
+                unretired: false,
+                notice: false,
+            }
+        }
+
+        fn in_use(&self) -> bool {
+            self.lent.is_some()
+                || self.live.is_some()
+                || self.done.is_some()
+                || self.started.is_some()
+                || self.unretired
+        }
+
+        fn free(&self) -> bool {
+            !self.in_use() && !self.retired
+        }
+
+        fn queued(&self) -> bool {
+            self.live.is_some_and(|live| live.stage.queued())
+        }
+
+        fn settle(&mut self) {
+            if self.in_use() || !std::mem::replace(&mut self.ticketed, false) {
+                return;
+            }
+            match self.generation.checked_add(1) {
+                Some(next) => self.generation = next,
+                None => self.retired = true,
+            }
+        }
+    }
+
+    struct Model {
+        table: Table,
+        entries: [Holders; ENTRIES],
+        closed: bool,
+        busy: u64,
+        late_results: u64,
+        read_published: bool,
+    }
+
+    fn held<T>(handle: Option<T>) -> T {
+        match handle {
+            Some(handle) => handle,
+            None => {
+                kani::assume(false);
+                unreachable!("the history ends where a call names a handle no caller holds")
+            }
+        }
+    }
+
+    fn admits(now_us: u64) -> bool {
+        let submit = Submit {
+            key: KEY,
+            request: Request::Get,
+            intended_us: 0,
+            attempted_us: now_us,
+            deadline_us: DEADLINE_US,
+            buffer: Box::default(),
+        };
+        LIMITS.admits(&submit, now_us)
+    }
+
+    impl Model {
+        fn new() -> Self {
+            let generation: u64 = kani::any();
+            Self {
+                table: Table::starting_at(ENTRIES as u32, LIMITS, generation),
+                entries: std::array::from_fn(|_| Holders::new(generation)),
+                closed: false,
+                busy: 0,
+                late_results: 0,
+                read_published: false,
+            }
+        }
+
+        fn refused<T>(&mut self, result: Result<T, Refusal>) {
+            let expected = if self.closed {
+                Refusal::Stopped
+            } else {
+                Refusal::Busy
+            };
+            assert!(
+                result.err() == Some(expected),
+                "a closed table refuses Stopped, and an open one with no free entry Busy"
+            );
+            if expected == Refusal::Busy {
+                self.busy += 1;
+            }
+        }
+
+        fn issued(&mut self, at: usize, result: Result<Ticket, Refusal>, valid: bool, marker: u64) {
+            let entry = &mut self.entries[at];
+            match result {
+                Ok(ticket) => {
+                    assert!(valid, "the table queues a request its limits refuse");
+                    assert!(
+                        ticket.entry as usize == at && ticket.generation == entry.generation,
+                        "a ticket names the lent entry at the entry's generation"
+                    );
+                    assert!(
+                        entry.issued.is_none_or(|last| last < ticket.generation),
+                        "two tickets of one entry carry the same generation"
+                    );
+                    entry.issued = Some(ticket.generation);
+                    entry.ticketed = true;
+                    entry.live = Some(Live {
+                        generation: ticket.generation,
+                        marker,
+                        deadline_us: DEADLINE_US,
+                        stage: Stage::Queued,
+                    });
+                }
+                Err(refusal) => {
+                    assert!(
+                        refusal == Refusal::Invalid && !valid,
+                        "an open table refuses a lent entry's request for another cause than its limits"
+                    );
+                    entry.settle();
+                }
+            }
+        }
+
+        fn lend(&mut self, now_us: u64) {
+            let next = self.table.next_free();
+            let result = self.table.lend(now_us);
+            match (next, result) {
+                (Some(at), Ok(lent)) if !self.closed => {
+                    assert!(
+                        lent.attempted_us() == now_us,
+                        "a lent buffer carries the time of its lend"
+                    );
+                    self.entries[at as usize].lent = Some(lent);
+                }
+                (Some(_), Err(_)) if !self.closed => {
+                    panic!("an open table with a free entry refuses a lend")
+                }
+                (_, result) => self.refused(result),
+            }
+        }
+
+        fn unlend(&mut self, at: u32) {
+            let entry = held(self.entries.get_mut(at as usize));
+            let lent = held(entry.lent.take());
+            self.table.unlend(lent);
+            entry.settle();
+        }
+
+        fn put(&mut self, at: u32, marker: u64, now_us: u64) {
+            let entry = held(self.entries.get_mut(at as usize));
+            let lent = held(entry.lent.take());
+            let valid = admits(now_us);
+            let result = self
+                .table
+                .put(lent, KEY, Request::Get, marker, DEADLINE_US, now_us);
+            if self.closed {
+                self.refused(result);
+                self.entries[at as usize].settle();
+            } else {
+                self.issued(at as usize, result, valid, marker);
+            }
+        }
+
+        fn submit(&mut self, marker: u64, now_us: u64) {
+            let next = self.table.next_free();
+            let valid = admits(now_us);
+            let result = self
+                .table
+                .submit(KEY, Request::Get, marker, DEADLINE_US, now_us);
+            match next {
+                Some(at) if !self.closed => self.issued(at as usize, result, valid, marker),
+                _ => self.refused(result),
+            }
+        }
+
+        fn named(&self, ticket: Ticket) -> Option<(usize, Live)> {
+            let at = ticket.entry as usize;
+            let live = self.entries.get(at)?.live?;
+            (live.generation == ticket.generation).then_some((at, live))
+        }
+
+        fn take(&mut self, ticket: Ticket, now_us: u64) {
+            let named = self.named(ticket);
+            let taken = self.table.take(ticket, now_us);
+            let Some((at, live)) = named else {
+                assert!(
+                    matches!(taken, Taken::Gone),
+                    "a ticket that names no live request reads something"
+                );
+                return;
+            };
+            let (outcome, end_us) = match live.stage {
+                Stage::Ended { outcome, end_us } => (outcome, end_us),
+                Stage::Queued | Stage::Driven if now_us < live.deadline_us => {
+                    assert!(
+                        matches!(taken, Taken::Pending { deadline_us } if deadline_us == live.deadline_us),
+                        "a request with no terminal is pending until its own deadline"
+                    );
+                    return;
+                }
+                Stage::Queued | Stage::Driven => (Outcome::Expired, now_us),
+            };
+            let Taken::Done(done) = taken else {
+                panic!(
+                    "a take returns no terminal for a request that has one or is at its deadline"
+                )
+            };
+            assert!(
+                done.terminal().intended_us == live.marker,
+                "a take returns the terminal of another request than the ticket's"
+            );
+            assert!(
+                done.terminal().outcome == outcome && done.end_us() == end_us,
+                "a take returns another terminal than the one written first"
+            );
+            self.read_published |= outcome == Outcome::Complete;
+            self.entries[at].live = None;
+            self.entries[at].done = Some(done);
+        }
+
+        fn release(&mut self, at: u32) {
+            let entry = held(self.entries.get_mut(at as usize));
+            let done = held(entry.done.take());
+            self.table.release(done);
+            entry.settle();
+        }
+
+        fn cancel(&mut self, ticket: Ticket) {
+            let named = self.named(ticket);
+            let cancelled = self.table.cancel(ticket);
+            assert!(
+                cancelled == named.is_some(),
+                "a cancel answers true for another ticket than a live request's"
+            );
+            if let Some((at, live)) = named {
+                let entry = &mut self.entries[at];
+                entry.notice |= matches!(live.stage, Stage::Driven);
+                entry.live = None;
+                entry.settle();
+            }
+        }
+
+        fn next(&mut self, now_us: u64) {
+            let noticed = self.entries.iter().any(|entry| entry.notice);
+            let work = self.table.next(now_us);
+            let Some(work) = work else {
+                assert!(
+                    !noticed && (self.closed || !self.entries.iter().any(Holders::queued)),
+                    "an open table keeps a cancel notice or a queued request from the polling side"
+                );
+                return;
+            };
+            if let Work::Cancel { started } = work {
+                let entry = &mut self.entries[started.entry as usize];
+                assert!(
+                    entry.notice,
+                    "a cancel notice names an entry whose driven request no caller cancelled"
+                );
+                entry.notice = false;
+                return;
+            }
+            assert!(
+                !noticed && !self.closed,
+                "a queued request is handed on ahead of a cancel or behind the close"
+            );
+            let (at, started) = match work {
+                Work::Start { started, submit } => {
+                    (started.entry as usize, Some((started.generation, submit)))
+                }
+                Work::Expired { entry } => (entry as usize, None),
+                Work::Cancel { started } => (started.entry as usize, None),
+            };
+            let entry = &mut self.entries[at];
+            let Some(live) = entry.live.as_mut().filter(|live| live.stage.queued()) else {
+                panic!("the polling side is handed an entry that holds no queued request")
+            };
+            assert!(
+                started.is_some() == (now_us < live.deadline_us),
+                "a queued request starts at or after its deadline, or expires before it"
+            );
+            live.stage = match &started {
+                Some((generation, submit)) => {
+                    assert!(
+                        *generation == live.generation,
+                        "a start's key names another generation than its request's ticket"
+                    );
+                    assert!(
+                        submit.intended_us == live.marker && submit.deadline_us == live.deadline_us,
+                        "the polling side starts another request than the ticket's"
+                    );
+                    Stage::Driven
+                }
+                None => Stage::Ended {
+                    outcome: Outcome::Expired,
+                    end_us: now_us,
+                },
+            };
+            entry.started = started.map(|(_, submit)| submit);
+        }
+
+        /// The key a polling call for entry `at` carries: the entry's present generation, which is its request's while the polling side owes anything for it.
+        fn key(&self, at: u32) -> Started {
+            let held = self.entries.get(at as usize);
+            Started {
+                entry: at,
+                generation: held.map_or(0, |entry| entry.generation),
+            }
+        }
+
+        fn publish(&mut self, at: u32, now_us: u64) {
+            let key = self.key(at);
+            let started = self.entries.get_mut(at as usize);
+            let entry = held(started);
+            let submit = held(entry.started.take());
+            let outcome = match kani::any::<u8>() {
+                0 => Outcome::Complete,
+                1 => Outcome::Failed,
+                2 => Outcome::Expired,
+                3 => Outcome::Cancelled,
+                4 => Outcome::NotStarted,
+                _ => Outcome::OwnerUnavailable,
+            };
+            let end_us = now_us + 1;
+            let terminal = Terminal::of(submit, outcome, now_us);
+            let readable = self.table.publish(key, terminal, end_us);
+            entry.unretired = true;
+            let driven = entry.live.as_mut().filter(|live| live.stage.driven());
+            assert!(
+                readable == Ok(driven.is_some()),
+                "a publish is readable behind a terminal or a cancel, or dropped ahead of both"
+            );
+            match driven {
+                Some(live) => live.stage = Stage::Ended { outcome, end_us },
+                None => {
+                    // Each request here is a get and no terminal names a deciding endpoint, so a dropped `Failed` is no late result: of the outcomes this call publishes, `Complete` alone counts.
+                    let counted = outcome == Outcome::Complete;
+                    self.late_results += u64::from(counted);
+                }
+            }
+        }
+
+        fn retired(&mut self, at: u32) {
+            let applied = self.table.retired(self.key(at));
+            let owing = (self.entries.get_mut(at as usize)).filter(|entry| entry.unretired);
+            assert!(
+                applied == owing.is_some(),
+                "a retirement applies exactly for an entry whose published request is unretired"
+            );
+            if let Some(entry) = owing {
+                entry.unretired = false;
+                entry.notice = false;
+                entry.settle();
+            }
+        }
+
+        fn stop(&mut self, now_us: u64) {
+            self.table.stop(now_us);
+            self.closed = true;
+            for entry in &mut self.entries {
+                entry.notice = false;
+                if let Some(live) = &mut entry.live
+                    && (live.stage.queued() || live.stage.driven())
+                {
+                    live.stage = Stage::Ended {
+                        outcome: Outcome::Stopped,
+                        end_us: now_us,
+                    };
+                }
+            }
+        }
+
+        fn agree(&self) {
+            let mut in_use = 0;
+            let mut free = false;
+            for (at, entry) in self.entries.iter().enumerate() {
+                in_use += u32::from(entry.in_use());
+                free |= entry.free();
+                assert!(
+                    self.table.generation(at as u32) == Some(entry.generation),
+                    "an entry's generation differs from its initial one plus its frees"
+                );
+            }
+            let counters = Counters {
+                entries_in_use: in_use,
+                busy: self.busy,
+                late_results: self.late_results,
+            };
+            assert!(
+                self.table.counters() == counters,
+                "the counters differ from the entries held, the Busy refusals and the late results"
+            );
+            let next = self.table.next_free();
+            assert!(
+                next.is_some() == free,
+                "the table has a free entry exactly when the model has one"
+            );
+            assert!(
+                next.is_none_or(|at| self.entries[at as usize].free()),
+                "the next lend takes an entry a caller holds or a retired one"
+            );
+        }
+
+        fn call(&mut self, kind: u8, marker: u64) {
+            let now_us = if kani::any() {
+                DEADLINE_US
+            } else {
+                DEADLINE_US - 1
+            };
+            match kind {
+                0 => self.lend(now_us),
+                1 => self.submit(marker, now_us),
+                2 => self.next(now_us),
+                3 => {
+                    self.table.close();
+                    self.closed = true;
+                }
+                4 => self.stop(now_us),
+                kind => match kani::any::<u8>() {
+                    0 => self.call_at(kind, 0, marker, now_us),
+                    1 => self.call_at(kind, 1, marker, now_us),
+                    2 => self.call_at(kind, ENTRIES as u32, marker, now_us),
+                    _ => self.call_at(kind, u32::MAX, marker, now_us),
+                },
+            }
+        }
+
+        fn call_at(&mut self, kind: u8, at: u32, marker: u64, now_us: u64) {
+            let ticket = Ticket {
+                entry: at,
+                generation: kani::any(),
+            };
+            match kind {
+                5 => self.unlend(at),
+                6 => self.put(at, marker, now_us),
+                7 => self.release(at),
+                8 => self.take(ticket, now_us),
+                9 => self.cancel(ticket),
+                10 => self.table.admitted(self.key(at), now_us),
+                11 => self.retired(at),
+                _ => self.publish(at, now_us),
+            }
+        }
+
+        fn any_call(&mut self) {
+            self.call(kani::any(), 0);
+            self.close_out();
+        }
+
+        fn polling_call(&mut self) {
+            match kani::any::<u8>() {
+                0 => self.call(2, 0),
+                1 => self.call(10, 0),
+                2 => self.call(11, 0),
+                _ => self.call(12, 0),
+            }
+            self.close_out();
+        }
+
+        fn close_out(&mut self) {
+            self.agree();
+            for at in 0..ENTRIES {
+                if self.entries[at].started.is_some() {
+                    self.publish(at as u32, DEADLINE_US);
+                }
+            }
+            self.agree();
+            for at in 0..ENTRIES {
+                if let Some(live) = self.entries[at].live {
+                    let ticket = Ticket {
+                        entry: at as u32,
+                        generation: live.generation,
+                    };
+                    self.take(ticket, kani::any());
+                }
+            }
+        }
+
+        fn driven() -> Self {
+            let mut model = Self::new();
+            model.agree();
+            model.submit(STALE_MARKER, EARLY_US);
+            model.agree();
+            model.next(EARLY_US);
+            model.agree();
+            model
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn any_call_on_a_fresh_table_keeps_the_bound_and_each_ticket_to_its_own_request() {
+        let mut model = Model::new();
+        model.agree();
+        model.any_call();
+        kani::cover!(
+            model.entries.iter().any(|entry| entry.done.is_some()),
+            "a closing take returns the terminal of its ticket's own request"
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn a_polling_call_for_a_driven_request_keeps_the_bound_and_its_ticket_to_its_own_request() {
+        let mut model = Model::driven();
+        model.polling_call();
+        kani::cover!(
+            model.read_published,
+            "a take reads a terminal the polling side published"
+        );
+    }
+
+    /// The reused entry by the table's own calls: one entry lent, a first request cancelled while it is queued in the other, and a second request, which takes the first one's entry; then a take of the first ticket at the deadline. `None` where the table refuses a call on the way, as it does once the first ticket named the last generation.
+    fn stale_take(mut table: Table) -> Option<(Ticket, Ticket, Taken)> {
+        let _other = table.lend(EARLY_US).ok()?;
+        let stale = (table.submit(KEY, Request::Get, STALE_MARKER, DEADLINE_US, EARLY_US)).ok()?;
+        if !table.cancel(stale) {
+            return None;
+        }
+        let later = STALE_MARKER + 1;
+        let reuse = (table.submit(KEY, Request::Get, later, DEADLINE_US, EARLY_US)).ok()?;
+        Some((stale, reuse, table.take(stale, DEADLINE_US)))
+    }
+
+    /// On the table as it stands, the first ticket of a reused entry reads `Gone` at any initial generation, and the second ticket names a higher generation. The table refuses the calls at the last generation alone, where the first ticket retires its entry.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn a_stale_ticket_of_a_reused_entry_reads_gone() {
+        let generation = kani::any();
+        let table = Table::starting_at(ENTRIES as u32, LIMITS, generation);
+        let Some((stale, reuse, read)) = stale_take(table) else {
+            assert_eq!(
+                generation,
+                u64::MAX,
+                "the table refused a reuse below the last generation"
+            );
+            return;
+        };
+        assert_eq!(stale.generation, generation);
+        assert_eq!(reuse.entry, stale.entry);
+        assert!(reuse.generation > stale.generation);
+        assert!(
+            matches!(read, Taken::Gone),
+            "a stale ticket read its entry's later request"
+        );
+        kani::cover!(
+            true,
+            "a second request takes the first one's entry at a higher generation"
+        );
+    }
+
+    /// The same calls on the table with its planted defect: the first ticket's take returns the second request's terminal.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn a_planted_take_that_ignores_the_generation_reads_another_request_s_terminal() {
+        let table =
+            Table::starting_at(ENTRIES as u32, LIMITS, kani::any()).forgetting_generations();
+        let Some((stale, reuse, read)) = stale_take(table) else {
+            return;
+        };
+        kani::cover!(
+            reuse.entry == stale.entry
+                && matches!(&read, Taken::Done(done) if done.terminal().intended_us == STALE_MARKER + 1),
+            "a table that forgets generations hands a stale ticket the second request's terminal"
+        );
+    }
+
+    /// The planted defect by the polling side's calls, on one entry: a driven request is cancelled, answered and retired, a second request takes its entry, and the first ticket's take at the deadline returns the second request's terminal.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal() {
+        let mut table = Table::starting_at(1, LIMITS, kani::any()).forgetting_generations();
+        let Ok(stale) = table.submit(KEY, Request::Get, STALE_MARKER, DEADLINE_US, EARLY_US) else {
+            return;
+        };
+        let Some(Work::Start { started, submit }) = table.next(EARLY_US) else {
+            return;
+        };
+        if !table.cancel(stale) {
+            return;
+        }
+        let ending = Terminal::of(submit, Outcome::Cancelled, EARLY_US);
+        if table.publish(started, ending, EARLY_US) != Ok(false) {
+            return;
+        }
+        table.retired(started);
+        let later = STALE_MARKER + 1;
+        let Ok(reuse) = table.submit(KEY, Request::Get, later, DEADLINE_US, EARLY_US) else {
+            return;
+        };
+        let read = table.take(stale, DEADLINE_US);
+        kani::cover!(
+            reuse.entry == stale.entry
+                && reuse.generation > stale.generation
+                && matches!(&read, Taken::Done(done) if done.terminal().intended_us == later),
+            "a table that forgets generations hands a retired request's ticket the next request's terminal"
+        );
+    }
+}

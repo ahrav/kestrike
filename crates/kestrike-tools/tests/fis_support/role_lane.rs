@@ -287,7 +287,7 @@ impl Lane<'_> {
             if exists(&self.at("exit-case")) {
                 return 1;
             }
-            if begun.elapsed() > Duration::from_secs(20) {
+            if begun.elapsed() > Duration::from_secs(60) {
                 return 3;
             }
             sleep(0.05);

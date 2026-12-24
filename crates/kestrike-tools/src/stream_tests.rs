@@ -94,35 +94,49 @@ enum Limit {
     FileSize,
 }
 
-/// `soft_limit` sets the soft limit of `which` to `soft` and returns the soft limit it replaced.
-fn soft_limit(which: Limit, soft: libc::rlim_t) -> libc::rlim_t {
+/// `RLIM64_INFINITY` means unlimited for either the soft or the hard limit.
+///
+/// # Panics
+///
+/// `limits` panics if `setrlimit64` or `getrlimit64` fails.
+fn limits(which: Limit, set: Option<libc::rlimit64>) -> libc::rlimit64 {
     let resource = match which {
         Limit::Descriptors => libc::RLIMIT_NOFILE,
         Limit::FileSize => libc::RLIMIT_FSIZE,
     };
-    let mut limit = libc::rlimit {
+    let mut held = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `limit` is one initialized `rlimit` that outlives both calls.
-    unsafe {
-        assert_eq!(libc::getrlimit(resource, &mut limit), 0);
-        let replaced = limit.rlim_cur;
-        limit.rlim_cur = soft;
-        assert_eq!(libc::setrlimit(resource, &limit), 0);
-        replaced
-    }
+    // SAFETY: each call takes one initialized `rlimit64` that outlives it.
+    let (set, read) = unsafe {
+        let set = set.map_or(0, |set| libc::setrlimit64(resource, &set));
+        (set, libc::getrlimit64(resource, &mut held))
+    };
+    assert_eq!((set, read), (0, 0), "{}", io::Error::last_os_error());
+    held
+}
+
+/// `soft_limit` sets the soft limit of `which` to `soft` and returns the soft limit it replaced.
+fn soft_limit(which: Limit, soft: u64) -> u64 {
+    let held = limits(which, None);
+    let lowered = libc::rlimit64 {
+        rlim_cur: soft,
+        ..held
+    };
+    limits(which, Some(lowered));
+    held.rlim_cur
 }
 
 /// `no_free_slot` lowers the soft limit of open descriptors to the process's lowest free slot, so each
 /// slot under the limit is taken and the descriptors opened ahead of the call stay open. It returns the
 /// soft limit it replaced and the error number of one duplication of descriptor 0 behind the change.
-fn no_free_slot() -> (libc::rlim_t, Option<i32>) {
+fn no_free_slot() -> (u64, Option<i32>) {
     let held = (0..libc::c_int::MAX)
         // SAFETY: `fcntl` with `F_GETFD` takes a descriptor and touches no memory of the caller.
         .find(|&slot| unsafe { libc::fcntl(slot, libc::F_GETFD) } < 0)
         .expect("a slot is free");
-    let held = libc::rlim_t::try_from(held).expect("a slot's number is a limit");
+    let held = u64::try_from(held).expect("a slot's number is a limit");
     let replaced = soft_limit(Limit::Descriptors, held);
     // SAFETY: `fcntl` with `F_DUPFD` takes a descriptor and an integer and touches no memory of the
     // caller.
@@ -613,16 +627,35 @@ fn refused() -> io::Result<()> {
     Err(io::Error::from_raw_os_error(libc::EINVAL))
 }
 
-const ENTRIES: [(&str, Entered, &str); 2] = [
+/// Each tool's name, its entry with [`refused`] as the installation step, its diagnostic, and the
+/// status the entry returns where the diagnostic's write fails: 120 for the two tools that report
+/// a failed write of a stream, and for `measure-pair` and `measure-raw-pair`, which pass over a
+/// diagnostic that standard error does not take, the 2 each returns for a SIGXFSZ that cannot be
+/// caught.
+const ENTRIES: [(&str, Entered, &str, u8); 4] = [
+    (
+        "measure-pair",
+        |_| crate::tools::measure_pair::entered(&[], refused),
+        "measure-pair: SIGXFSZ cannot be caught: Invalid argument (os error 22)\n",
+        2,
+    ),
+    (
+        "measure-raw-pair",
+        |_| crate::tools::measure_raw_pair::entered(&[], refused),
+        "measure-raw-pair: SIGXFSZ cannot be caught: Invalid argument (os error 22)\n",
+        2,
+    ),
     (
         "pre-push-checks",
         |top| crate::tools::pre_push_checks::entered(top, &[], refused),
         "pre-push-checks: the signal handlers: Invalid argument (os error 22)\n",
+        120,
     ),
     (
         "scan-weakened-tests",
         |_| crate::tools::scan_weakened_tests::entered(&[], refused),
         "scan-weakened-tests: the SIGXFSZ handler: Invalid argument (os error 22)\n",
+        120,
     ),
 ];
 
@@ -633,17 +666,67 @@ const ARM: &str = "KESTRIKE_STREAM_UNCAUGHT_ARM";
 /// arms `blocked` and `default`.
 const FULL: usize = 512;
 
-/// `uncaught_by` starts the role for `tool` and `arm` and returns the role's exit status, the bytes it
-/// added to its standard error file, and the result it noted.
-fn uncaught_by(tool: &str, arm: &str) -> (std::process::ExitStatus, String, Option<String>) {
+/// The soft and the hard file size limit, in bytes, that a case gives the role in place of the
+/// limits this process holds.
+type Limits = (u64, u64);
+
+/// `uncaught_role` starts the role for `tool` and `arm` and returns its output and its scratch
+/// directory. `Some(limits)` sets the role's file size limits in the forked child ahead of the
+/// role's start, and `None` leaves the role the limits of this process. A limit the child cannot
+/// set fails the start, and `crate::restart::bounded` panics on a child that does not start, so a
+/// failed limit step ends the case ahead of any status of the role.
+fn uncaught_role(tool: &str, arm: &str, limits: Option<Limits>) -> (std::process::Output, Scratch) {
+    use std::os::unix::process::CommandExt;
+
     let scratch = Scratch::new("stream");
     let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    // The coverage runtime writes its profile at role exit. Directing the profile to `/dev/null`
+    // prevents a profile write at the soft file size limit from triggering `SIGXFSZ`.
     command
         .args(role_args("role_of_an_uncaught_file_size_signal"))
         .env(ROLE, &scratch.0)
-        .env(ARM, format!("{tool} {arm}"));
+        .env(ARM, format!("{tool} {arm}"))
+        .env("LLVM_PROFILE_FILE", "/dev/null");
+    if let Some((soft, hard)) = limits {
+        let limit = libc::rlimit64 {
+            rlim_cur: soft,
+            rlim_max: hard,
+        };
+        // SAFETY: the closure runs in the child between fork and exec, where it must take no lock
+        // and allocate nothing.
+        unsafe {
+            command.pre_exec(
+                move || match libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) {
+                    0 => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
+                },
+            );
+        }
+    }
     let output = crate::restart::bounded(command, Duration::from_secs(120));
-    let bytes = fs::read(scratch.0.join("errors")).expect("the role made its standard error file");
+    (output, scratch)
+}
+
+/// `uncaught_by` starts the role for `tool` and `arm` and returns the role's exit status, the bytes it
+/// added to its standard error file, and the result it noted.
+fn uncaught_by(tool: &str, arm: &str) -> (std::process::ExitStatus, String, Option<String>) {
+    let (output, scratch) = uncaught_role(tool, arm, None);
+    left_by(tool, arm, &output, &scratch)
+}
+
+fn left_by(
+    tool: &str,
+    arm: &str,
+    output: &std::process::Output,
+    scratch: &Scratch,
+) -> (std::process::ExitStatus, String, Option<String>) {
+    let bytes = fs::read(scratch.0.join("errors")).unwrap_or_else(|error| {
+        panic!(
+            "{tool} {arm}: the role's standard error file reads: {error}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
     let (kept, added) = bytes.split_at(FULL.min(bytes.len()));
     assert_eq!(kept, [b'x'; FULL], "{tool} {arm}: the file keeps its bytes");
     let added = String::from_utf8(added.to_vec()).expect("the added bytes are UTF-8");
@@ -655,24 +738,25 @@ fn uncaught_by(tool: &str, arm: &str) -> (std::process::ExitStatus, String, Opti
     (output.status, added, result)
 }
 
-/// With its standard error at the soft file size limit, each tool's entry returns 120, adds no byte
-/// and leaves SIGXFSZ pending in its thread. Without the limit it returns 2 and writes its
-/// diagnostic. In both arms SIGTERM retains its default action after the entry returns. The control
-/// attempts the same write at the limit with SIGXFSZ unblocked at its default action, and that
-/// write ends the role by SIGXFSZ.
+/// With its standard error at the soft file size limit, each tool's entry returns the status of
+/// [`ENTRIES`] for a diagnostic that is not written, adds no byte and leaves SIGXFSZ pending in its
+/// thread. With the soft limit at the hard limit it returns 2 and writes its diagnostic. In both
+/// arms SIGTERM retains its default action after the entry returns. The control attempts the same
+/// write at the limit with SIGXFSZ unblocked at its default action, and that write ends the role
+/// by SIGXFSZ.
 #[test]
 fn a_tool_without_its_file_size_handler_writes_its_diagnostic_with_the_signal_blocked() {
     use std::os::unix::process::ExitStatusExt;
 
-    for (tool, _, line) in ENTRIES {
+    for (tool, _, line, unwritten) in ENTRIES {
         let (status, added, result) = uncaught_by(tool, "blocked");
         assert!(status.success(), "{tool}: {status}");
         assert_eq!(
-            (added.as_str(), result.as_deref()),
-            ("", Some("120 true false")),
+            (added.as_str(), result),
+            ("", Some(format!("{unwritten} true false"))),
             "{tool}"
         );
-        let (status, added, result) = uncaught_by(tool, "unlimited");
+        let (status, added, result) = uncaught_by(tool, "unlowered");
         assert!(status.success(), "{tool}: {status}");
         assert_eq!(
             (added.as_str(), result.as_deref()),
@@ -685,12 +769,51 @@ fn a_tool_without_its_file_size_handler_writes_its_diagnostic_with_the_signal_bl
     }
 }
 
+#[test]
+fn a_role_below_a_finite_hard_file_size_limit_raises_its_soft_limit_to_it_or_refuses() {
+    const ROOM: u64 = 1 << 20;
+    let room = limits(Limit::FileSize, None).rlim_max.min(ROOM);
+    let full = u64::try_from(FULL).expect("the size is a limit");
+    for (tool, _, line, _) in ENTRIES {
+        let needed = u64::try_from(FULL + line.len()).expect("the size is a limit");
+        for (soft, hard) in [(0, room), (full, needed)] {
+            let (output, scratch) = uncaught_role(tool, "unlowered", Some((soft, hard)));
+            let (status, added, result) = left_by(tool, "unlowered", &output, &scratch);
+            assert!(status.success(), "{tool} {soft} {hard}: {status}");
+            assert_eq!(
+                (added.as_str(), result.as_deref()),
+                (line, Some("2 false false")),
+                "{tool} {soft} {hard}"
+            );
+            assert_eq!(
+                read(&scratch.0.join("limits")),
+                format!("{hard} {hard}"),
+                "{tool} {soft} {hard}"
+            );
+        }
+        let short = needed - 1;
+        let (output, scratch) = uncaught_role(tool, "unlowered", Some((0, short)));
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(101), "{tool}: {shown}");
+        let owed = format!("the hard file size limit of {short} bytes is below the {needed} bytes");
+        assert!(shown.contains(&owed), "{tool}: {shown}");
+        let left = fs::read_dir(&scratch.0).expect("the scratch directory lists");
+        assert_eq!(left.count(), 0, "{tool}");
+    }
+}
+
+/// Each arm starts with the soft file size limit at the hard limit.
+///
 /// The role sets SIGXFSZ to its default action, unblocks it and sets its core file limit to 0. It
 /// puts a file of [`FULL`] bytes, opened for appending, on descriptor 2. Under the arms `blocked` and
-/// `default` it lowers the soft file size limit to [`FULL`]. The arms `blocked` and `unlimited` call
+/// `default` it lowers the soft file size limit to [`FULL`]. The arms `blocked` and `unlowered` call
 /// the tool's entry with [`refused`] as its installation step; the arm `default` attempts to write
 /// the tool's diagnostic through [`emit`]. The role restores the soft file size limit in `blocked`.
-/// Both `blocked` and `unlimited` restore descriptor 2 and record the entry's return code, whether
+/// Both `blocked` and `unlowered` restore descriptor 2 and record the entry's return code, whether
 /// SIGXFSZ is pending and whether SIGTERM has a handler. In `default`, SIGXFSZ terminates the role
 /// during `emit`.
 #[test]
@@ -700,10 +823,34 @@ fn role_of_an_uncaught_file_size_signal() {
     };
     let named = std::env::var(ARM).expect("the role is given its tool and arm");
     let (tool, arm) = named.split_once(' ').expect("a tool and an arm");
-    let (_, entered, line) = ENTRIES
+    let (_, entered, line, _) = ENTRIES
         .iter()
-        .find(|(name, _, _)| *name == tool)
+        .find(|(name, _, _, _)| *name == tool)
         .expect("the tool is listed");
+    let needed = u64::try_from(FULL + line.len()).expect("the size is a limit");
+    let profile = std::env::var_os("LLVM_PROFILE_FILE");
+    assert_eq!(profile.as_deref(), Some("/dev/null".as_ref()));
+    let held = limits(Limit::FileSize, None);
+    let top = libc::rlimit64 {
+        rlim_cur: held.rlim_max,
+        ..held
+    };
+    let raised = limits(Limit::FileSize, Some(top));
+    if raised.rlim_max < needed {
+        panic!(
+            "the hard file size limit of {} bytes is below the {needed} bytes of the role's \
+             standard error file with the tool's diagnostic",
+            raised.rlim_max
+        );
+    }
+    let shown = |limit: u64| match limit {
+        libc::RLIM64_INFINITY => "unlimited".to_owned(),
+        bytes => bytes.to_string(),
+    };
+    noted(
+        &scratch.join("limits"),
+        &format!("{} {}", shown(raised.rlim_cur), shown(raised.rlim_max)),
+    );
     // SAFETY: all-zero bytes are a valid `sigset_t`. `sigemptyset` initializes the set before
     // `sigaddset` and `pthread_sigmask` read it, and a null old set makes `pthread_sigmask` write
     // nothing back. `signal` takes its two arguments by value and sets the default action for the
@@ -736,8 +883,8 @@ fn role_of_an_uncaught_file_size_signal() {
         .try_clone_to_owned()
         .expect("the descriptor duplicates");
     placed(errors.as_fd(), 2);
-    let full = libc::rlim_t::try_from(FULL).expect("the size is a limit");
-    let replaced = (arm != "unlimited").then(|| soft_limit(Limit::FileSize, full));
+    let full = u64::try_from(FULL).expect("the size is a limit");
+    let replaced = (arm != "unlowered").then(|| soft_limit(Limit::FileSize, full));
     let code = if arm == "default" {
         emit(io::stderr().as_fd(), line).map_or(120, |()| 2)
     } else {

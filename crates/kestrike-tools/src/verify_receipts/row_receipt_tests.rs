@@ -1,0 +1,368 @@
+//! The receipt's unit cases: the four outcomes, the reading of an absolute path in a text of a
+//! key, the place of a receipt and the receipt's two objects.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::fault::Fault;
+use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed_by, written};
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+
+/// `placed` is the command's placing of a receipt with each directory above the place read as
+/// the caller's alone, whoever owns the temporary directory of the host the cases run on and
+/// the directories above it: a case's scratch directory stands there.
+fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Fault> {
+    placed_by(receipt, closed, &|_| Ok(Vec::new())).map(|place| place.to_path_buf())
+}
+
+#[test]
+fn each_outcome_has_its_exit_and_its_word() {
+    let outcomes = [
+        (Outcome::Credited, 0, "credited"),
+        (Outcome::Mismatch, 1, "mismatch"),
+        (Outcome::Failure, 2, "tool-failure"),
+        (Outcome::Incomplete, 3, "incomplete"),
+    ];
+    for (outcome, exit, word) in outcomes {
+        assert_eq!((outcome.exit(), outcome.word()), (exit, word));
+    }
+}
+
+/// A word that opens with `/` and holds a character behind it names a place outside the tree,
+/// at the text's start or behind white space or a mark that stands around a path, a URL's
+/// `//host` among them; a `/` inside a word, whatever stands beside it, is part of a relative
+/// path, and a `/` alone names nothing.
+#[test]
+fn a_text_names_a_place_outside_the_tree_by_a_slash_that_opens_a_name() {
+    for text in [
+        "/tmp/x",
+        "saw \"/home/u\"",
+        "at //host/x",
+        "left: /a",
+        "(/usr/lib)",
+        "read /@cache/run.txt",
+        "at https://example.org/x",
+        "--out=/var/x",
+    ] {
+        assert!(absolute(text), "{text}");
+    }
+    for text in [
+        "crates/kestrike/src/lib.rs:7:5",
+        "unit::one ... ok",
+        "a / b",
+        "./a/b",
+        "../a",
+        "ends with /",
+        "tests/c++/fixture.rs holds 2",
+        "a+/b",
+        "",
+    ] {
+        assert!(!absolute(text), "{text}");
+    }
+}
+
+/// A receipt's place is a file in a directory that stands, outside each closed directory, and a
+/// file that stands there is removed; a place inside a closed directory is refused with the file
+/// left as it stood, through a link to that directory as by its own name.
+#[test]
+fn a_place_is_cleared_outside_the_closed_directories_alone() {
+    let scratch = Scratch::new("row-receipt");
+    let [open, closed] = ["open", "closed"].map(|name| scratch.0.join(name));
+    for directory in [&open, &closed] {
+        fs::create_dir(directory).expect("a directory is made");
+        fs::write(directory.join("r.json"), "an earlier receipt").expect("a file is written");
+    }
+    std::os::unix::fs::symlink(&closed, scratch.0.join("link")).expect("a link is made");
+    let shut = [closed.clone()];
+    let place = placed(&open.join("r.json"), &shut).expect("an open place is taken");
+    let resolved = open.canonicalize().expect("the open directory resolves");
+    assert_eq!(place, resolved.join("r.json"));
+    assert!(
+        !open.join("r.json").exists(),
+        "the earlier receipt is removed"
+    );
+    assert_eq!(
+        placed(&open.join("new.json"), &shut).ok(),
+        Some(resolved.join("new.json"))
+    );
+    for inside in [closed.join("r.json"), scratch.0.join("link/r.json")] {
+        let refused = placed(&inside, &shut).expect_err("a closed place is refused");
+        assert!(
+            refused.reason().to_string().contains("lies inside"),
+            "{refused}"
+        );
+    }
+    let kept = fs::read_to_string(closed.join("r.json")).expect("the closed file stands");
+    assert_eq!(kept, "an earlier receipt");
+    for unplaced in [open.join("none/r.json"), PathBuf::from("/")] {
+        let refused = placed(&unplaced, &shut).expect_err("no file in a directory");
+        assert!(
+            refused
+                .reason()
+                .to_string()
+                .contains("names no file in a directory")
+        );
+    }
+}
+
+/// The receipt is the one write: a run removes a regular file at its receipt's place and no other kind of entry. A link
+/// that stands there is refused and stays, with the file it names, and so is a directory.
+#[test]
+fn a_place_that_holds_no_regular_file_is_refused_and_left() {
+    let scratch = Scratch::new("row-receipt-kind");
+    let [open, kept] = ["open", "kept.json"].map(|name| scratch.0.join(name));
+    fs::create_dir(&open).expect("a directory is made");
+    fs::write(&kept, "a file outside the place").expect("a file is written");
+    let link = open.join("link.json");
+    std::os::unix::fs::symlink(&kept, &link).expect("a link is made");
+    fs::create_dir(open.join("directory.json")).expect("a directory is made");
+    for name in ["link.json", "directory.json"] {
+        let refused = placed(&open.join(name), &[]).expect_err("no regular file");
+        assert!(
+            refused
+                .reason()
+                .to_string()
+                .contains("names an entry that is no regular file"),
+            "{refused}"
+        );
+    }
+    let entry = fs::symlink_metadata(&link).expect("the link stands");
+    assert!(entry.file_type().is_symlink());
+    let read = fs::read_to_string(&kept).expect("the linked file stands");
+    assert_eq!(read, "a file outside the place");
+    assert!(open.join("directory.json").is_dir());
+}
+
+/// A path whose last component is empty, `.` or `..`, read of its bytes as given, is a
+/// spelling the system opens as a directory alone. It names no file, and the regular file
+/// whose name stands ahead of that ending is left as it stood.
+#[test]
+fn a_path_spelled_as_a_directory_names_no_file_and_removes_none() {
+    let scratch = Scratch::new("row-receipt-spelled");
+    let held = scratch.0.join("held.json");
+    fs::write(&held, "a receipt of an earlier run").expect("a file is written");
+    for ending in ["/", "/.", "/.//", "//", "/./", "/.."] {
+        let mut spelled = held.clone().into_os_string();
+        spelled.push(ending);
+        let refused = placed(&PathBuf::from(spelled), &[]).expect_err("no file is named");
+        assert!(
+            refused
+                .reason()
+                .to_string()
+                .contains("names no file in a directory"),
+            "{ending}: {refused}"
+        );
+        let read = fs::read_to_string(&held).expect("the file stands");
+        assert_eq!(read, "a receipt of an earlier run", "{ending}");
+    }
+}
+
+/// The receipt is the one write: a receipt's directory is the caller's alone. Where the reading of the directories from
+/// the place's resolved directory up to the root names one that another user owns or can
+/// write, the place is refused with a sentence that names `--receipt` and that directory,
+/// and a file that stands there is left as it stood: the refusal comes ahead of the removal.
+/// The reading is asked of the resolved directory, so a link to it leads to the same refusal.
+#[test]
+fn a_place_under_a_directory_another_user_can_write_is_refused_and_left() {
+    let scratch = Scratch::new("row-receipt-shared");
+    let open = scratch.0.join("open");
+    fs::create_dir(&open).expect("a directory is made");
+    std::os::unix::fs::symlink(&open, scratch.0.join("link")).expect("a link is made");
+    let held = open.join("r.json");
+    fs::write(&held, "a receipt of an earlier run").expect("a file is written");
+    let resolved = open.canonicalize().expect("the directory resolves");
+    let above = resolved.parent().expect("the scratch directory").to_owned();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let shared = |directory: &Path| {
+        asked.borrow_mut().push(directory.to_owned());
+        Ok(vec![above.clone()])
+    };
+    for place in [held.clone(), scratch.0.join("link/r.json")] {
+        let refused = placed_by(&place, &[], &shared).expect_err("a shared directory is refused");
+        let reason = refused.reason().to_string();
+        let names = format!(
+            "--receipt {} names a file under {}",
+            place.display(),
+            above.display()
+        );
+        assert!(reason.starts_with(&names), "{reason}");
+        assert!(
+            reason.contains("which another user owns or can write"),
+            "{reason}"
+        );
+        let read = fs::read_to_string(&held).expect("the file stands");
+        assert_eq!(read, "a receipt of an earlier run");
+    }
+    assert_eq!(asked.into_inner(), [resolved.clone(), resolved]);
+}
+
+/// A receipt is one object of `key` and `run`: the key holds the row, the mode, the judge's
+/// words, the inputs, the tool with the verifier's digest, the outcome and the detail, and the
+/// run the start, the seconds and the commit. A row's id or a detail that holds an absolute
+/// path is refused ahead of the write.
+#[test]
+fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
+    let scratch = Scratch::new("row-receipt");
+    let place = placed_by(&scratch.0.join("r.json"), &[], &|_| Ok(Vec::new()));
+    let place = place.expect("the place is taken");
+    let inputs = [
+        ("a/statement.md", "0".repeat(64)),
+        ("a/lib.rs", "1".repeat(64)),
+    ];
+    let command = [
+        "scripts/tool.sh",
+        "verify-receipts",
+        "row",
+        "--ledger",
+        "a/l.json",
+    ];
+    let receipt = Receipt {
+        row: "a-row",
+        mode: "live",
+        command: &command,
+        inputs: &inputs,
+        outcome: Outcome::Credited,
+        detail: "a-record: workspace credited at c; t ... ok",
+        started: "s",
+        seconds: 1.5,
+        commit: "c",
+    };
+    written(&place, &receipt).expect("a receipt");
+    let text = fs::read_to_string(&*place).expect("the receipt reads");
+    let Ok(Value::Object(receipt)) = json::parse(&text) else {
+        panic!("a receipt is a JSON object: {text}");
+    };
+    let key = json::line(receipt.get("key").expect("a key"));
+    let digest = crate::judges::digest("verify_receipts").expect("the verifier's digest");
+    let wanted = format!(
+        r#"{{"row": "a-row", "mode": "live", "command": ["scripts/tool.sh", "verify-receipts", "row", "--ledger", "a/l.json"], "inputs": {{"a/statement.md": "{}", "a/lib.rs": "{}"}}, "tool": {{"name": "verify-receipts", "version": null, "sha256": "{digest}"}}, "outcome": "credited", "detail": "a-record: workspace credited at c; t ... ok"}}"#,
+        "0".repeat(64),
+        "1".repeat(64)
+    );
+    assert_eq!(key, wanted);
+    let run = json::line(receipt.get("run").expect("a run"));
+    assert_eq!(run, r#"{"started": "s", "seconds": 1.5, "commit": "c"}"#);
+    assert!(
+        text.ends_with("}\n") && text.starts_with("{\n  \"key\": {"),
+        "{text}"
+    );
+    keyed("a-row", "a-record: workspace credited at c; t ... ok").expect("no absolute path");
+    for (row, detail) in [
+        ("/tmp/a-row", "a detail"),
+        ("a-row", "t FAILED: /tmp/x/tree/a.rs holds 2"),
+    ] {
+        let refused = keyed(row, detail).expect_err("an absolute path is refused");
+        assert!(
+            refused.reason().to_string().contains("absolute path"),
+            "{refused}"
+        );
+    }
+}
+
+/// The receipt is the one write: the receipt's directory is held to the place that the
+/// placement checked. A directory that is moved behind the placement, with a link to it left
+/// at its old name, is still the held directory by the supplied words, one device and one
+/// inode, and stands elsewhere: the write is refused ahead of the clearing, so the moved
+/// directory gains no receipt and no staging directory, and a file that a child left there
+/// under the receipt's name stays as it stood. Where nothing moved, the same place takes its
+/// receipt.
+#[test]
+fn a_receipt_s_directory_that_moved_behind_a_link_at_its_old_name_takes_no_receipt() {
+    let scratch = Scratch::new("row-receipt-moved");
+    let (out, inside) = (scratch.0.join("out"), scratch.0.join("inside"));
+    for directory in [&out, &inside] {
+        fs::create_dir(directory).expect("a directory is made");
+    }
+    let take = || {
+        let place = placed_by(&out.join("r.json"), &[], &|_| Ok(Vec::new()));
+        place.expect("the place is taken")
+    };
+    let receipt = Receipt {
+        row: "a-row",
+        mode: "live",
+        command: &["scripts/tool.sh", "verify-receipts", "row"],
+        inputs: &[],
+        outcome: Outcome::Credited,
+        detail: "a-record: workspace credited at c",
+        started: "s",
+        seconds: 1.5,
+        commit: "c",
+    };
+    written(&take(), &receipt).expect("a receipt where nothing moved");
+    assert!(out.join("r.json").is_file());
+
+    let place = take();
+    let moved = inside.join("out");
+    fs::rename(&out, &moved).expect("the directory is moved");
+    std::os::unix::fs::symlink(&moved, &out).expect("a link is left at the old name");
+    fs::write(moved.join("r.json"), "a file of a child").expect("a child's file is written");
+    let refused = written(&place, &receipt).expect_err("a place that moved takes no receipt");
+    let reason = refused.reason().to_string();
+    assert!(
+        reason.contains("names a place that moved during the run"),
+        "{reason}"
+    );
+    let left: Vec<_> = fs::read_dir(&moved)
+        .expect("the moved directory lists")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(
+        left,
+        ["r.json"],
+        "the moved directory holds the child's file alone"
+    );
+    let kept = fs::read_to_string(moved.join("r.json")).expect("the child's file reads");
+    assert_eq!(kept, "a file of a child");
+}
+
+/// The receipt is the one write, at a place outside the tree, its Git directories and the
+/// lane's evidence: the closed directories are read again at the write, by the names under
+/// which the placement read them. A closed directory whose name comes to lead, behind the
+/// placement, to a directory that holds the receipt's place, as where a child puts a link to
+/// the receipts' directory in the place of the evidence directory, makes the place one
+/// inside it. The write is refused ahead of the clearing, so the receipt's directory gains no
+/// receipt and no staging directory, and a file that a child left there under the receipt's
+/// name stays as it stood.
+#[test]
+fn a_closed_directory_that_comes_to_hold_the_receipt_s_place_takes_no_receipt() {
+    let scratch = Scratch::new("row-receipt-closed");
+    let (out, evidence) = (scratch.0.join("out"), scratch.0.join("evidence"));
+    for directory in [&out, &evidence] {
+        fs::create_dir(directory).expect("a directory is made");
+    }
+    let closed = [evidence.clone()];
+    let place = placed_by(&out.join("r.json"), &closed, &|_| Ok(Vec::new()));
+    let place = place.expect("the place is taken");
+    let receipt = Receipt {
+        row: "a-row",
+        mode: "live",
+        command: &["scripts/tool.sh", "verify-receipts", "row"],
+        inputs: &[],
+        outcome: Outcome::Credited,
+        detail: "a-record: workspace credited at c",
+        started: "s",
+        seconds: 1.5,
+        commit: "c",
+    };
+    fs::remove_dir(&evidence).expect("the evidence directory is taken away");
+    std::os::unix::fs::symlink(&out, &evidence).expect("a link stands in its place");
+    fs::write(out.join("r.json"), "a file of a child").expect("a child's file is written");
+    let refused = written(&place, &receipt).expect_err("a place inside the evidence");
+    let reason = refused.reason().to_string();
+    assert!(
+        reason.contains("lies inside") && reason.contains("at the run's end"),
+        "{reason}"
+    );
+    let left: Vec<_> = fs::read_dir(&out)
+        .expect("the receipts' directory lists")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(
+        left,
+        ["r.json"],
+        "the directory holds the child's file alone"
+    );
+    let kept = fs::read_to_string(out.join("r.json")).expect("the child's file reads");
+    assert_eq!(kept, "a file of a child");
+}

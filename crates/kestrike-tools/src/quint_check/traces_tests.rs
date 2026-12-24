@@ -1099,6 +1099,11 @@ fn the_reader_refuses_a_pipe_a_nul_byte_a_grown_file_and_a_failed_close() {
         sized(io::Cursor::new(vec![7u8; 4]), 4, path),
         Ok(vec![7; 4])
     );
+    let mut shrunk = io::Cursor::new(vec![7u8; 3]);
+    let found = sized(&mut shrunk, 4, path).unwrap_err();
+    assert_eq!(found, Refusal("p shrank while it was read".into()));
+    assert_eq!(shrunk.position(), 3);
+    assert_eq!(sized(io::Cursor::new(Vec::new()), 0, path), Ok(Vec::new()));
     #[cfg(target_os = "linux")]
     if fs::metadata("/proc/self/status").is_ok_and(|status| status.len() == 0) {
         let status = Path::new("/proc/self/status");
@@ -1271,4 +1276,31 @@ fn a_bound_replay_binds_the_traces_beside_its_source_and_then_reads_its_texts() 
     let refused = BESIDE_ROWS.inputs(&case, &source).unwrap_err().to_string();
     assert!(refused.starts_with(&format!("u{MALFORMED}")), "{refused}");
     assert_eq!(READS.get(), before + 2);
+}
+
+#[test]
+fn each_committed_trace_and_model_holds_at_most_a_hundredth_of_the_limit() {
+    let mut pending = vec![top().join("crates"), source()];
+    let (mut traces, mut models) = (0, 0);
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+                continue;
+            }
+            let count = match (name.ends_with(ENDING), name.ends_with(".qnt")) {
+                (true, _) => &mut traces,
+                (false, true) => &mut models,
+                (false, false) => continue,
+            };
+            *count += 1;
+            let size = entry.metadata().unwrap().len();
+            let path = entry.path();
+            assert!(size <= LIMIT / 100, "{}: {size} bytes", path.display());
+        }
+    }
+    assert!(traces > 0 && models > 0, "{traces} traces, {models} models");
 }

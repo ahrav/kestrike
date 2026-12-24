@@ -600,6 +600,7 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
         },
         unnamed: Some(0),
         gate: None,
+        owed: 0,
         tick: 1,
         started_us: 0,
     };
@@ -2657,6 +2658,7 @@ fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
             commands: Vec::new(),
             round: 0,
             firings: 0,
+            consumed: None,
         };
         report.hosts.takeovers.push(attempt);
     };

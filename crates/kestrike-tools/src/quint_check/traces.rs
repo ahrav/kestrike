@@ -27,7 +27,9 @@ mod tests;
 
 const ENDING: &str = ".itf.json";
 
-/// The largest trace or model [`read`] takes, in bytes.
+/// A reader refuses a trace or model text of more than `LIMIT` bytes.
+/// A reader holds its text in memory, and the limit bounds that memory.
+/// Each committed trace and model holds at most `LIMIT / 100` bytes.
 pub(crate) const LIMIT: u64 = 64 << 20;
 
 /// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.
@@ -245,7 +247,7 @@ pub fn verify_fixtures(
     let mut digests = BTreeMap::new();
     for trace in declared {
         if !digests.contains_key(trace.model.as_str()) {
-            let bytes = read(&source.join(&trace.model))?;
+            let bytes = read(&super::forms::pure_joined(source, &trace.model))?;
             digests.insert(trace.model.as_str(), python::hexdigest(&bytes));
         }
     }
@@ -457,6 +459,12 @@ fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> 
     if u64::try_from(bytes.len()).is_ok_and(|read| read > size) {
         return Err(Refusal(format!(
             "{} grew while it was read",
+            path.display()
+        )));
+    }
+    if u64::try_from(bytes.len()).is_ok_and(|read| read < size) {
+        return Err(Refusal(format!(
+            "{} shrank while it was read",
             path.display()
         )));
     }

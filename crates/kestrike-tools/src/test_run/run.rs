@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::supervise::{Supervised, Timed, supervise, timed};
-use super::{REJECTED, Stop, metadata};
+use super::{Package, REJECTED, Stop, metadata};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
@@ -99,7 +99,9 @@ pub struct Run<'a> {
     record: Object,
     dir: Option<PathBuf>,
     package_root: Option<Text>,
+    package_id: Option<Text>,
     locked: bool,
+    workspace: bool,
 }
 
 impl<'a> Run<'a> {
@@ -166,7 +168,9 @@ impl<'a> Run<'a> {
             record,
             dir: None,
             package_root: None,
+            package_id: None,
             locked: false,
+            workspace: false,
         }
     }
 
@@ -181,6 +185,27 @@ impl<'a> Run<'a> {
 
     pub(super) fn is_locked(&self) -> bool {
         self.locked
+    }
+
+    /// `workspace` makes [`build`](super::build()) build the target over the workspace's packages,
+    /// `--workspace` in the place of `-p <package>`, so that Cargo gives each package the features
+    /// that the workspace's members ask of it, and take the test executable of the run's own
+    /// package among those the build names, by the `id` that [`Run::resolve`] read for it. A run
+    /// without it builds the one package, whose features no other member of the workspace reaches.
+    #[must_use]
+    pub fn workspace(mut self) -> Self {
+        self.workspace = true;
+        self
+    }
+
+    pub(super) fn is_workspace(&self) -> bool {
+        self.workspace
+    }
+
+    /// `package_id` is Cargo's identifier of the run's package as [`Run::resolve`] read it from
+    /// `cargo metadata`, and `None` ahead of that step or where the metadata states none as a text.
+    pub(super) fn package_id(&self) -> Option<&Text> {
+        self.package_id.as_ref()
     }
 
     pub fn record(&self) -> &Object {
@@ -328,7 +353,8 @@ impl<'a> Run<'a> {
     }
 
     /// `resolve` reads the packages through [`metadata`], sets `package_root` to the directory of the one
-    /// package named `request.package`, then probes `rustc -vV`, using `RUSTC` in place of `rustc` where
+    /// package named `request.package` and keeps that package's `id`, then probes `rustc -vV`, using
+    /// `RUSTC` in place of `rustc` where
     /// the environment sets it, and `<cargo> -V`, records the toolchain, the sorted dependencies and the
     /// package root, and saves.
     ///
@@ -340,24 +366,24 @@ impl<'a> Run<'a> {
     /// from [`metadata`] and both probes. A failed save returns a fault.
     pub fn resolve(&mut self) -> Result<(), Stop> {
         let packages = metadata(self)?;
-        let manifests: Vec<&Text> = packages
+        let named: Vec<&Package> = packages
             .iter()
             .filter(|package| package.name == self.request.package)
-            .map(|package| &package.manifest_path)
             .collect();
-        let [manifest] = manifests.as_slice() else {
+        let [package] = named.as_slice() else {
             return Err(Stop::refused(
                 REJECTED,
                 text!(
                     "cargo metadata names ",
-                    manifests.len(),
+                    named.len(),
                     " packages called ",
                     self.request.package.repr()
                 ),
             ));
         };
-        let root = dirname(manifest);
+        let root = dirname(&package.manifest_path);
         self.package_root = Some(root.clone());
+        self.package_id = package.id.clone();
         let rustc = environ::get(self.environ, "RUSTC")
             .cloned()
             .unwrap_or_else(|| OsString::from("rustc"));

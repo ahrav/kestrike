@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eni-supported-network-round-trip-qemu",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record eni-supported-network-round-trip-qemu, which states what the namespace cases show on the guest lane. The case bind::network_tests::a_namespace_round_trips_addresses_and_routes_on_an_up_link keeps its name, its deadline and what it asserted, and gains a second round trip in the same namespace: the replayed ENI is captured again and rebound, a second dummy then gains an address in the ENI's first subnet at the metric of the ENI's address there and a route through that subnet's router to a destination of one of the ENI's gateway routes, and the capture is replayed beside them. The kernel refuses a route replace of the ENI's prefix route in that state, and a replace of the gateway route would write over the second dummy's. The case requires the replay to end Ok, the ENI's entries of an independent ip -j snapshot to equal those of the snapshot before the capture, and every other device's entries to equal those of a snapshot taken behind the second dummy's gain; a second replay of the record, as a release that runs again makes, must end Ok over the same two comparisons. The case reads the routes of each of the two keys by their parsed destination and metric, in the kernel's order: the second dummy's alone ahead of the replay, and the second dummy's ahead of the ENI's behind each replay. Behind the replays it requires the kernel's File exists to a replace of the ENI's prefix route and to an append of its gateway route, the two answers the scripted cases take from their fake kernel, with the routes of both keys as they stood. The inventory's eight namespace IDs, the registry and the guest binder's recordings are as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eni-supported-network-round-trip-qemu",
+    "reason": "Its invariant states what the guest lane's namespace campaign now shows of a release beside another device's route under a recorded key: the second round trip of the up-link case, its Ok replays and their snapshot comparisons. The record keeps the test it cited."
+  }
+}

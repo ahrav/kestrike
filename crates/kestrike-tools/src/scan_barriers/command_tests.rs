@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::super::children::{SUFFIXES, tool_version};
 use super::super::refusal::End;
@@ -22,7 +23,7 @@ use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::process::{SIGCHLD_IGNORED, refuse_ignored_sigchld};
 use crate::python;
-use crate::restart::{Start, passes_under, started_again};
+use crate::restart::{Start, passes_under, rerun, started_again};
 use crate::text::Text;
 
 const SITES: &str = r#"{"sites": [{"site": "begin", "symbol": "begin", "order": "release"},
@@ -268,27 +269,66 @@ fn the_suffix_pattern_strips_digits_of_unicode_13_and_keeps_later_ones() {
     assert_eq!(verdicts(&report), ["refused", "refused"]);
 }
 
-/// `SCAN_CASE` detects whether each invocation receives the supplied environment. The variable named
-/// by `absent` distinguishes environment replacement from inheritance with overrides.
+/// The test process holds `HELD`, and the environment the case supplies to `command` leaves it out.
+/// If `SCAN_CASE_HELD` appears in a stand-in's starting environment, the stand-in inherited it.
+const HELD: &str = "SCAN_CASE_HELD";
+
+/// `HELD_START` names the environment variable the child uses to locate its parent's start token.
+const HELD_START: &str = "SCAN_CASE_HELD_STARTED";
+
+/// `/proc/$$/environ` records each stand-in's starting environment. If a stand-in inherits the
+/// test process's environment, `SCAN_CASE_HELD` survives the supplied overrides and makes the
+/// equality check fail. Test threads share one environment, so a test process without [`HELD`]
+/// runs the case in a child that [`rerun`] starts with `SCAN_CASE_HELD=held`.
 #[test]
 fn the_version_query_and_the_demangler_get_exactly_the_given_environment() {
-    let absent = std::env::vars_os()
-        .filter_map(|(name, _)| name.into_string().ok())
-        .find(|name| name != "PATH" && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
-        .unwrap_or_else(|| "SCAN_CASE_UNSET".to_owned());
+    const NAME: &str = "the_version_query_and_the_demangler_get_exactly_the_given_environment";
+    if std::env::var_os(HELD).is_none() {
+        let mut launcher = Command::new(std::env::current_exe().expect("the test executable"));
+        launcher.env(HELD, "held");
+        rerun(launcher, module_path!(), NAME, HELD_START);
+        return;
+    }
+    let claimed = started_again(HELD_START);
+    assert_eq!(
+        claimed.is_some(),
+        std::env::var_os(HELD_START).is_some(),
+        "a child of the case claims the start it was given"
+    );
     let case = Case::new("barrier-environment");
-    let record = format!("printf '%s|%s' \"$SCAN_CASE\" \"${{{absent}-unset}}\" > \"$0.");
+    let record = "/bin/cat \"/proc/$$/environ\" > \"$0.";
     let text = format!(
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then {record}version\"; echo 'stand-in 1.0'; exit 0; fi\n{record}names\"\nexec cat\n"
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then {record}version\"; echo 'stand-in 1.0'; exit 0; fi\n{record}names\"\nexec /bin/cat\n"
     );
     script(&case.path("recording"), &text);
     let args = case.scan_args(Some(&credited_image()), "recording", &[]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let environ = case.environ(&[("SCAN_CASE", "handed on")]);
+    let mut supplied: Vec<Vec<u8>> = environ
+        .iter()
+        .map(|(name, value)| [name.as_bytes(), b"=", value.as_bytes()].concat())
+        .collect();
+    supplied.sort_unstable();
     assert_eq!(case.run_in(&environ, &args).0, 0);
     for run in ["recording.version", "recording.names"] {
-        let recorded = fs::read_to_string(case.path(run)).expect("the stand-in recorded its run");
-        assert_eq!(recorded, "handed on|unset", "{run}");
+        let recorded = fs::read(case.path(run)).expect("the stand-in recorded its run");
+        let block = recorded
+            .strip_suffix(&[0])
+            .expect("a NUL ends each entry of the recorded environment");
+        let mut entries: Vec<&[u8]> = block.split(|byte| *byte == 0).collect();
+        entries.sort_unstable();
+        let names: Vec<String> = entries
+            .iter()
+            .map(|entry| {
+                let name = entry.split(|byte| *byte == b'=').next().unwrap_or(entry);
+                String::from_utf8_lossy(name).into_owned()
+            })
+            .collect();
+        assert!(
+            entries == supplied,
+            "{run}: the stand-in started with the names {names:?}, and the case supplied {:?}",
+            environ.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        );
     }
 }
 

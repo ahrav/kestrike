@@ -41,7 +41,11 @@ fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_a
     // H1's recovery counts its rounds from the round its wait read the role change, with no crash before it.
     let last = report.shards[HANDOFF_CELL].recoveries.last();
     let last = last.expect("H1's load");
-    assert_eq!((last.after_crash, last.rounds), (false, 20));
+    assert_eq!(
+        (last.after_crash, last.rounds),
+        (false, 22),
+        "H1's load reads its suffix's tail and the block behind it once more, two rounds"
+    );
 }
 
 pub(super) fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm_on(
@@ -1617,6 +1621,7 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
         shard: 1,
         from: H0,
         to: H3,
+        target_state: None,
         handed: Some(0),
         stopped: None,
         recovered: None,

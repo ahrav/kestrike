@@ -227,17 +227,34 @@ impl<'a> Fixture<'a> {
     }
 }
 
-fn witness_lines(spans: &Value) -> Vec<&'static str> {
-    items(spans)
-        .iter()
-        .flat_map(|span| {
-            let [Value::Integer(first), Value::Integer(end)] = items(span) else {
-                panic!("witness span: {span:?}")
-            };
-            let first: usize = first.to_string().parse().expect("first line index");
-            let end: usize = end.to_string().parse().expect("exclusive end line index");
-            assert!(first < end, "empty witness span: {span:?}");
-            WITNESSES[first..end].iter().map(String::as_str)
-        })
-        .collect()
+/// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that
+/// span of [`WITNESSES`], the recorded lines; a string is a literal line, taken as written. The literal form is for
+/// a case whose lines the recording does not hold: such a line is copied, byte for byte, from a credited run of the
+/// lane, and it is one line as the judge splits a run's output, so a string that `Text::splitlines` does not give
+/// back whole as its one line is refused: an empty string, and one that holds a line terminator of that rule.
+pub(super) fn witness_lines(entry: &Value) -> Vec<&str> {
+    let mut lines = Vec::new();
+    for item in items(entry) {
+        match item {
+            Value::String(text) => {
+                assert_eq!(
+                    text.splitlines().as_slice(),
+                    std::slice::from_ref(text),
+                    "a literal witness line is one line as the judge splits lines: {text:?}"
+                );
+                lines.push(text.to_str().expect("a literal witness line is UTF-8"));
+            }
+            Value::Array(span) => {
+                let [Value::Integer(first), Value::Integer(end)] = span.as_slice() else {
+                    panic!("witness span: {span:?}")
+                };
+                let first: usize = first.to_string().parse().expect("first line index");
+                let end: usize = end.to_string().parse().expect("exclusive end line index");
+                assert!(first < end, "empty witness span: {span:?}");
+                lines.extend(WITNESSES[first..end].iter().map(String::as_str));
+            }
+            other => panic!("witness item: {other:?}"),
+        }
+    }
+    lines
 }

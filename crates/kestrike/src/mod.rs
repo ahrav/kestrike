@@ -27,9 +27,9 @@
 // A root that brings in the `#[test]` attribute of `unit-test-attribute`
 // receives each test function of the tree through the `unit_test!` in scope
 // where the function stands. This one covers every module that defines none
-// of its own and gives the tests to the library's test target; `net` and
-// `failover` define their own. A root without the attribute compiles the
-// standard `#[test]` and never expands these macros.
+// of its own and gives the tests to the library's test target; `storage`,
+// `failover`, `net` and `host` define their own. A root without the
+// attribute compiles the standard `#[test]` and never expands these macros.
 #[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -77,6 +77,12 @@ mod records_tests;
 mod scratch;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+use bind::local_fs;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod scratch_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod seccomp;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -94,6 +100,9 @@ mod oracle;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clients_closed_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod gates_closed_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[cfg_attr(test, warn(clippy::disallowed_methods))]

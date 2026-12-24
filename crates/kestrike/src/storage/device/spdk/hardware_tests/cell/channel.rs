@@ -65,6 +65,8 @@ pub(crate) enum Replied {
     Miss,
     Refused,
     Error,
+    /// The `mismatched` reply conveys the owner's `Mismatched` judgment for the read.
+    Mismatched,
     Foreign,
 }
 
@@ -158,6 +160,7 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
         ("miss", None, (None, None), None) => Replied::Miss,
         ("refused", None, (None, None), None) => Replied::Refused,
         ("error", None, (None, None), None) => Replied::Error,
+        ("mismatched", None, (None, None), None) => Replied::Mismatched,
         ("foreign", None, (None, None), None) => Replied::Foreign,
         ("hit" | "error", Some(version), (Some(_), _) | (None, None), Some(bytes)) => {
             Replied::Hit {
@@ -251,7 +254,7 @@ impl Desk {
             .map(|outcome| self.ended(outcome, None, None)))
     }
 
-    /// An `error` reply carries the version and bytes when `verified` is present.
+    /// An `error` reply carries the version and bytes when `verified` is present. For a `Mismatched` get, `ended` sends that reply when `verified` is `Some` and `mismatched` when `verified` is `None`.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -261,11 +264,14 @@ impl Desk {
         let id = self.flight.take().unwrap_or(0);
         match (verified, outcome) {
             (Some(verified), Outcome::Hit) => self.told(id, "hit", Some((verified, stamp))),
-            (Some(verified), Outcome::Error) => self.told(id, "error", Some((verified, stamp))),
+            (Some(verified), Outcome::Error | Outcome::Mismatched) => {
+                self.told(id, "error", Some((verified, stamp)))
+            }
             (_, Outcome::Acked) => self.told(id, "acked", None),
             (_, Outcome::Miss) => self.told(id, "miss", None),
             (_, Outcome::Refused) => self.told(id, "refused", None),
-            (_, Outcome::Hit | Outcome::Error) => self.told(id, "error", None),
+            (None, Outcome::Mismatched) => self.told(id, "mismatched", None),
+            (None, Outcome::Hit | Outcome::Error) => self.told(id, "error", None),
         }
     }
 }
@@ -766,7 +772,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
 }
 
 impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
-    /// `settle` pairs the caller's `id` with the outcome in `ended`; `send` assigns the wire id.
+    /// `settle` pairs the caller's `id` with the outcome in `ended`; `send` assigns the wire id. A get ends `Mismatched` when its reply is an `error` with a version and bytes, or a `mismatched`.
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         match self.send(request) {
             Ok(wire) => {
@@ -790,6 +796,10 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
                     judged_error: false,
                     ..
                 } if read && !bytes.is_empty() => Outcome::Hit,
+                Replied::Hit {
+                    judged_error: true, ..
+                } if read => Outcome::Mismatched,
+                Replied::Mismatched if read => Outcome::Mismatched,
                 Replied::Miss if read => Outcome::Miss,
                 Replied::Refused => Outcome::Refused,
                 _ => Outcome::Error,

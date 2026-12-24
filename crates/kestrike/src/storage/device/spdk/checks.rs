@@ -27,8 +27,15 @@ pub enum IdentityPart {
     /// `read: Some` holds a model that differs from the table row's model; `read: None` means the model failed to
     /// decode as text.
     Model { read: Option<String> },
-    /// `read: Some` holds a PCI pair that differs from the recorded pair; `read: None` means SPDK reported no pair.
+    /// `read: Some` holds a PCI pair that differs from the recorded pair; `read: None` means the host, ahead of the
+    /// connect, or SPDK, behind it, reported no pair.
     Pci { read: Option<(u16, u16)> },
+    /// The device entry records no mark of the instance its bind bound, so an attach ahead of the tenure's
+    /// admission cannot hold the function at the recorded address to that instance.
+    Unmarked,
+    /// The function at the recorded address shows another mark than the entry records, or none: it is not shown
+    /// to be the instance the bind bound.
+    Instance,
 }
 
 impl std::fmt::Display for IdentityPart {
@@ -47,15 +54,39 @@ impl std::fmt::Display for IdentityPart {
             Self::Model { read } => text(f, "model", read),
             Self::Pci { read: Some(pci) } => write!(f, "part=pci read={}", format_pci(*pci)),
             Self::Pci { read: None } => f.write_str("part=pci read=unreadable"),
+            Self::Unmarked => f.write_str("part=mark"),
+            Self::Instance => f.write_str("part=instance"),
         }
     }
 }
 
 pub(crate) fn attaches_binding(binding: &NvmeBinding) -> bool {
-    crate::storage::device::attaches_kind(binding.kind, binding.pci)
-        && recorded_identity(binding).is_ok()
-        && recorded_namespace(binding).is_ok()
-        && recorded_geometry(binding)
+    unattached(binding).is_none()
+}
+
+/// A rule of [`attaches_binding`] that a recorded binding breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unattached {
+    Kind,
+    Identity,
+    Namespace,
+    Geometry,
+}
+
+/// If `binding` breaks multiple rules, [`unattached`] reports the first in this order: `Kind`, `Identity`,
+/// `Namespace`, `Geometry`.
+pub(crate) fn unattached(binding: &NvmeBinding) -> Option<Unattached> {
+    if !crate::storage::device::attaches_kind(binding.kind, binding.pci) {
+        Some(Unattached::Kind)
+    } else if recorded_identity(binding).is_err() {
+        Some(Unattached::Identity)
+    } else if recorded_namespace(binding).is_err() {
+        Some(Unattached::Namespace)
+    } else if !recorded_geometry(binding) {
+        Some(Unattached::Geometry)
+    } else {
+        None
+    }
 }
 
 /// The NVMe broadcast namespace ID addresses all namespaces.
@@ -81,7 +112,7 @@ fn individual(nsid: u32) -> bool {
 pub(crate) fn recorded_geometry(binding: &NvmeBinding) -> bool {
     let unit = IO_UNIT as u32;
     binding.sector_size >= SMALLEST_SECTOR
-        && unit.is_multiple_of(binding.sector_size)
+        && super::limits::divides_unit(binding.sector_size)
         && binding.capacity >= u64::from(unit)
         && binding
             .capacity
@@ -165,6 +196,18 @@ pub(crate) fn namespace_listed(nsid: u32, first: u32, mut next: impl FnMut(u32) 
         id = following;
     }
     id == nsid
+}
+
+/// Whether a Changed Namespace List the driver read leaves namespace `nsid` as the driver holds it: no entry of
+/// the list names `nsid`, and none names every namespace. The list holds up to 1,024 namespace IDs of four
+/// little-endian bytes each, zero behind the last, and its first entry is `0xFFFF_FFFF` where more namespaces
+/// changed than it holds (NVMe base specification 2.0c, section 5.16.1.5). Every entry is read, so a list that
+/// is not zero behind its last ID still answers for each ID it holds.
+pub(crate) fn list_spares(list: &[u8; 4096], nsid: u32) -> bool {
+    list.as_chunks::<4>().0.iter().all(|entry| {
+        let named = u32::from_le_bytes(*entry);
+        named != nsid && named != u32::MAX
+    })
 }
 
 /// The refusal for a nonzero `spdk_nvme_ns_cmd_*` result, and whether it

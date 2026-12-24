@@ -3,9 +3,20 @@
 #
 # docs/agents/simulation.md, "Measure the typed-outcome register", states
 # where to run it and what STATE and SCRATCH hold. Each batch of five roots
-# runs under a bound of BATCH_SECONDS (3600 by default). Each start of the
-# tool `reach-measure`, the launcher's build of the tools included, runs
-# under a bound of TOOL_SECONDS (1800 by default).
+# runs under a bound of BATCH_SECONDS (3600 by default). Each start of
+# `reach-measure campaign-executable` and `reach-measure batches`, the
+# launcher's build of the tools included, runs under a bound of
+# TOOL_SECONDS (1800 by default). `reach-measure hold` and its launcher's
+# build run under no bound.
+# `lane-supervise` applies TOOL_SECONDS to each inner launcher invocation of
+# `reach-measure` (default: 1800 seconds). The TOOL_SECONDS timer starts after
+# the outer launcher builds the tools; that build runs under no bound.
+# In POSIX mode, a trapped signal interrupts Bash's `read` builtin.
+set +o posix
+if shopt -qo posix; then
+  echo "measure.sh: POSIX mode stays on behind \`set +o posix\`" >&2
+  exit 2
+fi
 set -euo pipefail
 # Bash exports `SHELLOPTS` and `BASHOPTS` to each child when its own
 # environment holds them, and a child Bash then starts with those options:
@@ -15,6 +26,31 @@ set -euo pipefail
 # process in the script's process group.
 export -n SHELLOPTS BASHOPTS
 set +m
+# The script's descriptor moves and closes need the `exec` builtin itself.
+unset -f exec
+# Clearing `TMOUT` lets `read` wait past an inherited timeout.
+TMOUT=
+# The status reads and the stop traps compare `status` and `line` as strings:
+# empty for a missing answer, `0` for success. A startup file's integer
+# attribute turns an empty value into `0`.
+# Bash assigns `holder_PID` at each `coproc holder` and reads `TMOUT` at each
+# `read`. Through a name reference, the coprocess's ID goes into another
+# variable, and another variable's value bounds each `read`.
+if [[ -R TMOUT || -R answer || -R archive || -R bash || -R batch_seconds || -R campaign ||
+  -R checkout || -R commit || -R family || -R first || -R firsts || -R flags || -R here ||
+  -R holder || -R holder_PID || -R host || -R last || -R line || -R lines || -R long ||
+  -R long_set || -R messages || -R name || -R out || -R processors || -R profile ||
+  -R profiles || -R reach || -R recovery || -R report || -R restarted || -R restarts || -R root ||
+  -R scratch || -R sites || -R state || -R status || -R stop || -R tool_seconds || -R tools ||
+  -R width || -R workers || -R xargs ]] ||
+  ! builtin unset -v answer archive bash batch_seconds campaign checkout commit family first \
+    firsts flags here holder holder_PID host last line lines long long_set messages name out \
+    processors profile profiles reach recovery report restarted restarts root scratch sites \
+    state status stop tool_seconds tools width workers xargs 2> /dev/null; then
+  trap "" PIPE XFSZ
+  builtin printf '%s\n' "measure.sh: a name that the script assigns is a name reference or a read-only variable" >&2 2> /dev/null || :
+  exit 2
+fi
 
 family=$1
 state=$2
@@ -44,7 +80,7 @@ last=50
 width=5
 restarts=restarts=20
 long=(turns=100000000 records=10000000 bytes=480000000)
-printf -v long_set '%s,' "${long[@]}"
+builtin printf -v long_set '%s,' "${long[@]}"
 long_set=${long_set%,}
 if ((last % width != 0)); then
   echo "measure.sh: the last root $last is no multiple of the batch width $width" >&2
@@ -75,6 +111,11 @@ fi
 here=${here%.}
 here=${here%$'\n'}
 case $bash in /*) ;; *) bash="$here/$bash" ;; esac
+if ! xargs=$(builtin set +h; builtin type -P xargs) || [[ ! -f "$xargs" || ! -x "$xargs" ]]; then
+  echo "measure.sh: the search path holds no xargs" >&2
+  exit 2
+fi
+case $xargs in /*) ;; *) xargs="$here/$xargs" ;; esac
 clean() {
   local status
   status=$(git -C "$checkout" status --porcelain --untracked-files=all)
@@ -105,67 +146,84 @@ fi
 # file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
 # bound of `campaign-executable` starts after the `campaign-supervisor`
 # build finishes. `mktemp` creates the output directory with mode 0700.
-# The `exec` in each start's background group keeps `$!` at the PID of
-# `lane-supervise` and starts `lane-supervise` with the disposition of
-# `INT` that the script inherited. The group's `trap "" QUIT` keeps `QUIT`
-# ignored in `lane-supervise` and its command. A trapped `HUP`,
-# `INT` or `TERM` interrupts `wait`, and Bash then runs the trap, where
-# `$?` holds the status of `wait`: the exit status of `lane-supervise`, or
-# 128 plus the signal's number for an interrupted `wait`. Each trap over a
-# start ignores the three signals ahead of its `exit`, because Bash runs
-# the trap of a second signal between two commands of a running trap.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
+
 answer=
-# The `EXIT` trap sends SIGTERM only when `/proc/$!/stat` names `$$` as
-# the parent of `$!`, which holds while `lane-supervise` is an unreaped
-# child of this shell. The `kill` names the job whose command text holds
-# `lane-supervise`. For a job started with job control off, Bash 5.2
-# signals the job's process only while its job table holds that process
-# as running, and it records there each child that its `SIGCHLD` handler
-# reaps. If Bash reaps the child after the parent check, its job-table
-# state makes `kill` skip that PID. The parent check covers the job
-# table's stale state: a trapped signal can end `wait` after the kernel
-# released the PID and before Bash recorded the exit. The trap then waits for `$!` while
-# ignoring `HUP`, `INT`
-# and `TERM`, which prevents those signals from interrupting that `wait`,
-# and a 125 from that `wait` becomes the script's exit status.
-# `lane-supervise` is the shell's only child during either start, so a
-# `wait` for an ID that Bash has reaped returns at once. The trap then
-# uses `:` for `HUP`, `INT` and `TERM` to preserve the script's exit
-# status during cleanup. `rm` starts with the three signals at their
-# default action unless the script inherited them as ignored. A failed
-# removal preserves the script's exit status.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+stop=
+report=
+status=
+line=
+# The stop trap uses a reported nonzero status as its exit code. A reported
+# 0 selects the signal exit code.
 trap 'trap "" HUP INT TERM
-record=
-[[ -z ${!-} ]] || builtin read -r -d "" record 2> /dev/null < "/proc/$!/stat" || :
-[[ ${record##*) } != ?" $$ "* ]] || kill -TERM "%?lane-supervise" 2> /dev/null || :
-stopped=0
-[[ -z ${!-} ]] || wait "$!" 2> /dev/null || stopped=$?
-trap : HUP INT TERM
-[[ -z "$answer" ]] || rm -rf -- "$answer" || :
-[[ $stopped != 125 ]] || exit 125' EXIT
-answer=$(mktemp -d --tmpdir measure.XXXXXXXXXX)
-trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 129))' HUP
-trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 130))' INT
-trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 143))' TERM
-{
+(builtin printf H >&"$stop") 2> /dev/null || :
+[[ $status != 0 ]] || status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
+exit "${status:-129}"' HUP
+trap 'trap "" HUP INT TERM
+(builtin printf I >&"$stop") 2> /dev/null || :
+[[ $status != 0 ]] || status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
+exit "${status:-130}"' INT
+trap 'trap "" HUP INT TERM
+(builtin printf T >&"$stop") 2> /dev/null || :
+[[ $status != 0 ]] || status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
+exit "${status:-143}"' TERM
+trap 'trap : HUP INT TERM
+[[ -z "$answer" ]] || command rm -rf -- "$answer" || :' EXIT
+# `mktemp` runs with HUP, INT and TERM ignored, so a signal to the script's
+# group leaves it to print the name of the directory it made.
+answer=$(trap "" HUP INT TERM; mktemp -d --tmpdir measure.XXXXXXXXXX)
+# The launcher's descriptors 3 and 4 are the stop end and the status end.
+# Inherited jobserver flags can identify those same descriptors as jobserver
+# endpoints.
+coproc holder {
   trap "" QUIT
-  exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-    "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable
-} <<< "$messages" > "$answer/campaign" &
-wait "$!"
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
-  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2
+  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
+  exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold 3 4 \
+    "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+    "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
+    3<&0 4>&1 <<< "$messages" > "$answer/campaign"
+}
+# Bash unsets `holder` and closes its descriptors when it reaps the
+# coprocess, so the descriptor move can fail. After a failed move, `stop` and
+# `report` name the null device, and the missing status line ends the script
+# with 125.
+{ exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
+  exec {stop}> /dev/null {report}< /dev/null
+status=
+line=
+# PIPE and XFSZ keep their inherited actions until a status read has ended,
+# so `2> /dev/null` sends Bash's own error line of a failed read to the null
+# device.
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+# With PIPE and XFSZ ignored, a write of the missing-status line to a pipe
+# whose read ends are closed, or to a file at its size limit, returns an
+# error; `|| :` lets the script continue.
+# `2> /dev/null` behind `>&2` sends Bash's own write-error message to the
+# null device, so when a stop signal interrupts a blocked write of the
+# missing-status message, the stop trap runs.
+[[ -n $status ]] || trap "" PIPE XFSZ
+[[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
+# When `status` differs from 0, the script sets HUP, INT and TERM to ignored
+# before descriptor cleanup, preserving `${status:-125}` as the exit status.
+[[ $status == 0 ]] || trap "" HUP INT TERM
+exec {stop}>&- {report}<&-
+stop=
+report=
+[[ $status == 0 ]] || exit "${status:-125}"
+if ! builtin mapfile -t lines 2> /dev/null < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
+  trap "" PIPE XFSZ
+  builtin printf '%s\n' "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2 2> /dev/null || :
+  trap "" HUP INT TERM
   exit 125
 fi
 campaign=${lines[0]}
-rm -rf -- "$answer"
+command rm -rf -- "$answer"
 answer=
 trap - EXIT HUP INT TERM
 
@@ -232,57 +290,75 @@ for profile in $profiles; do
   for first in $firsts; do echo "$profile $first"; done
 done > "$scratch/batches.list"
 
-# Under `set -m` the pool leads its own process group, and
-# `timeout --foreground` leaves each worker in that group, so one signal to
-# the group reaches every batch. A worker that outlasts SIGTERM gets SIGKILL
-# from its `timeout` 60 seconds later.
-# `reap` uses `:` for `HUP`, `INT` and `TERM` to preserve the script's exit
-# status during cleanup.
-pool=
-reap() {
-  trap : HUP INT TERM
-  if [[ -n "$pool" ]]; then kill -TERM -- "-$pool" 2> /dev/null || true; fi
-}
-trap reap EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-set -m
-xargs -a "$scratch/batches.list" -P "$workers" -n 2 sh -c 'seq "$2" $(($2 + width - 1)) |
+# The pool leads its own process group, and `timeout --foreground` leaves
+# each worker in that group, so a signal sent to the group reaches every
+# batch. A worker that outlasts SIGTERM gets SIGKILL from its `timeout` 60
+# seconds later.
+trap 'trap "" HUP INT TERM
+(builtin printf H >&"$stop") 2> /dev/null || :
+[[ $status != 0 ]] || status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
+exit "${status:-129}"' HUP
+trap 'trap "" HUP INT TERM
+(builtin printf I >&"$stop") 2> /dev/null || :
+[[ $status != 0 ]] || status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
+exit "${status:-130}"' INT
+trap 'trap "" HUP INT TERM
+(builtin printf T >&"$stop") 2> /dev/null || :
+[[ $status != 0 ]] || status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
+exit "${status:-143}"' TERM
+exec {out}>&1
+coproc holder {
+  trap "" QUIT
+  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
+  exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold --group 3 4 \
+    "$xargs" -a "$scratch/batches.list" -P "$workers" -n 2 sh -c 'seq "$2" $(($2 + width - 1)) |
   LD_LIBRARY_PATH="$archive/lib" LLVM_PROFILE_FILE="$scratch/prof/$1-$2-%p.profraw" \
   timeout --foreground --kill-after=60 "$batch_seconds" \
   "$archive/worker" --sweep "$scratch/manifests/$1.manifest" > "$scratch/out/$1-$2.out" ||
-  { echo "measure.sh: the batch $1 $2 exited $?" >&2; exit 255; }' sh < /dev/null &
-pool=$!
-set +m
-status=0
-wait "$pool" || status=$?
-if ((status != 0)); then exit "$status"; fi
-pool=
-
-# This `EXIT` trap stops `lane-supervise` as the trap over the first start
-# does. Until `lane-supervise` starts, `$!` holds the PID of the pool,
-# which Bash has reaped, so the trap's parent check fails for that PID.
-trap 'trap "" HUP INT TERM
-record=
-[[ -z ${!-} ]] || builtin read -r -d "" record 2> /dev/null < "/proc/$!/stat" || :
-[[ ${record##*) } != ?" $$ "* ]] || kill -TERM "%?lane-supervise" 2> /dev/null || :
-stopped=0
-[[ -z ${!-} ]] || wait "$!" 2> /dev/null || stopped=$?
-trap : HUP INT TERM
-[[ $stopped != 125 ]] || exit 125' EXIT
-trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 129))' HUP
-trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 130))' INT
-trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 143))' TERM
-{
+  { echo "measure.sh: the batch $1 $2 exited $?" >&2; exit 255; }' sh \
+    3<&0 4>&1 < /dev/null >&"$out" {out}>&-
+}
+{ exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
+  exec {stop}> /dev/null {report}< /dev/null
+status=
+line=
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+[[ -n $status ]] || trap "" PIPE XFSZ
+[[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
+[[ $status == 0 ]] || trap "" HUP INT TERM
+exec {stop}>&- {report}<&-
+stop=
+report=
+[[ $status == 0 ]] || exit "${status:-125}"
+coproc holder {
   trap "" QUIT
-  exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
+  exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold 3 4 \
+    "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
     "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
     "$scratch" "$profiles" "$recovery" "$restarts" \
-    "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build"
-} &
-wait "$!"
-trap - EXIT HUP INT TERM
+    "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build" \
+    3<&0 4>&1 < /dev/null >&"$out" {out}>&-
+}
+{ exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
+  exec {stop}> /dev/null {report}< /dev/null
+status=
+line=
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+[[ -n $status ]] || trap "" PIPE XFSZ
+[[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
+[[ $status == 0 ]] || trap "" HUP INT TERM
+exec {stop}>&- {report}<&- {out}>&-
+stop=
+report=
+[[ $status == 0 ]] || exit "${status:-125}"
+trap - HUP INT TERM
 cat "$scratch/violations.txt" >&2
 
 "$tools/llvm-profdata" merge -sparse -f "$scratch/merge.list" -o "$scratch/merged.profdata"

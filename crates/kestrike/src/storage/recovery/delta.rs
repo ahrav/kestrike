@@ -9,9 +9,12 @@
 //!   zero u8, len u16, seq u64, index u16, count u16` and `len` body bytes; a record is its `count` parts in index
 //!   order, and a part ends short of its block only when its record ends, so a record spans consecutive blocks.
 //! - A body is an INSERT (key, allocation, session, version, deadline, lifetime, tail, extent count and locators), a
-//!   REMOVE (the identity and a cause byte) or a REPLACE (a REMOVE body then an INSERT body) in one record, so a
-//!   replacement excludes its predecessor and installs its successor atomically (RECORD-ATOMIC). Multibyte fields
-//!   are little-endian, except the shard inside [`key`].
+//!   REMOVE (the identity and a cause byte) or a REPLACE (a REMOVE body then an INSERT body) in one record.
+//!   RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
+//!   decodes whole, every part arrived and [`Record::decode`] returning it. What each half of a decoded REPLACE then
+//!   does is the replay's: FRONTIER and NO-SKIP of `delta_replay`, under which the REMOVE half excludes its identity
+//!   also where the INSERT half fails the reader's check, which leaves a content hole in place of the insert.
+//!   Multibyte fields are little-endian, except the shard inside [`key`].
 
 use std::borrow::Cow;
 
@@ -114,7 +117,10 @@ pub enum Record {
         identity: Identity,
         cause: Cause,
     },
-    /// `old` leaves and `new` enters in one record; `cause` is `Evict` by the FILL writer's convention.
+    /// The removal of `old` and the insert of `new` in one record: neither applies until the record decodes whole
+    /// (RECORD-ATOMIC). A replay then excludes `old` whatever its check of `new` finds, and applies the insert of
+    /// `new` only where that check passes and the record stands before its suffix's first hole (FRONTIER and NO-SKIP
+    /// in `delta_replay`). `cause` is `Evict` by the FILL writer's convention.
     Replace {
         old: Identity,
         cause: Cause,
@@ -581,6 +587,15 @@ pub fn decode<'a>(
         len_units: 1,
         lengths: Some((0, layout.body_len())),
     };
+    #[cfg(test)]
+    if super::block::planted(super::block::Plant::MagicAlone)
+        && !matches!(
+            verify_header(crc, &config, bytes, &header),
+            Err(HeaderMismatch::Magic { .. })
+        )
+    {
+        return parts_of(&bytes[layout.header_bytes()..], parts);
+    }
     let verified = verify_header(crc, &config, bytes, &header).map_err(BlockHole::Header)?;
     let payload = &bytes[layout.header_bytes()..];
     #[cfg(test)]

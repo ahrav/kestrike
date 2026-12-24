@@ -1,7 +1,7 @@
 //! Each mint model line beginning with `  val witness<word> =` contributes one reach case, in file order, where a
 //! word character is one of Python 3.9's `\w` over Unicode 13.0.
 
-use super::dispatch::{Family, Module};
+use super::dispatch::{Family, Module, WitnessModel};
 use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::turned;
 use crate::json::Integer;
@@ -16,7 +16,10 @@ const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND), ("STARTS", "Set(0, 1)")];
 pub(super) const FAMILY: Family = Family {
     constants: CONSTANTS,
     module: &Module {
-        witness_model: Some("mint.qnt"),
+        witness_model: Some(WitnessModel {
+            file: "mint.qnt",
+            bare_names: false,
+        }),
         cases: |model| cases_with(model, MUTANTS),
     },
     inputs: |case, source| {
@@ -105,6 +108,8 @@ const LATE: (&str, &str) = (ACCEPTED,
     r#"val accepted = target == slot and (i.phase == "issued" or i.end == "Unknown") and i.sent == 0"#);
 #[rustfmt::skip]
 const BINDS: (&str, &str) = ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 1, bind: 1}}}");
+#[rustfmt::skip]
+const SKIPS: (&str, &str) = ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 2}}}");
 
 #[rustfmt::skip]
 const fn free(name: &'static str, invariant: &'static str, after: u64, mutation: (&'static str, &'static str))
@@ -141,8 +146,8 @@ const MUTANTS: &[Mutant<'static>] = &[
         ("bind: slot}", "bind: if (st.rec.bind > NOBODY) st.rec.bind else slot}")),
     free("mint-mutant-commit-keeps-the-value", "InDomain", 3,
         ("rec: {e: i.e + 1, ver: st.rec.ver + 1, bind: slot}", "rec: {...st.rec, ver: st.rec.ver + 1}")),
-    free("mint-mutant-write-skips-a-version", "InDomain", 1,
-        ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 2}}}")),
+    free("mint-mutant-write-skips-a-version", "InDomain", 1, SKIPS),
+    directed("mint-mutant-write-skips-a-version-at-the-write", "InDomain", &["write"], 1, SKIPS),
     directed("mint-mutant-write-moves-the-binding", "InDomain", &["write"], 1, BINDS),
     directed("mint-mutant-write-moves-the-fresh-binding", "InDomain", &["write"], 0, BINDS),
     free("mint-mutant-epoch-off-the-rule", "InDomain", 6,
@@ -206,7 +211,6 @@ pub(super) fn cases_with(
         cases.push(Case::try_from(pass)?);
         let mut reached = reached.fields().clone();
         reached.settings = settings;
-        reached.trace = Some(Integer::from(len + 1));
         cases.push(Case::try_from(reached)?);
     }
     for m in mutants {

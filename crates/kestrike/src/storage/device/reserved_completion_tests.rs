@@ -222,6 +222,7 @@ fn run(unwinds: bool, bystander: bool) -> Seen {
     let driver = Scripted {
         script: Rc::clone(&script),
     };
+    super::loss_pairing::unlatched::<Scripted>(&driver);
     let seen = {
         let mut table = CommandTable::new(driver, &arena, 4, &mut EngineBudget::new(usize::MAX))
             .map_err(|(error, _)| error)

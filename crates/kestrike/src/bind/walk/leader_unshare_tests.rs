@@ -41,8 +41,8 @@ use super::super::fixture::Fixture;
 use super::super::host::Host;
 use super::super::joined_threads::joined;
 use super::{
-    Directory, Facts, Listed, Node, Os, Procfs, ProcfsTable, Queue, Status, Walker, answer,
-    boot_ticks, decimal, ended, numbers_tasks_as_kcmp, shares_leader_table,
+    Directory, Facts, Listed, Node, Os, Procfs, ProcfsTable, Queue, Status, Unanswered, Walker,
+    answer, boot_ticks, decimal, ended, numbers_tasks_as_kcmp, shares_leader_table,
 };
 use crate::exact_child;
 
@@ -308,11 +308,11 @@ fn a_table_a_leader_unshares_behind_the_reading_of_its_table_is_read_again() {
                 walkers: 1,
             };
             assert!(facts.begun.is_some(), "premise: the boot clock is readable");
-            let found = Mutex::new(Some(Vec::new()));
+            let found = Mutex::new(Ok(Vec::new()));
             let matches = |found: Node| found == node;
             let round = |seen: &mut BTreeSet<Listed>| {
                 let Ok(root) = os.open(c".") else {
-                    return false;
+                    return Err(Unanswered::Unread);
                 };
                 let queue = Queue::<<Cued as Os>::Table>::default();
                 let listed = queue.list(&os, &root, seen);
@@ -325,9 +325,9 @@ fn a_table_a_leader_unshares_behind_the_reading_of_its_table_is_read_again() {
                 facts,
                 &found,
                 round,
-                Some((|| Some(0), || ())),
+                Some((|| Some(0), || Ok(()))),
             );
-            let answer = answer(found, walked);
+            let answer = answer(found, walked).ok();
             let (held, later) = installed.lock().unwrap().expect(
                 "premise: the walk opened the process's `task` directory, and the leader then \
                  unshared its table, opened the target and started a thread",

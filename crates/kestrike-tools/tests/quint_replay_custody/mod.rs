@@ -1933,7 +1933,9 @@ fn each_family_of_the_run_table_has_its_replay_here_or_beside() {
     let mut replayed: Vec<&str> = FAMILIES.iter().map(|family| family.name).collect();
     replayed.extend_from_slice(BESIDE);
     replayed.sort_unstable();
+    let born = crate::quint_starts::born_in_rust();
     let mut table = RUN_TABLE.to_vec();
+    table.retain(|name| born.iter().all(|listed| listed.family != *name));
     table.sort_unstable();
     assert_eq!(replayed, table);
 }

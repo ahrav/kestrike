@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use super::binding::{Binder, Host, OwnerLock, admitted_volume, spawn_quiet};
 use super::binding_tests::{Bound, SERIAL, UNRESTORED, locked};
 use super::commands::{Hand, Unit, custody_held, released, stop_run, taken, unwound};
+use super::commands_tests::state_scratch;
 use super::exercise::{record_name, start_record};
 use super::exercise_tests::base;
 use super::extend::{Extending, NOTIFY_SOCKET, ask, period};
@@ -58,7 +59,7 @@ fn an_ask_names_the_stop_timeout_and_repeats_each_quarter_of_it_or_each_second()
 
 #[test]
 fn the_asks_begin_at_once_repeat_each_period_and_end_with_the_value() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (socket, path) = bound_in(&scratch);
     let timeout = Duration::from_millis(80);
     let extending = Extending::begin(Some(path.as_os_str()), timeout).unwrap();
@@ -81,7 +82,8 @@ fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::SocketAddr;
     let scratch = Scratch::new();
-    let name = format!("kestrike-cell-extend-{}", scratch.path().display());
+    let root = scratch.path().file_name().unwrap().to_str().unwrap();
+    let name = format!("kestrike-cell-extend-{root}");
     let address = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
     let socket = UnixDatagram::bind_addr(&address).unwrap();
     socket.set_nonblocking(true).unwrap();
@@ -95,7 +97,7 @@ fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
 #[test]
 fn a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks() {
     use std::io::ErrorKind;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let timeout = Duration::from_secs(8);
     let begun = |named: Option<&str>, timeout| {
         let begun = Extending::begin(named.map(OsStr::new), timeout);
@@ -125,7 +127,7 @@ fn a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_ask
 #[test]
 fn a_first_ask_that_fails_is_counted_and_the_asks_go_on() {
     use std::io::ErrorKind;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let timeout = Duration::from_millis(80);
     let absent = scratch.path().join("absent");
     let unheard = Extending::begin(Some(absent.as_os_str()), timeout).unwrap();
@@ -181,7 +183,7 @@ const CASE: &str = concat!(
 /// During a panic's unwinding, the manager's drop reports the owner's captured error stream with the failed case.
 struct Manager {
     unit: String,
-    main: Child,
+    main: Owner,
     said: Listing,
     erred: Listing,
     socket: UnixDatagram,
@@ -190,13 +192,54 @@ struct Manager {
     killed: bool,
 }
 
+type Reader<'r> = &'r mut dyn FnMut(Box<dyn std::io::Read + Send>) -> std::io::Result<Listing>;
+
+fn read_over(pipe: Box<dyn std::io::Read + Send>) -> std::io::Result<Listing> {
+    Listing::over(pipe)
+}
+
 fn property<'w>(words: &'w [String], name: &str) -> Option<&'w str> {
     let named = format!("--property={name}=");
     words.iter().find_map(|word| word.strip_prefix(&named))
 }
 
+/// `Owner` attempts to kill and reap the main process on drop, including during unwinding. On reader refusal, `Manager::launched` returns the `Owner` to the caller.
+struct Owner(Child);
+
+impl Owner {
+    fn ended(&mut self) {
+        let _ = super::tools::stopped(String::new(), &mut self.0);
+        drop(self.0.stdin.take());
+    }
+}
+
+impl std::ops::Deref for Owner {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Owner {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.ended();
+    }
+}
+
 impl Manager {
-    fn launched(unit: String, words: &[String], root: &Path) -> Self {
+    fn launched(
+        unit: String,
+        words: &[String],
+        root: &Path,
+        read: Reader<'_>,
+    ) -> Result<Self, (Owner, String)> {
         let timeout = property(words, "TimeoutStopSec").unwrap();
         let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
         let notified = property(words, "NotifyAccess") == Some("main");
@@ -213,10 +256,22 @@ impl Manager {
         owner.stdin(Stdio::piped()).stderr(Stdio::piped());
         let spawned = owner.stdout(Stdio::piped()).spawn();
         drop(quiet);
-        let mut main = spawned.unwrap();
-        let said = Listing::over(main.stdout.take().unwrap()).unwrap();
-        let erred = Listing::over(main.stderr.take().unwrap()).unwrap();
-        Self {
+        let mut main = Owner(spawned.unwrap());
+        let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Child| {
+            read(pipe).map_err(|error| {
+                let refused = format!("the owner's reader: {:?}", error.kind());
+                super::tools::stopped(refused, main)
+            })
+        };
+        let said = match over(Box::new(main.stdout.take().unwrap()), &mut main) {
+            Ok(said) => said,
+            Err(refused) => return Err((main, refused)),
+        };
+        let erred = match over(Box::new(main.stderr.take().unwrap()), &mut main) {
+            Ok(erred) => erred,
+            Err(refused) => return Err((main, refused)),
+        };
+        Ok(Self {
             unit,
             main,
             said,
@@ -225,7 +280,7 @@ impl Manager {
             timeout: Duration::from_millis(timeout),
             notified,
             killed: false,
-        }
+        })
     }
 
     fn awaited(&mut self, mut reached: impl FnMut(&mut Self) -> bool, what: &str) {
@@ -253,11 +308,10 @@ impl Manager {
 
 impl Drop for Manager {
     fn drop(&mut self) {
-        let _ = self.main.kill();
-        let _ = self.main.wait();
         if !std::thread::panicking() {
             return;
         }
+        self.main.ended();
         let began = Instant::now();
         while !self.erred.ended && began.elapsed() < PATIENCE {
             let _ = self.erred.read(TICK);
@@ -310,6 +364,10 @@ impl Units for Manager {
             std::thread::sleep(TICK);
         }
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn file_size_limit() -> libc::rlimit {
@@ -354,7 +412,7 @@ fn owner_held(root: &Path) {
         limit_file_size(&restored);
     });
     let mut out = std::io::stdout().lock();
-    writeln!(out, "\n{HELD}")
+    writeln!(out, "\n{HELD} {}", std::process::id())
         .and_then(|()| out.flush())
         .unwrap();
     drop(out);
@@ -366,12 +424,47 @@ fn owner_held(root: &Path) {
         early: false,
         clock: &clock_us,
         read: &super::measure::kernel_node,
+        wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
         stop_asked: &|| false,
-        pause: &std::thread::sleep,
+        pause: &|delay, _| std::thread::sleep(delay),
     };
     let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
     assert!(!hand.parted(boot.to_owned(), &binding, unproven, (lock, None)));
     assert!(custody_held(&state, boot), "the hold ends behind the mark");
+}
+
+/// `probed` returns the `waitid` result for `owner`, with the OS error on `-1` and `None` otherwise. The probe returns immediately and leaves an exited child waitable. `__WNOTHREAD` restricts the probe to children of the calling thread.
+fn probed(owner: u32) -> (libc::c_int, Option<i32>) {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD;
+    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately if the owner is still running; `WNOWAIT` leaves an exited owner waitable.
+    let waited = unsafe { libc::waitid(libc::P_PID, owner, info.as_mut_ptr(), options) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    (waited, error.filter(|_| waited == -1))
+}
+
+/// `owner_told` parses the process ID between `HELD` and the next line feed, and returns `None` until that line feed is read.
+fn owner_told(said: &[u8]) -> Option<u32> {
+    let said = String::from_utf8_lossy(said);
+    let (_, behind) = said.split_once(HELD)?;
+    let (told, _) = behind.split_once('\n')?;
+    told.trim().parse().ok()
+}
+
+/// `held_over` reads the owner's standard output until `owner_told` finds a process ID.
+///
+/// # Panics
+///
+/// `held_over` panics if the output ends or `PATIENCE` elapses first.
+fn held_over(pipe: Box<dyn std::io::Read + Send>) -> std::io::Result<Listing> {
+    let (mut said, began) = (Listing::over(pipe)?, Instant::now());
+    while owner_told(&said.text).is_none() {
+        let waiting = !said.ended && began.elapsed() < PATIENCE;
+        let told = String::from_utf8_lossy(&said.text);
+        assert!(waiting, "premise: the owner reaches its hold: {told}");
+        let _ = said.read(TICK);
+    }
+    Ok(said)
 }
 
 fn hasty() -> impl FnMut() -> Option<u64> {
@@ -388,35 +481,57 @@ enum By {
     Stop,
 }
 
-fn held_through_a_stop_of_its_unit(by: By) {
-    assert_eq!(super::tools::children_awaited(), Ok(()));
-    let bound = Bound::on("nvme");
-    let (state, pair) = (bound.state.as_path(), bound.mappings.pair());
-    let boot = pair.1;
+fn started_on_record() -> (Bound, super::inputs::Base) {
+    let bound = Bound::under(state_scratch(), "nvme");
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
     let mut base = base(state);
     base.limit_s = LIMIT_S;
     let identity = super::record::identity(&base, SERIAL, "nvme1n1");
-    state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let held = bound.held();
+    state::publish(&held, super::record::IDENTITY, identity.as_bytes()).unwrap();
     let start = start_record(&base, 1, boot, (1, None, None), true);
-    state::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    state::publish(&held, &record_name("start", 1), start.as_bytes()).unwrap();
+    (bound, base)
+}
+
+fn held_through_a_stop_of_its_unit(by: By) {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (bound, base) = started_on_record();
+    let (state, pair) = (bound.state.as_path(), bound.mappings.pair());
+    let boot = pair.1;
     let admitted = admitted_volume(&locked(state), pair, SERIAL, None).unwrap();
     let (binder, record) = (bound.binder(), bound.record());
     assert!(record.is_some(), "premise: the device is bound on record");
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
     let unit = unit_name(&base, 1);
-    let words = cased_words(&unit, base.limit_s, (&[], &[]), "/opt/kestrike-test", CASE);
-    let mut manager = Manager::launched(unit, &words, state.parent().unwrap());
-    let held = |manager: &mut Manager| {
-        let said = manager.said.text.windows(HELD.len());
-        said.into_iter().any(|line| line == HELD.as_bytes())
-    };
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    );
+    let root = state.parent().unwrap();
+    let launched = Manager::launched(unit, &words, root, &mut read_over);
+    let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
+    let held = |manager: &mut Manager| owner_told(&manager.said.text).is_some();
     manager.awaited(held, "the owner reaches its hand-back");
     let custody = (Some(boot), false);
+    let dir = std::fs::File::open(state).unwrap();
     let mut clock = hasty();
     let stopped = match by {
         By::Start => {
             let serial = admitted.serial();
-            let release = |limit| released(&binder, serial, Some(&admitted), (&mut clock, limit));
+            let release = |limit| {
+                released(
+                    &binder,
+                    serial,
+                    Some(&admitted),
+                    (&mut clock, limit),
+                    base.limit_s,
+                )
+                .0
+            };
             unwound(
                 Ok(Unit::Own),
                 (&mut manager, &base, 1),
@@ -425,9 +540,17 @@ fn held_through_a_stop_of_its_unit(by: By) {
             )
         }
         By::Stop => {
-            let release =
-                |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
-            let exit = stop_run(&base, &mut manager, &mut clock_us, release, custody);
+            let release = |serial: &str, limit| {
+                released(&binder, serial, None, (&mut clock, limit), base.limit_s)
+            };
+            let exit = stop_run(
+                &base,
+                &dir,
+                &mut manager,
+                &mut clock_us,
+                || Ok(release),
+                custody,
+            );
             Err(format!("stop exits {exit}"))
         }
     };
@@ -466,8 +589,16 @@ fn held_through_a_stop_of_its_unit(by: By) {
     assert!(custody_held(state, boot), "{by:?}: the mark stands");
     drop(locked(state));
     let mut clock = hasty();
-    let release = |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
-    let exit = stop_run(&base, &mut manager, &mut clock_us, release, custody);
+    let release =
+        |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit), base.limit_s);
+    let exit = stop_run(
+        &base,
+        &dir,
+        &mut manager,
+        &mut clock_us,
+        || Ok(release),
+        custody,
+    );
     assert_eq!(exit, 1, "{by:?}: stop behind the mark");
     assert!(
         bound.record() == record,
@@ -504,15 +635,25 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
     );
     assert_eq!(super::tools::children_awaited(), Ok(()));
     if let Some(root) = std::env::var_os(ENDED) {
-        let words = cased_words("unit", LIMIT_S, (&[], &[]), "/opt/kestrike-test", CASE);
-        let mut manager = Manager::launched("unit".to_owned(), &words, Path::new(&root));
+        let words = cased_words(
+            "unit",
+            LIMIT_S,
+            (&[], &[]),
+            "/opt/kestrike-test",
+            (CASE, super::subcommands::Started::Case),
+        );
+        let launched =
+            Manager::launched("unit".to_owned(), &words, Path::new(&root), &mut read_over);
+        let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
         manager.awaited(|manager| !manager.running(), "the owner ends");
         panic!("{OVER}");
     }
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let said = scratch.path().join("stderr");
     let mut child = super::tools_tests::launcher(NAME, &said);
-    child.env(ENDED, scratch.path());
+    child
+        .env(ENDED, scratch.path())
+        .env_remove("RUST_TEST_NOCAPTURE");
     let ran = super::commands_tests::ran_as_a_child(NAME, child, true, clock_us);
     let said = super::tools_tests::error_stream(&said);
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
@@ -520,4 +661,90 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
     assert!(failed, "premise: {status:?}\n{printed}\n{said}");
     let owner_s = said.contains(CASE) && said.contains("panicked at ");
     assert!(owner_s, "{said:?}\n{printed}");
+}
+
+#[test]
+fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (bound, base) = started_on_record();
+    let unit = unit_name(&base, 1);
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    );
+    let root = bound.state.parent().unwrap();
+    let mut readers = 0;
+    let mut refusing = |pipe: Box<dyn std::io::Read + Send>| {
+        readers += 1;
+        if readers > 1 {
+            return Err(std::io::ErrorKind::OutOfMemory.into());
+        }
+        held_over(pipe)
+    };
+    let launched = Manager::launched(unit, &words, root, &mut refusing);
+    let Err((mut owner, refused)) = launched else {
+        panic!("a manager stands behind its second reader's refusal");
+    };
+    assert_eq!(readers, 2, "the second reader is refused");
+    assert_eq!(refused, "the owner's reader: OutOfMemory");
+    assert_eq!(
+        probed(owner.id()),
+        (-1, Some(libc::ECHILD)),
+        "the owner is reaped"
+    );
+    let ended = owner.try_wait().unwrap().and_then(|status| status.signal());
+    assert_eq!(
+        ended,
+        Some(libc::SIGKILL),
+        "the owner holds while its input stays open, so the manager's kill ends it"
+    );
+}
+
+const FAILED_PREMISE: &str = "premise: the reader's own check fails";
+
+#[test]
+fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (bound, base) = started_on_record();
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
+    let unit = unit_name(&base, 1);
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    );
+    let root = state.parent().unwrap();
+    let told = std::cell::Cell::new(None);
+    let mut failing = |pipe: Box<dyn std::io::Read + Send>| -> std::io::Result<Listing> {
+        told.set(owner_told(&held_over(pipe)?.text));
+        panic!("{FAILED_PREMISE}");
+    };
+    let launched = || Manager::launched(unit, &words, root, &mut failing).map(drop);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(launched));
+    let unwound = unwound.map(|launched| launched.map_err(|(_, refused)| refused));
+    let line = unwound.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let failed = Err(Some(FAILED_PREMISE.to_owned()));
+    assert_eq!(line, failed, "the reader's panic leaves the launch");
+    let owner = told.get().expect("the owner tells its process ID");
+    assert_eq!(
+        probed(owner),
+        (-1, Some(libc::ECHILD)),
+        "the owner is reaped"
+    );
+    assert!(
+        !custody_held(state, boot),
+        "the owner writes its mark once its input closes, so a kill ahead of that close ended it"
+    );
+    let free = OwnerLock::acquire(state).map(drop);
+    assert_eq!(
+        free.map_err(|error| error.kind()),
+        Ok(()),
+        "the owner's lock"
+    );
 }

@@ -137,6 +137,10 @@ impl<'p> Fetcher<'p> {
         self.core.error(&mut self.requests, session, header);
     }
 
+    pub(super) fn parked(&mut self, session: Admitted, header: &Header) {
+        self.core.parked(&mut self.requests, session, header);
+    }
+
     pub(super) fn cancel(&mut self, id: RequestId) {
         self.core.cancel(&mut self.requests, id);
     }
@@ -2271,6 +2275,43 @@ pub(super) fn start_for(get: &Header, total: u64) -> Header {
     }
 }
 
+#[test]
+fn an_owner_s_miss_behind_a_bound_start_ends_the_request_missing_with_its_start_admitted() {
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = Fetcher::new(
+        FETCH,
+        RequestTable::new(2, 1, 2),
+        &releases,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    client.start(SESSION, &start_for(&get, 100), 1_000);
+    assert_eq!(
+        client.outcome(id),
+        None,
+        "premise: the START bound the manifest"
+    );
+    client.error(
+        SESSION,
+        &Header {
+            kind: Kind::Error,
+            status: Status::Missing as u16,
+            ..get
+        },
+    );
+    let terminal = client.core.terminal(&client.requests, id).unwrap();
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        (terminal.outcome, terminal.decided_by, admitted),
+        (Outcome::Missing, Decider::Owner, Some(1)),
+        "the owner's miss ends a request whose START the client admitted and handed no fragment of"
+    );
+}
+
 /// Wire statuses 1 through 24, plus 0 and `u16::MAX`, which lie outside the named range 1 through 28, end a request as the table says: `Incomplete` whenever a fragment was handed out; before that a miss for `Missing` and `Expired`, pressure for the pressure statuses, and failure for the rest. The client reads 0 and `u16::MAX` as `InvalidRequest`; the test spells that status literally, so a decoding that maps either value to a status other than `InvalidRequest` fails the comparison.
 #[test]
 fn every_error_status_maps_to_its_outcome() {
@@ -2386,6 +2427,12 @@ fn cancels_exhaustion_and_oversize_starts_end_explicitly() {
     let get = last_sent(&mut client, 0);
     client.start(SESSION, &start_for(&get, 1001), 5_000);
     assert_eq!(client.outcome(id), Some(Outcome::Failed(Status::TooLarge)));
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        admitted,
+        Some(1),
+        "the START above the caps counts as a frame the client admitted"
+    );
     assert_eq!(
         cancels(&mut client, 5_000),
         [(Kind::Cancel, Status::Cancelled as u16)]
@@ -3374,7 +3421,7 @@ fn cross_every_call<'p>(
     });
     let ask = ask.expect("the GET");
     let start = start_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 16] = [
+    let calls: [(&str, CrossedCall<'p, '_>); 17] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3410,6 +3457,10 @@ fn cross_every_call<'p>(
         (
             "error",
             Box::new(|core, requests| core.error(requests, SESSION, &start)),
+        ),
+        (
+            "parked",
+            Box::new(|core, requests| core.parked(requests, SESSION, &ask.header)),
         ),
         (
             "cancel",
@@ -4371,7 +4422,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
 );
 
 /// A fetch core over a 4-slot, one-peer table that retries every `retry_us`, at most `attempts` times.
-fn limited<'p>(releases: &'p Releases, retry_us: u64, attempts: u32) -> Fetcher<'p> {
+pub(super) fn limited<'p>(releases: &'p Releases, retry_us: u64, attempts: u32) -> Fetcher<'p> {
     let config = FetchConfig {
         retry_us,
         attempts,

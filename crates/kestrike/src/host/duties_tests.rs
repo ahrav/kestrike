@@ -10,7 +10,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::fresh::tests::holder;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Ancestry, Namespace, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Ancestry, Namespace, Record, ShardRecord, Suffix, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::restart::tests::{shard_now, volume_id};
 use crate::failover::serving::{Cause, Event};
@@ -694,11 +694,13 @@ fn a_reservation_the_chain_refuses_stops_the_open() {
 }
 
 #[test]
-fn an_open_over_a_busy_capture_mutex_repeats_over_its_reservation() {
+fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_and_opens() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let before = shard_commits(&stage.store);
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
         let storage = stage.storage;
+        let store = stage.store.clone();
+        let recorded = shard_now(&store).ancestry.as_slice()[0];
         let (mut busy, mut opens) = (false, Vec::new());
         let opened = Cell::new(false);
         let (served, _) = stage.serve_until(
@@ -720,7 +722,8 @@ fn an_open_over_a_busy_capture_mutex_repeats_over_its_reservation() {
                     duties.turn(owner, now)
                 };
                 if due && duties.open == Open::Opening && duties.writing {
-                    opens.push((now, writes(&calls).len() - from));
+                    let chain = shard_now(&store).ancestry.as_slice().to_vec();
+                    opens.push((now, writes(&calls).len() - from, chain));
                 }
                 opened.set(duties.open == Open::Opened && log_open(storage));
                 exit
@@ -729,8 +732,28 @@ fn an_open_over_a_busy_capture_mutex_repeats_over_its_reservation() {
         assert_eq!(served.exit, Exit::Stopped);
         assert_eq!(opens.len(), 2, "{opens:?}");
         assert!(opens[1].0 >= opens[0].0 + VIEW_US, "{opens:?}");
-        assert_eq!(opens[1].1, 0, "the repeat issues no store request");
+        assert_eq!(
+            (opens[0].1, opens[1].1),
+            (1, 1),
+            "the open over the busy mutex writes the certification alone, and the repeat the reservation"
+        );
         assert_eq!(shard_commits(&stage.store) - before, 3);
+        let certified = Suffix {
+            certified: recorded.start + 1,
+            ..recorded
+        };
+        let reserved = Suffix {
+            session: opens[1].2.last().map_or(0, |own| own.session),
+            start: recorded.end,
+            certified: recorded.end,
+            end: recorded.end + bounds().step,
+        };
+        assert_ne!(reserved.session, recorded.session);
+        assert_eq!(
+            (opens[0].2.as_slice(), opens[1].2.as_slice()),
+            (&[certified][..], &[certified, reserved][..]),
+            "the record after the open over the busy mutex and after its repeat"
+        );
         let own = shard_now(&stage.store).ancestry.as_slice().len();
         assert_eq!(own, 2, "the predecessor and one suffix of the tenure");
     });
@@ -1324,7 +1347,7 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                Client::open(gated, SharedLog::default()).unwrap(),
+                &mut Some(Client::open(gated, SharedLog::default()).unwrap()),
                 storage,
                 CpuSet::current().unwrap(),
             )
@@ -1354,7 +1377,7 @@ fn a_threaded_lane_runs_the_whole_open_on_the_lane_thread() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                locked_client(&store),
+                &mut Some(locked_client(&store)),
                 storage,
                 CpuSet::current().unwrap(),
             )
@@ -1433,6 +1456,35 @@ pub(super) fn planted() -> bool {
 
 pub(super) fn unbounded() -> bool {
     UNBOUNDED_BINDING.with(Cell::get)
+}
+
+/// A builder of the duties, as a case that plants an unwind inside one names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Builder {
+    New,
+    Capturing,
+    Rolling,
+    Requesting,
+    Linked,
+}
+
+thread_local! {
+    /// The builder whose next run on this thread unwinds.
+    static UNWINDING: Cell<Option<Builder>> = const { Cell::new(None) };
+}
+
+/// Plants an unwind inside the next run of `builder` on this thread.
+pub(crate) fn unwind_in(builder: Builder) {
+    UNWINDING.set(Some(builder));
+}
+
+/// Runs inside each builder of the duties, ahead of the step that changes them: unwinds once where a case planted
+/// an unwind inside `builder`.
+pub(in crate::host) fn building(builder: Builder) {
+    if UNWINDING.get() == Some(builder) {
+        UNWINDING.set(None);
+        panic!("the builder {builder:?} unwinds");
+    }
 }
 
 /// Whether a planted control that a turn of the serving duties reaches with no capture policy and no planned exit

@@ -46,7 +46,14 @@
 //! check passed, including a `Stale` or `Duplicate` replay-window refusal,
 //! matching the model's session-only data check. Sequences and epochs are
 //! relabelled by rank exactly as the model relabels them. The comparison
-//! covers exactly these fields.
+//! covers exactly these fields. The model's client also keeps the bootstrap
+//! sequence of its pending handshake's first CONFIRM, which the comparison
+//! leaves out: the session table holds no such field. The comparison holds
+//! the two counts the table reads that sequence from, the bootstrap count as
+//! a rank and the CONFIRM repeats exactly, and each READY's verdict. A rank
+//! does not give a difference, so those do not determine the model's value:
+//! the model's lower bound is exercised where a trace delivers a READY behind
+//! a repeat, which one committed fixture does.
 //!
 //! A divergence names the action index, the field and both values. A driver
 //! panic names its class: code defect, driver defect, unsupported schedule or
@@ -62,7 +69,16 @@
 //! and 5000 samples of 30 steps; `repeat_then_rekey.itf.json` from
 //! `noRekeyAfterRepeat` with `--step bootstrapThenRekey` at seed `0x1`, 2000
 //! samples of 12 steps; `reopen_window.itf.json` from `noReopenWindow` with
-//! `--step openThenReopen` at seed `0x1`, 500 samples of 30 steps.
+//! `--step openThenReopen` at seed `0x1`, 500 samples of 30 steps;
+//! `ready_behind_repeat.itf.json` from `noRekeyAfterRepeat` with
+//! `--step bootstrapThenRekey` at seed `0x13`, 2000 samples of 12 steps. At
+//! that seed the counterexample's re-key follows an activation: client c1
+//! repeats its CONFIRM while the first one is on its way to the owner, the
+//! owner activates on the first one, c1 reads the READY to it behind that
+//! repeat and activates, and the repeat count the re-key finds positive is
+//! the activated handshake's. That fixture is the one replayed trace in which
+//! a client reads a READY behind a repeat of its CONFIRM: the traces generated
+//! at the replay's seeds deliver none.
 //!
 //! The generated replay runs 50 traces of `replay.qnt`'s `step` and 10 of
 //! its `openThenReopen` recipe, whose traces are traces of `step` restricted
@@ -1134,6 +1150,7 @@ const CLEAN: &str = include_str!("q1_fixtures/clean_activation.itf.json");
 const DISPLACEMENT: &str = include_str!("q1_fixtures/pending_displacement.itf.json");
 const REPEAT_THEN_REKEY: &str = include_str!("q1_fixtures/repeat_then_rekey.itf.json");
 const REOPEN_WINDOW: &str = include_str!("q1_fixtures/reopen_window.itf.json");
+const READY_BEHIND_REPEAT: &str = include_str!("q1_fixtures/ready_behind_repeat.itf.json");
 
 /// A clean activation replays: every action executes and every projected state matches.
 #[test]
@@ -1226,6 +1243,45 @@ fn the_reopen_window_fixture_replays() {
         "the owner holds the later handshake of the same client nonce"
     );
     assert_eq!(replay(REOPEN_WINDOW), Ok(steps.len()));
+}
+
+/// The READY-behind-repeat fixture replays: client c1 repeats its CONFIRM while the first one is on its way to the owner, the owner activates on the first one, and the READY to it, which echoes a bootstrap sequence below the client's last, activates the session; a re-key, read with c1's repeat count still positive, ends the trace. Every projected state matches. The session table takes the READY as the model does, so a table that takes only the echo of the last bootstrap frame diverges at the action that delivers it.
+#[test]
+fn the_ready_behind_repeat_fixture_replays() {
+    let steps = recorded(READY_BEHIND_REPEAT);
+    let (first, before_last, last) = match steps.as_slice() {
+        [first, .., before_last, last] => (first, before_last, last),
+        _ => panic!("the trace holds three states or more"),
+    };
+    assert_eq!(
+        (
+            first.action.as_str(),
+            last.action.as_str(),
+            before_last.expected.s.clients["c1"].repeats > 0
+        ),
+        ("init", "rekey", true),
+        "the trace runs from its first state to a re-key that finds c1's repeat count positive"
+    );
+    let delivers_a_ready =
+        |step: &Recorded| step.f.as_ref().is_some_and(|frame| frame.kind == "ready");
+    let at = (steps.iter().position(delivers_a_ready)).expect("the trace delivers a READY");
+    let (step, before) = (&steps[at], &steps[at - 1].expected.s.clients["c1"]);
+    let ready = step.f.as_ref().expect("the step delivers a frame");
+    assert_eq!(
+        (
+            step.action.as_str(),
+            ready.peer.as_str(),
+            step.expected.last.verdict.as_str(),
+            steps.iter().filter(|step| delivers_a_ready(step)).count()
+        ),
+        ("deliverToClient", "c1", "activated", 1),
+        "the trace's one READY is delivered to c1 and activates it"
+    );
+    assert!(
+        before.repeats > 0 && 0 < ready.seq && ready.seq < before.sent,
+        "the READY echoes a CONFIRM that c1 has since repeated"
+    );
+    assert_eq!(replay(READY_BEHIND_REPEAT), Ok(steps.len()));
 }
 
 /// The comparison names the action index, the field and both values: a fixture whose recorded verdict at one action is altered, or with one action removed, fails at that action.

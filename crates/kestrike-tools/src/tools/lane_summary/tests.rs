@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Stdio};
 
-use super::report::{Host, Ran, captured, command};
+use super::report::{Host, Ran, captured, command, vacant};
 use super::{USAGE, answer};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -75,6 +75,39 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
 #[test]
 fn each_recorded_lane_summary_prints_the_program_s_lines() {
     replay(include_str!("report_recorded.json"), ended);
+}
+
+#[test]
+fn a_failed_open_reads_as_no_failure_only_in_an_evidence_directory_with_no_entry_at_the_name() {
+    let scratch = Scratch::new("vacant");
+    let evidence = scratch.0.join("evidence");
+    let path = evidence.join("failure.txt");
+    let held = |code: i32| vacant(&evidence, &path, &std::io::Error::from_raw_os_error(code));
+    let mut read = vec![("no evidence directory", held(libc::ENOENT))];
+    fs::write(&evidence, "").expect("the file at the evidence path is written");
+    read.push(("a file at the evidence path", held(libc::ENOTDIR)));
+    fs::remove_file(&evidence).expect("the file at the evidence path is removed");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    read.push(("a directory with no entry at the name", held(libc::ENOENT)));
+    read.push(("that directory and a denied open", held(libc::EACCES)));
+    fs::write(&path, "a refusal\n").expect("the failure is written");
+    read.push(("an entry behind an open's ENOENT", held(libc::ENOENT)));
+    read.push(("an entry behind an open's ENOTDIR", held(libc::ENOTDIR)));
+    fs::remove_file(&path).expect("the failure is removed");
+    std::os::unix::fs::symlink(evidence.join("absent"), &path).expect("the link is made");
+    read.push(("a link to an absent name", held(libc::ENOENT)));
+    assert_eq!(
+        read,
+        [
+            ("no evidence directory", false),
+            ("a file at the evidence path", false),
+            ("a directory with no entry at the name", true),
+            ("that directory and a denied open", false),
+            ("an entry behind an open's ENOENT", false),
+            ("an entry behind an open's ENOTDIR", false),
+            ("a link to an absent name", false),
+        ]
+    );
 }
 
 /// `ten_slowest` returns `<numeric name suffix> <seconds>` entries in Kani summary order for a
@@ -171,6 +204,18 @@ fn a_started_command_reads_the_end_of_input() {
     assert_eq!(
         (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
         (0, "1\n", "")
+    );
+}
+
+#[test]
+fn a_started_command_s_streams_read_a_carriage_return_as_a_line_feed() {
+    let script = r"printf 'a\r\nb\rc\n'; printf 'd\r\n' >&2";
+    let words = ["/bin/sh", "-c", script].map(OsStr::new);
+    let environ: Environ = std::env::vars_os().collect();
+    let ran = command(Path::new("."), &environ, &words).expect("the shell starts");
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (0, "a\nb\nc\n", "d\n")
     );
 }
 
@@ -371,11 +416,24 @@ fn a_second_run_that_starts_no_test_is_a_fault() {
     );
 }
 
+#[test]
+fn a_second_run_that_leaves_its_start_unclaimed_is_a_fault() {
+    let second = rerun_with_open_input(module_path!(), "a_command_of_no_word_is_refused");
+    let report = second
+        .expect("this run is the first")
+        .expect_err("an unclaimed start is a fault");
+    assert!(
+        report.contains("left its start unclaimed") && report.contains("1 passed"),
+        "{report}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
     use std::io::Write as _;
 
+    use crate::red_green::evidence::STREAMS;
     use crate::red_green::expected::unframed;
     use crate::test_run::summaries;
     use crate::text::Text;
@@ -409,13 +467,13 @@ fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
         stdout.contains("\n| test result: FAILED. 0 passed; 1 failed;"),
         "{report}"
     );
-    assert_eq!(stderr, format!("| {DECOY}\n| {ERROR}\n"), "{report}");
+    assert_eq!(stderr, format!("| {DECOY}\n| {ERROR}\n\n"), "{report}");
     assert_eq!(
         summaries(&Text::from(report.as_str())),
         Vec::<Text>::new(),
         "{report}"
     );
-    let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"));
+    let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"), STREAMS[0]);
     for held in [PRINTED, PAYLOAD, ERROR] {
         assert!(kept.contains(&Text::from(held)), "{held:?} in {kept:?}");
     }

@@ -173,6 +173,114 @@ fn a_directory_of_shards_off_the_two_names_is_incomplete_ahead_of_the_registry()
     }
 }
 
+/// A revision that the join's judged one, forty `f`, is not.
+const EARLIER: &str = "1111111111111111111111111111111111111111";
+
+/// What a row of the mixed joins changes in a join: it returns the directory of the shard
+/// whose results the row then states at another revision.
+type Mixed = fn(&Join) -> PathBuf;
+
+/// A join that ends as incomplete or as a mismatch is held to the judged revision by each
+/// `results.json` under its `shards`, so no such ending names a commit that a shard was not
+/// made at. Each row first ends as its refusal, with every result at the judged revision, and
+/// then, with the results of one shard at another revision, as the tool failure of mixed
+/// commits: a join that lacks a shard's directory, by the results of the shard it holds; a
+/// shard under another attempt's name; a third directory with results; a `shards` that is a
+/// link; and a join of the two names whose first shard ends the judgment, interrupted or by a
+/// case it refused, by the results of the second shard, which the judgment did not reach. The
+/// comparison's read stands among the join's reads.
+#[test]
+fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
+    let interrupted = "the run was interrupted (exit 124)";
+    let refused = "the runner exited 1: it refused made-b by its outcome: its outcome";
+    let rows: [(&str, Mixed, (Code, &str, &str)); 6] = [
+        (
+            "a join that lacks shard 1's directory",
+            |join| {
+                fs::remove_dir_all(join.shard(1)).expect("the shard is removed");
+                join.shard(0)
+            },
+            (Code::Incomplete, PRECISELY, "exhausted"),
+        ),
+        (
+            "a shard under another attempt's name",
+            |join| {
+                let other = join.evidence().join("shards/quint-shard-1-42-2");
+                fs::rename(join.shard(1), &other).expect("the shard is renamed");
+                other
+            },
+            (Code::Incomplete, PRECISELY, "exhausted"),
+        ),
+        (
+            "a third directory with results",
+            |join| {
+                let extra = join.evidence().join("shards/extra");
+                copied(&join.shard(1), &extra);
+                extra
+            },
+            (Code::Incomplete, PRECISELY, "exhausted"),
+        ),
+        (
+            "a shards that is a link",
+            |join| {
+                let shards = join.evidence().join("shards");
+                linked(&shards, &join.built.scratch.0.join("kept"));
+                join.shard(1)
+            },
+            (Code::Incomplete, PRECISELY, "exhausted"),
+        ),
+        (
+            "the first shard interrupted, by the second shard's results",
+            |join| {
+                fs::write(join.shard(0).join("quint.exit"), "124\n").expect("the exit is written");
+                join.shard(1)
+            },
+            (Code::Incomplete, interrupted, "timeout"),
+        ),
+        (
+            "the first shard refused a case, by the second shard's results",
+            |join| {
+                fs::write(join.shard(0).join("quint.exit"), "1\n").expect("the exit is written");
+                rewritten(&join.shard(0).join("results.json"), |results| {
+                    let failure = r#"{"case": "made-b", "reason": "its outcome"}"#;
+                    let failure = json::parse_unique(failure).expect("a failure");
+                    results.insert("failure", failure);
+                });
+                join.shard(1)
+            },
+            (Code::Mismatch, refused, "completed"),
+        ),
+    ];
+    let judged = "f".repeat(40);
+    let mixed = format!("runner revision '{EARLIER}' differs from receipt revision '{judged}'");
+    for (shows, change, stands) in rows {
+        let join = Join::new();
+        let shard = change(&join);
+        let (control, _, _) = join.judged(None);
+        assert_eq!(refusal(&control), stands, "{shows}");
+        rewritten(&shard.join("results.json"), |results| {
+            results.insert("revision", Value::String(EARLIER.into()));
+        });
+        let (found, _, reads) = join.judged(None);
+        let ended = (Code::ToolFailure, mixed.as_str(), "tool failure");
+        assert_eq!(refusal(&found), ended, "{shows}");
+        let name = shard.file_name().expect("the shard's name");
+        let results = Path::new("shards").join(name).join("results.json");
+        assert!(reads.digest(&results).is_some(), "{shows}: the read");
+    }
+    let join = Join::new();
+    fs::remove_dir_all(join.shard(1)).expect("the shard is removed");
+    fs::write(join.shard(0).join("results.json"), "no JSON").expect("the results are written");
+    let (found, _, _) = join.judged(None);
+    let (code, reason, _) = refusal(&found);
+    assert_eq!(
+        code,
+        Code::ToolFailure,
+        "results that are no JSON: {reason}"
+    );
+    assert!(reason.contains("results.json"), "{reason}");
+}
+
 #[test]
 fn a_shard_off_its_layout_is_a_tool_failure_that_keeps_the_entries_before_it() {
     let misplaced = "Quint shard 1 is not an artifact directory";

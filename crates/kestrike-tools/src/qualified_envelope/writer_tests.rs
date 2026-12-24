@@ -19,11 +19,11 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch as Owned;
 use crate::python::{hexdigest, truthy};
 use crate::qualified_envelope::records::{
-    Unread, checkout_path, exhausted, pure, read_closed, read_json, sha256,
+    LINEAGE_LINE, Unread, checkout_path, exhausted, lineage, pure, read_closed, read_json, sha256,
 };
 use crate::qualified_envelope::{
-    ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, WriterFault,
-    deadline_gaps, envelope, envelope_text, measurement_gaps,
+    ACCELERATORS, Accel, ArchiveRows, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run,
+    WriterFault, deadline_gaps, envelope, envelope_text, measurement_gaps,
 };
 use crate::text::Text;
 
@@ -135,7 +135,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// `top` and `case` stand side by side inside `owned`, which the case made and removes.
-struct Scratch {
+struct Bench {
     top: PathBuf,
     case: PathBuf,
     locked: Vec<(Root, Vec<OsString>)>,
@@ -267,7 +267,7 @@ fn unlinked(root: &Path, names: &[OsString]) -> bool {
     })
 }
 
-impl Scratch {
+impl Bench {
     fn new() -> Self {
         Self::within(Owned::new("envelope"))
     }
@@ -472,7 +472,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Bench {
     fn drop(&mut self) {
         for (root, names) in &self.locked {
             let root = self.root(*root);
@@ -520,7 +520,7 @@ enum Found {
     Fault(String),
 }
 
-fn arguments(row: &Row, scratch: &Scratch) -> Args {
+fn arguments(row: &Row, scratch: &Bench) -> Args {
     let word = |name: &str| {
         scratch.place(text(
             row.args.get(name).expect("a row holds each argument"),
@@ -541,6 +541,7 @@ fn arguments(row: &Row, scratch: &Scratch) -> Args {
             compilers: word("compilers"),
             configure: word("configure"),
             archives: word("archives"),
+            archive_rows: None,
             lineage: word("lineage"),
             runtime: word("runtime"),
             rustc: word("rustc"),
@@ -550,6 +551,7 @@ fn arguments(row: &Row, scratch: &Scratch) -> Args {
         }),
         Domain::Qemu => Args::Qemu(QemuArgs {
             artifact: word("artifact"),
+            archive_rows: None,
             compilers: word("compilers"),
             configure: word("configure"),
             lineage: word("lineage"),
@@ -573,10 +575,15 @@ fn arguments(row: &Row, scratch: &Scratch) -> Args {
 /// The writer's outcome on `row` over its own scratch directories, or `None` for a row that `locks`
 /// where the effective user is the superuser.
 fn found(row: &Row) -> Option<Found> {
-    (!(locks(row) && superuser())).then(|| found_in(row, Scratch::new()))
+    (!(locks(row) && superuser())).then(|| found_in(row, Bench::new()))
 }
 
-fn found_in(row: &Row, mut scratch: Scratch) -> Found {
+fn found_in(row: &Row, scratch: Bench) -> Found {
+    found_with(row, scratch, |_, _| {})
+}
+
+/// The `edit` hook lets tests modify planted files or prepared arguments before the writer runs.
+fn found_with(row: &Row, mut scratch: Bench, edit: impl FnOnce(&Bench, &mut Args)) -> Found {
     let layout = document()
         .get("layout")
         .expect("the document holds its layout");
@@ -586,12 +593,9 @@ fn found_in(row: &Row, mut scratch: Scratch) -> Found {
         attempt: variable("GITHUB_RUN_ATTEMPT"),
         id: variable("GITHUB_RUN_ID"),
     };
-    let outcome = envelope(
-        &arguments(row, &scratch),
-        &scratch.top,
-        &run,
-        &scratch.place(row.measurement),
-    );
+    let mut args = arguments(row, &scratch);
+    edit(&scratch, &mut args);
+    let outcome = envelope(&args, &scratch.top, &run, &scratch.place(row.measurement));
     match outcome {
         Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written).unwrap())),
         Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence)),
@@ -612,7 +616,7 @@ const LONG: &str = concat!(
 /// fault where the script raised, or where it computed on an inventory entry whose deadline is a float,
 /// a sentence where the script's recursion ended it, and a code point unassigned in Unicode 13.0
 /// written as itself.
-const OTHERWISE: [(&str, &str, Expected); 35] = [
+const OTHERWISE: [(&str, &str, Expected); 49] = [
     (
         "an inventory member nested past 1000 levels",
         "RecursionError: ",
@@ -854,6 +858,104 @@ const OTHERWISE: [(&str, &str, Expected); 35] = [
             "the inventory's qemu entry.namespace_cases[0].deadline_seconds holds 30.5, where an integer is required",
         ),
     ),
+    (
+        "a record whose one lineage line is Patches names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds 0 lines that start with Source; a record's lineage holds Source and Patches once each",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Patches refuses unrecorded",
+        "the lineage unrecorded is not e3bc43df06000e62b5fe651a73de5e7d0f86d36ce3a2b7e1e824ad0f0222766c,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds 0 lines that start with Source; a record's lineage holds Source and Patches once each",
+        ),
+    ),
+    (
+        "a committed record with lineage names its digest",
+        "{",
+        Expected::Sentence(
+            "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 holds 0 lines that start with Patches; a record's lineage holds Source and Patches once each",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Build inputs names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Build inputs, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Build inputs refuses unrecorded",
+        "the lineage unrecorded is not 3688bfcc88f37474f3ff9d25abc79fa24a950e024f2445b52f7c1f9da765d9e0,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Build inputs, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Compilers names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Compilers, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Compilers refuses unrecorded",
+        "the lineage unrecorded is not 3d2d76f3d8441f704944c6345c78a6c791e0617c935fbec5f36c9c6cb768696a,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Compilers, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Configure names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Configure, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Configure refuses unrecorded",
+        "the lineage unrecorded is not 8441e4e1dcbe6b15e6e63a6258ab81ae190bc8135cf2b09076e79ff60203f861,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Configure, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Archive names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Archive refuses unrecorded",
+        "the lineage unrecorded is not 0e3fe7c2c3369d4db4a69e52445a6bae29362e36e4e824d0a86b3f1e3c4823ec,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record with lineage names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record with lineage refuses unrecorded",
+        "the lineage unrecorded is not 3e8cd0cf80ed529ec7038340e4dc4904bd6aad0d307643f5ec5228d6a08040d0,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
+    (
+        "a record with lineage and lone carriage returns names the digest of its bytes",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source and Patches alone",
+        ),
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1091,7 +1193,7 @@ fn the_markers_stand_for_directories_whose_names_need_escapes() {
     ] {
         for owned in owners() {
             let shown = owned.0.display().to_string();
-            let found = found_in(row_named(&rows, name), Scratch::within(owned));
+            let found = found_in(row_named(&rows, name), Bench::within(owned));
             judged(row_named(&rows, name), found)
                 .unwrap_or_else(|difference| panic!("{shown}: {difference}"));
         }
@@ -1102,7 +1204,7 @@ fn the_markers_stand_for_directories_whose_names_need_escapes() {
             .find(|row| resolved_member(row, "row") == Some(name))
             .unwrap_or_else(|| panic!("the document holds the resolved row {name}"));
         for owned in owners() {
-            resolved_agrees(row, resolved_in(row, Scratch::within(owned)));
+            resolved_agrees(row, resolved_in(row, Bench::within(owned)));
         }
     }
 }
@@ -1212,7 +1314,7 @@ fn a_plant_outside_its_directories_or_of_no_single_action_is_refused() {
         let plant = parsed(plant);
         assert!(catch_unwind(|| decoded(&plant)).is_err(), "{plant:?}");
     }
-    let mut scratch = Scratch::new();
+    let mut scratch = Bench::new();
     let root = parsed(REFUSED[2]);
     let outcome = catch_unwind(AssertUnwindSafe(|| scratch.planted([&root])));
     assert!(outcome.is_err() && scratch.top.is_dir());
@@ -1239,7 +1341,7 @@ fn a_plant_through_a_planted_link_is_refused() {
     };
     let before = mode(&sentinel);
     let target = json::text(&Value::String(Text::from_os(sentinel.as_os_str())));
-    let mut scratch = Scratch::within(owned);
+    let mut scratch = Bench::within(owned);
     let link = parsed(&format!(r#"{{"path": "<case>/out", "link": {target}}}"#));
     scratch.planted([&link]);
     for plant in [
@@ -1275,7 +1377,7 @@ fn a_mode_whose_parent_a_link_replaced_is_left_as_it_stands() {
     fs::set_permissions(outside.join("f"), Permissions::from_mode(0o400)).expect("a mode is set");
     let target = json::text(&Value::String(Text::from_os(outside.as_os_str())));
     let scratch_of = |owned| {
-        let mut scratch = Scratch::within(owned);
+        let mut scratch = Bench::within(owned);
         let plants = [
             r#"{"path": "<case>/d/f", "text": "x"}"#.to_owned(),
             r#"{"path": "<case>/d/f", "mode": 256}"#.to_owned(),
@@ -1295,7 +1397,7 @@ fn a_mode_whose_parent_a_link_replaced_is_left_as_it_stands() {
 /// `planted` decodes the whole batch before the first plant acts.
 #[test]
 fn a_batch_with_a_malformed_plant_plants_nothing() {
-    let mut scratch = Scratch::new();
+    let mut scratch = Bench::new();
     let plants = [
         parsed(r#"{"path": "<case>/good", "text": "x"}"#),
         parsed(r#"{"path": "<case>/bad\ud800", "text": "x"}"#),
@@ -1312,7 +1414,7 @@ fn a_batch_with_a_malformed_plant_plants_nothing() {
 /// returns its `qemu` entry once the limit lifts.
 #[test]
 fn an_inventory_that_finds_no_room_is_unparsed() {
-    let mut scratch = Scratch::new();
+    let mut scratch = Bench::new();
     let written = format!(
         r#"{{"qemu": {{"namespace_cases": [], "member_drain_seconds": 10}}, "pad": [{}1]}}"#,
         "1,".repeat(3999)
@@ -1343,7 +1445,7 @@ fn an_inventory_that_finds_no_room_is_unparsed() {
 /// so `checkout_path` returns the path as given.
 #[test]
 fn the_top_is_compared_with_the_resolution_code_point_for_code_point() {
-    let scratch = Scratch::within(Owned::new("envelope-\u{e9}"));
+    let scratch = Bench::within(Owned::new("envelope-\u{e9}"));
     let decoded = Text::from_os(scratch.top.as_os_str());
     let escaped = Text::from_code_points(decoded.code_points().flat_map(|code| {
         if code == 0xe9 {
@@ -1575,19 +1677,122 @@ fn the_lineage_names_the_record_s_digest_or_unrecorded_and_a_stale_one_is_refuse
             "{name}"
         );
     }
-    let mut record = planted("<case>/installs/x86_64-unknown-linux-gnu-native-asan");
-    record.extend_from_slice(
-        format!(
-            "Source: SPDK a DPDK b\nArchive: {}  librte_eal.a\n",
-            "a".repeat(64)
-        )
-        .as_bytes(),
+    for name in [
+        "a record with lineage names its digest",
+        "a record with lineage refuses unrecorded",
+    ] {
+        let refused = sentence(row(name));
+        let reason = "holds a line that starts with Archive, which measures one build";
+        assert!(refused.contains(reason), "{name}: {refused}");
+    }
+    let lines = group("lineage lines");
+    let row = |name: &str| named(&lines, name).expect("the row locks nothing");
+    for name in [
+        "a record whose one lineage line is Patches names its digest",
+        "a record whose one lineage line is Patches refuses unrecorded",
+    ] {
+        let refused = sentence(row(name));
+        let reason = "holds 0 lines that start with Source; a record's lineage holds Source and \
+                      Patches once each";
+        assert!(refused.ends_with(reason), "{name}: {refused}");
+    }
+}
+
+#[test]
+fn a_lineage_holds_source_and_patches_once_each_with_a_value() {
+    let scratch = Owned::new("lineage-lines");
+    let record = scratch.0.join("record");
+    let path = Text::from_os(record.as_os_str());
+    let head = "Target: t\nHeader digest: h\nOutput: o\n";
+    let judged = |lines: &str| {
+        let text = format!("{head}{lines}");
+        fs::write(&record, &text).expect("the record is written");
+        let digest = hexdigest(text.as_bytes());
+        let named = lineage(&path, &Text::from(digest.as_str()));
+        (named, lineage(&path, &Text::from("unrecorded")), digest)
+    };
+    for whole in [
+        "Source: SPDK a DPDK b\nPatches: p\n",
+        "Patches: p\rSource: SPDK a DPDK b\r\n",
+    ] {
+        let (named, unrecorded, digest) = judged(whole);
+        assert_eq!(named, Ok(Text::from(digest.as_str())), "{whole:?}");
+        let stale = format!(
+            "the lineage unrecorded is not {digest}, the identity of {}; the record is stale",
+            record.display()
+        );
+        assert_eq!(
+            unrecorded,
+            Err(Refusal::Sentence(Text::from(stale))),
+            "{whole:?}"
+        );
+    }
+    for (lines, held) in [
+        ("Patches: p\n", "0 lines that start with Source"),
+        ("Source: SPDK a DPDK b\n", "0 lines that start with Patches"),
+        (
+            "Source: SPDK a DPDK b\nPatches: p\nPatches: p\n",
+            "2 lines that start with Patches",
+        ),
+        (
+            "Source: SPDK a DPDK b\rSource: SPDK a DPDK b\nPatches: p\n",
+            "2 lines that start with Source",
+        ),
+        (
+            "Source: \nPatches: p\n",
+            "a Source line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: unrecorded\n",
+            "a Patches line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: stale\n",
+            "a Patches line that names no value",
+        ),
+    ] {
+        let refusal = Refusal::Sentence(Text::from(format!(
+            "{} holds {held}; a record's lineage holds Source and Patches once each",
+            record.display()
+        )));
+        let (named, unrecorded, _) = judged(lines);
+        assert_eq!(named, Err(refusal.clone()), "{lines:?}");
+        assert_eq!(unrecorded, Err(refusal), "{lines:?}");
+    }
+}
+
+/// The allocation bound distinguishes counting repeated `Source: ` lines from storing a slice for each.
+#[test]
+fn a_repeated_lineage_line_is_counted_without_a_list_of_the_record_s_lines() {
+    const LINES: usize = 100_000;
+    let scratch = Owned::new("lineage-repeated");
+    let record = scratch.0.join("record");
+    let path = Text::from_os(record.as_os_str());
+    let text = format!(
+        "Target: t\nHeader digest: h\nOutput: o\n{}",
+        "Source: x\n".repeat(LINES)
     );
-    let digest = hexdigest(&record);
-    let lineaged = written(row("a record with lineage names its digest"));
-    assert_eq!(member(&lineaged, &["native", "lineage"]), &string(&digest));
-    let stale = sentence(row("a record with lineage refuses unrecorded"));
-    assert!(stale.contains(&format!("is not {digest}")), "{stale}");
+    fs::write(&record, text).expect("the record is written");
+    let (matched, pass) = heap::asked(|| {
+        let read = read_closed(&record, close).expect("the record is read");
+        let read = str::from_utf8(&read).expect("the record is UTF-8");
+        LINEAGE_LINE
+            .captures_iter(read)
+            .filter(|found| &found[1] == "Source")
+            .count()
+    });
+    assert_eq!(matched, LINES);
+    let (refused, counted) = heap::asked(|| lineage(&path, &Text::from("unrecorded")));
+    let held = format!(
+        "{} holds {LINES} lines that start with Source; a record's lineage holds Source and \
+         Patches once each",
+        record.display()
+    );
+    assert_eq!(refused, Err(Refusal::Sentence(Text::from(held))));
+    assert!(
+        counted < pass + LINES * size_of::<&str>(),
+        "the refusal requested {counted} bytes and one pass over the record {pass}"
+    );
 }
 
 #[test]
@@ -1715,6 +1920,229 @@ fn an_artifact_reference_off_the_committed_records_or_short_a_field_is_refused()
         refused(
             &format!("a measured host {host}"),
             "the guest lane needs a record of its machine, its runner registrations and its accelerator",
+        );
+    }
+}
+
+/// `sha256sum` gives [`ROWS_SHA256`] for the bytes of `ROWS`.
+const ROWS: &str = concat!(
+    "Archive: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  libisal.a\n",
+    "Archive: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  librte_eal.a\n",
+    "Archive: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  libspdk_nvme.a\n",
+);
+const ROWS_SHA256: &str = "c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1";
+/// `sha256sum` gives [`REBUILT_SHA256`] for the bytes of `REBUILT`. Only the `libisal.a` digest
+/// differs between `REBUILT` and [`ROWS`].
+const REBUILT: &str = concat!(
+    "Archive: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  libisal.a\n",
+    "Archive: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  librte_eal.a\n",
+    "Archive: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  libspdk_nvme.a\n",
+);
+const REBUILT_SHA256: &str = "8c87ed3101484b76bbf52a0f5843a4721a86349ae15b9f8cd5a1cab85e48e2ff";
+/// `sha256sum` gives [`ESCAPED_SHA256`] for the bytes of `ESCAPED`, the row of an archive whose
+/// name holds a backslash.
+const ESCAPED: &str =
+    "Archive: \\eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee  lib\\\\n.a\n";
+const ESCAPED_SHA256: &str = "b4540d6e6ae7097c6d9eb8190802ddb3730050427cba059a3d03a95315a0e25d";
+
+fn with_rows(name: &str, listed: Option<&[u8]>, reference: Option<&str>) -> Found {
+    let measured = listed.map(hexdigest);
+    with_measured(name, listed.zip(measured.as_deref()), reference)
+}
+
+fn with_measured(name: &str, listed: Option<(&[u8], &str)>, reference: Option<&str>) -> Found {
+    let recorded = rows();
+    found_with(row_named(&recorded, name), Bench::new(), |scratch, args| {
+        if let Some(reference) = reference {
+            fs::write(scratch.case.join("artifact.json"), reference).expect("the reference");
+        }
+        let Some((listed, measured)) = listed else {
+            return;
+        };
+        fs::write(scratch.case.join("rows.txt"), listed).expect("the rows are written");
+        let rows = Some(ArchiveRows {
+            path: scratch.place(&Text::from("<case>/rows.txt")),
+            measured: Text::from(measured),
+        });
+        match args {
+            Args::Asan(args) => args.archive_rows = rows,
+            Args::Qemu(args) => args.archive_rows = rows,
+        }
+    })
+}
+
+fn reference_with(member: &str) -> String {
+    let reference = planted("<case>/artifact.json");
+    let reference = std::str::from_utf8(&reference).expect("the planted reference is UTF-8");
+    let (head, members) = reference
+        .split_once('{')
+        .expect("the reference is an object");
+    format!("{head}{{\"archives_sha256\": {member}, {members}")
+}
+
+/// The asan envelope records the SHA-256 of its archive rows as `native.archives_sha256` and keeps
+/// `native.archives`. A rebuilt `libisal.a` row changes the recorded digest.
+#[test]
+fn the_asan_envelope_records_the_digest_of_its_archive_rows_and_keeps_its_archives() {
+    let native = |rows: &str| {
+        let found = with_rows("the asan envelope", Some(rows.as_bytes()), None);
+        member(&written(&found), &["native"]).clone()
+    };
+    let expected = |digest: &str| {
+        let native = format!(
+            r#"{{"compilers": "GCC: (GNU) 11.5.0", "configure": "{}", "archives": "{}", "archives_sha256": "{digest}", "lineage": "unrecorded"}}"#,
+            "c".repeat(64),
+            "a".repeat(64)
+        );
+        sorted(&parsed(&native))
+    };
+    assert_eq!(sorted(&native(ROWS)), expected(ROWS_SHA256));
+    assert_eq!(sorted(&native(REBUILT)), expected(REBUILT_SHA256));
+    assert_eq!(sorted(&native(ESCAPED)), expected(ESCAPED_SHA256));
+}
+
+#[test]
+fn an_archive_rows_file_off_the_form_of_its_rows_is_refused() {
+    let row = |digest: &str, name: &str| format!("Archive: {digest}  {name}\n");
+    let (sum, upper) = ("a".repeat(64), "A".repeat(64));
+    let listed = format!("{sum}  libspdk_nvme.a\n");
+    let cases: [(String, &str); 9] = [
+        (String::new(), "<case>/rows.txt holds no Archive row"),
+        (
+            ROWS.trim_end().to_owned(),
+            "<case>/rows.txt ends in a line without its line feed",
+        ),
+        (listed, "line 1 of <case>/rows.txt is no Archive row"),
+        (
+            format!("{ROWS}\n"),
+            "line 4 of <case>/rows.txt is no Archive row",
+        ),
+        (
+            row(&upper, "libisal.a"),
+            "line 1 of <case>/rows.txt is no Archive row",
+        ),
+        (
+            row(&sum[1..], "libisal.a"),
+            "line 1 of <case>/rows.txt is no Archive row",
+        ),
+        (row(&sum, ""), "line 1 of <case>/rows.txt is no Archive row"),
+        (
+            ROWS.replace('\n', "\r\n"),
+            "line 1 of <case>/rows.txt is no Archive row",
+        ),
+        (
+            format!("{ROWS}{}", row(&sum, "librte_eal.a")),
+            "line 4 of <case>/rows.txt names an archive that an earlier row names",
+        ),
+    ];
+    for (listed, refusal) in cases {
+        for name in ["the asan envelope", "the qemu envelope"] {
+            let reference = reference_with(&format!("\"{ROWS_SHA256}\""));
+            let found = with_rows(name, Some(listed.as_bytes()), Some(&reference));
+            assert_eq!(sentence(&found), refusal, "{name}: {listed:?}");
+        }
+    }
+    let recorded = rows();
+    let absent = found_with(
+        row_named(&recorded, "the asan envelope"),
+        Bench::new(),
+        |scratch, args| {
+            let Args::Asan(args) = args else {
+                panic!("the row is an asan run");
+            };
+            args.archive_rows = Some(ArchiveRows {
+                path: scratch.place(&Text::from("<case>/rows.txt")),
+                measured: Text::from(ROWS_SHA256),
+            });
+        },
+    );
+    assert_eq!(
+        sentence(&absent),
+        format!(
+            "unreadable archive rows <case>/rows.txt: {}",
+            io::Error::from_raw_os_error(libc::ENOENT)
+        )
+    );
+}
+
+#[test]
+fn archive_rows_off_the_measured_digest_are_refused_ahead_of_every_other_read() {
+    let replaced = Some((ROWS.as_bytes(), REBUILT_SHA256));
+    let refusal = format!(
+        "the archive rows in <case>/rows.txt have the SHA-256 {ROWS_SHA256}, and the run measured \
+         {REBUILT_SHA256}"
+    );
+    let published = reference_with(&format!("\"{ROWS_SHA256}\""));
+    for (name, reference) in [
+        ("the asan envelope", None),
+        ("an absent measurement", None),
+        ("the qemu envelope", None),
+        ("the qemu envelope", Some(published.as_str())),
+        ("the qemu envelope", Some("no JSON")),
+    ] {
+        let found = with_measured(name, replaced, reference);
+        assert_eq!(sentence(&found), refusal, "{name}: {reference:?}");
+    }
+    let upper = ROWS_SHA256.to_uppercase();
+    for measured in ["", &ROWS_SHA256[1..], upper.as_str()] {
+        for name in ["the asan envelope", "the qemu envelope"] {
+            let found = with_measured(name, Some((ROWS.as_bytes(), measured)), None);
+            assert_eq!(
+                sentence(&found),
+                format!(
+                    "the run measured the archive rows as {measured}, which is no SHA-256 digest"
+                ),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_qemu_envelope_reads_the_reference_s_archives_sha256_against_the_archive_rows() {
+    let quoted = |digest: &str| format!("\"{digest}\"");
+    let published = reference_with(&quoted(ROWS_SHA256));
+    let run = |rows: Option<&str>, reference: Option<&str>| {
+        with_rows("the qemu envelope", rows.map(str::as_bytes), reference)
+    };
+    let bound = written(&run(Some(ROWS), Some(&published)));
+    let native = format!(
+        r#"{{"compilers": "GCC: (GNU) 11.5.0", "configure": "{}", "archives": "{}", "archives_sha256": "{ROWS_SHA256}", "lineage": "unrecorded"}}"#,
+        "c".repeat(64),
+        "a".repeat(64)
+    );
+    assert_eq!(
+        sorted(member(&bound, &["native"])),
+        sorted(&parsed(&native))
+    );
+    let recorded = written(&run(None, None));
+    assert_eq!(
+        sorted(member(&bound, &["artifact"])),
+        sorted(member(&recorded, &["artifact"]))
+    );
+    assert_eq!(
+        sorted(&written(&run(Some(REBUILT), None))),
+        sorted(&recorded)
+    );
+    assert_eq!(
+        sentence(&run(Some(REBUILT), Some(&published))),
+        format!(
+            "the artifact's archives_sha256 {ROWS_SHA256} differs from {REBUILT_SHA256}, the \
+             SHA-256 of the archive rows in <case>/rows.txt"
+        )
+    );
+    assert_eq!(
+        sentence(&run(None, Some(&published))),
+        "the artifact reference <case>/artifact.json holds archives_sha256, and the run names no \
+         archive rows to read it against"
+    );
+    let upper = quoted(&ROWS_SHA256.to_uppercase());
+    for member in ["null", "7", "\"\"", &quoted(&ROWS_SHA256[1..]), &upper] {
+        assert_eq!(
+            sentence(&run(Some(ROWS), Some(&reference_with(member)))),
+            "the artifact reference <case>/artifact.json holds an archives_sha256 that is no \
+             SHA-256 digest",
+            "{member}"
         );
     }
 }
@@ -1869,7 +2297,7 @@ fn resolved_member(row: &'static Object, key: &str) -> Option<&'static str> {
     row.get(key).map(|value| utf8(text(value, key)))
 }
 
-fn resolved_in(row: &'static Object, mut scratch: Scratch) -> Result<String, String> {
+fn resolved_in(row: &'static Object, mut scratch: Bench) -> Result<String, String> {
     let plants = row.get("plants").expect("a resolved row holds its plants");
     scratch.planted(list(plants, "a resolved row's plants"));
     let path = text(
@@ -1918,7 +2346,7 @@ fn the_install_record_is_named_relative_to_the_top_where_it_resolves_under_it() 
     let rows = resolved();
     let faults = rows
         .iter()
-        .filter(|row| resolved_agrees(row, resolved_in(row, Scratch::new())))
+        .filter(|row| resolved_agrees(row, resolved_in(row, Bench::new())))
         .count();
     assert_eq!(faults, UNRESOLVED.len());
     assert_eq!(rows.len(), 7);

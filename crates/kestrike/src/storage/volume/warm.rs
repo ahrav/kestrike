@@ -14,14 +14,9 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - READ-ONLY-PREFIX: under `Labeled::Shared` the warm bootstrap's commands to the medium are reads: the two root
-//!   probes, of slot A and then slot B, and
-//!   then the slot reader's reads, each inside the records layout's slots or delta region; it stages no root write
-//!   and reads no other unit of the root area and not the activation unit, so the prefix and the predecessor's
-//!   recovery evidence stay as they were through every outcome of the attempt. The probes are the root gate
-//!   (ROOT-GATE in the `metadata` module): a root pair of another encoding version ends the attempt `ForeignFormat`
-//!   before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`,
-//!   and every other pair goes on to the load. Past the gate the warm load admits a checkpoint unit by its shard,
+//! - READ-ONLY-PREFIX: Under `Labeled::Shared`, the warm bootstrap probes slot A, then slot B. The slot reader confines reads to the records layout's slots or delta region. On a sealed area, a `Saved` or `Limit` warm-load refusal can trigger the cold root reads specified by ROOT-GATE in `metadata`, including reads of slot B candidates, and a confirming read of slot A's first block. These reads exhaust the bootstrap's medium commands, preserving the prefix and the predecessor's recovery evidence on every outcome.
+//!   ROOT-GATE judges the two probes: a root pair of another encoding version ends the attempt `ForeignFormat` before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`, and every other pair goes on to the load.
+//!   Past the gate the warm load admits a checkpoint unit by its shard,
 //!   session, capture and unit index and a delta block by its shard, session and LSN, each under its crc, so a unit
 //!   that lies at another layout's position fails as damage: on a volume whose root pair does not show its format, a
 //!   named checkpoint with a data unit refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing
@@ -191,6 +186,11 @@ impl WarmSource {
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
+
+    /// The checkpoint the source names, the one a warm load from it reads.
+    pub(crate) fn named(&self) -> NamedCheckpoint {
+        self.named
+    }
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
@@ -238,15 +238,18 @@ impl Planned {
                 .ok()?;
         let touched =
             (u64::from(source.named.units) * IO_UNIT as u64).div_ceil(read_len) as usize + 1;
+        let units = (source.named.units, source.layout.slot_units);
+        let windows =
+            touched + super::super::recovery::checkpoint::split_reads(units.0, units.1, touched);
         let lanes = storage.recovery.helpers.max(1) as usize;
         let groups = storage
             .index()
             .map_or(1, |index| groups_of(&index.geometry).1);
         let load = (
             limits.n_max,
-            (touched + 1)
+            (windows + 1)
                 .checked_mul(destinations)?
-                .checked_add(touched - 1)?,
+                .checked_add(windows - 1)?,
             destinations,
         );
         let shared = storage
@@ -1385,7 +1388,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// the reader refuses the estimate, `Unloadable(Limits)` when the reader refuses the slot, and
     /// `MetadataFailed` when the storage has no index or the helpers cannot start.
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
-        self.metadata.loaded = Some(source.layout);
         let Some(index) = self.storage.index() else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
@@ -2050,7 +2052,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
 #[cfg(test)]

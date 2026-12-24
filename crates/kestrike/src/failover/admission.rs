@@ -31,6 +31,7 @@ pub enum AdmissionError {
     AttemptConsumed,
     Entropy,
     StateDirectory,
+    OverflowUser,
     HostKey,
     Assignment(super::assignment::AssignmentError),
     RecordCodec(RecordError),

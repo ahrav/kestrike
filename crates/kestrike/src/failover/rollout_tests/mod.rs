@@ -24,10 +24,18 @@ use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod baseline;
 mod changed;
+mod complete;
+mod detail;
 mod gate;
+mod handed;
+mod handover;
 mod host_move;
+mod landed;
+mod refused;
 mod rules;
+mod send;
 mod unknown_build;
+mod wait;
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
 
@@ -153,6 +161,8 @@ pub(crate) struct World {
     pub(crate) retired: Vec<Host>,
     /// Shards whose owner's report holds no entry of them, as the report of a restarted owner process can.
     pub(crate) unreported: Vec<Shard>,
+    /// The directory revision the view carries.
+    pub(crate) directory: u64,
     reports: Vec<HostReport>,
     listed: Option<Vec<ListedVolume>>,
 }
@@ -265,6 +275,7 @@ impl World {
             relist: Some,
             retired: Vec::new(),
             unreported: Vec::new(),
+            directory: 1,
             reports: Vec::new(),
             listed: None,
         };
@@ -381,6 +392,7 @@ impl World {
         Observation {
             now_us: self.now_us,
             zone: ZONE,
+            directory: self.directory,
             hosts,
             shards,
             volumes: self.listed.as_deref(),
@@ -392,17 +404,14 @@ impl World {
     }
 
     /// Completes `action`: a restart bumps the record once on its host; a transfer has its outgoing owner report
-    /// the exit exited, writes the transfer's tenure, and its target's own bump one above it, where the target's
-    /// entry reports the completed lineage recovery of that bump.
+    /// the exit exited behind its planned withdrawal, writes the transfer's tenure, and its target's own bump one
+    /// above it, where the target's entry reports the completed lineage recovery of that bump.
     pub(crate) fn complete(&mut self, action: &Action) {
         let (at, ..) = action.shard;
         let (serving, bumps, kind) = match action.kind {
             ActionKind::Restart { .. } => (action.host, 1, None),
             ActionKind::Transfer { target } => {
-                let mut left = self.entries[&at];
-                left.role = None;
-                left.serving = None;
-                left.exit = exit(action.id, ExitStatus::Exited);
+                let left = departed(self.entries[&at], action.id);
                 self.departed.push((action.host, left));
                 (target, 2, Some(RecoveryKind::Lineage))
             }
@@ -470,7 +479,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], 0).unwrap();
+    gate.rebuild([], [], [], None, 0).unwrap();
     gate
 }
 
@@ -480,6 +489,21 @@ pub(crate) fn operation(byte: u8) -> ExitOperation {
 
 pub(crate) fn exit(operation: ExitOperation, status: ExitStatus) -> Option<Exit> {
     Some(Exit { operation, status })
+}
+
+/// The fixture's entry for the outgoing owner of a completed transfer: `owned`, the fixture's serving entry, with
+/// no role, no serving state and no recovery part, the exit of `id` exited and the planned cause. It is the
+/// fixture's shape and no entry an owner reports: an owner's entry holds its authority's state beside the cause.
+/// The gate's first kept reading takes the exit's label and the cause and reads no state.
+pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
+    VolumeEntry {
+        role: None,
+        serving: None,
+        exit: exit(id, ExitStatus::Exited),
+        withdrawal: Some(Withdrawal::Planned),
+        recovery: Recovery::UNAVAILABLE,
+        ..owned
+    }
 }
 
 pub(crate) fn damaged() -> Option<Retention> {

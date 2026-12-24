@@ -51,6 +51,19 @@
     {
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub struct Receipt"
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-record.rs",
+     "symbol": "fn decoded"
+    }
+   ]
+  },
+  {
+   "anchor": "reading-the-clock-probe",
+   "sources": [
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run"
     }
    ]
   }
@@ -168,7 +181,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -219,6 +232,31 @@
     {
      "path": "crates/kestrike/src/storage/volume/metadata.rs",
      "symbol": "fn rooted",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn begin",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/portable/expiry.rs",
+     "symbol": "pub fn portable",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn held_status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn shard_records",
      "sha256": null
     }
    ],
@@ -617,7 +655,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -632,8 +670,13 @@
     }
    ],
    "alarms": [
+    "fresh-refused",
+    "metadata-unsupported",
+    "owner-ended-fault",
+    "owner-stalled",
     "recovery-stuck",
-    "shard-blocked"
+    "shard-blocked",
+    "shard-recovering"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -776,6 +819,16 @@
      "path": "crates/kestrike/src/failover/zone_loop/mod.rs",
      "symbol": "pub fn tick",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/verdict.rs",
+     "symbol": "pub fn report",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/process.rs",
+     "symbol": "pub fn verdict",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -895,6 +948,11 @@
     {
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub struct Exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn admit_request",
      "sha256": null
     }
    ],
@@ -1065,6 +1123,26 @@
     {
      "path": "crates/kestrike/src/failover/single_reach.rs",
      "symbol": "pub enum SingleReachCheck",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/acceptance.rs",
+     "symbol": "pub fn device_acceptance",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
+     "symbol": "pub(crate) fn hold",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/acceptance.rs",
+     "symbol": "pub(crate) struct OpenReport",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/acceptance.rs",
+     "symbol": "pub fn exit_status",
      "sha256": null
     }
    ],
@@ -1267,7 +1345,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1479,7 +1557,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1751,6 +1829,7 @@
     }
    ],
    "alarms": [
+    "retirement-parked-fresh",
     "retirement-requested"
    ],
    "status": "DRAFT",
@@ -1937,7 +2016,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -2131,6 +2210,7 @@
    "alarms": [
     "budget-attempts",
     "budget-generation",
+    "budget-lsn",
     "enumeration-foreign",
     "registrant-foreign",
     "stale-serving",
@@ -2223,9 +2303,15 @@
      "path": "crates/kestrike/src/storage/volume/warm.rs",
      "symbol": "pub(super) fn stage_warm",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run",
+     "sha256": null
     }
    ],
    "alarms": [
+    "capture-side-list",
     "chain-at-cap",
     "first-hit-slow",
     "load-refused",
@@ -2501,6 +2587,21 @@
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "fn seal",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/serve.rs",
+     "symbol": "fn queue_reply",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/client.rs",
+     "symbol": "pub fn invalidate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/driver/mod.rs",
+     "symbol": "fn acknowledge",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2703,7 +2804,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -2915,7 +3016,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -3127,7 +3228,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -3312,6 +3413,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
      "symbol": "pub fn command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "pub fn actuate",
      "sha256": null
     },
     {

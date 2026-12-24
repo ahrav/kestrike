@@ -19,24 +19,24 @@ use super::super::cell::rules::{
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
-use super::owner::{BOUNDS, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
+use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
+use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by, widened};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
-const SPAN: Duration = Duration::from_secs(20);
-const KEYS: u64 = 12;
-const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
-const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
+pub(super) const SPAN: Duration = Duration::from_secs(20);
+pub(super) const KEYS: u64 = 12;
+pub(super) const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
+pub(super) const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
 const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
-fn acts() -> Acts {
+pub(super) fn acts() -> Acts {
     Acts::new(SEED, KEYS, shape().classes.clone(), &[3, 1]).unwrap()
 }
 
-fn header() -> Header {
+pub(super) fn header() -> Header {
     Header::new(RUN, CYCLE, SEED, KEYS)
 }
 
@@ -44,7 +44,7 @@ fn largest() -> usize {
     shape().largest().unwrap()
 }
 
-fn asked(acts: &Acts, act: Act) -> Request {
+pub(super) fn asked(acts: &Acts, act: Act) -> Request {
     Request {
         op: act.op,
         key: act.key,
@@ -53,14 +53,14 @@ fn asked(acts: &Acts, act: Act) -> Request {
     }
 }
 
-type Clocked = Remote<fn() -> Option<u64>>;
+pub(super) type Clocked = Remote<fn() -> Option<u64>>;
 
-fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
+pub(super) fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
     let clock = clock_us as fn() -> Option<u64>;
     Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
 }
 
-fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
+pub(super) fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
     let state = dir.to_str().unwrap().to_owned();
     let cycle = CYCLE.to_string();
     let var = |name: &str| {
@@ -79,7 +79,7 @@ fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
     super::super::cell::inputs::Reader(&var).base().unwrap()
 }
 
-fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
+pub(super) fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
     let name = format!("cell-open.{ordinal}");
     let text = state::read(dir, &name).unwrap().expect("the open record");
     let opening = Opening::parse(&text).expect("a gated open record parses");
@@ -87,7 +87,7 @@ fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
     super::super::cell::exercise::composed(dir, ordinal, opening, &based(dir), pattern).unwrap()
 }
 
-struct Raised<'a>(&'a AtomicBool);
+pub(super) struct Raised<'a>(pub(super) &'a AtomicBool);
 
 impl Drop for Raised<'_> {
     fn drop(&mut self) {
@@ -96,24 +96,37 @@ impl Drop for Raised<'_> {
 }
 
 #[derive(Clone, Default)]
-struct Held {
-    removals: Rc<Cell<bool>>,
-    killed: Rc<Cell<bool>>,
+pub(super) struct Held {
+    pub(super) removals: Rc<Cell<bool>>,
+    pub(super) killed: Rc<Cell<bool>>,
+    /// The control of the simulated device the rig attached, once it attached one.
+    pub(super) control: Rc<RefCell<Option<SimControl>>>,
 }
 
 impl Held {
-    fn hook(&self, rig: &mut Sim<'_>, region: std::ops::Range<u64>) {
-        let attached = Rc::new(RefCell::new(None::<SimControl>));
+    pub(super) fn hook(&self, rig: &mut Sim<'_>, region: std::ops::Range<u64>) {
+        let attached = Rc::clone(&self.control);
         let watched = Rc::clone(&attached);
+        let mut before = rig.watch.take();
         rig.watch = Some(Box::new(move |control| {
+            if let Some(before) = before.as_mut() {
+                before(control);
+            }
             *watched.borrow_mut() = control.cloned();
         }));
         let held = self.clone();
+        let stalled = RefCell::new(Vec::new());
         let servicing = move || {
             let attached = attached.borrow();
             let Some(control) = attached.as_ref() else {
                 return;
             };
+            // A removal held while `removals` stood executes once the flag is lowered.
+            if !held.removals.get() && !held.killed.get() {
+                for token in stalled.borrow_mut().drain(..) {
+                    control.release(token);
+                }
+            }
             let stage = Stage::Execute;
             let ready = control
                 .ready(stage)
@@ -125,6 +138,7 @@ impl Held {
                 let removal = bytes[10] == 1 && region.contains(&start);
                 if held.killed.get() || (held.removals.get() && removal) {
                     control.hold(token);
+                    stalled.borrow_mut().push(token);
                 }
             }
         };
@@ -132,8 +146,18 @@ impl Held {
     }
 }
 
-fn unhooked() {
+pub(super) fn unhooked() {
     SERVICING.with(|hook| hook.borrow_mut().take());
+}
+
+/// The device units of the delta region that the sizing gives `acts`: the journal's blocks.
+pub(super) fn delta_region(acts: &Acts) -> std::ops::Range<u64> {
+    let pattern = super::commands::counted(acts);
+    let layout = sizing::sized(&widened(&shape()), pattern, &BOUNDS)
+        .unwrap()
+        .layout;
+    let delta = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
+    delta..layout.units
 }
 
 fn invalidations(acts: &Acts) -> Vec<Act> {
@@ -142,19 +166,22 @@ fn invalidations(acts: &Acts) -> Vec<Act> {
         .collect()
 }
 
-struct Killed {
-    tenured: Tenured,
-    filled: Result<(), String>,
+pub(super) struct Killed {
+    pub(super) tenured: Tenured,
+    pub(super) filled: Result<(), String>,
     page: Vec<u8>,
 }
 
-fn killed(setup: &Setup, rig: &mut Sim<'_>, doubled: &mut Doubled, shrinks: bool) -> Killed {
+pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
+    setup: &Setup,
+    rig: &mut Sim<'a>,
+    doubled: &mut W,
+    shrinks: bool,
+) -> Killed {
     let acts = acts();
     let pattern = super::commands::counted(&acts);
-    let layout = sizing::sized(&shape(), pattern, &BOUNDS).unwrap().layout;
-    let delta = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
     let held = Held::default();
-    held.hook(rig, delta..layout.units);
+    held.hook(rig, delta_region(&acts));
     let invalidated = invalidations(&acts);
     let gone = |act: &Act| acts.fate(act.key) == Fate::Invalidated;
     let first = invalidated
@@ -228,7 +255,7 @@ fn killed(setup: &Setup, rig: &mut Sim<'_>, doubled: &mut Doubled, shrinks: bool
     }
 }
 
-fn served<T: Send>(
+pub(super) fn served<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
@@ -256,27 +283,43 @@ fn served<T: Send>(
     })
 }
 
-type Judged = Result<(serde_json::Value, u64), String>;
+pub(super) type Judged = Result<(serde_json::Value, u64), String>;
 
-fn judge(
+pub(super) fn judge(
     dir: &std::path::Path,
     call: &mut dyn Call,
     open: &Opening,
     event: (Event, Arm),
 ) -> Judged {
-    judge_behind(dir, call, open, (false, event))
+    judge_behind(dir, Some(call), open, (false, event))
+}
+
+/// The cell's judgment of the refused open `open`, behind which no owner answers.
+pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event, Arm)) -> Judged {
+    judge_behind(dir, None, open, (false, event))
 }
 
 fn judge_behind(
     dir: &std::path::Path,
-    call: &mut dyn Call,
+    call: Option<&mut dyn Call>,
     open: &Opening,
     (clean, (event, arm)): (bool, (Event, Arm)),
 ) -> Judged {
     let acts = acts();
     let copy = crate::scratch::own_dir(dir.parent().unwrap(), "judged", 0o700);
     let ledger = super::super::cell::ledger::LEDGER;
-    std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
+    // A cycle whose hold stood in its first start has no fill and no ledger: the cell's check then
+    // creates an empty one, and so does the copy. Only an absent entry reads so: an entry of another
+    // kind than a regular file, a link among them, is no ledger the cell's check would take.
+    match std::fs::symlink_metadata(dir.join(ledger)) {
+        Ok(entry) if entry.is_file() => {
+            std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            drop(Book::create(&copy, &header()).unwrap());
+        }
+        other => panic!("the ledger's entry is no regular file: {other:?}"),
+    }
     let (ledger, mut book) = Book::open(&copy, &header()).unwrap().unwrap();
     let scene = Scene {
         pattern: &acts,
@@ -286,14 +329,17 @@ fn judge_behind(
         peer: None,
         start_us: None,
     };
-    judged_under(&scene, (ledger, &mut book), Some(call), &mut clock_us, arm)
+    judged_under(&scene, (ledger, &mut book), call, &mut clock_us, arm)
 }
 
-fn ledger(dir: &std::path::Path) -> Ledger {
+pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
     Book::open(dir, &header()).unwrap().unwrap().0
 }
 
-fn rebooted<'a>(killed: &Sim<'_>, arena: &'a crate::storage::BufferArena<TestPlatform>) -> Sim<'a> {
+pub(super) fn rebooted<'a>(
+    killed: &Sim<'_>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+) -> Sim<'a> {
     let (mut rig, _) = rig(arena);
     rig.media = Rc::clone(&killed.media);
     rig
@@ -687,7 +733,7 @@ fn answered_behind(
         .collect();
     change(&acts, &mut replies);
     let mut call = Answers(replies, open.session.unwrap_or(SESSION));
-    judge_behind(&setup.state, &mut call, open, judged)
+    judge_behind(&setup.state, Some(&mut call), open, judged)
 }
 
 fn reads(row: &str, (result, missed): &Answered, expected: (&str, u64)) {
@@ -984,7 +1030,7 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::owner::tenure(") < withdrawn, "{body}");
+    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
     assert!(withdrawn < at("hand.until("), "{body}");
 }
 
@@ -1037,7 +1083,6 @@ fn a_gated_start_given_another_arm_word_exits_2_ahead_of_its_launch() {
     let started = super::commands::start_under(
         &cycle.var(),
         (super::super::cell::commands::own_euid(), (0, &host)),
-        &super::commands::ebs,
         |_| -> Lingering { panic!("a refused arm makes no units") },
         |_, _, _, _, _, _| {
             launched.set(launched.get() + 1);
@@ -1048,7 +1093,9 @@ fn a_gated_start_given_another_arm_word_exits_2_ahead_of_its_launch() {
 }
 
 #[test]
-fn the_control_arm_reads_a_successor_s_peer_variables() {
+fn the_reader_takes_a_successor_s_peer_variables_under_either_arm_and_the_gated_cases_refuse_them()
+{
+    use super::super::cell::exercise::GATED_SUCCESSOR;
     let setup = owner_setup();
     let state = setup.state.to_str().unwrap().to_owned();
     let read = |arm: &str| {
@@ -1071,11 +1118,67 @@ fn the_control_arm_reads_a_successor_s_peer_variables() {
             };
             Some(std::ffi::OsString::from(value))
         };
-        let read = super::super::cell::exercise::Exercise::read(&var);
-        read.map(|exercise| (exercise.event, exercise.arm, exercise.peer.is_some()))
+        super::super::cell::exercise::Exercise::read(&var)
     };
-    assert_eq!(read("event"), Ok((Event::Successor, Arm::Event, true)));
-    assert_eq!(read("control"), Ok((Event::Successor, Arm::Control, true)));
+    for (word, arm) in [("event", Arm::Event), ("control", Arm::Control)] {
+        let exercise = read(word).unwrap();
+        assert_eq!(
+            (exercise.event, exercise.arm, exercise.peer.is_some()),
+            (Event::Successor, arm, true),
+            "{word}"
+        );
+        let no_crash = super::instants::Given::default();
+        assert_eq!(
+            super::commands::carried(&exercise, &"00".repeat(32), &no_crash, None),
+            Err(GATED_SUCCESSOR.to_owned()),
+            "{word}: the refusal stands ahead of the workload's read"
+        );
+        let fixture = exercise.supported_under(Composition::Fixture);
+        assert_eq!(fixture, Ok(()), "{word}: the fixture owner's successor");
+        let event_alone = super::super::cell::exercise::Exercise {
+            peer: None,
+            ..exercise.clone()
+        };
+        let peer_alone = super::super::cell::exercise::Exercise {
+            event: Event::Plain,
+            ..exercise.clone()
+        };
+        for (half, one) in [
+            ("the event alone", event_alone),
+            ("a peer alone", peer_alone),
+        ] {
+            for named in [None, Some(false), Some(true)] {
+                assert_eq!(
+                    one.supported_under(Composition::Cache { named }),
+                    Err(GATED_SUCCESSOR.to_owned()),
+                    "{word}: {half}, {named:?}"
+                );
+            }
+            assert_eq!(
+                super::commands::carried(&one, &"00".repeat(32), &no_crash, None),
+                Err(GATED_SUCCESSOR.to_owned()),
+                "{word}: {half}"
+            );
+            let fixture = one.supported_under(Composition::Fixture);
+            assert_eq!(fixture, Ok(()), "{word}: {half}");
+        }
+        for event in [Event::Plain, Event::Replace, Event::Return, Event::Cut] {
+            let admitted = super::super::cell::exercise::Exercise {
+                event,
+                peer: None,
+                ..exercise.clone()
+            };
+            for named in [None, Some(false), Some(true)] {
+                assert_eq!(
+                    admitted.supported_under(Composition::Cache { named }),
+                    Ok(()),
+                    "{word}: {event:?}, {named:?}"
+                );
+            }
+            let fixture = admitted.supported_under(Composition::Fixture);
+            assert_eq!(fixture, Ok(()), "{word}: {event:?}");
+        }
+    }
 }
 
 #[test]
@@ -1256,7 +1359,12 @@ fn a_failed_ready_publication_removes_its_own_pending_line_and_leaves_another_en
     let name = super::super::cell::units::ready_name(2);
     let foreign = "another writer's line\n";
     let setup = owner_setup();
-    state::publish(&setup.state, &name, foreign.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        &name,
+        foreign.as_bytes(),
+    )
+    .unwrap();
     let unwritten = Box::new(
         |_: &std::path::Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
             Err(std::io::ErrorKind::Interrupted.into())
@@ -1389,6 +1497,38 @@ fn holding(
         },
     );
     (publish, entered, release)
+}
+
+#[test]
+fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
+    use super::super::cell::commands::end_published;
+    use super::super::cell::exercise::{Ended, end_status};
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(pending);
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = super::commands::Readying::start(
+        std::fs::File::open(&dir),
+        (&base, 2, &digest),
+        publish,
+        Arc::clone(&stop),
+    );
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    writer.withdraw();
+    let (sent, result) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let reported = writer.reported();
+        assert!(reported.is_err(), "the ready writer is held");
+        let exit = end_published(&base, 2, Ended::Failed);
+        let status = end_status(&base.state, 2, &base);
+        sent.send((exit, status)).unwrap();
+    });
+    let observed = result.recv_timeout(Duration::from_secs(10));
+    drop(release);
+    owner.join().unwrap();
+    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
 }
 
 #[test]
@@ -1670,7 +1810,7 @@ fn a_writer_withdrawn_ahead_of_its_first_publish_leaves_the_ready_name_untouched
     std::fs::remove_dir(&dir).unwrap();
 }
 
-mod custody {
+pub(super) mod custody {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1688,13 +1828,17 @@ mod custody {
     use super::super::commands::Records;
     use crate::native::Environment;
 
-    pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
+    pub(in super::super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
-    pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
+    /// `Watched::admitted` returns the callback's `Err` as its refusal and calls `admitted_volume` only on `Ok(())`.
+    pub(super) type Admitting = Box<dyn Fn() -> Result<(), Refused>>;
+
+    pub(in super::super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
     pub(super) struct Watched {
         pub(super) binder: Binder,
         pub(super) log: Log,
+        pub(super) admitting: Admitting,
     }
 
     impl Watched {
@@ -1768,6 +1912,7 @@ mod custody {
             whole: Option<&Recorded>,
         ) -> Result<Recorded, Refused> {
             self.noted("admitted");
+            (self.admitting)()?;
             admitted_volume(lock, pair, serial, whole)
         }
 
@@ -1800,26 +1945,40 @@ mod custody {
             Err("the watched binder answers its release with no node to read".to_owned())
         }
 
-        fn parts_by_read(&self) -> bool {
+        fn waits_behind_its_bind(&self) -> bool {
             false
         }
     }
 
-    pub(super) struct Cycle {
+    pub(in super::super) struct Cycle {
         pub(super) root: PathBuf,
-        pub(super) state: PathBuf,
-        pub(super) host: Host,
-        pub(super) vars: HashMap<String, String>,
+        pub(in super::super) state: PathBuf,
+        pub(in super::super) host: Host,
+        pub(in super::super) vars: HashMap<String, String>,
+    }
+
+    /// The state directory holds each `Cycle`'s root.
+    pub(super) fn states() -> PathBuf {
+        let owner = std::fs::metadata("/proc/self").unwrap().uid();
+        let states = std::env::var_os("HOME")
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+            .join(".tmp/kestrike-gated-commands-tests");
+        crate::bind::prepare_state_dir(&states, owner).unwrap();
+        states
+    }
+
+    /// `root` creates a directory for one `Cycle` under the state directory of these cases.
+    pub(super) fn root() -> PathBuf {
+        crate::scratch::own_dir(&states(), "cycle", 0o700)
     }
 
     impl Cycle {
-        pub(super) fn new() -> Self {
-            let owner = std::fs::metadata("/proc/self").unwrap().uid();
-            let states = std::env::var_os("HOME")
-                .map_or_else(std::env::temp_dir, PathBuf::from)
-                .join(".tmp/kestrike-gated-commands-tests");
-            crate::bind::prepare_state_dir(&states, owner).unwrap();
-            let root = crate::scratch::own_dir(&states, "cycle", 0o700);
+        pub(in super::super) fn new() -> Self {
+            Self::rooted(root())
+        }
+
+        /// `rooted` expects an empty directory. The returned `Cycle` removes `root` on drop.
+        pub(super) fn rooted(root: PathBuf) -> Self {
             let state = root.join("state");
             std::fs::create_dir(&state).unwrap();
             std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1863,15 +2022,28 @@ mod custody {
             }
         }
 
-        pub(super) fn var(&self) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+        pub(in super::super) fn var(&self) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
             |name| self.vars.get(name).map(std::ffi::OsString::from)
         }
 
-        pub(super) fn base(&self) -> super::super::super::cell::inputs::Base {
+        pub(in super::super) fn base(&self) -> super::super::super::cell::inputs::Base {
             Reader(&self.var()).base().unwrap()
         }
 
-        pub(super) fn started(&mut self, ordinal: u64) {
+        /// `manifested` writes a write-combining manifest a start admits at the cycle's `WC_MANIFEST` path.
+        pub(in super::super) fn manifested(&self) {
+            let manifest = format!(
+                "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+                 module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+                "aa".repeat(32),
+                "bb".repeat(32)
+            );
+            let wc = self.root.join("wc");
+            std::fs::write(&wc, manifest).unwrap();
+            std::fs::set_permissions(&wc, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        pub(in super::super) fn started(&mut self, ordinal: u64) {
             let base = self.base();
             let boot = crate::bind::mappings_tests::sample(None).boot;
             let start = start_record(&base, ordinal, &boot, (1_000_000, None, None), true);
@@ -1895,7 +2067,7 @@ mod custody {
                 .insert(Reader::name("ORDINAL"), ordinal.to_string());
         }
 
-        pub(super) fn kind(
+        pub(in super::super) fn kind(
             &self,
             log: &Log,
         ) -> impl Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String> {
@@ -1904,11 +2076,12 @@ mod custody {
                 Ok(Box::new(Watched {
                     binder: Binder::new(host.clone(), state.clone()),
                     log: log.clone(),
+                    admitting: Box::new(|| Ok(())),
                 }))
             }
         }
 
-        pub(super) fn records<'r>(&'r self, host: &'r crate::bind::Host) -> Records<'r> {
+        pub(in super::super) fn records<'r>(&'r self, host: &'r crate::bind::Host) -> Records<'r> {
             Records {
                 host,
                 metadata: &crate::bind::authority_tests::Placement,
@@ -1943,7 +2116,7 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
         assert_eq!(body.matches(text).count(), 1, "{text}");
         body.find(text).unwrap()
     };
-    let waited = at("Readying::finished");
+    let waited = at("Readying::reported");
     assert!(at("hand.until(") < waited, "{body}");
     assert!(at("hand.parted(") < waited, "{body}");
 }
@@ -1957,6 +2130,80 @@ fn the_gated_command_hands_its_owner_the_exercise_s_seed_and_key_count() {
     let body = &body[..body.find("\n}\n").unwrap()];
     for member in ["seed: exercise.seed,", "keys: exercise.keys,"] {
         assert_eq!(body.matches(member).count(), 1, "{member}");
+    }
+}
+
+/// The child process bounds the lifetime of each retained `(env, arena)` pair.
+#[test]
+fn the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_keeps_every_other_pair()
+ {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let stop = concat!(
+        "    let idle = rig.idle();\n",
+        "    drop(rig);\n",
+        "    drop(guard);\n",
+        "    let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {\n",
+        "        finish(env, arena)\n",
+        "    });\n",
+    );
+    assert_eq!(body.matches(stop).count(), 1, "{body}");
+    let handed = &body[body.find("tenure_stopped_by(").unwrap()..];
+    let closure = &handed[handed.find('|').unwrap()..];
+    let closure = &closure[..closure.find("\n    }").unwrap() + "\n    }".len()];
+    assert_eq!(closure.matches("finish(").count(), 1, "{closure}");
+    for (call, count) in [("tenure_stopped_by(", 1), ("forget(", 0)] {
+        assert_eq!(body.matches(call).count(), count, "{call}");
+    }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_keeps_every_other_pair",
+        Duration::from_secs(60),
+        every_stop_row_of_the_gated_owner,
+    );
+}
+
+fn every_stop_row_of_the_gated_owner() {
+    use super::commands::tenure_stopped_by;
+    use crate::storage::test_platform::Op::Unmap;
+    let unfinished = || Stopped::Unfinished("the serving turn".to_owned());
+    let unproven = || Stopped::Unproven("rig-unstopped".to_owned());
+    let kept = || Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let held = || Err("the arena stayed held".to_owned());
+    let unreleased = || Stopped::Unfinished("the arena stayed held".to_owned());
+    let rows = [
+        (true, Stopped::Clean, Ok(()), Stopped::Clean, 1),
+        (true, unfinished(), Ok(()), unfinished(), 1),
+        (true, Stopped::Clean, held(), unreleased(), 1),
+        (true, unfinished(), held(), unreleased(), 1),
+        (true, unproven(), Ok(()), unproven(), 0),
+        (false, Stopped::Clean, Ok(()), kept(), 0),
+        (false, unfinished(), Ok(()), kept(), 0),
+        (false, unproven(), Ok(()), unproven(), 0),
+    ];
+    for (idle, ended, finish, stopped, finishes) in rows {
+        let row = format!("idle {idle}, {ended:?}, {finish:?}");
+        let platform = TestPlatform::heap(4096);
+        let log = platform.log();
+        let pair = (
+            crate::native::Environment::detached(),
+            shape().arena(platform),
+        );
+        let mut finished = 0;
+        let found = tenure_stopped_by(idle, &ended, pair, |(env, arena)| {
+            finished += 1;
+            drop(env);
+            let released = arena.release().map_err(|blocked| blocked.registrations);
+            assert!(released.is_ok(), "{released:?}");
+            finish.clone()
+        });
+        assert_eq!((found, finished), (stopped, finishes), "{row}");
+        let mapped = log.calls(Unmap).is_empty();
+        assert_eq!(
+            mapped,
+            finishes == 0,
+            "the pair's arena stays mapped, {row}"
+        );
     }
 }
 
@@ -2018,6 +2265,101 @@ fn the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_orde
         "storage::device::spdk::hardware_tests::gated::commands_tests::the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_order",
         std::time::Duration::from_secs(120),
         || both_owners_take_one_custody_sequence(&host),
+    );
+}
+
+#[test]
+fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_command_hands_its_tenure_the_stream_its_unit_names",
+        std::time::Duration::from_secs(120),
+        || {
+            let mut cycle = custody::Cycle::new();
+            let caller = (super::super::cell::commands::own_euid(), (0, &host));
+            cycle.started(1);
+            let named =
+                |short: &str, value: &str| (format!("KESTRIKE_CELL_{short}"), value.to_owned());
+            let ran = |cycle: &custody::Cycle| {
+                let log = custody::Log::default();
+                let records = cycle.records(&cycle.host.0);
+                let kind = cycle.kind(&log);
+                let exit = super::commands::owner_under(&cycle.var(), caller, &kind, &records);
+                (exit, log.borrow().len())
+            };
+            cycle.vars.extend([
+                named("INSTANT", "streaming"),
+                named("STREAM_ROUNDS", "1000"),
+            ]);
+            assert_eq!(
+                ran(&cycle),
+                (2, 0),
+                "the sizing refuses the unit's stream ahead of the first custody step"
+            );
+            cycle.vars.extend([named("STREAM_ROUNDS", "2")]);
+            let (exit, steps) = ran(&cycle);
+            assert!(
+                exit != 2 && steps > 0,
+                "a stream that the sizing carries reaches the custody steps: exit {exit}, {steps} steps"
+            );
+        },
+    );
+}
+
+#[test]
+fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_it_cannot() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_it_cannot",
+        std::time::Duration::from_secs(120),
+        || {
+            use super::super::cell::binding::Binder;
+            use super::super::cell::exercise::Exercise;
+            use super::instants::{Armed, Given, Instant};
+            let mut cycle = custody::Cycle::new();
+            cycle.started(1);
+            let exercise = Exercise::read(&cycle.var()).unwrap();
+            let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+            let (_, shape) = exercise.loaded().unwrap();
+            let stream = |rounds: u64| Given {
+                instant: Some(Instant::Streaming),
+                rounds,
+                ..Given::default()
+            };
+            // Another start's record stands at the armed name, so this owner cannot confirm its own.
+            let (state, base) = (cycle.state.clone(), exercise.base.clone());
+            assert_eq!(Armed::lodged(&state, &base, 1, &stream(3)), Ok(()));
+            let log = custody::Log::default();
+            let made = cycle.kind(&log)(Binder::new(cycle.host.clone(), state.clone()), None);
+            let binder = made.unwrap();
+            let records = cycle.records(&cycle.host.0);
+            let loaded = ("vol0123456789abcdef", digest.as_str());
+            let crash = stream(2);
+            let served = super::commands::served(
+                &exercise,
+                (1, loaded, &shape),
+                &*binder,
+                (&records, &crash),
+                super::hold::Armed::Nothing,
+            );
+            assert_eq!(
+                (served, log.borrow().len()),
+                (2, 0),
+                "the owner ends ahead of its first custody step"
+            );
+            let open = super::super::cell::exercise::record_name("open", 1);
+            assert!(!state.join(open).exists(), "no open record stands");
+            let standing = Armed::read(&state, &base, 1).unwrap().unwrap();
+            assert_eq!(standing.rounds, Some(3), "the entry that stood stays");
+            // No accepted open stands without its armed record, so the next start takes the stream again.
+            assert_eq!(
+                super::commands::ahead_of_launch(&exercise, &digest, &crash),
+                Ok(())
+            );
+        },
     );
 }
 
@@ -2094,16 +2436,504 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         "the sizing refuses the default key count ahead of every custody step: {:?}",
         unsized_log.borrow()
     );
-    for kind in ["open", "end", "took"] {
-        let name = super::super::cell::exercise::record_name(kind, 3);
-        assert!(!cycle.state.join(&name).exists(), "{name}");
+    unclaimed(&cycle.state, 3, "behind the sizing's refusal");
+    cycle.vars.insert(keys, "8".to_owned());
+    for (name, value) in [
+        ("EVENT", "successor"),
+        ("PEER_OPEN", "/etc/kestrike/peer-open"),
+        ("PEER_LEDGER", "/etc/kestrike/peer-ledger"),
+    ] {
+        let name = super::super::cell::inputs::Reader::name(name);
+        cycle.vars.insert(name, value.to_owned());
+    }
+    let successor_log = custody::Log::default();
+    let records = cycle.records(&cycle.host.0);
+    let refused =
+        super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&successor_log), &records);
+    assert_eq!(
+        (refused, successor_log.borrow().len()),
+        (2, 0),
+        "the gated owner refuses a successor's exercise ahead of every custody step: {:?}",
+        successor_log.borrow()
+    );
+    unclaimed(&cycle.state, 3, "behind the successor's refusal");
+}
+
+fn unclaimed(state: &std::path::Path, ordinal: u64, row: &str) {
+    for kind in ["tenure", "open", "ready", "took", "end"] {
+        let name = super::super::cell::exercise::record_name(kind, ordinal);
+        let entry = std::fs::symlink_metadata(state.join(&name));
+        assert!(
+            matches!(&entry, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+            "{row}: {name}: {entry:?}"
+        );
     }
 }
 
-struct Lingering {
-    ran: Vec<Vec<String>>,
-    stopped: Vec<String>,
-    unit: String,
+/// `one_write_pipe` returns `[reader, writer]` of a packet pipe sized to one buffer, which the filler byte occupies.
+/// Each later write blocks until the reader has taken the write ahead of it.
+fn one_write_pipe() -> [std::fs::File; 2] {
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let mut ends = [0; 2];
+    // SAFETY: `ends` is writable for the two descriptors `pipe2` stores.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_DIRECT | libc::O_CLOEXEC) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `pipe2` returned two open descriptors that this function alone owns.
+    let [reader, mut writer] =
+        ends.map(|end| std::fs::File::from(unsafe { OwnedFd::from_raw_fd(end) }));
+    // SAFETY: `writer` is an open pipe, and the request takes the capacity as its one argument.
+    let sized = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
+    assert!(sized > 0, "{}", std::io::Error::last_os_error());
+    writer.write_all(&[0]).unwrap();
+    let mut room = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `room` is one writable poll entry.
+    let polled = unsafe { libc::poll(&raw mut room, 1, 0) };
+    assert_eq!(
+        (polled, room.revents & libc::POLLOUT),
+        (0, 0),
+        "premise: the pipe takes no second write behind its filler"
+    );
+    [reader, writer]
+}
+
+/// `packet` polls with this timeout, in milliseconds.
+const POLL_MS: libc::c_int = 5;
+
+/// `packet` polls `reader` with a `POLL_MS`-millisecond timeout and reads up to `PIPE_BUF` bytes on `POLLIN`. It
+/// returns `Ok(None)` when the poll times out.
+///
+/// # Errors
+///
+/// `packet` returns an error when `poll` fails, when `poll` reports an event without `POLLIN`
+/// (`ErrorKind::BrokenPipe`), when `read` fails, and when `read` returns zero bytes (`ErrorKind::UnexpectedEof`).
+fn packet(reader: &std::fs::File) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::fd::AsRawFd;
+    let mut ready = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `ready` is one writable poll entry.
+    let polled = unsafe { libc::poll(&raw mut ready, 1, POLL_MS) };
+    if polled < 0 {
+        let failed = Error::last_os_error();
+        return Err(Error::new(failed.kind(), format!("poll: {failed}")));
+    }
+    if polled == 0 {
+        return Ok(None);
+    }
+    if ready.revents & libc::POLLIN == 0 {
+        let events = ready.revents;
+        let closed = format!("poll: events {events:#x} with no write to read");
+        return Err(Error::new(ErrorKind::BrokenPipe, closed));
+    }
+    let mut write = vec![0; libc::PIPE_BUF];
+    let mut reader = reader;
+    let read = reader.read(&mut write);
+    let read = read.map_err(|failed| Error::new(failed.kind(), format!("read: {failed}")))?;
+    if read == 0 {
+        return Err(Error::new(ErrorKind::UnexpectedEof, "read: no byte"));
+    }
+    write.truncate(read);
+    Ok(Some(write))
+}
+
+#[derive(Debug, PartialEq)]
+struct HeldServing {
+    /// `quiet` is true if the owner made zero writes to the error stream during its tenure.
+    quiet: bool,
+    /// Whether the SIGTERM guard lived when the first held line reached the reader.
+    guarded: Option<bool>,
+    /// `exit` records the serving thread's result.
+    exit: String,
+    /// `released` is true when `Serving::try_installed` succeeds after the serving thread is joined.
+    released: bool,
+}
+
+type Served = std::thread::JoinHandle<(String, custody::Cycle)>;
+
+const HELD_PARSES: usize = 120;
+
+/// `read_serving` returns `Cut::Bytes` when appending the bytes returned by `packet` would grow its capture past
+/// `CAPTURED` bytes.
+const CAPTURED: usize = 1 << 20;
+
+/// `Cut` is the reason `read_serving` returns a serving thread unjoined.
+#[derive(Debug)]
+enum Cut {
+    /// `read_serving` observes `owner` unfinished, then measures elapsed time at or above `limit`.
+    Limit,
+    /// Appending the bytes returned by `packet` would grow the capture past `CAPTURED` bytes.
+    Bytes,
+    /// `packet` returns this error.
+    Stream(std::io::Error),
+}
+
+fn read_serving(
+    owner: Served,
+    reader: &std::fs::File,
+    reached: impl Fn() -> bool,
+    (stall, limit): (Duration, Duration),
+) -> Result<(HeldServing, Vec<u8>, custody::Cycle), (Cut, Served)> {
+    use std::time::Instant;
+
+    use crate::net::serving::Serving;
+    let began = Instant::now();
+    while !reached() && began.elapsed() < stall {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let quiet = reached();
+    let (mut text, mut guarded) = (Vec::new(), None);
+    let began = Instant::now();
+    loop {
+        let finished = owner.is_finished();
+        let taken = match packet(reader) {
+            Ok(taken) => taken,
+            Err(failed) => return Err((Cut::Stream(failed), owner)),
+        };
+        let drained = taken.is_none();
+        if let Some(write) = taken {
+            if guarded.is_none() && write.starts_with(b"[") {
+                let held = Serving::try_installed().err();
+                guarded = Some(held.is_some_and(|held| held.raw_os_error().is_none()));
+            }
+            if text.len().saturating_add(write.len()) > CAPTURED {
+                return Err((Cut::Bytes, owner));
+            }
+            text.extend(write);
+        }
+        if finished && drained {
+            break;
+        }
+        if !finished && began.elapsed() >= limit {
+            return Err((Cut::Limit, owner));
+        }
+    }
+    let (exit, cycle) = match owner.join() {
+        Ok(joined) => joined,
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
+    let held = HeldServing {
+        quiet,
+        guarded,
+        exit,
+        released: Serving::try_installed().is_ok(),
+    };
+    Ok((held, text, cycle))
+}
+
+#[derive(Clone, Copy)]
+struct Row {
+    unwinds: bool,
+    limit: Duration,
+    lingers: Duration,
+}
+
+impl Row {
+    fn prompt(unwinds: bool) -> Self {
+        Self {
+            unwinds,
+            limit: Duration::from_secs(60),
+            lingers: Duration::ZERO,
+        }
+    }
+}
+
+fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
+    use std::os::fd::AsFd;
+
+    use super::super::cell::binding::Binder;
+    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::owner::Refused;
+    const STALL: Duration = Duration::from_secs(20);
+    let Row {
+        unwinds,
+        limit,
+        lingers,
+    } = row;
+    let mut cycle = custody::Cycle::new();
+    cycle.started(1);
+    let root = cycle.root.clone();
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    let (_, shape) = exercise.shaped(custody::WORKLOAD, None).unwrap();
+    let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let state = cycle.state.clone();
+    let ended = move || state::read(&state, &record_name("end", 1)).ok().flatten();
+    let logged = Arc::new(AtomicBool::new(false));
+    let admitted = Arc::clone(&logged);
+    let owner = move || {
+        let admitting = move || {
+            let mut id = spdk_sys::spdk_nvme_transport_id::default();
+            let text = c"traddr".as_ptr();
+            // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+            let refused =
+                |_| unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
+            admitted.store((0..HELD_PARSES).all(refused), Ordering::Release);
+            match unwinds {
+                true => panic!("the row's tenure unwinds"),
+                false => Err(Refused::new("row")),
+            }
+        };
+        let binder = custody::Watched {
+            binder: Binder::new(cycle.host.clone(), cycle.state.clone()),
+            log: custody::Log::default(),
+            admitting: Box::new(admitting),
+        };
+        let records = cycle.records(&cycle.host.0);
+        let given = (1, (serial.serial.as_str(), digest.as_str()), &shape);
+        let crash = super::instants::Given::default();
+        let armed = super::hold::Armed::Nothing;
+        let served =
+            || super::commands::served(&exercise, given, &binder, (&records, &crash), armed);
+        let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
+        let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
+        std::thread::sleep(lingers);
+        (exit, cycle)
+    };
+    let [reader, writer] = one_write_pipe();
+    let hook = std::panic::take_hook();
+    // The hook suppresses the row's panic report during stderr capture.
+    std::panic::set_hook(Box::new(|_| {}));
+    let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
+        let reached = || logged.load(Ordering::Acquire) && (unwinds || ended().is_some());
+        read_serving(std::thread::spawn(owner), &reader, reached, (STALL, limit))
+    });
+    std::panic::set_hook(hook);
+    let read = seen.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let (held, text, cycle) = read.unwrap_or_else(|(cut, owner)| {
+        std::mem::forget(owner);
+        let why = match cut {
+            Cut::Limit => "stayed unfinished at the reader's limit".to_owned(),
+            Cut::Bytes => format!("wrote past the {CAPTURED} bytes the reader captures"),
+            Cut::Stream(failed) => format!("left a stream the reader failed on: {failed}"),
+        };
+        let left = match std::fs::remove_dir_all(&root) {
+            Ok(()) => String::new(),
+            Err(failed) => format!(", and its cycle {} stays: {failed}", root.display()),
+        };
+        panic!("the serving with unwinds = {unwinds} {why}{left}")
+    });
+    let end = ended();
+    drop(cycle);
+    (held, String::from_utf8(text).unwrap(), end)
+}
+
+/// The gated owner's banner waits in the queue until the tenure ends, and the lines logged under the hold follow the queue's lines.
+/// The SIGTERM guard remains active while the held lines drain after the tenure returns or unwinds.
+#[test]
+fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm_guard() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm_guard",
+    );
+    crate::exact_child::run(case, Duration::from_secs(180), || {
+        let [refused, unwound] = [false, true].map(|unwinds| held_owner(Row::prompt(unwinds)));
+        let whole = |exit: &str| HeldServing {
+            quiet: true,
+            guarded: Some(true),
+            exit: exit.to_owned(),
+            released: true,
+        };
+        assert_eq!(
+            [&refused.0, &unwound.0],
+            [&whole("1"), &whole("unwound")],
+            "the refused tenure, then the unwound one"
+        );
+        let end = refused.2.as_deref().unwrap_or_default();
+        assert!(
+            end.contains("\"status\":1"),
+            "the refused tenure's end: {end}"
+        );
+        assert_eq!(unwound.2, None, "the unwound tenure publishes no end");
+        let banner = "\0owner serving until 18446744073709551615.999999999s or SIGTERM\n";
+        let release = "cell: the watched binder answers its release with no node to read\n";
+        let parse = [
+            ":parse_next_key: *ERROR*: Key without ':' or '=' separator\n",
+            ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID\n",
+        ];
+        for ((_, text, _), told) in [(&refused, release), (&unwound, "")] {
+            let queued = format!("{banner}{told}");
+            let held = text.strip_prefix(&*queued);
+            let held = held.unwrap_or_else(|| panic!("the queue's lines lead: {text:?}"));
+            let lines: Vec<&str> = held.split_inclusive('\n').collect();
+            let logged = lines.iter().zip(parse.iter().cycle());
+            let logged =
+                logged.filter(|(line, told)| line.starts_with('[') && line.ends_with(*told));
+            assert_eq!(
+                (lines.len(), logged.count()),
+                (2 * HELD_PARSES, 2 * HELD_PARSES),
+                "the held lines are the library's, whole and in order: {held:?}"
+            );
+            assert!(
+                held.len() >= 3 * libc::PIPE_BUF,
+                "premise: the held lines take three writes or more, so the drain is unfinished at its first: {}",
+                held.len()
+            );
+        }
+    });
+}
+
+#[test]
+fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let cycle = custody::Cycle::new();
+    let owner = std::thread::spawn(move || {
+        let _ = held.recv_timeout(Duration::from_secs(60));
+        ("released".to_owned(), cycle)
+    });
+    let [reader, _writer] = one_write_pipe();
+    let limits = (Duration::ZERO, Duration::from_millis(50));
+    let Err((cut, owner)) = read_serving(owner, &reader, || true, limits) else {
+        panic!("the reader joined a serving thread that was live at its limit");
+    };
+    assert!(!owner.is_finished(), "the returned thread is live");
+    drop(release);
+    let (exit, _cycle) = owner.join().unwrap();
+    assert_eq!(exit, "released");
+    assert!(
+        matches!(cut, Cut::Limit),
+        "the limit ends the read: {cut:?}"
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Serves {
+    Writes(usize),
+    Closes,
+}
+
+fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc::RecvTimeoutError;
+    const WRITES: usize = 1_000;
+    let [reader, writer] = one_write_pipe();
+    let filler = packet(&reader).unwrap();
+    assert_eq!(filler, Some(vec![0]), "the filler leaves the pipe");
+    // SAFETY: `writer` is an open pipe, and the request takes no argument.
+    let flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `writer` is an open pipe, and the request takes the status flags as its one argument.
+    let set = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let wrote = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&wrote);
+    let cycle = custody::Cycle::new();
+    let owner = std::thread::spawn(move || {
+        let part = match serves {
+            Serves::Writes(bytes) => vec![b'w'; bytes],
+            Serves::Closes => Vec::new(),
+        };
+        let stream = (serves != Serves::Closes).then_some(writer);
+        for _ in 0..WRITES {
+            let Some(mut stream) = stream.as_ref() else {
+                break;
+            };
+            if stream.write(&part).is_ok_and(|took| took == part.len()) {
+                counted.fetch_add(1, Ordering::Release);
+            }
+            if held.recv_timeout(Duration::from_millis(1)) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+        let _ = held.recv_timeout(Duration::from_secs(60));
+        ("released".to_owned(), cycle)
+    });
+    let reached = || serves == Serves::Closes || wrote.load(Ordering::Acquire) > 0;
+    let read = read_serving(owner, &reader, reached, (Duration::from_secs(20), limit));
+    let Err((cut, owner)) = read else {
+        panic!("the reader joined a serving thread that had not ended");
+    };
+    drop(release);
+    let (exit, _cycle) = owner.join().unwrap();
+    assert_eq!(exit, "released");
+    (cut, wrote.load(Ordering::Acquire))
+}
+
+#[test]
+fn the_stream_s_reader_cuts_a_serving_thread_at_its_limit_its_byte_cap_and_a_closed_stream() {
+    let limit = Duration::from_millis(50);
+    let (cut, wrote) = cut_serving(Serves::Writes(1), limit);
+    let most = usize::try_from(limit.as_millis()).unwrap() + usize::try_from(POLL_MS).unwrap() + 1;
+    assert!(
+        matches!(cut, Cut::Limit) && (1..=most).contains(&wrote),
+        "a thread that writes once a millisecond returns within the limit and one poll, behind {most} writes at most: {cut:?} behind {wrote}"
+    );
+    let long = Duration::from_secs(60);
+    let (cut, wrote) = cut_serving(Serves::Writes(libc::PIPE_BUF), long);
+    let most = CAPTURED / libc::PIPE_BUF + 2;
+    assert!(
+        matches!(cut, Cut::Bytes) && (1..=most).contains(&wrote),
+        "a thread whose writes pass the capture's cap returns at the cap, behind {most} writes at most: {cut:?} behind {wrote}"
+    );
+    let (cut, _) = cut_serving(Serves::Closes, long);
+    assert!(
+        matches!(&cut, Cut::Stream(failed) if failed.kind() == std::io::ErrorKind::BrokenPipe),
+        "a thread whose stream closed returns with the stream's error: {cut:?}"
+    );
+}
+
+#[test]
+fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_later_row() {
+    use std::time::Instant;
+
+    use crate::exact_child::{ExactChild, Outcome, is_child, report};
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_later_row",
+    );
+    if is_child(ID) {
+        let lingering = Row {
+            unwinds: false,
+            limit: Duration::from_millis(250),
+            lingers: Duration::from_secs(60),
+        };
+        for (row, served) in [lingering, Row::prompt(true)].into_iter().enumerate() {
+            report(&format!("row {row} starts"));
+            held_owner(served);
+        }
+        return;
+    }
+    let child = ExactChild::spawn(ID, &[]).unwrap_or_else(|error| panic!("spawn {ID}: {error}"));
+    let pid = child.id();
+    let outcome = child.finish(Instant::now() + Duration::from_secs(120));
+    let Outcome::Failed { stdout, stderr, .. } = &outcome else {
+        panic!("the child fails at its first row: {outcome:?}");
+    };
+    let started = |row: usize| {
+        let report = format!("row {row} starts");
+        stdout.iter().any(|line| line.ends_with(&report))
+    };
+    let stayed = "the serving with unwinds = false stayed unfinished at the reader's limit";
+    assert!(
+        started(0) && !started(1) && stderr.iter().any(|line| line.contains(stayed)),
+        "the first row fails at the reader's limit and no second row starts: {outcome:?}"
+    );
+    let named = crate::scratch::named("cycle", pid, 0);
+    let (made, _) = named.rsplit_once('-').unwrap();
+    let made = format!("{made}-");
+    let entries = std::fs::read_dir(custody::states()).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
+    let left: Vec<String> = names.filter(|name| name.starts_with(&made)).collect();
+    assert!(
+        left.is_empty(),
+        "the failed row removes its cycle: {left:?}"
+    );
+}
+
+pub(super) struct Lingering {
+    pub(super) ran: Vec<Vec<String>>,
+    pub(super) stopped: Vec<String>,
+    pub(super) unit: String,
 }
 
 impl super::super::cell::units::Units for Lingering {
@@ -2121,6 +2951,10 @@ impl super::super::cell::units::Units for Lingering {
     fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
         self.stopped.push(unit.to_owned());
         Ok(super::super::cell::units::Stopped::Ended)
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -2149,10 +2983,10 @@ impl super::super::cell::units::Runner for Lingering {
 fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_and_releases() {
     let cycle = custody::Cycle::new();
     let base = cycle.base();
-    let binder = super::commands::Cased(super::super::cell::binding::Binder::new(
-        cycle.host.clone(),
-        cycle.state.clone(),
-    ));
+    let binder = super::commands::Cased(
+        super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone()),
+        super::instants::Given::default(),
+    );
     let unit = super::super::cell::units::unit_name(&base, 1);
     let mut units = Lingering {
         ran: Vec::new(),
@@ -2198,6 +3032,31 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
     assert!(out.is_empty(), "no OPEN line");
 }
 
+fn gated_started(
+    cycle: &custody::Cycle,
+    host: &super::super::cell::binding::Host,
+) -> (i32, u32, u32) {
+    let (launched, made) = (Cell::new(0), Cell::new(0));
+    let started = super::commands::start_under(
+        &cycle.var(),
+        (super::super::cell::commands::own_euid(), (0, host)),
+        |_| {
+            made.set(made.get() + 1);
+            Lingering {
+                ran: Vec::new(),
+                stopped: Vec::new(),
+                unit: String::new(),
+            }
+        },
+        |_, _, _, _, binder, _| {
+            launched.set(launched.get() + 1);
+            assert_eq!(binder.case(), super::commands::OWNER_CASE);
+            7
+        },
+    );
+    (started, made.get(), launched.get())
+}
+
 #[test]
 fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_workload() {
     let host = super::super::cell::binding::Host::system();
@@ -2206,15 +3065,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         return;
     }
     let mut cycle = custody::Cycle::new();
-    let manifest = format!(
-        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
-         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
-        "aa".repeat(32),
-        "bb".repeat(32)
-    );
-    let wc = cycle.root.join("wc");
-    std::fs::write(&wc, manifest).unwrap();
-    std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    cycle.manifested();
     let large = String::from_utf8(custody::WORKLOAD.to_vec())
         .unwrap()
         .replace("200000", "300000");
@@ -2229,56 +3080,75 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
             .replace("[64, 256]", "[0, 256]")
     };
     let rows = [
-        ("keys 8", Some("8"), None, 7),
-        ("the default key count", None, None, 2),
+        ("keys 8", Some("8"), None, None, 7),
+        ("the default key count", None, None, None, 2),
         (
             "a class past one extent's payload",
             Some("8"),
             Some(large),
+            None,
             2,
         ),
-        ("a class under eight bytes", Some("8"), Some(short), 2),
-        ("a class of seven bytes", Some("8"), Some(of_bytes("7")), 2),
-        ("a class of eight bytes", Some("8"), Some(of_bytes("8")), 7),
+        ("a class under eight bytes", Some("8"), Some(short), None, 2),
+        (
+            "a class of seven bytes",
+            Some("8"),
+            Some(of_bytes("7")),
+            None,
+            2,
+        ),
+        (
+            "a class of eight bytes",
+            Some("8"),
+            Some(of_bytes("8")),
+            None,
+            7,
+        ),
+        ("a stream of two rounds", Some("8"), None, Some("2"), 7),
+        (
+            "a stream of a thousand rounds",
+            Some("8"),
+            None,
+            Some("1000"),
+            2,
+        ),
     ];
-    for (row, keys, workload, exit) in rows {
+    for (row, keys, workload, rounds, exit) in rows {
         match keys {
             Some(keys) => cycle
                 .vars
                 .insert("KESTRIKE_CELL_KEYS".to_owned(), keys.to_owned()),
             None => cycle.vars.remove("KESTRIKE_CELL_KEYS"),
         };
+        let stream = [
+            ("INSTANT", rounds.map(|_| "streaming")),
+            ("STREAM_ROUNDS", rounds),
+        ];
+        for (short, value) in stream {
+            let name = format!("KESTRIKE_CELL_{short}");
+            match value {
+                Some(value) => cycle.vars.insert(name, value.to_owned()),
+                None => cycle.vars.remove(&name),
+            };
+        }
         let text =
             workload.unwrap_or_else(|| String::from_utf8(custody::WORKLOAD.to_vec()).unwrap());
         std::fs::write(cycle.root.join("workload.json"), text).unwrap();
-        let (launched, made) = (Cell::new(0), Cell::new(0));
-        let started = super::commands::start_under(
-            &cycle.var(),
-            (super::super::cell::commands::own_euid(), (0, &host)),
-            &super::commands::ebs,
-            |_| {
-                made.set(made.get() + 1);
-                Lingering {
-                    ran: Vec::new(),
-                    stopped: Vec::new(),
-                    unit: String::new(),
-                }
-            },
-            |_, _, _, _, binder, _| {
-                launched.set(launched.get() + 1);
-                assert_eq!(binder.case(), super::commands::OWNER_CASE);
-                7
-            },
-        );
         assert_eq!(
-            (started, made.get(), launched.get()),
+            gated_started(&cycle, &host),
             (exit, 1, u32::from(exit == 7)),
             "{row}: start's own checks pass ahead of the sizing"
         );
         let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
         let digest =
             super::super::cell::tools::sha256_of(&std::fs::read(&exercise.workload).unwrap());
-        let carried = super::commands::carried(&exercise, &digest);
+        let crash = super::instants::Given::read(&cycle.var()).unwrap();
+        assert_eq!(
+            crash.instant.map(|instant| (instant.word(), crash.rounds)),
+            rounds.map(|rounds| ("streaming", rounds.parse().unwrap())),
+            "{row}: the start is given the row's stream"
+        );
+        let carried = super::commands::carried(&exercise, &digest, &crash, None);
         match exit {
             7 => assert!(carried.is_ok(), "{row}: {carried:?}"),
             _ => {
@@ -2286,11 +3156,327 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
                 assert!(refused.starts_with("the sizing: "), "{row}: {refused}");
             }
         }
-        let changed = super::commands::carried(&exercise, &"00".repeat(32)).unwrap_err();
+        let changed =
+            super::commands::carried(&exercise, &"00".repeat(32), &crash, None).unwrap_err();
         assert_eq!(
             changed, "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read",
             "{row}: a workload of another digest than the command's first read"
         );
+    }
+}
+
+/// A gated start refuses, ahead of its launch, a workload whose PUT width the tenure's arena cannot hold. The
+/// tenure places the arena of the serial exercise shape at every width: 2 read operations at a read-ahead of 0
+/// give `max(2 * 1, 4) + 4 = 8` read-response buffers and twice that, 16, receive-write buffers, and a width
+/// needs its fill records and one. So a width of 15 starts on 16 of 16, 16 is the least width refused, at 17,
+/// and 32 needs 33. A preflight that sizes the storage and reads no pool plan launches at 16 and at 32. The
+/// owner's command runs the same preflight with its CPU pair, and refuses the same widths with the same line.
+/// At 15, the greatest width that passes, the preflight hands on the file's width beside the pattern counted
+/// from the shaped acts, where a handoff of the exercise shape's concurrency would hand on 1. The refusal's text
+/// and the handoff are read on every host; the start's exit and its launches are read in the host's PID
+/// namespace, which a start needs.
+#[test]
+fn a_gated_start_exits_2_ahead_of_its_launch_where_the_tenure_s_arena_cannot_hold_the_workload_s_put_width()
+ {
+    let host = super::super::cell::binding::Host::system();
+    let hosted = host.in_initial_pid_namespace().ok() == Some(true);
+    let cycle = custody::Cycle::new();
+    if hosted {
+        cycle.manifested();
+    }
+    let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let crash = super::instants::Given::default();
+    let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+    let pair = super::super::cell::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+    for (width, needed) in [(15, None), (16, Some(17)), (32, Some(33))] {
+        let wide = stated.replace("\"concurrency\": 2,", &format!("\"concurrency\": {width},"));
+        assert_ne!(wide, stated, "the fixture states a concurrency of 2");
+        std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest = super::super::cell::tools::sha256_of(wide.as_bytes());
+        let refused = needed.map(|needed: u32| {
+            format!(
+                "KESTRIKE_CELL_WORKLOAD: a PUT width of {width} (rates.concurrency): the arena's 16 \
+                 receive-write buffers fall below the {needed} the storage's fills need; this command \
+                 launches nothing and binds no device"
+            )
+        });
+        assert_eq!(
+            super::commands::ahead_of_launch(&exercise, &digest, &crash).err(),
+            refused,
+            "a width of {width}: the refusal the start prints ahead of its launch"
+        );
+        assert_eq!(
+            super::commands::carried(&exercise, &digest, &crash, Some(pair)).err(),
+            refused,
+            "a width of {width}: the owner's form of the preflight, with its CPU pair"
+        );
+        if needed.is_none() {
+            let (acts, _) = exercise.shaped(wide.as_bytes(), None).unwrap();
+            assert_eq!(
+                super::commands::carried(&exercise, &digest, &crash, None),
+                Ok((super::commands::counted(&acts), width)),
+                "a width of {width}: the preflight hands on the file's width beside the counted pattern"
+            );
+        }
+        if hosted {
+            let exit = if needed.is_some() { 2 } else { 7 };
+            assert_eq!(
+                gated_started(&cycle, &host),
+                (exit, 1, u32::from(exit == 7)),
+                "a width of {width}: the start's exit, its units and its launches"
+            );
+        }
+    }
+    if !hosted {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+    }
+}
+
+/// The gated owner's sizing check and storage build use the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, which triggers `SIGSYS`.
+#[test]
+fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given",
+    );
+    const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_CYCLES";
+    if crate::exact_child::is_child(CASE) {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `none` remains valid for the duration of `setrlimit`.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+        assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
+        let off: libc::c_ulong = 0;
+        // SAFETY: `prctl` takes each operand after the option as a `c_ulong` value, and `PR_SET_DUMPABLE` sets this process's dumpable attribute.
+        let cleared = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, off, off, off, off) };
+        assert_eq!(cleared, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `prctl` takes each operand after the option as a `c_ulong` value, and `PR_GET_DUMPABLE` returns this process's dumpable attribute.
+        let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, off, off, off, off) };
+        assert_eq!(dumpable, 0, "the kernel dumps no core of this child");
+        let root = std::env::var_os(HELD).expect("the parent's directory");
+        let cycle = custody::Cycle::rooted(root.into());
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let workload = std::fs::read(&exercise.workload).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&workload);
+        let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+        let pair = super::super::cell::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+        let cpus = std::env::var_os(UNPAIRED).is_none().then_some(pair);
+        let filter = super::owner_tests::affinity_filter(libc::SECCOMP_RET_KILL_PROCESS);
+        let planned = std::thread::spawn(move || {
+            crate::seccomp::install(&filter, 0);
+            let crash = super::instants::Given::default();
+            let (pattern, width) =
+                super::commands::carried(&exercise, &digest, &crash, cpus).unwrap();
+            let (_, shape) = exercise.shaped(&workload, cpus).unwrap();
+            let wide = sizing::Wide {
+                shape: &shape,
+                width,
+            };
+            let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
+            let built = sizing::storage(&wide, pattern, &layout);
+            (shape.cpus, built.map(|storage| storage.recovery.cpus))
+        });
+        let planned = planned.join().unwrap();
+        assert_eq!(planned, (Some(pair), Ok(pair.recovery())));
+        return;
+    }
+    assert_eq!(super::super::cell::tools::children_awaited(), Ok(()));
+    let ended = |env: &[(&str, &str)]| {
+        let root = custody::root();
+        let env = [&[(HELD, root.to_str().unwrap())], env].concat();
+        let started = crate::exact_child::ExactChild::spawn(CASE, &env);
+        let started = started.map_err(|error| format!("the child's start: {error}"));
+        let limit = Duration::from_secs(60);
+        let ended =
+            started.and_then(
+                |child| match child.finish(std::time::Instant::now() + limit) {
+                    crate::exact_child::Outcome::Completed { .. } => Ok(None),
+                    crate::exact_child::Outcome::Crashed { signal, .. } => Ok(Some(signal)),
+                    crate::exact_child::Outcome::Failed { status, stderr, .. } => {
+                        Err(format!("{status:?}: {stderr:?}"))
+                    }
+                    unfinished => Err(format!("{unfinished:?}")),
+                },
+            );
+        let left = root.try_exists().map_err(|error| error.kind());
+        if left == Ok(true) {
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        (ended, left)
+    };
+    let paired = ended(&[]);
+    let passed = (Ok(None), Ok(false));
+    assert_eq!(paired, passed, "the sizing and storage on a pair");
+    let unpaired = ended(&[(UNPAIRED, "1")]);
+    let read = (Ok(Some(libc::SIGSYS)), Ok(true));
+    assert_eq!(
+        unpaired, read,
+        "the fixture's read, and the ended child's cycle"
+    );
+    let served = "let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {";
+    assert_eq!(include_str!("commands.rs").matches(served).count(), 1);
+}
+
+/// A workload file whose `rates.concurrency` reads 32 ends at the command's preflight: [`super::commands::carried`]
+/// refuses the width on the pool plan of the exercise shape, which stays serial. The tenure's own check stays
+/// behind the preflight. Handed a width of 32 directly, a tenure over the arena the command places for that
+/// shape, 8 response buffers and 16 receive-write buffers, is refused `bounds` with both figures, the 16 buffers
+/// below the 33 that 32 fill records and one need; over an arena of 33 receive-write buffers the endpoint's PUT
+/// cap is 32 beside the 2 slots a read backs, and a tenure opens fresh. At 15, the greatest width the preflight
+/// passes, a tenure over the placed arena opens fresh on 16 of 16, and over a placed arena that has retired one
+/// receive-write buffer it is refused `bounds` at 15 against 16: the tenure's check reads the buffers the arena
+/// can still hand out, where the preflight reads its plan.
+#[test]
+fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_handed_that_width_is_refused_bounds()
+ {
+    use crate::storage::PoolKind;
+    let cycle = custody::Cycle::new();
+    let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let wide = stated.replace("\"concurrency\": 2,", "\"concurrency\": 32,");
+    assert_ne!(wide, stated, "the fixture states a concurrency of 2");
+    std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
+    let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+    let digest = super::super::cell::tools::sha256_of(wide.as_bytes());
+    let crash = super::instants::Given::default();
+    let refused = super::commands::carried(&exercise, &digest, &crash, None).unwrap_err();
+    assert!(
+        refused.contains("the arena's 16 receive-write buffers fall below the 33"),
+        "{refused}"
+    );
+    let (acts, shape) = exercise.shaped(wide.as_bytes(), None).unwrap();
+    let (pattern, width) = (super::commands::counted(&acts), 32);
+    assert_eq!(shape.concurrency, 1, "the exercise shape stays serial");
+    let tenured_over = |arena: &crate::storage::BufferArena<TestPlatform>, width: u32| {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(arena, &shape);
+        let run = Run {
+            shape: shape.clone(),
+            width: Some(width),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        tenured_by(&mut rig, &mut Doubled::new(), &setup, run)
+    };
+    let placed = shape.arena(TestPlatform::heap(4096));
+    let pools = placed.config();
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            pools.pool(PoolKind::ReceiveWrite).count
+        ),
+        (8, 16),
+        "the arena the command places for the serial shape"
+    );
+    let tenured = tenured_over(&placed, width);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 16 receive-write buffers fall below the 33 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
+    let tenured = tenured_over(&placed, 15);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "15 fill records and one on the placed arena's 16 buffers: {tenured:?}"
+    );
+    let worn = shape.arena(TestPlatform::heap(4096));
+    for index in 0..16 {
+        (worn.pools()).set_incarnation(PoolKind::ReceiveWrite, index, u64::MAX);
+    }
+    drop(worn.acquire(PoolKind::ReceiveWrite).unwrap());
+    for index in 0..16 {
+        (worn.pools()).set_incarnation(PoolKind::ReceiveWrite, index, 1);
+    }
+    let pool = worn.report(PoolKind::ReceiveWrite);
+    assert_eq!(
+        (pool.retired, pool.free),
+        (1, 15),
+        "premise: a buffer dropped at its last incarnation retires"
+    );
+    let tenured = tenured_over(&worn, 15);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 15 receive-write buffers fall below the 16 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
+    let bytes = shape.values().buffer_bytes;
+    let roomy = super::owner_tests::arena_of((8, bytes), (33, bytes), 1);
+    let handed = sizing::Wide {
+        shape: &shape,
+        width,
+    };
+    let config = super::owner::endpoint(&handed, &roomy);
+    assert_eq!(
+        (config.put.puts, config.get_reserve, config.request_slots),
+        (32, 2, 34),
+        "the endpoint a tenure handed that width starts"
+    );
+    let tenured = tenured_over(&roomy, width);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+}
+
+#[test]
+fn a_gated_start_given_the_event_successor_exits_2_ahead_of_its_launch() {
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    let mut cycle = custody::Cycle::new();
+    cycle.manifested();
+    assert_eq!(gated_started(&cycle, &host), (7, 1, 1), "no event");
+    for event in ["replace", "return", "cut"] {
+        cycle
+            .vars
+            .insert("KESTRIKE_CELL_EVENT".to_owned(), event.to_owned());
+        for arm in ["event", "control"] {
+            cycle
+                .vars
+                .insert("KESTRIKE_CELL_ARM".to_owned(), arm.to_owned());
+            assert_eq!(gated_started(&cycle, &host), (7, 1, 1), "{event}, {arm}");
+        }
+    }
+    let peer = cycle.root.join("peer");
+    for (name, value) in [
+        ("EVENT", "successor".to_owned()),
+        ("PEER_OPEN", peer.join("open").to_str().unwrap().to_owned()),
+        (
+            "PEER_LEDGER",
+            peer.join("ledger").to_str().unwrap().to_owned(),
+        ),
+    ] {
+        cycle.vars.insert(format!("KESTRIKE_CELL_{name}"), value);
+    }
+    for arm in ["event", "control"] {
+        cycle
+            .vars
+            .insert("KESTRIKE_CELL_ARM".to_owned(), arm.to_owned());
+        assert_eq!(gated_started(&cycle, &host), (2, 1, 0), "{arm}");
     }
 }
 
@@ -2336,7 +3522,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         (false, Composition::Cache { named: Some(false) }),
     ] {
         state::publish(
-            dir,
+            &setup.lock.directory().anchored(),
             "cell-gated.2",
             record("gated", named.into()).as_bytes(),
         )
@@ -2347,9 +3533,14 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         );
     }
     let earlier = record("gated", true.into()).replace("\"ordinal\":2", "\"ordinal\":1");
-    state::publish(dir, "cell-gated.1", earlier.as_bytes()).unwrap();
     state::publish(
-        dir,
+        &setup.lock.directory().anchored(),
+        "cell-gated.1",
+        earlier.as_bytes(),
+    )
+    .unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
         "cell-gated.2",
         record("gated", false.into()).as_bytes(),
     )
@@ -2360,7 +3551,12 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         Composition::Cache { named: Some(false) },
         "the judged ordinal's record"
     );
-    state::publish(dir, "cell-gated.2", earlier.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "cell-gated.2",
+        earlier.as_bytes(),
+    )
+    .unwrap();
     assert!(
         composed(dir, 2, warm.clone(), &base).is_err(),
         "a record of another ordinal"
@@ -2371,7 +3567,12 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         ("gated", serde_json::Value::Null),
         ("gated", "true".into()),
     ] {
-        state::publish(dir, "cell-gated.2", record(owner, named).as_bytes()).unwrap();
+        state::publish(
+            &setup.lock.directory().anchored(),
+            "cell-gated.2",
+            record(owner, named).as_bytes(),
+        )
+        .unwrap();
         for open in [&warm, &refused] {
             assert!(composed(dir, 2, open.clone(), &base).is_err(), "{owner}");
         }
@@ -2397,7 +3598,12 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     ] {
         let mut form = whole.clone();
         form["first_publish"] = first.clone();
-        state::publish(dir, "cell-gated.2", line(form).as_bytes()).unwrap();
+        state::publish(
+            &setup.lock.directory().anchored(),
+            "cell-gated.2",
+            line(form).as_bytes(),
+        )
+        .unwrap();
         let beside_refused = composed(dir, 2, refused.clone(), &base);
         assert_eq!(
             beside_refused.is_ok(),
@@ -2425,7 +3631,12 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         unopened(dir, 2, &base),
         "the last start left no open record"
     );
-    state::publish(dir, "cell-gated.2", record("gated", true.into()).as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "cell-gated.2",
+        record("gated", true.into()).as_bytes(),
+    )
+    .unwrap();
     let named = unopened(dir, 2, &base);
     assert_eq!(
         named,
@@ -2461,4 +3672,358 @@ fn a_refusal_record_stands_in_the_locked_directory_where_its_path_names_another_
     );
     let record = super::owner_tests::record(&setup, "cell-open.1");
     assert_eq!(record["reason_code"], "local", "{record}");
+}
+
+#[test]
+fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
+    let mut cycle = custody::Cycle::new();
+    let name = "KESTRIKE_CELL_INSTANT".to_owned();
+    cycle.vars.insert(name, "payload-write".to_owned());
+    let host = super::super::cell::binding::Host::system();
+    let (var, launched) = (cycle.var(), Cell::new(0));
+    let read = RefCell::new(Vec::new());
+    let looked = |name: &str| {
+        read.borrow_mut().push(name.to_owned());
+        var(name)
+    };
+    let started = super::commands::start_under(
+        &looked,
+        (super::super::cell::commands::own_euid(), (0, &host)),
+        |_| -> Lingering { panic!("a refused instant makes no units") },
+        |_, _, _, _, _, _| {
+            launched.set(launched.get() + 1);
+            7
+        },
+    );
+    assert_eq!((started, launched.get()), (2, 0));
+    assert_eq!(
+        *read.borrow(),
+        ["KESTRIKE_CELL_INSTANT"],
+        "the word's refusal ends the start ahead of the read of every other variable"
+    );
+}
+
+#[test]
+fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_the_tenure() {
+    use super::super::cell::commands::Owner;
+    use super::instants::{Armed, Given, Instant, refilled};
+    let mut cycle = custody::Cycle::new();
+    cycle.started(1);
+    let vars = [("INSTANT", "streaming"), ("STREAM_ROUNDS", "2")];
+    let named = |(short, value): (&str, &str)| (format!("KESTRIKE_CELL_{short}"), value.to_owned());
+    cycle.vars.extend(vars.map(named));
+    let var = cycle.var();
+    let binder = super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone());
+    let given = Given::read(&var).unwrap();
+    let owner = super::commands::Cased(binder, given);
+    let handed = [vars[0], vars[1], ("STREAM_PACE_MS", "5")].map(named);
+    assert_eq!(
+        owner.passed(),
+        handed,
+        "the unit holds the word and the stream"
+    );
+    let unset = owner.read_names();
+    assert!(
+        handed.iter().all(|(name, _)| unset.contains(name)),
+        "{unset:?}"
+    );
+    let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let carried = |crash: &Given| {
+        super::commands::carried(&exercise, &digest, crash, None).map(|(pattern, _)| pattern)
+    };
+    let (plain, streamed) = (
+        carried(&Given::default()).unwrap(),
+        carried(&given).unwrap(),
+    );
+    let (acts, _) = exercise.loaded().unwrap();
+    assert_eq!(
+        (streamed.fills, streamed.invalidations),
+        (plain.fills + 2 * refilled(&acts), plain.invalidations),
+        "the tenure holds the pattern's acts and the stream's refills"
+    );
+    let many = Given {
+        rounds: 1_000,
+        ..given
+    };
+    let refused = carried(&many).unwrap_err();
+    assert!(refused.starts_with("the sizing: "), "{refused}");
+    let read = || Armed::read(&cycle.state, &exercise.base, 1).unwrap();
+    let behind = |exit: i32, crash: &Given| super::commands::behind_launch(exit, &exercise, crash);
+    assert_eq!(
+        (behind(1, &given), read()),
+        (1, None),
+        "a launch that failed"
+    );
+    assert_eq!((behind(0, &Given::default()), read()), (0, None));
+    assert_eq!(behind(0, &given), 0);
+    let armed = read().unwrap();
+    assert_eq!(
+        (armed.instant, armed.rounds, armed.pace_ms),
+        (Instant::Streaming, Some(2), Some(5))
+    );
+    assert!(armed.holds(&given) && !armed.holds(&many) && !armed.holds(&Given::default()));
+    let entry = || {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(cycle.state.join("cell-armed.1")).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let written = entry();
+    assert_eq!(
+        super::commands::armed(&exercise, &given),
+        0,
+        "the record that stands is the record this start writes"
+    );
+    assert_eq!(
+        entry(),
+        written,
+        "the second call leaves the entry that the first call wrote"
+    );
+    assert_eq!(
+        (super::commands::armed(&exercise, &many), read()),
+        (1, Some(armed)),
+        "a record of another stream stands and stays"
+    );
+    assert_eq!(entry(), written);
+    // The writer holds a stream to the domain its readers admit, ahead of the publication.
+    drop(var);
+    cycle.started(2);
+    let state = cycle.state.clone();
+    let longest = super::instants::MAX_PACE_MS;
+    let outside = [
+        Given { rounds: 0, ..given },
+        Given {
+            pace_ms: longest + 1,
+            ..given
+        },
+    ];
+    for unadmitted in outside {
+        assert_eq!(super::commands::armed(&exercise, &unadmitted), 1);
+        assert_eq!(
+            Armed::read(&state, &exercise.base, 2),
+            Ok(None),
+            "no record is written of a stream that no start admits: {unadmitted:?}"
+        );
+    }
+    let inside = Given {
+        rounds: 1,
+        pace_ms: longest,
+        ..given
+    };
+    assert_eq!(super::commands::armed(&exercise, &inside), 0);
+    let bounds = Armed::read(&state, &exercise.base, 2).unwrap().unwrap();
+    assert_eq!((bounds.rounds, bounds.pace_ms), (Some(1), Some(longest)));
+}
+
+#[test]
+fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure() {
+    let source = include_str!("commands.rs");
+    let (_, served) = source.split_once("pub(crate) fn served(").unwrap();
+    let (served, _) = served.split_once("\n}\n").unwrap();
+    let steps = [
+        "carried(exercise, loaded.1, crash, shape.cpus)",
+        "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
+        "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
+        "Armed::lodged(&base.state, base, ordinal, crash)",
+        "let watching = instants::watching(watch);",
+        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        tenure(",
+        "    });\n    drop(watching);\n    exit",
+    ];
+    let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the watch stands from ahead of the tenure to behind it: {places:?}"
+    );
+    let (_, owner) = source.split_once("pub(crate) fn owner_under(").unwrap();
+    let (owner, _) = owner.split_once("\n}\n").unwrap();
+    assert!(
+        owner.contains("Given::read(&instant::crash_words(var))")
+            && owner.contains("(records, &crash)")
+    );
+    let (_, start) = source.split_once("pub(crate) fn start_under<").unwrap();
+    let (start, _) = start.split_once("\n}\n").unwrap();
+    let steps = [
+        "Given::read(&instant::crash_words(var))",
+        "Cased(binder, crash)",
+        "ahead_of_launch(exercise, workload_sha256, &crash)",
+        "launch(exercise, held, manifest, units, binder, workload_sha256)",
+        "behind_launch(exit, exercise, &crash)",
+    ];
+    let places = steps.map(|step| start.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the start refuses ahead of its launch: {places:?}"
+    );
+    let (_, ahead) = source.split_once("pub(super) fn ahead_of_launch(").unwrap();
+    let (ahead, _) = ahead.split_once("\n}\n").unwrap();
+    let steps = [
+        "carried(exercise, workload_sha256, crash, None)?;",
+        "instants::same_stream(&exercise.base.state, &exercise.base, crash)",
+    ];
+    let places = steps.map(|step| ahead.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the start sizes with the stream and holds it to the earlier start's: {places:?}"
+    );
+}
+
+#[test]
+fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_given_another_stream()
+{
+    use super::super::cell::exercise::{Exercise, composing, open_record, record_name};
+    use super::instants::{Given, Instant};
+    let _words = composing(Composition::Cache { named: None });
+    let mut cycle = custody::Cycle::new();
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let opened = |cycle: &custody::Cycle, ordinal: u64, open: Opened| {
+        let accepted = open != Opened::Refused;
+        let record = super::super::cell::owner::OpenRecord {
+            open,
+            reason_code: if accepted { OPENED_COLD } else { "Unloadable" }.to_owned(),
+            reason: None,
+            generation: accepted.then_some(3),
+            session: accepted.then_some((3 << 32) + 2),
+            owner_file: false,
+            fallback: false,
+            unproven: false,
+            stop: None,
+            cut: None,
+        };
+        let text = open_record(&cycle.base(), ordinal, &record);
+        let name = record_name("open", ordinal);
+        state::publish(&cycle.state, &name, text.as_bytes()).unwrap();
+    };
+    let exercise = |cycle: &custody::Cycle| Exercise::read(&cycle.var()).unwrap();
+    let ahead = |cycle: &custody::Cycle, crash: &Given| {
+        super::commands::ahead_of_launch(&exercise(cycle), &digest, crash)
+    };
+    let stream = |rounds: u64| Given {
+        instant: Some(Instant::Streaming),
+        rounds,
+        ..Given::default()
+    };
+    let held = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let given = [Given::default(), held, stream(2), stream(3)];
+    let admitted = |cycle: &custody::Cycle| given.map(|crash| ahead(cycle, &crash).is_ok());
+    cycle.started(1);
+    assert_eq!(
+        admitted(&cycle),
+        [true; 4],
+        "a start behind no open record takes any stream"
+    );
+    opened(&cycle, 1, Opened::Refused);
+    assert_eq!(
+        admitted(&cycle),
+        [true; 4],
+        "a refused open is no earlier start"
+    );
+    cycle.started(2);
+    opened(&cycle, 2, Opened::Cold);
+    assert_eq!(
+        admitted(&cycle),
+        [true, true, false, false],
+        "start 2 holds no armed record, so the start behind it takes no stream"
+    );
+    cycle.started(3);
+    opened(&cycle, 3, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
+    assert_eq!(
+        admitted(&cycle),
+        [false, false, true, false],
+        "start 3 was armed with a stream of 2 rounds"
+    );
+    let refused = ahead(&cycle, &stream(3)).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 3 of the cycle was armed with stream \
+         rounds 2, and a start behind it takes the same: it is given stream rounds 3"
+    );
+    let refused = ahead(&cycle, &held).unwrap_err();
+    assert!(refused.ends_with("it is given no stream"), "{refused}");
+    let unsized_stream = ahead(&cycle, &stream(1_000)).unwrap_err();
+    assert!(
+        unsized_stream.starts_with("the sizing: "),
+        "the sizing refuses ahead of the stream's comparison: {unsized_stream}"
+    );
+    cycle.started(4);
+    opened(&cycle, 4, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &held), 0);
+    let read_back = super::instants::Armed::read(&cycle.state, &cycle.base(), 4);
+    let read_back = read_back
+        .unwrap()
+        .expect("the armed record of the held instant");
+    assert_eq!(
+        (read_back.instant, read_back.rounds, read_back.pace_ms),
+        (Instant::PayloadWrite, None, None),
+        "a held instant's armed record reads back with no stream"
+    );
+    let behind_held = [true, true, false, false];
+    assert_eq!(
+        admitted(&cycle),
+        behind_held,
+        "a held word sizes nothing, so the start behind it takes a held word or none"
+    );
+    cycle.started(5);
+    opened(&cycle, 5, Opened::Refused);
+    assert_eq!(
+        admitted(&cycle),
+        behind_held,
+        "the start behind a refused open stands behind the last accepted one, start 4"
+    );
+}
+
+#[test]
+fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_behind_no_other() {
+    use super::instants::{Armed, Instant};
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    let mut cycle = custody::Cycle::new();
+    let manifest = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    let wc = cycle.root.join("wc");
+    std::fs::write(&wc, manifest).unwrap();
+    std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let word = Instant::PayloadWrite.word().to_owned();
+    let handed = ("KESTRIKE_CELL_INSTANT".to_owned(), word);
+    cycle.vars.extend([handed.clone()]);
+    let (var, base) = (cycle.var(), cycle.base());
+    let caller = (super::super::cell::commands::own_euid(), (0, &host));
+    let units = |_: &super::super::cell::inputs::Base| Lingering {
+        ran: Vec::new(),
+        stopped: Vec::new(),
+        unit: String::new(),
+    };
+    let started = |ordinal: u64, exit: i32| {
+        let launch = |exercise: &super::super::cell::exercise::Exercise| {
+            let boot = crate::bind::mappings_tests::sample(None).boot;
+            let clocks = (1_000_000, None, None);
+            let start =
+                super::super::cell::exercise::start_record(&base, ordinal, &boot, clocks, true);
+            let name = super::super::cell::exercise::record_name("start", ordinal);
+            state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
+            exit
+        };
+        super::commands::start_under(&var, caller, units, |exercise, _, _, _, binder, _| {
+            assert!(
+                binder.passed().contains(&handed),
+                "the start's binder hands the unit the word"
+            );
+            launch(exercise)
+        })
+    };
+    assert_eq!(started(1, 1), 1, "a launch that failed");
+    assert_eq!(Armed::read(&cycle.state, &base, 1), Ok(None));
+    assert_eq!(started(1, 0), 0);
+    let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
+    assert_eq!(armed.instant, Instant::PayloadWrite);
 }

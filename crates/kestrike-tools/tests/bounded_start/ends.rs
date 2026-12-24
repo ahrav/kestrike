@@ -11,7 +11,7 @@ use kestrike_tools::bounded_start::{Ended, JOIN, REAP, REFUSED, report};
 
 use super::stalled;
 use super::support::{
-    DESCRIPTORS_SPENT, Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Scratch, THREADS_REFUSED,
+    DESCRIPTORS_SPENT, Holders, Isolated, PIDFD_REFUSED, SIGNALLED, Stage, THREADS_REFUSED,
     WAIT_BY_ID_REFUSED, WAIT_CHILDLESS, WAIT_INTERRUPTED, WAIT_REFUSED, WAIT_RUNNING,
     WAITPID_REFUSED, started,
 };
@@ -35,14 +35,14 @@ const LONG: u64 = 90;
 const PROMPT: Duration = Duration::from_secs(60);
 
 struct Staged {
-    scratch: Scratch,
+    scratch: Stage,
     holders: Holders,
     fifos: [String; 2],
 }
 
 impl Staged {
     fn new() -> Self {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         let (holders, held) = scratch.holders("holders");
         let text = |path: PathBuf| path.into_os_string().into_string().expect("a UTF-8 path");
         let fifos = [text(held), text(scratch.fifo("descendant"))];
@@ -121,7 +121,7 @@ fn a_tool_that_holds_its_standard_output_s_lock_ends_at_the_limit() {
     assert!(bound < Duration::from_secs(stalled::ALARM.into()));
     let reason = format!("the limit of {} seconds passed", limit.as_secs());
     for role in ["pause", "splice"] {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         let (mut holders, _) = scratch.holders(stalled::HOLDERS);
         let tool = stalled::stand_in(&scratch, role);
         let mut isolated = Isolated::new(&tool, &[], limit.as_secs(), 4096, Stdio::piped());
@@ -150,7 +150,7 @@ fn left_behind(role: &str) {
     let most = least + REAP + Duration::from_secs(20);
     let alarm = Duration::from_secs(stalled::ALARM.into());
     assert!(most < alarm);
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let (mut holders, _) = scratch.holders(stalled::HOLDERS);
     let apart = stalled::stand_in(&scratch, role);
     let body = format!("/usr/bin/setsid \"$1\" </dev/null 2>/dev/null &\n{STALL}");
@@ -232,7 +232,7 @@ fn a_descendant_that_holds_a_stream_behind_the_leader_s_exit_ends_the_start() {
         (">/dev/null", "standard error"),
     ];
     for (redirect, name) in rows {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         let (mut holders, fifo) = scratch.holders("holders");
         let body =
             format!("exec 3>\"$1\"\nprintf x >&3\nexec {redirect}\n/bin/sleep 300 &\nexit 0\n");
@@ -408,7 +408,7 @@ fn a_stream_at_its_bound_is_whole_and_one_byte_past_it_ends_the_start() {
         ("printf 'a\\n\\n' >&2".to_owned(), 5000, Err(lines)),
     ];
     for (body, bytes, end) in rows {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         let tool = scratch.stand_in("tool", &format!("{body}\n"));
         let ended = started(&tool, &[], 30, bytes);
         let shown = &body[..body.len().min(40)];
@@ -460,7 +460,7 @@ fn a_line_or_a_writer_behind_a_stream_s_end_is_never_lost_in_a_clean_end() {
         ("unmatched", "$$", "printf 'two\\n' > \"$target\"\n"),
     ];
     for (row, holder, then) in rows {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         let victim = scratch.path().join("victim");
         let preset = format!("target={}\n", shell_word(&victim));
         let tool = scratch.stand_in("tool", &format!("{preset}{}{then}", found(holder)));
@@ -481,7 +481,7 @@ fn a_line_or_a_writer_behind_a_stream_s_end_is_never_lost_in_a_clean_end() {
 #[test]
 fn a_tool_that_ends_by_itself_passes_its_exit_its_output_and_its_line_on() {
     for code in [0, 1, 2, 3, 120, 125] {
-        let scratch = Scratch::new();
+        let scratch = Stage::new();
         let body =
             format!("printf 'out {code}\\nmore'\nprintf 'line {code}\\n' >&2\nexit {code}\n");
         let tool = scratch.stand_in("tool", &body);
@@ -541,7 +541,7 @@ fn a_failed_write_of_a_clean_end_exits_125_and_adds_a_line_only_to_an_empty_stan
 
 #[test]
 fn a_program_that_names_no_file_is_refused_with_no_process_started() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let ended = started(&scratch.path().join("absent"), &[], 30, 4096);
     let missing = io::Error::from_raw_os_error(libc::ENOENT);
     assert_eq!(
@@ -555,7 +555,7 @@ fn a_program_that_names_no_file_is_refused_with_no_process_started() {
 /// pipe open, and the marker stands.
 #[test]
 fn a_requester_at_its_end_ahead_of_the_start_starts_no_process() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let tool = scratch.stand_in("tool", "printf ran > \"$1\"\n");
     for (name, piped) in [("refused", false), ("started", true)] {
         let marker = scratch.path().join(name);
@@ -592,7 +592,7 @@ fn a_requester_at_its_end_ahead_of_the_start_starts_no_process() {
 #[test]
 fn the_started_process_leads_a_session_with_descriptors_0_1_and_2_alone_and_the_supervisor_s_limits()
  {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let listed = |body: &str| match started(&scratch.stand_in("tool", body), &[], 30, 4096) {
         Ended::Clean {
             code: 0, stdout, ..
@@ -634,7 +634,7 @@ fn the_started_process_leads_a_session_with_descriptors_0_1_and_2_alone_and_the_
 /// `clone3`, through which the C library starts a reader's thread.
 #[test]
 fn a_recorded_signal_or_a_refused_process_descriptor_starts_no_stand_in() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let tool = scratch.stand_in("tool", "printf ran > \"$1\"\n");
     let refused = io::Error::from_raw_os_error(libc::EPERM);
     let descriptor = format!(

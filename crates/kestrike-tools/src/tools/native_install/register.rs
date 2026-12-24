@@ -6,7 +6,7 @@
 //! fail with `ENOENT` or `ENOTDIR`. Every other failed lookup, open or read is a refusal.
 
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -31,15 +31,28 @@ fn absent(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
 }
 
-/// `head` returns the first `LONGEST + 1` bytes of the regular file `file`, and `None` where
-/// `file` is absent. The byte past [`LONGEST`] makes a longer text fail [`decoded`].
-fn head(file: &Path) -> io::Result<Option<Vec<u8>>> {
+/// `regular` reads the file type from the descriptor it returns, so an entry that replaces
+/// `file` behind the open leaves the checked object as the one the caller reads.
+pub(super) fn regular(file: &Path) -> io::Result<File> {
     // With `O_NONBLOCK` the open of a FIFO returns without a writer.
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(file);
-    let opened = match opened {
+        .open(file)?;
+    if !opened.metadata()?.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    Ok(opened)
+}
+
+/// `head` returns up to `LONGEST + 1` bytes from `open(file)`, and `None` where `file` is
+/// absent. The byte past [`LONGEST`] makes a longer text fail [`decoded`]. A failed read returns
+/// its error even after a partial read.
+fn head<R: Read>(
+    file: &Path,
+    open: impl FnOnce(&Path) -> io::Result<R>,
+) -> io::Result<Option<Vec<u8>>> {
+    let opened = match open(file) {
         Ok(opened) => opened,
         Err(error) if absent(&error) => {
             // The open of a link whose target is missing fails with `ENOENT`, and
@@ -52,9 +65,6 @@ fn head(file: &Path) -> io::Result<Option<Vec<u8>>> {
         }
         Err(error) => return Err(error),
     };
-    if !opened.metadata()?.is_file() {
-        return Err(io::Error::other("the entry is no regular file"));
-    }
     let mut bytes = Vec::new();
     opened.take(LONGEST + 1).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
@@ -71,8 +81,15 @@ fn head(file: &Path) -> io::Result<Option<Vec<u8>>> {
 /// which [`decoded`] returns `None`. The last refusal shows the bytes read, `LONGEST + 1` at
 /// most.
 pub fn arm_part(file: &OsStr) -> Result<String, Stop> {
+    part_by(file, regular)
+}
+
+fn part_by<R: Read>(
+    file: &OsStr,
+    open: impl FnOnce(&Path) -> io::Result<R>,
+) -> Result<String, Stop> {
     let shown = Path::new(file).display();
-    let text = head(Path::new(file))
+    let text = head(Path::new(file), open)
         .map_err(|error| Stop::refused(format!("reading {shown} failed: {error}")))?;
     let Some(text) = text else {
         return Ok(String::new());

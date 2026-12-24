@@ -88,10 +88,7 @@ pub(crate) enum HandoffFault {
 
 /// The rounds the store-down cell's duty store stays down from its Publish write.
 pub(crate) const OUTAGE_ROUNDS: u64 = 30;
-/// The rounds the store requests of the zone's reconciler fail in the unread-takeover cell. The outage outlasts the
-/// outgoing owner's restart and the target's takeover: on each of roots 1 to 500 it fires at round 51 and the
-/// target's takeover is logged at round 109 or 110.
-pub(crate) const UNREAD_ROUNDS: u64 = 100;
+pub(crate) const UNREAD_ROUNDS: u64 = 200;
 
 impl HandoffFault {
     pub(crate) fn all() -> Vec<Self> {
@@ -431,7 +428,10 @@ impl<'c> Fleet<'c> {
 
     /// After the duties' turns: counts a round the armed cell's duty store is down, opens the store-down cell's
     /// outage of the duty actor, and drops the tenure a crash cell's write crashed, as a crash drops it, queueing
-    /// the process's next incarnation when the record still names its host.
+    /// the process's next incarnation when the record still names its host. The crash ends the process with its
+    /// host running on, so its supervisor reads the end at once, under no label and with no final status, as a
+    /// kill's end is read ([`Fleet::end_crashed`]): the queued rerun starts from a supervisor that holds no
+    /// child, and under a record that names another owner no later start is left to read the end.
     pub(super) fn crash_handed(&mut self, live: &mut Live<'_>) {
         let down = {
             let mut hook = self.waves.fault.borrow_mut();
@@ -468,6 +468,7 @@ impl<'c> Fleet<'c> {
         drop(serving);
         self.reread_hosts(at);
         let member = self.cells[at].holder;
+        self.end_crashed(member, at, None);
         if self.record_now(at).owner == self.topology.members[member].host {
             let displaced = self.reruns.insert(at, (member, tenure, self.round));
             self.log.rerun_displaced += u32::from(displaced.is_some());

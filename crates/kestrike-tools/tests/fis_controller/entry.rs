@@ -1670,21 +1670,21 @@ fn an_aws_command_that_does_not_split_fails_ahead_of_the_start_of_a_call_past_it
 #[test]
 fn a_scratch_name_outside_utf_8_is_filled_with_the_byte_s_escape() {
     use std::os::unix::ffi::OsStrExt;
-    let made = kestrike_tools::temp_dir::make_temp_dir(
-        "kestrike-tools-fis-filled-bytes-",
+
+    use crate::fis_support::filled;
+    let outer = crate::paths::tests::Scratch::within(
         crate::scratch_support::scratch_root(),
+        "fis-filled-bytes",
     );
-    let outer = crate::fis_support::Scratch(made.expect("the scratch directory is made"));
-    let inner = outer.path().join(std::ffi::OsStr::from_bytes(b"n\xff"));
+    let inner = outer.0.join(std::ffi::OsStr::from_bytes(b"n\xff"));
     fs::create_dir(&inner).expect("the directory is made");
-    let scratch = crate::fis_support::Scratch(inner);
     assert!(
-        scratch.path().display().to_string().ends_with("/n\u{fffd}"),
+        inner.display().to_string().ends_with("/n\u{fffd}"),
         "the display text loses the byte"
     );
-    let bare = scratch.filled("<d>/m");
+    let bare = filled(&inner, "<d>/m");
     assert!(bare.ends_with("/n\\udcff/m"), "{bare}");
-    let quoted = scratch.filled("'<d>/m'");
+    let quoted = filled(&inner, "'<d>/m'");
     let last = quoted
         .chars()
         .last()
@@ -1695,14 +1695,14 @@ fn a_scratch_name_outside_utf_8_is_filled_with_the_byte_s_escape() {
         "{quoted}"
     );
     assert!(!format!("{bare}{quoted}").contains('\u{fffd}'));
-    if let Some(plain) = outer.path().to_str() {
-        assert_eq!(outer.filled("<d>/m"), format!("{plain}/m"));
+    if let Some(plain) = outer.0.to_str() {
+        assert_eq!(filled(&outer.0, "<d>/m"), format!("{plain}/m"));
     }
 }
 
 #[test]
 fn a_quoted_path_is_filled_once_where_the_scratch_directory_s_name_holds_the_placeholder() {
-    let scratch = crate::fis_support::Scratch::new("a <d> 'q");
+    let scratch = crate::fis_support::Folder::new("a <d> 'q");
     let directory = scratch.path().display().to_string();
     assert!(directory.contains("<d>"), "{directory}");
     let quoted = Text::from(format!("{directory}/m").as_str()).repr();

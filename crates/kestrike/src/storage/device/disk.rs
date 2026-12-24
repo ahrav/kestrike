@@ -9,6 +9,8 @@
 //! - Only [`QuiesceStatus::Stopped`] proves that device access to host memory ended.
 
 use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
@@ -156,6 +158,31 @@ pub enum QuiesceStatus {
     Failed(Option<i32>),
 }
 
+/// Read-only access to a driver's loss flag. When the driver latches a device loss it stores `true` with release, and the flag then stays `true` for the driver's life.
+/// A load reads `true` if the latch happens-before the load. A load concurrent with the latch can read either value.
+#[derive(Debug, Clone)]
+pub struct LossWord(Arc<AtomicBool>);
+
+/// [`latch`](Self::latch) stores `true` with release, and the flag then stays `true` for the latch's life.
+#[derive(Debug, Default)]
+pub struct LossLatch(Arc<AtomicBool>);
+
+impl LossLatch {
+    pub fn latch(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn word(&self) -> LossWord {
+        LossWord(Arc::clone(&self.0))
+    }
+}
+
+impl LossWord {
+    pub fn is_lost(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// A storage device driver.
 ///
 /// # Safety
@@ -173,6 +200,7 @@ pub enum QuiesceStatus {
 /// - **I9.** Each value of the implementing type owns its command queue: a command accepted through one value is reported only through that value, and never through another value or a later borrow of the same device after the first is dropped. A handle type that shares a device, such as `&mut Driver`, cannot uphold this.
 /// - **I10.** A submit that unwinds leaves its command possibly accepted: the device may still access its memory and a later pick may report its token, and a `quiesce` that returns `Stopped` ends that access as I6 ends an accepted command's. The driver stays usable for later picks and quiesce calls.
 /// - **I11.** [`single_reach`](Self::single_reach) returns `Some` only from the value that owns the command queue its submits use (I9), at a call when one host alone reaches the device those submits address, and only for the pair its medium admission opens for.
+/// - **I12.** Each successful sink push counts as the token's sole report (I2), even if the pick later unwinds. On unwind, the driver retains device completions awaiting delivery for a later pick (I5). The driver stays usable for later picks and quiesce calls.
 ///
 /// A `quiesce` that returns `Stopped` proves that device access has ended (I6). A driver whose `Drop` frees device resources resets the controller first, or documents that outstanding commands may write the arena until the process exits.
 ///
@@ -315,6 +343,12 @@ pub unsafe trait Disk {
     /// Any caller may call it: a missed pick leaves a buffer owned forever and never frees one, so the method is safe.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>);
 
+    /// `drained` reports whether the latest [`pick_completions`](Self::pick_completions) call proved that the device held no further completion ready at that call.
+    /// A `false` result leaves open whether the device held another ready completion at the time of the pick.
+    fn drained(&self) -> bool {
+        false
+    }
+
     /// A gate value exists once Register, type-2 Acquire and Report have shown the own pair as the one holder and the
     /// one registrant, or the restart Report #2 an authority carries has shown it as the one holder with every other
     /// registrant a recorded pair. The attach gate's single-reach arm mints its value from the attached driver's live
@@ -335,8 +369,18 @@ pub unsafe trait Disk {
     fn service(&mut self) {}
 
     /// `lost()` returns `true` while the driver runs with a latched device loss.
+    /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {
         false
+    }
+
+    /// Other threads use the handle to observe the device loss the driver latched.
+    /// When the driver latches device loss, it sets the flag exposed by `loss_word`.
+    /// When a driver exposes a loss flag, it latches loss with a release store of `true`, and the flag stays `true` for the driver's lifetime.
+    /// A driver with a loss latch overrides `loss_word`.
+    /// An implementation reads only data it owns and stays callable after a proven stop.
+    fn loss_word(&self) -> Option<LossWord> {
+        None
     }
 
     /// The device and Identify data the driver established at attach, if it captured any; constant for the driver's life.

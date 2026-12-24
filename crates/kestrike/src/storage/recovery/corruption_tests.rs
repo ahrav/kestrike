@@ -211,15 +211,12 @@ fn class_labels() -> Vec<&'static str> {
     labels
 }
 
-/// The reader's action on a class of damage, as the table's action column names it.
+/// The reader's action on a class of damage, as the table's action column names it. The lead paragraph of the
+/// corruption table in `recovery/mod.rs` defines each word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
-    /// The reader proceeds and loses nothing beyond what the damage destroyed.
     Recover,
-    /// The damaged unit, or the damaged record of a decoded delta block, yields nothing, and the load continues without
-    /// what depends on it.
     Skip,
-    /// The load or the attach ends with a typed outcome and installs nothing.
     Refuse,
 }
 
@@ -708,7 +705,7 @@ const CASES: &[Case] = &[
         header: None,
         name: "unit 0 payload byte 20",
         action: Action::Refuse,
-        run: || unit_0_counts(16, &[4, 0, 0, 0, 0, 0, 0, 0], &[4, 0, 0, 0, 1, 0, 0, 0]),
+        run: || unit_0_counts(16, &[4, 0, 0, 0, 0, 0, 0, 0], &[4, 0, 0, 0, 2, 0, 0, 0]),
     },
     Case {
         row: "unit-0-counts",
@@ -867,6 +864,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "recovery::checkpoint_tests",
         include_str!("checkpoint_tests.rs"),
+    ),
+    (
+        "recovery::compact_unit_tests",
+        include_str!("compact_unit_tests.rs"),
     ),
     (
         "recovery::corruption_tests",

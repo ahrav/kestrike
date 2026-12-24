@@ -12,7 +12,8 @@ use crate::rust_text;
 use super::declarations::inline_spans;
 use super::items::{direct_items, fn_spans, header_end, headers};
 use super::recorded_tests::{array, checkout, field, number, object, plant, recorded, string};
-use super::{control_text, module_scopes};
+use super::{Reader, control_text, declares_test, module_scopes};
+use crate::ownership::PathError;
 
 fn doc() -> Value {
     json::parse_unique(include_str!("item_recorded.json")).unwrap()
@@ -70,27 +71,18 @@ fn indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count() {
     }
 }
 
-fn declares(top: &Path, id: &str, package: &str) -> bool {
-    let name = id.rsplit("::").next().unwrap();
-    module_scopes(top, id, package.as_ref())
-        .unwrap()
-        .iter()
-        .any(|s| {
-            direct_items(&s.text, name).iter().any(|item| {
-                headers(item, item, name)
-                    .first()
-                    .is_some_and(|h| h.start == 0)
-                    && item
-                        .split('\n')
-                        .map(|l| l.trim_start_matches([' ', '\t']))
-                        .take_while(|l| l.starts_with("#[") && l.ends_with(']'))
-                        .any(|l| l == "#[test]")
-            })
-        })
+fn declares(reader: &mut Reader<'_>, top: &Path, id: &str, package: &str) -> bool {
+    let free = declares_test(top, id, package.as_ref()).unwrap();
+    for _ in 0..2 {
+        let cached = reader.declares_test(id, package.as_ref()).unwrap();
+        assert_eq!(cached, free, "{id} in {package}");
+    }
+    free
 }
 
 fn check_tree(tree: &Value, shared: &[Value]) {
     let top = Scratch::new("test-item-text");
+    let mut reader = Reader::new(&top.0);
     let fixture = object(tree).get("shared").map_or(tree, |key| {
         shared.iter().find(|t| field(t, "tree") == key).unwrap()
     });
@@ -159,7 +151,7 @@ fn check_tree(tree: &Value, shared: &[Value]) {
         if object(tree).get("shared").is_some() || string(field(tree, "tree")) == "raw-headers" {
             assert_eq!(
                 rest,
-                [Value::Bool(declares(&top.0, id, package))],
+                [Value::Bool(declares(&mut reader, &top.0, id, package))],
                 "{row:?}"
             );
         } else {
@@ -179,8 +171,54 @@ fn a_test_id_selects_the_recorded_item_or_walk_fault() {
     }
 }
 
+/// One reader of a recorded tree gives, for each recorded id in the rows' order, the answer of
+/// the free function: the item's text, the empty text of an id with no unique definition, or
+/// the fault's path and kind. The trees hold several packages and roots, so an item's scope is
+/// often not the first the id reaches.
+#[test]
+fn a_reader_gives_the_free_function_s_answer_for_each_recorded_id() {
+    let d = doc();
+    let shared = recorded();
+    let (mut texts, mut empty) = (0, 0);
+    for tree in array(field(&d, "trees")) {
+        let top = Scratch::new("reader-item-text");
+        let fixture = object(tree).get("shared").map_or(tree, |key| {
+            let trees = array(field(&shared, "trees")).iter();
+            trees.into_iter().find(|t| field(t, "tree") == key).unwrap()
+        });
+        plant(&top.0, fixture);
+        let mut reader = Reader::new(&top.0);
+        for row in array(field(tree, "rows")) {
+            let [id, package, ..] = array(row) else {
+                panic!("bad control row")
+            };
+            let (id, package) = (string(id), string(package).as_ref());
+            let answer = |read: Result<String, PathError>| {
+                read.map_err(|fault| (fault.path().to_owned(), fault.error().kind()))
+            };
+            let free = answer(control_text(&top.0, id, package));
+            let read = answer(reader.control_text(id, package));
+            // An id whose last segment is empty names no function in the reader: the free
+            // lookup alone keeps the matcher's answer for the empty id.
+            if id.rsplit("::").next().is_some_and(str::is_empty) {
+                assert_eq!(read, Ok(String::new()), "{row:?}");
+            } else {
+                assert_eq!(read, free, "{row:?}");
+            }
+            match free.as_deref() {
+                Ok("") => empty += 1,
+                Ok(_) => texts += 1,
+                Err(_) => {}
+            }
+        }
+    }
+    assert!(texts >= 50 && empty >= 50, "{texts} texts, {empty} empty");
+}
+
 #[test]
 fn a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files() {
+    let mut reader = Reader::new(checkout());
+    let mut declares = |id: &str| declares(&mut reader, checkout(), id, "kestrike");
     for id in [
         "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",
         "failover::report::status::tests::status_fields_and_fixtures",
@@ -189,17 +227,11 @@ fn a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files() {
         let (parent, name) = id.rsplit_once("::").unwrap();
         let scopes = module_scopes(checkout(), id, "kestrike".as_ref()).unwrap();
         assert!(scopes[0].text.contains(&format!("fn {name}()")));
-        assert!(declares(checkout(), id, "kestrike"), "{id}");
-        assert!(!declares(
-            checkout(),
-            &format!("{parent}::no_such_case"),
-            "kestrike"
-        ));
+        assert!(declares(id), "{id}");
+        assert!(!declares(&format!("{parent}::no_such_case")));
     }
     assert!(!declares(
-        checkout(),
-        "tree::failover::report::status::tests::status_fields_and_fixtures",
-        "kestrike"
+        "tree::failover::report::status::tests::status_fields_and_fixtures"
     ));
 }
 
@@ -320,4 +352,59 @@ fn a_header_opens_with_an_attribute_line_pub_async_or_fn_behind_spaces_and_tabs(
             "  #[cfg(test)]",
         ]
     );
+}
+
+#[test]
+fn an_attribute_of_a_placed_read_ends_its_line_at_a_carriage_return_and_a_line_feed() {
+    use super::declarations::nested;
+    use super::items::{placed_functions, placed_items};
+    use super::walk::constant_gate;
+
+    let source = "#[test]\r\n#[should_panic(\r\n    expected = \"x\"\r\n)] \t\r\nfn t() {}\r\n";
+    let code = rust_text::code(source);
+    let gate = &mut constant_gate;
+    let functions = placed_functions(source, &code, &inline_spans(&code), &nested(&code));
+    let items = placed_items(source, &code, &functions, "t", gate);
+    let items = items.expect("the run is one the reader owns");
+    assert_eq!(items.len(), 1);
+    assert!(items[0].test);
+    assert_eq!(&source[items[0].span.clone()], source.trim_end());
+}
+
+#[test]
+fn the_end_of_an_attribute_run_is_the_line_behind_the_last_span_of_attributes() {
+    use super::items::{attributes, run_end};
+
+    let d = doc();
+    let mut texts: Vec<String> = array(field(&d, "samples"))
+        .iter()
+        .map(|sample| string(field(sample, "source")).to_owned())
+        .collect();
+    texts.extend(
+        [
+            "#[test]\n#[should_panic(\n    expected = \"a] b\"\n)]\nfn t() {}\n",
+            "#[doc = stringify!([x]\n)]\nfn t() {}\n",
+            "#[test]\n#[allow(\n    dead_code\nfn t() {}\n",
+            "#[test]\n#[allow(\n    dead_code\n)] fn t() {}\n",
+            "#[test]\n#[allow(\n    dead_code\n)] // note\nfn t() {}\n",
+            "  #[test] \n\t#[ignore]\nfn t() {}\n",
+            "#[test]",
+            "#[test]\n",
+            "fn t() {}\n",
+            "",
+        ]
+        .map(str::to_owned),
+    );
+    let mut runs = 0;
+    for text in &texts {
+        let code = rust_text::code(text);
+        for start in std::iter::once(0).chain(code.match_indices('\n').map(|(at, _)| at + 1)) {
+            let mask = &code[start..];
+            let spans = attributes(mask);
+            let end = spans.last().map_or(0, |last| last.end + 1);
+            assert_eq!(run_end(mask), end, "{mask:?}");
+            runs += usize::from(!spans.is_empty());
+        }
+    }
+    assert!(runs >= 11, "{runs} runs");
 }

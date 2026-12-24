@@ -390,6 +390,23 @@ pub(super) fn found<'t, T>(
     row.ok_or_else(|| Refusal(format!("{case}: the {what} hold no row {name}")))
 }
 
+/// `first_edit` returns the refusal of [`found`] when `mutants` hold no row named `name`.
+/// `first_edit` returns the refusal `<case>: the model mutant <name> holds no replacement` when that row's replacement list is empty.
+pub(super) fn first_edit(
+    mutants: &[ModelMutant],
+    case: &str,
+    name: &str,
+) -> Result<(String, String), Refusal> {
+    let mutant = found(mutants, |mutant| mutant.name(), case, "model mutants", name)?;
+    let refusal = || {
+        Refusal(format!(
+            "{case}: the model mutant {name} holds no replacement"
+        ))
+    };
+    let first = mutant.replacements().first().copied();
+    first.map(edit).ok_or_else(refusal)
+}
+
 fn searched(
     root: &HandoffRoot,
     case: String,
@@ -409,6 +426,7 @@ fn searched(
 }
 
 /// If a named row is missing, `handoff_cases` returns a `Refusal` naming the case, table, and row.
+/// `handoff_cases` returns the refusal of [`first_edit`] when the model mutant `target-activates-on-read` holds no replacement.
 pub fn handoff_cases(
     roots: &[HandoffRoot],
     reaches: &[(&str, &str)],
@@ -478,20 +496,9 @@ pub fn handoff_cases(
         cases.push(violated(directed(f, recipe), recipe.len() + 1)?);
     }
     let serves_case = "tenure-mutant-handoff-target-serves-on-read";
-    let on_read_key = "target-activates-on-read";
-    let on_read = found(
-        model_mutants,
-        |row| row.name(),
-        serves_case,
-        "model mutants",
-        on_read_key,
-    )?;
+    let on_read = first_edit(model_mutants, serves_case, "target-activates-on-read")?;
     let confirmed = CONFIRMED.replace("rec.e == q.n + 1))\n", "rec.e == q.n))\n");
-    let mutations = vec![
-        edit(on_read.replacements()[0]),
-        edit(ON_READ),
-        (CONFIRMED.into(), confirmed),
-    ];
+    let mutations = vec![on_read, edit(ON_READ), (CONFIRMED.into(), confirmed)];
     let f = declared(
         serves_case,
         "OwnBumpBeforeFB",

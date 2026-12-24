@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::dispatch::{Module, read_model};
+use super::dispatch::{Module, WitnessModel};
 use super::{
     Case, Command, DISPATCH, Family, InputTexts, Refusal, Traces, forms, session_argv,
     session_cases,
@@ -26,10 +26,15 @@ pub(crate) const CONSTANTS: &[(&str, &str)] = &[
     ("REPEATS", "2"),
 ];
 
+pub(crate) const MODEL: &str = "session.qnt";
+
 pub(super) const FAMILY: Family = Family {
     constants: CONSTANTS,
     module: &Module {
-        witness_model: Some("session.qnt"),
+        witness_model: Some(WitnessModel {
+            file: MODEL,
+            bare_names: true,
+        }),
         cases: session_cases::cases,
     },
     inputs,
@@ -106,17 +111,12 @@ fn replay_instance(text: String) -> Result<String, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let model = apply_mutations(case, read_model(&source.join("session.qnt"))?)?;
+    let read = |file| super::coverage::read(source, file);
+    let model = apply_mutations(case, read(MODEL)?)?;
     let second = if case.fields().command == Command::Replay {
-        (
-            "replay.qnt",
-            replay_instance(read_model(&source.join("replay.qnt"))?)?,
-        )
+        ("replay.qnt", replay_instance(read("replay.qnt")?)?)
     } else {
         ("case.qnt", instance(case)?)
     };
-    Ok(vec![
-        ("session.qnt".into(), model),
-        (second.0.into(), second.1),
-    ])
+    Ok(vec![(MODEL.into(), model), (second.0.into(), second.1)])
 }

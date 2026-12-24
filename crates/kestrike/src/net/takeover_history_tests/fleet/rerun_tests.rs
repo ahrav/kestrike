@@ -103,16 +103,15 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
 }
 
 /// The draw's slot ledger admits a restart with an unknown bump reply only while each standby of the host's shards
-/// has a tenure slot for the shards it would take, and charges those takeovers: root 68 draws such a restart, and
+/// has a tenure slot for the shards it would take, and charges those takeovers: root 124 draws such a restart, and
 /// its draw otherwise takes a takeover past H2001's tenure slots, so the run stays inside the hosts' slots and
-/// passes every oracle. The restart is H1005's, the boot owner of s7 and s8: it holds on s7 after its bump commits,
-/// the one `Bump` blocker of the run, and the standbys end with both shards. H1002 takes s7 over one attempt above
-/// the bumped record and serves it again after its own drawn restart, and H1004 takes over s8, which H1005 had
-/// restarted with a tenure.
+/// passes every oracle. The restart is H1003's, the boot owner of s5 and s6: it holds on s6, the one `Bump` blocker
+/// of the run, and the standbys end with both shards. H1006 takes s6 over one attempt above the boot tenure, since
+/// the bump did not commit, and H1002 takes over s5, which H1003 had restarted with a tenure.
 #[test]
 fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take_its_host_s_shards()
 {
-    let report = run(&unknown_restarts(68)).expect("a run inside the limits");
+    let report = run(&unknown_restarts(124)).expect("a run inside the limits");
     let drawn = report.cycles.kinds.iter();
     let restarts = drawn.filter(|(kind, _)| *kind == Kind::RestartUnknown);
     assert!(restarts.count() > 0, "{:?}", report.cycles.kinds);
@@ -121,18 +120,218 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
         .filter(|of| of.blockers.iter().any(|blocker| blocker == "Bump"))
         .map(|of| of.placement.shard.get())
         .collect();
-    assert_eq!(held, [7]);
-    // The hold's `Bump` is the whole list of s7's report, so the run records it once.
-    assert_eq!(shard(&report, 7).blockers, ["Bump"]);
-    // The boot tenure at attempt 5, H1002's takeover from the bumped attempt 6 to attempt 7, and the tenure of
-    // H1002's own drawn restart at attempt 8.
-    assert_eq!(tenures(&report, 7), [(10, 1005), (14, 1002), (16, 1002)]);
-    let owned = report.shards.iter().filter(|of| of.owner.get() == 1005);
+    assert_eq!(held, [6]);
+    let blockers = &shard(&report, 6).blockers;
+    assert_eq!(*blockers, ["Bump"], "the run records the hold once");
+    // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5, and serves it again on
+    // attempt 7.
+    assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006), (14, 1006)]);
+    let owned = report.shards.iter().filter(|of| of.owner.get() == 1003);
     let taken: Vec<(u32, u64)> = owned
         .map(|of| of.placement.shard.get())
         .map(|of| (of, last_host(&report, of)))
         .collect();
-    assert_eq!(taken, [(7, 1002), (8, 1004)]);
-    // The boot tenure at attempt 5, the tenure of H1005's restart at attempt 6 and H1004's takeover at attempt 7.
-    assert_eq!(tenures(&report, 8), [(10, 1005), (12, 1005), (14, 1004)]);
+    assert_eq!(taken, [(5, 1002), (6, 1006)]);
+    // H1003 retains s5 for its restart tenure before H1002 takes over.
+    assert_eq!(
+        tenures(&report, 5),
+        [(10, 1003), (12, 1003), (14, 1002), (16, 1002)]
+    );
+}
+
+/// One entry of a sealed host report: the host whose agent sealed the report, the entry's shard and tenure, the
+/// phase its process published and the exit label it carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SealedEntry {
+    host: u64,
+    shard: u32,
+    tenure: Option<Tenure>,
+    phase: Option<crate::failover::report::Phase>,
+    ended: Option<crate::failover::report::Ended>,
+}
+
+/// The entries of `report`'s sealed host reports, in receive order: what each host's agent sealed from the
+/// statuses it took. The production reader reads every sealed report: one it refuses fails the case, so a label
+/// that is absent is absent from an entry that was decoded and not from a report nobody read.
+fn sealed_entries(report: &Report) -> Vec<SealedEntry> {
+    use super::alarms::Source;
+    use crate::failover::report::{Reader, ReportKey};
+    let mut reader = Reader::default();
+    let mut entries = Vec::new();
+    for sealed in &report.alarm_log.sealed {
+        if sealed.source != Source::Report {
+            continue;
+        }
+        let key = |host| Some(ReportKey::derive(&hosts::host_key(host)));
+        let accepted = reader.accept(&sealed.bytes, key);
+        let accepted =
+            accepted.unwrap_or_else(|refused| panic!("the reader refuses a report: {refused:?}"));
+        let host = accepted.writer.host.get();
+        let sealed = |entry: &crate::failover::report::VolumeEntry| SealedEntry {
+            host,
+            shard: entry.shard.get(),
+            tenure: entry.tenure.map(|(generation, epoch)| Tenure {
+                g: generation.get(),
+                a: u64::from(epoch.get()),
+            }),
+            phase: entry.phase,
+            ended: entry.ended,
+        };
+        entries.extend(accepted.entries.iter().map(sealed));
+    }
+    entries
+}
+
+/// The entries among `entries` that the process of `host` sealed for `shard` while it served `tenure`: the
+/// reports of the incarnation that acquired that tenure, and no entry of an earlier tenure of the shard or of
+/// another host's wait.
+fn served_entries(
+    entries: &[SealedEntry],
+    shard: &ShardReport,
+    tenure: Tenure,
+) -> Vec<SealedEntry> {
+    use crate::failover::report::Phase;
+    let (host, shard) = (shard.owner.get(), shard.placement.shard.get());
+    let own = |entry: &&SealedEntry| {
+        (entry.host, entry.shard, entry.tenure) == (host, shard, Some(tenure))
+            && entry.phase == Some(Phase::Serving)
+    };
+    entries.iter().filter(own).copied().collect()
+}
+
+/// The reruns of `report` that started behind an end under the label `Rerun`, and the hand-overs that published.
+/// In each shard's log, host by host, a start behind an end carries a greater incarnation than the ended run and
+/// the exit label that end carried, no start stands inside an open hand-over, a hand-over closes the end that
+/// left its status, and the `Starting` status behind a start carries that start's label.
+fn reruns(report: &Report) -> (u32, u32) {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    let (mut relabelled, mut handed) = (0, 0);
+    for shard in &report.shards {
+        let hosts: BTreeSet<u64> = (shard.supervised.iter())
+            .filter_map(|entry| match entry {
+                Supervised::Start { host, .. } => Some(host.get()),
+                _ => None,
+            })
+            .collect();
+        for host in hosts {
+            // The end no start has followed yet, whether its hand-over is open, and the label of the last start.
+            let (mut ended, mut open, mut started) = (None, false, None);
+            for entry in &shard.supervised {
+                match *entry {
+                    Supervised::Starting {
+                        host: of,
+                        ended: carried,
+                        ..
+                    } if of.get() == host => {
+                        assert_eq!(carried, started, "the status carries its start's label");
+                    }
+                    Supervised::End {
+                        host: of,
+                        incarnation,
+                        label,
+                        unpublished,
+                    } if of.get() == host => {
+                        (ended, open) = (Some((incarnation, label)), unpublished)
+                    }
+                    Supervised::HandedOver {
+                        host: of,
+                        incarnation,
+                        published,
+                    } if of.get() == host => {
+                        assert!(open, "a hand-over with no status left: {entry:?}");
+                        assert_eq!(ended.map(|(last, _)| last), Some(incarnation));
+                        open = false;
+                        handed += u32::from(published);
+                    }
+                    Supervised::Start {
+                        host: of,
+                        incarnation,
+                        ended: behind,
+                    } if of.get() == host => {
+                        started = behind;
+                        let Some((last, label)) = ended.take() else {
+                            continue;
+                        };
+                        assert!(!open, "a start inside the hand-over of {last:?}");
+                        assert!(incarnation > last, "{incarnation:?} follows {last:?}");
+                        assert_eq!(behind, label, "the start carries its predecessor's label");
+                        relabelled += u32::from(label == Some(Ended::Rerun));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (relabelled, handed)
+}
+
+/// Every rerun the fleet queues takes its start from its supervisor's core, behind its predecessor's end and the
+/// close of that end's hand-over (P10, P11). Three runs of root 1 hold it ([`reruns`]): a restart cell whose
+/// step-1 record read fails, so the fleet reruns the process; a restart cell whose store is out, so each
+/// restart's role read fails and the process reruns until the heal; and the supervised kill, whose end leaves a
+/// final status to hand over. Each of the first two runs reruns under the label `Rerun`, and the entries its
+/// owner's agent sealed for the tenure the rerun acquired carry that label: the statuses of the rerun's
+/// incarnation carried their predecessor's exit label to the agent. The kill's rerun follows a hand-over that
+/// published, under no label: the entries the owner's agent sealed for the successor's tenure, of which the case
+/// requires one at least, carry none, and no other sealed entry of the run does. The boot tenure's entries and
+/// the standbys' are not the successor's: with the successor's entries taken out, what is left of the killed
+/// shard's entries holds none of that tenure.
+#[test]
+fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
+    use super::restarting::Cell;
+    use super::supervised::starting_order;
+    use crate::failover::report::Ended;
+    // The last tenure the shard's owner activated, where the owner's host activated the shard's last tenure.
+    let last_own = |shard: &ShardReport| {
+        let &(tenure, host) = shard.activated.last()?;
+        (host == shard.owner).then_some(tenure)
+    };
+    for cell in [Cell::RecordReadFails, Cell::Outage] {
+        let report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
+        assert_eq!(starting_order(&report), None, "{}", report.summary());
+        let (relabelled, handed) = reruns(&report);
+        assert!(relabelled >= 1, "{cell:?}: no rerun behind a rerun exit");
+        assert_eq!(handed, 0, "{cell:?}: a rerun leaves no final status");
+        let entries = sealed_entries(&report);
+        // The shards whose owner's entries for its last tenure all carry `Rerun`, with one entry at least.
+        let labelled: Vec<u32> = (report.shards.iter())
+            .filter(|shard| {
+                let served = last_own(shard).map(|tenure| served_entries(&entries, shard, tenure));
+                let rerun = |entry: &SealedEntry| entry.ended == Some(Ended::Rerun);
+                served.is_some_and(|served| !served.is_empty() && served.iter().all(rerun))
+            })
+            .map(|shard| shard.placement.shard.get())
+            .collect();
+        assert!(
+            !labelled.is_empty(),
+            "{cell:?}: no restarted owner sealed its rerun's entries under `Rerun`"
+        );
+    }
+    let report = run_shared(&Config::supervised_kill(1)).expect("a run inside the limits");
+    assert_eq!(starting_order(&report), None, "{}", report.summary());
+    assert_eq!(reruns(&report), (0, 1), "the kill's final status");
+    let entries = sealed_entries(&report);
+    let shard = &report.shards[super::supervised::KILLED];
+    let killed = shard.placement.shard.get();
+    assert_eq!(shard.activated.len(), 2, "{:?}", shard.activated);
+    let restart = last_own(shard).expect("the successor's tenure on the killed owner's host");
+    let successor = served_entries(&entries, shard, restart);
+    assert!(
+        !successor.is_empty(),
+        "no sealed entry of the killed run's successor was read"
+    );
+    assert!(
+        successor.iter().all(|entry| entry.ended.is_none()),
+        "{successor:?}"
+    );
+    assert!(entries.iter().all(|entry| entry.ended.is_none()));
+    // Control: the boot tenure's entries and the standbys' entries of the killed shard do not stand for the
+    // successor's.
+    let earlier: Vec<SealedEntry> = (entries.iter())
+        .filter(|entry| !successor.contains(entry))
+        .copied()
+        .collect();
+    assert!(earlier.iter().any(|entry| entry.shard == killed));
+    assert_eq!(served_entries(&earlier, shard, restart), []);
 }

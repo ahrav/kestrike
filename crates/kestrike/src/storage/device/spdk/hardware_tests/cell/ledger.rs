@@ -117,12 +117,14 @@ pub(crate) struct Ledger {
 
 impl Ledger {
     /// `Ledger::parse` and `Book::open` enforce the same input limits (`BOUNDS`).
+    #[cfg(test)]
     pub(crate) fn parse(text: &str, expected: Option<&Header>) -> Result<Self, String> {
         (streamed(text.as_bytes(), expected, BOUNDS, &mut Vec::new()))
             .map(|read| read.ledger)
             .map_err(refusal)
     }
 
+    #[cfg(test)]
     pub(crate) fn last(&self, key: u64) -> Option<&Line> {
         self.lines.iter().rev().find(|line| line.key == key)
     }

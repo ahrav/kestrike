@@ -79,12 +79,11 @@ fn each_chaos_digest_input_selects_the_contract_and_judges_individually() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
-/// The run order holds the twelve checks of the hook, each at the index of its `Check`, with the argument
-/// vectors the hook runs.
+/// Each `Check` indexes its `ORDER` row, whose `argv` holds the arguments the hook runs.
 #[test]
 fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
-    let expected: [&[&str]; 12] = [
+    let expected: [&[&str]; 13] = [
         &["bash", "scripts/tool.sh", "select-tests", "check"],
         &["bash", "scripts/tool.sh", "verify-receipts", "admit"],
         &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
@@ -178,6 +177,17 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "tla_check::",
             "judge_tlc::",
             "verify_tlc::",
+        ],
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "cell_start_scan::",
         ],
     ];
     assert_eq!(argvs, expected);
@@ -488,7 +498,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 11, "{held:?}");
+    assert_eq!(held.len(), 12, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -537,6 +547,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             (
                 Check::TlaCheck,
                 Some("crates/kestrike-tools/src/tla_check/mod.rs")
+            ),
+            (
+                Check::CellStarts,
+                Some("crates/kestrike-tools/tests/cell_start_scan/mod.rs")
             ),
         ]
     );
@@ -900,9 +914,7 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
         "crates/kestrike-tools/tests/restart",
         "crates/kestrike-tools/tests/restart/token.rs",
         "crates/kestrike-tools/tests/restart/ran.rs",
-        "crates/kestrike-tools/tests/stand_in",
-        "crates/kestrike-tools/tests/stand_in/mod.rs",
-        "crates/kestrike-tools/tests/stand_in/stage.rs",
+        "crates/kestrike-tools/tests/restart/sigchld.rs.orig",
         "crates/kestrike/src/restart",
         "crates/kestrike/src/restart/own.rs",
         "crates/kestrike/src/restart/token.rs",
@@ -924,6 +936,36 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
                 Check::LinksSelfTest,
                 Check::Judges,
                 Check::HostStop,
+                Check::TlaCheck
+            ],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/tests/stand_in",
+        "crates/kestrike-tools/tests/stand_in/mod.rs",
+        "crates/kestrike-tools/tests/stand_in/stage.rs",
+        "crates/kestrike-tools/tests/restart/sigchld.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&none)),
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::Gameday,
+                Check::HostStop,
+                Check::Suite,
+                Check::TlaCheck
+            ],
+            "{path}"
+        );
+        assert_eq!(
+            checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::Suite,
                 Check::TlaCheck
             ],
             "{path}"

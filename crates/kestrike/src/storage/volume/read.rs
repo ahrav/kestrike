@@ -839,7 +839,7 @@ impl<'a> Verifying<'a> {
 /// Bounded proofs that the read command planning chain hands off only bytes
 /// of the payload its verified header names.
 ///
-/// Each harness runs with `cargo kani -p kestrike --exact --harness <name>`;
+/// Each harness runs with `cargo kani -p kestrike --lib --exact --harness <name>`;
 /// its cover statements prove the assumptions leave the boundary cases
 /// reachable, and Kani's default unwind, overflow and arithmetic checks stay
 /// enabled. The layout is the one `claimed_layout` in `storage::record::header`

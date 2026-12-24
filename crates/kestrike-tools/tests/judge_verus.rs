@@ -4,34 +4,16 @@
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use kestrike_tools::temp_dir::make_temp_dir;
-
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::{
     VERUS_DECLARATION, VERUS_INVENTORY, VERUS_PACKAGE, VERUS_SOURCE, verus_inventory,
 };
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("judge-verus-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn placed(top: &Path, files: &[(&str, &str)]) {
     for (name, content) in files {
@@ -71,7 +53,7 @@ fn shown(output: &Output) -> (Option<i32>, String, String) {
 /// error on standard error.
 #[test]
 fn the_binary_reconciles_a_matching_tree_and_refuses_a_stale_digest_and_an_unknown_word() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "judge-verus");
     let top = &scratch.0;
     placed(
         top,
