@@ -43,6 +43,14 @@ fn cases() -> Vec<Case> {
             expected: "Stuck.".to_owned(),
             ..mutant("m-stuck", "M.tla", "stuck", "free")
         },
+        Case {
+            expected: tla_check::COMPLETED.to_owned(),
+            ..mutant("m-completes", "M.tla", "reach", "rest")
+        },
+        Case {
+            expected: "Error: Deadlock reached.".to_owned(),
+            ..mutant("m-deadlocks", "M.tla", "move", "wait")
+        },
     ]
 }
 
@@ -70,6 +78,10 @@ fn catalog() -> Value {
         record("m-unlisted", &["m-gone"]),
         record("m-listed-twice", &["m-twice"]),
         record("m-unread", &["m-stuck"]),
+        record("m-completing", &["m-completes"]),
+        record("m-deadlocking", &["m-deadlocks"]),
+        record("m-scheduled", &["m-drop"]).replace(r#""module": "pr""#, r#""module": "scheduled""#),
+        record("m-other-job", &["m-drop"]).replace(r#""job": "tlc""#, r#""job": "quint""#),
         record("m-unnamed", &[]).replace(
             r#""controls": []"#,
             r#""controls": [{"violation": "Safe"}]"#,
@@ -161,6 +173,8 @@ fn a_mutant_s_control_is_the_one_whose_case_declares_the_row_s_one_line_replacem
         "Safe is violated.",
         "Error: Invariant Safe",
         "Invariant Live is violated.",
+        "Error: Invariant Live is violated.",
+        "m-drop: Error: Invariant Safe is violated",
     ] {
         let partial = [MODEL, DROP[0], DROP[1], expect];
         assert_eq!(
@@ -183,6 +197,27 @@ fn a_mutant_s_control_is_the_one_whose_case_declares_the_row_s_one_line_replacem
             .starts_with("the case m-stuck declares an outcome that the TLC runner does not read"),
         "{unread}"
     );
+    for (record, old, new, expect) in [
+        ("m-completing", "reach", "rest", "ok"),
+        ("m-deadlocking", "move", "wait", "Error: Deadlock reached."),
+    ] {
+        let unkilled = rejected(record, [MODEL, old, new, expect]).expect_err("no kill");
+        let none = "which is no violation of an invariant or of an action property";
+        assert!(unkilled.contains(none), "{unkilled}");
+    }
+    let profiled = "the row is none of its record's profile: its judge names the module \"pr\", and its record m-scheduled states the module \"scheduled\"";
+    let elsewhere = "verification/obligations.json holds no record m-other-job of the job tlc, which the judge names";
+    for (record, refusal) in [("m-scheduled", profiled), ("m-other-job", elsewhere)] {
+        assert_eq!(rejected(record, own), Err(refusal.to_owned()));
+        let judge = judge(Selection::Record(record));
+        let live = Tlc.planned(&run(&checkout, &environ, &judge, own), false);
+        let live = live.map_err(|refused| refused.reason().to_string());
+        assert_eq!(
+            live,
+            Err(refusal.to_owned()),
+            "ahead of the lane, with no mutant"
+        );
+    }
     let absent = rejected("m-absent", own);
     assert_eq!(
         absent,
@@ -282,6 +317,24 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         reason,
         "a detail holds no declared outcome of a case of the row's record: the TLC runner lists the case \"no-such-case\" 0 times, not once"
     );
+    let receipt = |credited: bool| {
+        let text = format!(
+            r#"{{"selection": {{"credited": {credited}, "reason": "admit-over-share: outcome mismatch"}}}}"#
+        );
+        json::parse(&text).expect("a receipt")
+    };
+    let attributed = Tlc.search(&scratch.0, &receipt(true), false);
+    assert_eq!(
+        attributed.ok(),
+        Some(None),
+        "a credited profile states nothing more"
+    );
+    for unattributed in [receipt(false), Value::Null] {
+        let refused = Tlc.search(&scratch.0, &unattributed, false);
+        let reason = refused.err().expect("no verdict").reason().to_string();
+        let whole = "the lane's judge refused the profile's run as a whole";
+        assert!(reason.starts_with(whole), "{reason}");
+    }
     assert_eq!(Tlc.jobs(), ["tlc"]);
     assert!(!Tlc.exact());
     assert_eq!(Tlc.declared(), ["verification/tlc/expected.json"]);
@@ -321,6 +374,15 @@ fn the_tree_s_own_control_rejects_its_declared_replacement_in_the_tree_s_model()
         .planned(&run, true)
         .map_err(|refused| refused.reason().to_string());
     assert_eq!(planned, Ok(Ok(None)));
+    let reversed = ["tla/Identity.tla", new, old, killed];
+    let reversed = self::run(&checkout, &environ, &judge, reversed);
+    let live = Tlc
+        .planned(&reversed, false)
+        .map_err(|refused| refused.reason().to_string());
+    assert_eq!(live, Ok(Ok(None)), "a live plan asks for no control");
+    let refused = Tlc.planned(&reversed, true).err().expect("no control");
+    let refused = refused.reason().to_string();
+    assert!(refused.starts_with("no control of the record"), "{refused}");
     let verdict = Tlc
         .mutant(&run)
         .ok()

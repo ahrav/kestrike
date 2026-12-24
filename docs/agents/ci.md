@@ -3722,10 +3722,16 @@ seconds a test; the reproducer starts the test executable itself, so no
 `env` table of Cargo reaches a rerun.
 
 A row of the TLC lane names its profile as its module and selects one
-record of that profile; exact tests are exit 2. `row` judges it from the
-lane run's evidence through the read-only path of `credit`, which starts
+record of that profile; exact tests, a record of another profile and a
+record of another job are exit 2 ahead of the lane's judgment, though
+`credit` itself credits a `pr` record from a `scheduled` run. `row` judges
+the row from the lane run's evidence, the lane's directory or an intact
+copy of it, through the read-only path of `credit`, which starts
 `judge-tlc derive` on the evidence and compares the receipt that the
 lane's own judge saved there, so a run with no saved receipt is exit 2.
+The lane's receipt lists no case of a profile that its judge refused, so
+such a run attributes its refusal to no case: `row` ends it at exit 2
+with the lane's reason, and a live run of the lane gives no exit 1.
 The judged commit holds `verification/tlc/expected.json` as a regular
 file. A case's entry in a detail line is `<case>: ok` for a check that
 completes and `<case>:` with the outcome line the case declares for
@@ -3741,9 +3747,11 @@ whole time, up to 215 minutes. `--mutant` reruns nothing: the lane ran
 each control of the record on a copy of its model with the control's
 mutation made, and a credited record is one whose controls each ended in
 their declared outcome. Of the record's controls `row` takes the one
-whose case declares the mutant's old and new text, each less one final
-line feed, as its mutation of the model at the mutant's path under
-`tla/`; no such control, or two, is exit 2. Exit 1 names that control
+whose case declares the mutant's old and new text as its mutation of the
+model at the mutant's path under `tla/`, read less one final line feed
+where both texts end in one; no such control, or two, is exit 2, and so
+is a control whose declared outcome is no violation of an invariant or
+of an action property. Exit 1 names that control
 with its declared outcome, where the row's expected text ends that line
 and holds the outcome whole; with another expected text it is exit 2.
 

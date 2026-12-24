@@ -134,18 +134,22 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     there, and a receipt whose pins name no one version of Loom, are exit 2. --mutant reruns\n\
     each test of the selection through reproduce-test --release under --cfg loom and no\n\
     LOOM_ variable, with a watchdog of 3600 seconds a test.\n\
-    For the tlc lane row judges a record of the judge's profile, and exact tests are exit 2.\n\
-    A stored run is judged at the path the lane wrote it to, with the receipt the lane's judge\n\
-    saved there. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\
+    For the tlc lane row judges a record of the judge's own profile; exact tests, a record of\n\
+    another profile and a record of another job are exit 2. EVIDENCE names the lane's evidence\n\
+    directory or an intact copy of it, with the receipt the lane's judge saved there. A run\n\
+    that the lane's judge refused as a whole attributes no case, so it is exit 2 with the\n\
+    lane's reason. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\
     under the caller's home directory, where the lane keeps the pinned JDK and TLA+ tools jar\n\
     and checks both against the digests of verification/tlc/expected.json; a cold cache needs\n\
     GH_TOKEN, and the run takes the lane's whole time. A case's entry in a detail is its name\n\
     with ok for a check that completes, and otherwise with the outcome line its case declares.\n\
     There --mutant reruns nothing. Of the record's controls it takes the one whose case\n\
-    declares the mutant's old and new text, each less one final line feed, as its mutation\n\
-    of the model at the mutant's path; no such control, or two, is exit 2. Exit 1 names that\n\
-    control with its declared outcome, where the row's expected text ends that line and holds\n\
-    the outcome whole; with another expected text it is exit 2.\n";
+    declares the mutant's old and new text as its mutation of the model at the mutant's path,\n\
+    read less one final line feed where both texts end in one; no such control, or two, is\n\
+    exit 2, and so is a control whose declared outcome is no violation of an invariant or of\n\
+    an action property. Exit 1 names that control with its declared outcome, where the row's\n\
+    expected text ends that line and holds the outcome whole; with another expected text it\n\
+    is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

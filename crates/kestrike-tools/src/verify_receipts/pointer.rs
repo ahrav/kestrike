@@ -212,7 +212,7 @@ fn library_gap(inventory: &Value, package: &str) -> Option<String> {
 /// would credit the record under `credit`'s rule, as a `scheduled` profile's covers a `pr`
 /// record, is refused as another: a row names the module of its record. The record's module
 /// is any text of the catalog, so the refusal shows it quoted and cut, by [`shown`].
-fn module_gap(named: &Judge, record: Option<&Object>) -> Option<String> {
+pub(super) fn module_gap(named: &Judge, record: Option<&Object>) -> Option<String> {
     if let Some(unfit) = named.unfit("its judge names") {
         return Some(unfit);
     }

@@ -1,15 +1,18 @@
 use std::path::Path;
+use std::sync::LazyLock;
 
 use super::admit::{CATALOG, Checkout};
 use super::checker::Checker;
 use super::fault::Fault;
+use super::pointer::module_gap;
 use super::pointer_links::{record, text};
 use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use super::row_workspace::{CONCISE, entries, inherited, pin, stepped, unlocked, workflow};
+use super::values::said;
 use crate::environ;
-use crate::json::Value;
+use crate::json::{Object, Value};
 use crate::tla_check::{self, Case};
 use crate::tools::weaken_orderings::TERM;
 
@@ -27,6 +30,7 @@ const HOSTED_STEPS: [&str; 2] = [
 ];
 const WORKFLOW_VALUES: [&str; 2] = ["STABLE", "NIGHTLY"];
 const COMPLETED: &str = "ok";
+static CASES: LazyLock<Vec<Case>> = LazyLock::new(tla_check::cases);
 
 fn listed<'a>(cases: &'a [Case], name: &str) -> Result<&'a Case, String> {
     let found: Vec<&Case> = cases.iter().filter(|case| case.name == name).collect();
@@ -57,8 +61,7 @@ fn one_line<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str) {
     }
 }
 
-fn rejection(run: &Run<'_>, cases: &[Case]) -> Result<String, Fault> {
-    let (path, old, new) = (run.mutant.path, run.mutant.old, run.mutant.new);
+fn own<'a>(run: &Run<'a>) -> Result<&'a Object, Fault> {
     let Some(id) = run.judge.record() else {
         let exact = "the arm of the job tlc judges a record, and the judge selects exact tests";
         return Err(refusal(exact));
@@ -66,6 +69,23 @@ fn rejection(run: &Run<'_>, cases: &[Case]) -> Result<String, Fault> {
     let Some(Value::Object(held)) = record(&run.checkout.catalog, id)? else {
         return Err(refusal(format!("{CATALOG} holds no record {id}")));
     };
+    if text(held, "job") != Some(TLC) {
+        return Err(refusal(format!(
+            "{CATALOG} holds no record {id} of the job {TLC}, which the judge names"
+        )));
+    }
+    match module_gap(run.judge, Some(held)) {
+        Some(gap) => Err(refusal(format!(
+            "the row is none of its record's profile: {gap}"
+        ))),
+        None => Ok(held),
+    }
+}
+
+fn rejection(run: &Run<'_>, cases: &[Case]) -> Result<String, Fault> {
+    let (path, old, new) = (run.mutant.path, run.mutant.old, run.mutant.new);
+    let held = own(run)?;
+    let id = run.judge.record().unwrap_or_default();
     let controls = match held.get("controls") {
         Some(Value::Array(controls)) => controls.as_slice(),
         _ => &[],
@@ -111,6 +131,12 @@ fn rejection(run: &Run<'_>, cases: &[Case]) -> Result<String, Fault> {
         }
     };
     let (outcome, expect) = (outcome(found).map_err(refusal)?, run.mutant.expect);
+    if !matches!(tla_check::killing(found), Ok(Some(_))) {
+        return Err(refusal(format!(
+            "the control {} declares the outcome {outcome:?}, which is no violation of an invariant or of an action property: the arm takes no such outcome as the rejection of a mutant",
+            found.name
+        )));
+    }
     let line = format!("control {}: {outcome}", found.name);
     if !line.ends_with(expect) || expect.len() < outcome.len() {
         return Err(refusal(format!(
@@ -131,14 +157,36 @@ impl Arm for Tlc {
     }
 
     fn entry(&self, _checkout: &Checkout<'_>, name: &str) -> Result<String, Fault> {
-        let cases = tla_check::cases();
-        let stated = listed(&cases, name).and_then(|found| outcome(found).map(str::to_owned));
+        let stated = listed(&CASES, name).and_then(|found| outcome(found).map(str::to_owned));
         match stated {
             Ok(outcome) => Ok(format!("{name}: {outcome}")),
             Err(reason) => Err(refusal(format!(
                 "a detail holds no declared outcome of a case of the row's record: {reason}"
             ))),
         }
+    }
+
+    fn search(
+        &self,
+        _evidence: &Path,
+        receipt: &Value,
+        _clean_tree: bool,
+    ) -> Result<Option<String>, Fault> {
+        let selection = match receipt {
+            Value::Object(receipt) => receipt.get("selection"),
+            _ => None,
+        };
+        let (credited, reason) = match selection {
+            Some(Value::Object(selection)) => (selection.get("credited"), selection.get("reason")),
+            _ => (None, None),
+        };
+        if credited == Some(&Value::Bool(true)) {
+            return Ok(None);
+        }
+        Err(refusal(format!(
+            "the lane's judge refused the profile's run as a whole, and its receipt attributes that to no case, so the run gives no verdict on the row: {}",
+            said(reason.unwrap_or(&Value::Null))
+        )))
     }
 
     fn recipe(
@@ -166,8 +214,9 @@ impl Arm for Tlc {
         run: &Run<'_>,
         mutant: bool,
     ) -> Result<Result<Option<String>, String>, Fault> {
+        own(run)?;
         if mutant {
-            rejection(run, &tla_check::cases())?;
+            rejection(run, &CASES)?;
         }
         Ok(Ok(None))
     }
@@ -175,7 +224,7 @@ impl Arm for Tlc {
     fn mutant(&self, run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
         Ok(Ok(Verdict {
             outcome: Outcome::Mismatch,
-            detail: rejection(run, &tla_check::cases())?,
+            detail: rejection(run, &CASES)?,
             said: String::new(),
         }))
     }
