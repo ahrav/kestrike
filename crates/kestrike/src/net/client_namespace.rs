@@ -342,6 +342,7 @@ impl Wires {
         marked
     }
 
+    #[inline]
     fn hold(&mut self, peer: PeerId, slot: u16, table: u16) {
         let row = usize::from(peer.0) * self.words;
         let at = row + usize::from(slot) / 64;
