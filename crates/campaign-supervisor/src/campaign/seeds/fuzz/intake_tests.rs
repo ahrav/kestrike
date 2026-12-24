@@ -5202,8 +5202,8 @@ fn a_failed_unlink_of_a_second_link_holds_the_intake_and_the_link_is_a_repeat_of
         let artifacts = linked(&session);
         let (whole, reached) = scripted([], || filed(&session, &artifacts));
         whole.expect("the filing returns").unwrap();
-        let unlinks = (0..reached.len()).filter(|&at| reached[at] == Step::Unlink);
-        unlinks.last().expect("the cleanup unlinks")
+        let mut unlinks = (0..reached.len()).filter(|&at| reached[at] == Step::Unlink);
+        unlinks.next_back().expect("the cleanup unlinks")
     };
     session!(case, plan, worker, session);
     let artifacts = linked(&session);
@@ -5561,15 +5561,95 @@ fn a_start_returns_what_a_killed_discard_left_ahead_of_its_corpus_count() {
         (format!("intake-0-1.{filed}"), "copy", "the input"),
         (format!("intake-0-2.{filed}"), "changed", "other bytes"),
         ("intake-0-3.new".to_owned(), "left", "a merge's output"),
+        ("saved.new".to_owned(), "saved", "another party's file"),
+        ("intake-00-4.new".to_owned(), "spelled", "no slot of a run"),
     ] {
         left_at(&held.join(slot), &[(name, bytes)]);
     }
     let session = opened(&plan, &worker, PEN, &locked).unwrap();
-    assert_eq!(names(&corpus), ["changed", "kept", "left"]);
+    assert_eq!(
+        names(&corpus),
+        ["changed", "kept", "left", "saved", "spelled"]
+    );
     let left = std::fs::read(corpus.join("left")).unwrap();
     assert_eq!(left, b"an entry a discard held");
     assert!(names(&held).is_empty(), "{:?}", names(&held));
-    assert_eq!(session.before.load(Ordering::Relaxed), 3);
+    assert_eq!(session.before.load(Ordering::Relaxed), 5);
+    drop(session);
+    std::os::unix::fs::symlink(corpus.join("kept"), held.join("link")).unwrap();
+    let special = restored(&held_at(&plan.root));
+    assert!(matches!(&special, Err(Error::Held(_))), "{special:?}");
+    assert!(held.join("link").is_symlink() && !corpus.join("link").exists());
+}
+
+#[test]
+fn a_copy_replaced_during_its_digest_s_read_is_returned_at_a_restore_and_at_a_settle() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+    let replacing = |file: PathBuf| {
+        let mut standing = true;
+        move |step| {
+            if step == Step::Read && std::mem::take(&mut standing) {
+                std::fs::remove_file(&file).unwrap();
+                std::fs::write(&file, "a longer entry").unwrap();
+            }
+        }
+    };
+    let slot = held.join(format!("intake-0-0.filed-{}", Digest::of(b"the input")));
+    left_at(&slot, &[("left", "the input")]);
+    let observe = replacing(slot.join("left"));
+    crate::store::fixture::observed(observe, || restored(session.root)).unwrap();
+    std::fs::write(corpus.join("copy"), "the input").unwrap();
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let observe = replacing(held.join(names(&held).remove(0)).join("copy"));
+    crate::store::fixture::observed(observe, || session.settled()).unwrap();
+    for name in ["left", "copy"] {
+        let bytes = std::fs::read(corpus.join(name)).unwrap();
+        assert_eq!(bytes, b"a longer entry", "{name}");
+    }
+    assert!(names(&held).is_empty(), "{:?}", names(&held));
+}
+
+#[test]
+fn a_filed_mark_whose_sync_fails_leaves_its_slot_to_the_run_s_settle() {
+    use crate::step::{Outcome, Step};
+    use crate::store::fixture::scripted;
+    let discard = |case: &Case, discards: &mut Discards, fault: Option<usize>| {
+        let (corpus, artifacts) = (case.root.join("corpus"), case.root.join("artifacts"));
+        left_at(&corpus, &[("copy", "the input")]);
+        std::fs::create_dir(&artifacts).unwrap();
+        let (base, beside) = (held_at(&case.root), held_at(&case.root));
+        let failure = Failure::new("campaign", &[], &beside, OsStr::new("artifacts")).unwrap();
+        let mut hold = Hold::under(&base, 0, discards);
+        let fault = fault.map(|at| (at, Outcome::Errno(libc::EIO)));
+        let (ended, reached) = scripted(fault, || {
+            discarded(&base, &failure, &[], Some(b"the input"), &mut hold)
+        });
+        (ended.expect("the discard returns"), reached)
+    };
+    let (whole, reached) = discard(&Case::new(), &mut Discards::default(), None);
+    whole.unwrap();
+    let mut syncs = (0..reached.len()).filter(|&at| reached[at] == Step::Sync);
+    let (case, mut discards) = (Case::new(), Discards::default());
+    let (held, _) = discard(&case, &mut discards, syncs.next_back());
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
+    let slots = case.root.join(ASIDE);
+    let slot = slots.join(names(&slots).remove(0));
+    assert!(slot.to_string_lossy().contains(".filed-"), "{slot:?}");
+    let (base, corpus) = (held_at(&case.root), held_at(&case.root.join("corpus")));
+    Hold::under(&base, 0, &mut discards)
+        .restored(&corpus)
+        .unwrap();
+    assert_eq!(
+        names(&slot),
+        ["copy"],
+        "a later discard leaves the live slot"
+    );
 }
 
 #[test]
@@ -5955,48 +6035,78 @@ fn a_filing_holds_where_its_run_or_its_artifact_directory_left_its_name_ahead_of
 #[test]
 fn a_corpus_entry_replaced_during_its_comparison_at_the_bound_of_copies_is_held() {
     use crate::step::Step;
-    let case = Case::new();
-    let corpus = case.root.join("corpus");
-    left_at(&corpus, &[("entry", "THE INPUT")]);
-    let (base, corpus_held) = (held_at(&case.root), Arc::new(held_at(&corpus)));
-    let copy = || Aside {
-        corpus: Arc::clone(&corpus_held),
-        name: "copy".into(),
-        kept: Arc::clone(&corpus_held),
-        entry: "slot".into(),
-        slot: held_at(&corpus),
-        length: 9,
-        digest: Digest::of(b"the input"),
-    };
-    let mut discards = Discards {
-        aside: (0..COPIES).map(|_| copy()).collect(),
-        taken: 0,
-    };
-    let mut hold = Hold::under(&base, 0, &mut discards);
-    let (entry, mut standing) = (corpus.join("entry"), true);
+    for replaced in [true, false] {
+        let case = Case::new();
+        let corpus = case.root.join("corpus");
+        left_at(&corpus, &[("entry", "THE INPUT")]);
+        let (base, corpus_held) = (held_at(&case.root), Arc::new(held_at(&corpus)));
+        let copy = || Aside {
+            corpus: Arc::clone(&corpus_held),
+            name: "copy".into(),
+            kept: Arc::clone(&corpus_held),
+            entry: "slot".into(),
+            slot: held_at(&corpus),
+            length: 9,
+            digest: Digest::of(b"the input"),
+        };
+        let mut discards = Discards {
+            aside: (0..COPIES).map(|_| copy()).collect(),
+            taken: 0,
+        };
+        let mut hold = Hold::under(&base, 0, &mut discards);
+        let (entry, mut standing) = (corpus.join("entry"), true);
+        let observe = move |step| {
+            if step == Step::Read && std::mem::take(&mut standing) {
+                std::fs::remove_file(&entry).unwrap();
+                if replaced {
+                    std::fs::write(&entry, "a longer entry").unwrap();
+                }
+            }
+        };
+        let compared = crate::store::fixture::observed(observe, || {
+            let name = OsStr::new("entry");
+            taken(&corpus_held, name, b"the input", false, &mut hold)
+        });
+        let held = matches!(&compared, Err(Error::Held(reason)) if reason.contains("changed during its comparison"));
+        assert_eq!(held, replaced, "{compared:?}");
+        assert_eq!(
+            compared.is_ok(),
+            !replaced,
+            "a removed entry is passed over"
+        );
+        assert_eq!(corpus.join("entry").exists(), replaced);
+    }
+}
+
+#[test]
+fn a_slot_renamed_back_behind_its_open_is_still_a_slot_this_run_holds() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+    std::fs::write(corpus.join("copy"), "the input").unwrap();
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let (recorded, moved) = (held.join(names(&held).remove(0)), held.join("moved"));
+    std::fs::rename(&recorded, &moved).unwrap();
+    let (from, to) = (moved.clone(), recorded.clone());
     let observe = move |step| {
-        if step == Step::Read && std::mem::take(&mut standing) {
-            std::fs::remove_file(&entry).unwrap();
-            std::fs::write(&entry, "a longer entry").unwrap();
+        if matches!(step, Step::Stat | Step::Check) && from.exists() {
+            std::fs::rename(&from, &to).unwrap();
         }
     };
-    let compared = crate::store::fixture::observed(observe, || {
-        taken(
-            &corpus_held,
-            OsStr::new("entry"),
-            b"the input",
-            false,
-            &mut hold,
-        )
-    });
+    let mut discards = session.discarding.lock().unwrap();
+    let mut hold = Hold::under(session.root, session.number, &mut discards);
+    let corpus_held = held_at(&corpus);
+    let refused = crate::store::fixture::observed(observe, || hold.restored(&corpus_held));
     assert!(
-        matches!(&compared, Err(Error::Held(reason)) if reason.contains("changed during its comparison")),
-        "{compared:?}"
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("this run holds as")),
+        "{refused:?}"
     );
-    assert_eq!(
-        std::fs::read(corpus.join("entry")).unwrap(),
-        b"a longer entry"
-    );
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+    assert_eq!(names(&recorded), ["copy"]);
 }
 
 #[test]

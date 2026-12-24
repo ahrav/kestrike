@@ -796,12 +796,8 @@ struct Aside {
 
 impl Aside {
     fn settled(&self, fresh: impl FnMut() -> OsString) -> Result<(), Error> {
-        if let Some(mut opened) = self.slot.opened(&self.name)? {
-            let bound = self.length.saturating_add(1);
-            let unchanged = opened.len() == self.length
-                && Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == self.digest;
-            drop(opened);
-            let left = if unchanged {
+        if self.slot.opened(&self.name)?.is_some() {
+            let left = if copied(&self.slot, &self.name, Some(self.length), self.digest)? {
                 self.slot.unlink(&self.name)
             } else {
                 let own = self.entry.to_string_lossy();
@@ -811,6 +807,48 @@ impl Aside {
             left.map_err(held)?;
         }
         vacated(&self.kept, &self.entry, &self.slot)
+    }
+}
+
+fn copied(
+    slot: &HeldDir,
+    name: &OsStr,
+    length: Option<u64>,
+    digest: Digest,
+) -> Result<bool, Error> {
+    let Some(mut opened) = slot.opened(name)? else {
+        return Ok(false);
+    };
+    if opened.len() != length.unwrap_or(opened.len()) || opened.len() > ARTIFACT_BOUND {
+        return Ok(false);
+    }
+    let bound = opened.len().saturating_add(1);
+    let same = Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == digest;
+    let standing = slot.opened(name)?.map(|standing| standing.identity());
+    Ok(same && standing == Some(opened.identity()))
+}
+
+enum Mark {
+    Plain,
+    Merged,
+    Filed(Digest),
+}
+
+fn marked(entry: &OsStr) -> Option<Mark> {
+    let text = entry.to_str()?;
+    let (stem, mark) = match text.split_once('.') {
+        Some((stem, mark)) => (stem, Some(mark)),
+        None => (text, None),
+    };
+    let canonical = |number: &str| number.parse::<u64>().is_ok_and(|n| n.to_string() == number);
+    let (run, slot) = stem.strip_prefix("intake-")?.split_once('-')?;
+    if !canonical(run) || !canonical(slot) {
+        return None;
+    }
+    match mark {
+        None => Some(Mark::Plain),
+        Some(MERGED) => Some(Mark::Merged),
+        Some(mark) => Digest::parse(mark.strip_prefix("filed-")?).map(Mark::Filed),
     }
 }
 
@@ -895,41 +933,47 @@ impl<'a> Hold<'a> {
         budget = budget.saturating_sub(entries.len());
         let aside = &self.discards.aside;
         let recorded = |entry: &OsString| aside.iter().any(|aside| aside.entry == *entry);
+        let mut live = None;
         for entry in entries.iter().filter(|entry| !recorded(entry)) {
             match dir.subdirectory(entry) {
                 Ok(Some(slot)) => {
-                    for live in aside {
-                        if dir.holds(entry, &live.slot).map_err(held)? {
-                            let (entry, live) =
-                                (entry.to_string_lossy(), live.entry.to_string_lossy());
-                            return Err(Error::Held(format!(
-                                "{ASIDE}/{entry} gives the directory this run holds as {live}"
-                            )));
+                    let held_slots = match &live {
+                        Some(live) => live,
+                        None => {
+                            let slots = aside.iter().map(|aside| aside.slot.identity());
+                            live.insert(slots.collect::<io::Result<Vec<_>>>().map_err(held)?)
                         }
+                    };
+                    let opened = slot.identity().map_err(held)?;
+                    if let Some(at) = held_slots.iter().position(|live| *live == opened) {
+                        let (entry, live) =
+                            (entry.to_string_lossy(), aside[at].entry.to_string_lossy());
+                        return Err(Error::Held(format!(
+                            "{ASIDE}/{entry} gives the directory this run holds as {live}"
+                        )));
                     }
-                    let text = entry.to_string_lossy();
-                    let mark = text.rsplit_once('.').map(|(_, mark)| mark);
-                    let filed = mark.and_then(|mark| Digest::parse(mark.strip_prefix("filed-")?));
+                    let mark = marked(entry).unwrap_or(Mark::Plain);
                     let names = slot.names_within(budget).map_err(held)?;
                     budget = budget.saturating_sub(names.len());
                     for name in names {
-                        let copied = match (filed, slot.opened(&name)?) {
-                            (Some(filed), Some(opened)) => {
-                                Digest::read(opened).map_err(held)? == filed
-                            }
-                            _ => false,
+                        let removed = match mark {
+                            Mark::Plain => false,
+                            Mark::Merged => true,
+                            Mark::Filed(digest) => copied(&slot, &name, None, digest)?,
                         };
-                        if copied || mark == Some(MERGED) {
+                        if removed {
                             slot.unlink(&name).map_err(held)?;
                         } else {
                             returned(&slot, &name, corpus)?;
                         }
                     }
-                    dir.rmdir(entry).map_err(held)?;
+                    vacated(&dir, entry, &slot)?;
                 }
                 Ok(None) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
-                    returned(&dir, entry, corpus)?;
+                    if dir.regular(entry).map_err(|error| unopened(entry, error))? {
+                        returned(&dir, entry, corpus)?;
+                    }
                 }
                 Err(error) => return Err(unopened(entry, error)),
             }
@@ -1056,7 +1100,7 @@ fn taken(
     if hold.discards.aside.len() >= COPIES {
         if !same(corpus, name, Some(bytes))? {
             let standing = corpus.opened(name)?.map(|opened| opened.identity());
-            if standing == Some(sized.identity()) {
+            if standing.is_none_or(|standing| standing == sized.identity()) {
                 return Ok(());
             }
             let name = name.to_string_lossy();
@@ -1081,16 +1125,18 @@ fn taken(
     let compared = same(&slot, name, Some(bytes));
     if matches!(compared, Ok(true)) {
         let digest = Digest::of(bytes);
+        let mut marking = Ok(());
         if !merged {
             let marked = format!("{}.filed-{digest}", entry.to_string_lossy());
             let names = [entry.to_str(), Some(&*marked)].map(|name| name.and_then(Name::new));
-            let [Some(from), Some(to)] = names else {
-                return Err(held(io::ErrorKind::InvalidInput.into()));
+            let renamed = match names {
+                [Some(from), Some(to)] => dir.moved(&from, &to),
+                _ => Err(io::ErrorKind::InvalidInput.into()),
             };
-            dir.moved(&from, &to)
-                .and_then(|()| dir.sync())
-                .map_err(held)?;
-            entry = marked.into();
+            if renamed.is_ok() {
+                entry = marked.into();
+            }
+            marking = renamed.and_then(|()| dir.sync());
         }
         hold.discards.aside.push(Aside {
             corpus: Arc::clone(corpus),
@@ -1101,7 +1147,7 @@ fn taken(
             length,
             digest,
         });
-        return Ok(());
+        return marking.map_err(held);
     }
     let vacant = || fresh(hold.session, &mut hold.discards.taken);
     let back = given(&slot, name, corpus, &entry, vacant)
