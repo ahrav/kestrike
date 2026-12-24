@@ -562,7 +562,6 @@ impl Siblings {
         let mut whole = String::new();
         let mut inserted = Vec::new();
         let mut copied = 0;
-        let mut bytes = text.len() as u64;
         for found in INCLUDE.captures_iter(text) {
             let call = found.get_match();
             if masked.as_bytes()[call.end() - 1] != b';' {
@@ -603,21 +602,26 @@ impl Siblings {
                 let error = io::Error::new(io::ErrorKind::InvalidData, words);
                 return Err(PathError::new(&self.root, error));
             }
-            bytes = bytes
-                .saturating_sub(call.len() as u64)
-                .saturating_add(body.len() as u64);
-            whole.push_str(&text[copied..call.start()]);
+            let gap = &text[copied..call.start()];
+            let built = whole.len().saturating_add(gap.len());
+            if built.saturating_add(body.len()) as u64 > LIMIT {
+                return Err(self.over_limit());
+            }
+            whole.push_str(gap);
             inserted.push((whole.len()..whole.len() + body.len(), file));
             whole.push_str(body);
             copied = call.end();
         }
-        whole.push_str(&text[copied..]);
-        // The root's byte limit applies after all splices because a later include body can be
-        // shorter than its call.
-        if bytes > LIMIT {
-            let words = format!("the root holds more than {LIMIT} bytes with its includes");
-            return Err(generated::too_large(&self.root, words));
+        let tail = &text[copied..];
+        if whole.len().saturating_add(tail.len()) as u64 > LIMIT {
+            return Err(self.over_limit());
         }
+        whole.push_str(tail);
         Ok((whole, inserted))
+    }
+
+    fn over_limit(&self) -> PathError {
+        let words = format!("the root holds more than {LIMIT} bytes with its includes");
+        generated::too_large(&self.root, words)
     }
 }
