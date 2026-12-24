@@ -40,7 +40,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::behind_open::Opened;
-use super::eni::{Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast};
+use super::eni::{
+    Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
+};
 use super::held_directory::HeldDirectory;
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
@@ -522,16 +524,24 @@ pub struct NvmeBinding {
 /// MAC toward each peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EniBinding {
+    /// The ENI as its resolution found it. A read that feeds a start, a bind, a release or a write holds its
+    /// address to one the ENI can hold in the recorded subnet, inside it and neither the unspecified address, a
+    /// loopback or a multicast address nor the limited broadcast address, and to one of the addresses `net`
+    /// saves; and its MAC to one that names one station, neither all zeros nor a group address. It refuses any
+    /// other as `Format("eni.ipv4")` and as `Format("eni.mac")`.
     pub eni: Eni,
     pub original_driver: String,
     pub original_override: Option<String>,
     pub net: NetState,
-    /// Each peer's address and the MAC of its next hop. A read holds the field to one MAC for each hop address,
-    /// a MAC that names one station. A peer's hop is its own address inside the ENI's subnet and the subnet's
-    /// router outside it, as the binder resolves it. So a read refuses, as `Format("eni.next_hops")`, an
-    /// all-zero MAC, a group MAC, a second MAC for one peer address, and two MACs for two peers behind the
-    /// router; it admits a pair that repeats, one MAC under two addresses, and a peer of the subnet under a MAC
-    /// of its own.
+    /// Each peer's address and the MAC of its next hop. A read that feeds a start, a bind, a release or a write
+    /// holds the field to one MAC for each hop address, a MAC that names one station. A peer's hop is its own
+    /// address inside the ENI's subnet and the subnet's router outside it, as the binder resolves it. So such a
+    /// read refuses, as `Format("eni.next_hops")`, an all-zero MAC, a group MAC, a second MAC for one peer
+    /// address, and two MACs for two peers behind the router; it admits a pair that repeats, one MAC under two
+    /// addresses, and a peer of the subnet under a MAC of its own. One peer of the subnet is held with the
+    /// routed peers: a peer at the router's address, the subnet's network address plus one, shares their hop,
+    /// so the read refuses it beside a peer behind the router under another MAC and admits it alone or under
+    /// the same MAC.
     pub next_hops: Vec<(Ipv4Addr, [u8; 6])>,
 }
 
@@ -551,7 +561,10 @@ pub struct Mappings {
 #[derive(Debug)]
 pub enum MappingsError {
     Io(io::Error),
-    /// A field is missing, repeated, unknown or malformed, or no device is recorded.
+    /// A field is missing, repeated, unknown or malformed, or no device is recorded. A read that feeds a start,
+    /// a bind, a release or a write also returns it for a well-formed `eni.next_hops`, `eni.ipv4` or `eni.mac`
+    /// that it refuses, as the fields of [`EniBinding`] state; the measurement cell's stop of kind `ebs` takes
+    /// those three by structure alone.
     Format(&'static str),
     /// The file's format version is not this reader's.
     Version,
@@ -1728,7 +1741,9 @@ impl Mappings {
     /// format's `format` line, whatever its other lines; `Format` naming a
     /// missing, repeated or malformed field, `eni.next_hops` as well for a
     /// well-formed next hop that breaks the rule of
-    /// [`EniBinding::next_hops`], `line` or `key` for a line
+    /// [`EniBinding::next_hops`], `eni.ipv4` and `eni.mac` as well for a
+    /// well-formed address and MAC that break the rule of
+    /// [`EniBinding::eni`], `line` or `key` for a line
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
@@ -1741,9 +1756,10 @@ impl Mappings {
     }
 
     /// `parsed` applies the parsing rules of [`read`](Self::read), including the conditions for `Version` and
-    /// `Format` errors, with one exception: it takes a next hop by its structure alone, under any six-byte MAC
-    /// and any repeat of a peer address. The cell's stop reads a record's devices through it and sends to no
-    /// next hop, and its verdict over a record's bytes is the one its start form's reader gives.
+    /// `Format` errors, with one exception: it takes the ENI's address, the ENI's MAC and each next hop by
+    /// structure alone, under any address that parses, any six-byte MAC and any repeat of a peer address. The
+    /// cell's stop reads a record's devices through it and sends to no next hop and from no ENI, and its verdict
+    /// over a record's bytes is the one its start form's reader gives.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
         Self::parse_under(text, false)
@@ -1794,9 +1810,12 @@ impl Mappings {
         Self::parse_under(text, true)
     }
 
-    /// The parse of a record's text. Under `one_station` each next hop must name one station and each hop
-    /// address one MAC, the rule of every read that feeds a start, a bind, a release or a write.
-    fn parse_under(text: &str, one_station: bool) -> Result<Self, MappingsError> {
+    /// The parse of a record's text. `strict` gates the rules that hold a well-formed value to what a station
+    /// can be: each next hop names one station and each hop address one MAC, the ENI's address is one it can
+    /// hold in its recorded subnet and one of the addresses the record saves, and the ENI's MAC names one
+    /// station. Every read that feeds a start, a bind,
+    /// a release or a write is strict.
+    fn parse_under(text: &str, strict: bool) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
         // version is checked before its keys.
         if !text
@@ -1889,7 +1908,7 @@ impl Mappings {
                     let (ip, mac) = hop.split_once('@')?;
                     let ip: Ipv4Addr = ip.parse().ok()?;
                     let mac = parse_mac(mac)?;
-                    let stands = !one_station
+                    let stands = !strict
                         || (unicast(mac)
                             && *first_mac.entry(next_hop(cidr, ip)).or_insert(mac) == mac);
                     stands.then_some((ip, mac))
@@ -1902,11 +1921,18 @@ impl Mappings {
                 "0" => false,
                 _ => return Err(MappingsError::Format(up.0)),
             };
-            Some(EniBinding {
+            let binding = EniBinding {
                 eni: Eni {
                     id: owned(id)?,
-                    mac: parse_mac(given(mac)?).ok_or(MappingsError::Format(mac.0))?,
-                    ipv4: parse(ipv4)?,
+                    // The start's stations send from this MAC and this address, and release finds the returned
+                    // device by the MAC. A MAC that names no station or a group of them, or an address the ENI
+                    // cannot hold in its subnet, stands for no one host.
+                    mac: parse_mac(given(mac)?)
+                        .filter(|&station| !strict || unicast(station))
+                        .ok_or(MappingsError::Format(mac.0))?,
+                    ipv4: Some(parse(ipv4)?)
+                        .filter(|&address| !strict || valid_eni_ipv4(cidr, address))
+                        .ok_or(MappingsError::Format(ipv4.0))?,
                     subnet: owned(subnet)?,
                     cidr,
                     device_number: parse(device_number)?,
@@ -1923,7 +1949,13 @@ impl Mappings {
                     routes: split(given(routes)?),
                 },
                 next_hops,
-            })
+            };
+            // A bind publishes its record only where the device's captured addresses hold the ENI's address,
+            // so a record whose saved addresses lack it, an empty list among them, is one no bind wrote.
+            if strict && !binding.net.holds(binding.eni.ipv4) {
+                return Err(MappingsError::Format(ipv4.0));
+            }
+            Some(binding)
         } else {
             None
         };
