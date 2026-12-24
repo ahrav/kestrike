@@ -9193,6 +9193,26 @@ fn a_bare_slot_that_takes_no_attach_record_holds_no_in_flight_unit() {
     }
 }
 
+#[test]
+fn a_parked_slot_stays_parked_while_its_host_holds_no_report() {
+    let mut scene = Scene::new(vec![records(1, OWNER, None, volume_record())]);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    owner_binds(&mut scene, None);
+    scene.volumes = vec![listed(volume(1), &[OWNER, 99])];
+    let reserved = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Reserved,
+        host: host(12),
+    };
+    let reads = |plan: &Plan| (state_of(plan, 1), plan.shards[0].unit, records_attach(plan));
+    let parked = ((reserved, None), Unit::Absent, false);
+    assert_eq!(reads(&scene.plan()), parked, "control");
+    scene.reports.remove(&12);
+    assert_eq!(reads(&scene.plan()), parked);
+    scene.volumes = vec![listed(volume(1), &[OWNER])];
+    assert_eq!(reads(&scene.plan()), ((reserved, None), Unit::Held, true));
+}
+
 /// A named standby whose live attach of the active volume holds no enrolled pair cannot take over, since the takeover
 /// refuses `Local::Unenrolled` before its write. Whether the census entry names that standby, names another host or
 /// is absent, the shard reads unprotected and enrolls a standby on the census entry's host, or on the named standby

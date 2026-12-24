@@ -1139,8 +1139,7 @@ impl<'a> Zone<'a> {
 
     fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
         let volume = &records.active;
-        let reported = (self.hosts.get(&host)).is_some_and(|view| view.report.is_some());
-        if !reported || volume.live(host).is_some() {
+        if volume.live(host).is_some() {
             return false;
         }
         let Some(row) = self.view.directory.host(host) else {
