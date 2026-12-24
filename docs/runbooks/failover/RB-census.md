@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -326,6 +326,11 @@
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
   gates an install and holds no start. The same holds for each further start that this step issues, the start
   behind an exit 2 with the previous file restored and the restart that returns the previous value among them.
+  Read the evidence of [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1
+  immediately ahead of the restart and of each of those starts, as
+  [RB-control-plane](RB-control-plane.md) step 3 reads it ahead of its own. Where a record of step R1 holds the
+  unit, or the read does not show the unit free of such a hold, restore the previous file where one is owed,
+  restart nothing and start nothing, and escalate a unit whose disposition is unknown to `{escalation_owner}`.
   Behind each start, read the run's `status_schema=` line and take the entry's running-file record where no
   record covers the file.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
@@ -410,7 +415,8 @@
   document. Where a document
   later than the reading and both counts reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
-  value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
+  value failed a check; restore the previous file, and start it behind the Action's read
+  of step R1's evidence alone. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
   itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
