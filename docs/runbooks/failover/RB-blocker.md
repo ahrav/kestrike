@@ -336,8 +336,13 @@ Alarm `hold-no-holder` (slug `RB-hold-no-holder`). NO-HOLDER-HOLD: Report #1, or
 showed nobody holding the reservation beside registrants the restart admits: recorded pairs and registrations
 under ended keys. The restart issues no Register or Acquire, so every rerun refuses again, and a designated
 host's takeover refuses `Holder(Unresolved)`. The host exit parks the
-process (`Exit::Refused`, `host/recover.rs`), so the health bit stays true and no standby takes the shard over on
-host probes. The volume stays active and retained, and the shard stays unavailable until an operator acts or the
+process (`Exit::Refused`, `host/recover.rs`), and the health bit follows the item on a park under
+[What the code does](#what-the-code-does). Such a park publishes nothing behind its `Starting` status, but
+over another shard's name on its volume's record. So past
+`RESTART_GRACE_US` the bit reads false where the shard record names this host owner of the volume and a standby on
+another host, and this park leaves it true where the record names no such standby. The bit is host-wide: where
+it reads false, the standby of each shard the host owns so can be nominated, and a takeover of this shard
+refuses as stated above. The volume stays active and retained, and the shard stays unavailable until an operator acts or the
 volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
 ### Step U1: Confirm the reservation state
