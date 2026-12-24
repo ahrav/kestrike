@@ -948,6 +948,50 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
 }
 
 #[test]
+fn a_record_whose_last_name_goes_behind_the_write_s_name_pin_refuses_the_write_ahead_of_its_slot() {
+    let state = state("unlinked-late");
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let record = state.join("shard-1");
+    assert_eq!(
+        store.write(&key, &Write::Create(b"a".to_vec())),
+        Outcome::Committed(Version::FIRST)
+    );
+    let opened = fs::File::open(&record).unwrap();
+    let exact = Write::Exact {
+        expect: Version::FIRST,
+        value: b"b".to_vec(),
+    };
+    let name = record.clone();
+    LOADED.set(Some(Box::new(move || {
+        let unlink = move || fs::remove_file(&name).unwrap();
+        crate::bind::PINNED.set(Some(Box::new(unlink)));
+    })));
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let steps = std::rc::Rc::clone(&heard);
+    SLOT_STEPS.set(Some(Box::new(move |_, step| {
+        steps.borrow_mut().push(step);
+        Ok(())
+    })));
+    let written = store.write(&key, &exact);
+    drop(SLOT_STEPS.take());
+    let ran = LOADED.take().is_none() && crate::bind::PINNED.take().is_none();
+    let links = opened.metadata().unwrap().nlink();
+    drop(store);
+    remove(&state);
+    assert_eq!(
+        (ran, links, written, heard.take()),
+        (
+            true,
+            0,
+            Outcome::NotCommitted(Refusal::Denied),
+            vec![SlotStep::Sync]
+        ),
+        "(the unlink ran behind the look's pin; the open file's links; the write; the slot steps heard)"
+    );
+}
+
+#[test]
 fn a_name_linked_after_a_write_s_open_refuses_the_write_ahead_of_its_slot() {
     let state = state("linked-late");
     let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();

@@ -1381,10 +1381,11 @@ pub(crate) fn unshared(
     if !dir.links_placed(name, file)? {
         return Err(io::ErrorKind::NotFound.into());
     }
-    if file.metadata()?.nlink() > 1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
+    match file.metadata()?.nlink() {
+        1 => Ok(()),
+        0 => Err(io::ErrorKind::NotFound.into()),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, Linked)),
     }
-    Ok(())
 }
 
 #[cfg(test)]
