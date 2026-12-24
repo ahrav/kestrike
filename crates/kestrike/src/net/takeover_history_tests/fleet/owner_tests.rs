@@ -347,7 +347,7 @@ fn a_served_get_counts_beside_its_holders_takeover_load_only_while_the_load_is_i
         queue(&mut fleet, 0, (0, 3, then));
         fleet.cells[1].holder = 3;
         alter(&mut fleet);
-        fleet.settle(at, (Purpose::Neighbour, None), (served, false));
+        fleet.settle(at, (Purpose::Neighbour, None), (served, false, served));
         fleet.log.served_beside_load
     };
     let unaltered = |_: &mut Fleet<'_>| {};
@@ -431,6 +431,8 @@ fn a_takeover_s_tenure_that_serves_ends_its_member_s_hold_and_device_hold() {
             target: crate::failover::retire::Target::of(&before),
             until_us: u64::MAX,
         };
+        let host = fleet.topology.members[member].host;
+        assert!(super::super::fence_ahead(&fleet.store, before.shard, host));
         fleet.take_over(live, slots, member, (before.active, witness, 0))?;
         while !fleet.rises.is_empty() {
             fleet.turn(live);

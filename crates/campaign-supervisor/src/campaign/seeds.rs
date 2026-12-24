@@ -200,6 +200,7 @@ mod pen;
 #[cfg(test)]
 mod pen_tests;
 mod required;
+mod summary;
 
 use pen::{Limits, Pen};
 
@@ -2821,6 +2822,10 @@ pub(super) fn status(root: &Path) -> Result<Option<Value>, Error> {
     status_with(root, known::KNOWN)
 }
 
+pub(super) fn summarized(status: &Value) -> Result<String, Error> {
+    summary::lines(status)
+}
+
 fn status_with(root: &Path, table: &[known::Row]) -> Result<Option<Value>, Error> {
     let Some(progress) = read(root)? else {
         return Ok(None);
@@ -3096,11 +3101,13 @@ pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize)
     let Some(file) = crate::store::opened_host(&path)? else {
         return Ok((Vec::new(), 0));
     };
-    file.shared(crate::store::LIST_WAIT, &path)
+    let end = file
+        .settled(crate::store::LIST_WAIT, &path, LINE_BOUND)
         .map_err(|error| Error::Held(format!("suspects.jsonl: {error}")))?;
-    let mut file = BufReader::new(file);
+    let mut file = BufReader::new(Read::take(file, end));
     let mut suspects = Vec::new();
     let mut lines = 0;
+    let mut scanned = 0_u64;
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
@@ -3111,11 +3118,10 @@ pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize)
             break;
         }
         if read as u64 <= LINE_BOUND && !bytes.ends_with(b"\n") {
-            // A sweep killed during an append leaves a record without its
-            // newline at the end of the list. It is not a line yet.
             break;
         }
         lines += 1;
+        scanned = scanned.saturating_add(read as u64);
         if read as u64 > LINE_BOUND {
             return Err(Error::Held(format!(
                 "suspects.jsonl line {lines} passes {LINE_BOUND} bytes"
@@ -3151,6 +3157,12 @@ pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize)
             seed: suspect["seed"].as_u64().ok_or_else(malformed)?,
             build: word("build")?,
         });
+    }
+    if scanned != end {
+        return Err(Error::Held(format!(
+            "suspects.jsonl lost bytes below the end its read measured: {scanned} of {end} \
+             bytes are whole lines"
+        )));
     }
     Ok((suspects, lines))
 }

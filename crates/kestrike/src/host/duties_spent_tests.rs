@@ -789,7 +789,8 @@ fn c_takes_over(
     (store, media): &(Shared, Media),
     registry: &crate::storage::gate_fixture::Control,
 ) {
-    use crate::failover::takeover::tests::{c_host, c_pair, stored_c, takeover_of};
+    use crate::failover::takeover::tests::{c_host, c_pair, fence_owner, stored_c, takeover_of};
+    fence_owner(store);
     let (disk, _control) = crate::host::serve::tests::host_over(registry, media, c_pair());
     let arena = crate::storage::gate_fixture::arena_with(16, 9);
     let clock = crate::storage::gate_fixture::Ticking::default();

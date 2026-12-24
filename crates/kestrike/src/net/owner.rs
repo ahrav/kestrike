@@ -16,7 +16,7 @@
 //! - A GET completes its lookup before starting its read, and the read takes over the lookup's right through the volume's key read, which reserves no lease credit, so lookup protection ends before any wait or send. A lookup that proves the key missing joins the key's fill in progress within the follower caps, and the GET parks as the [`parked`](super::parked) module states until the turn's wake pass starts its read of the published version or ends it. Each read is bound to the request that started it; the read takes a further command only when the transfer core asks for one, a request that ends cancels its read, and a request's slot and peer share are released only once [`Volume::read_drained`] proves its read drained, every device reference to its chunks returned, and its ERROR, if any, was sent or cleared. Each turn drops the chunks whose last device reference returned before it releases drained requests and grants read commands, so a device's return alone lets a read continue and a request drain. A turn reaps only when the read-response pool counted a last-reference return since the previous reap, because a retained chunk a device reads becomes droppable only through such a return. The pass that cancels ended requests' reads runs only when a request ended since its last pass, the grant pass runs only on the first turn and after a read start that wants a command, an ACK, a chunk's delivery, a reap or a refused or merged grant, and the wake and detach pass runs only while a GET is parked and a parked GET is owed a visit, a check of its fill is under way or due, the read admission changed, or a PUT's fill departed; on any other turn each of the four passes costs a few counter or flag checks, whatever the number of live reads and parked GETs.
 //! - Lookup errors, read refusals and read statuses map to one fixed wire status each; a refusal that a correct owner never sees counts as a defect and answers `OwnerUnavailable`, and a lost volume closes admission for later GETs and PUT BEGINs; a turn that unwound refuses later GETs and PUT BEGINs `OwnerUnavailable` while every read keeps its custody, and the next turn, re-key or close first returns the receive leases it left unhandled and empties the lookahead.
 //! - After device loss, a CONFIRM leaves session state unchanged, the owner drops its READY, bootstrap and ownership replies, and a send round sends only ERROR and PUT ERROR frames.
-//! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
+//! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry.
 
@@ -318,10 +318,11 @@ pub enum DropReason {
     Body,
     /// A handler exit or the PUT core refused it. The CONFIRM token check and the PROBE queue and shard checks run
     /// before session admission, so they name this reason even when the session table would also refuse the frame;
-    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. The exits, by kind:
+    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. Among the exits, by kind:
     /// - HELLO: the session table took it and its peer has no reply slot.
     /// - CONFIRM: no serving token, or one that admits no reply; after session admission, a repeat CONFIRM under
     ///   another tenure, or a peer with no reply slot.
+    ///   Volume loss at grant ends admission for the rest of the attach.
     /// - WHO HOLDS and PROBE: an ownership answer already queued for its peer, or no serving token for its shard;
     ///   for a PROBE after session admission, a session bound to another tenure, or a named tenure at or above the
     ///   owner's.
@@ -1762,17 +1763,27 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// The warm load's refusal, when the attach's metadata outcome is `Unloadable`, with what the tenure reports
-    /// beside it: the retention account once the load's stage recorded one, and the attach's completed reads.
-    /// [`Self::report_entry_at`] reads the same three values, so the owner's entry and the final entry of a
-    /// bring-up held on the refusal agree.
+    /// beside it: the cause the load recorded, the class of the clock's reason beside the cause `Clock`, the
+    /// retention account once the load's stage recorded one, and the attach's completed reads. A load refused with
+    /// the cause `Clock` records its reason: the warm load gives that cause only for the verdicts `ClockReason::of`
+    /// names, a malformed pair reading `Saved` and an expired one being left out, so the class stands beside that
+    /// cause. [`Self::report_entry_at`] takes the refusal,
+    /// the cause and the class from this value, so the owner's entry and the final entry of a bring-up held on the
+    /// refusal agree.
     pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
         let crate::storage::MetadataOutcome::Unloadable(refusal) = self.volume.metadata_outcome()
         else {
             return None;
         };
+        let warm = self.volume.recovery_report().warm;
+        debug_assert!(
+            warm.cause != Some(crate::storage::LoadCause::Clock) || warm.reason.is_some(),
+            "a load refused with the cause `Clock` records its reason"
+        );
         Some(crate::failover::report::RefusedLoad {
             refusal,
-            cause: self.volume.recovery_report().warm.cause,
+            cause: warm.cause,
+            class: warm.reason.map(crate::failover::report::ClockClass::from),
             retention: self.retention(),
             served: self.volume.counters().complete,
         })
@@ -1953,7 +1964,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.requests.census()
     }
 
-    /// The requests the owner answered over its life: the GETs whose COMPLETE or ERROR frame the transport took,
+    /// The lifetime count includes each admitted GET once when a send round retires its COMPLETE or ERROR frame,
     /// and the PUTs that reached their published or failed terminal, which queues the PUT's result or error for
     /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device
     /// or on a fill, and a datagram that ends no request adds nothing.
@@ -2073,7 +2084,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = true;
         self.observe_gap(now_us);
         self.turn_start = self.turn_sources();
-        self.put.begin_turn(self.volume.waiting_runs());
+        self.put.begin_turn();
         // The volume counts the turn's payload commands against the same allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
         self.volume
             .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
@@ -2118,6 +2129,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.coverage.as_ref(),
             now_us,
         );
+        // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
+        self.volume.flush_writes();
+        if self.volume.take_write_refused() {
+            self.put
+                .fail_refused(&mut self.requests, &mut self.serve, &self.volume, now_us);
+        }
         self.put.flush_acks(&mut self.requests, &mut self.serve);
         if self.admission == Admission::Closed {
             if !self.quiesced() {
@@ -2244,7 +2261,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub fn poll_report(
         &self,
-    ) -> Result<crate::storage::PolledReport, crate::failover::evidence::NotSole> {
+    ) -> Result<crate::storage::PolledReport, crate::storage::PolledRefusal> {
         self.volume.poll_report()
     }
 
@@ -2253,8 +2270,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// ([`Volume::polled_since_fault`](crate::storage::Volume::polled_since_fault)).
     pub fn polled_since_fault(
         &self,
-        polled: Result<crate::storage::PolledReport, crate::failover::evidence::NotSole>,
-    ) -> Result<crate::storage::PolledReport, crate::failover::evidence::NotSole> {
+        polled: Result<crate::storage::PolledReport, crate::storage::PolledRefusal>,
+    ) -> Result<crate::storage::PolledReport, crate::storage::PolledRefusal> {
         self.volume.polled_since_fault(polled)
     }
 
@@ -2270,7 +2287,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub fn owner_poll(
         &mut self,
         holder: &crate::failover::poll::Holder,
-        report: Result<&crate::failover::evidence::Report<'_>, crate::failover::evidence::NotSole>,
+        report: Result<&crate::failover::evidence::Report<'_>, crate::storage::PolledRefusal>,
         reads: &crate::failover::poll::Reads<'_>,
         sent_at: u64,
         now_us: u64,
@@ -2300,7 +2317,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         standby: &crate::failover::reconcile::StandbyGate,
         holder: &crate::failover::poll::Holder,
         verdict: &crate::failover::poll::Verdict,
-        report: Result<&crate::failover::evidence::Report<'_>, crate::failover::evidence::NotSole>,
+        report: Result<&crate::failover::evidence::Report<'_>, crate::storage::PolledRefusal>,
         volume: &crate::failover::records::VolumeRecord,
     ) -> Vec<crate::failover::evidence::Pair> {
         self.observe_unwind();
@@ -2370,13 +2387,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let attach = self.volume.tenure().target();
         let fell_back = (observed.recovery.filter(|_| cold))
             .and_then(|status| status.fallen_back_behind(attach));
-        let (load_refusal, load_cause) = match metadata {
-            crate::storage::MetadataOutcome::Unloadable(refusal) => {
-                (Some(refusal), self.volume.recovery_report().warm.cause)
-            }
-            _ => (
+        // A cold-fallback record names no class: the fallback drops a checkpoint only behind the cause `Saved` or
+        // `Limit` and holds on every other (`decide` in `host::fallback`).
+        let (load_refusal, load_cause, clock_class) = match self.refused_load() {
+            Some(load) => (Some(load.refusal), load.cause, load.class),
+            None => (
                 fell_back.map(|fell_back| fell_back.refusal),
                 fell_back.map(|fell_back| fell_back.cause),
+                None,
             ),
         };
         Some(VolumeEntry {
@@ -2424,6 +2442,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             metadata: Some(Metadata::from(&metadata)),
             load_refusal,
             load_cause,
+            clock_class,
             recovery: observed
                 .recovery
                 .map_or(Recovery::UNAVAILABLE, |status| status.recovery(now_us)),
@@ -2546,10 +2565,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.poisoned || self.armed
     }
 
-    /// Whether this attach lost its device ([`Volume::is_lost`]): the command table lost its admission, on a submit
-    /// the driver refused `DeviceGone`, as it does after a controller event, or on a submit that unwound; or a
-    /// volume tick or close unwound. Admission ends for the rest of the attach, and the call that first observes
-    /// the loss withdraws the storage's readiness attempt.
+    /// Whether this attach lost its device ([`Volume::is_lost`]).
     pub fn lost(&self) -> bool {
         self.volume.is_lost()
     }
@@ -5611,6 +5627,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 }
 
+/// The send round checks loss after successful authority admission before staging and again after each successful admission recheck before `transport.send`.
 #[inline(always)]
 fn lost_at_grant<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> bool {
     volume.is_lost()
