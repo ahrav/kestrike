@@ -3288,6 +3288,42 @@ fn leases_outliving_their_core_credit_no_later_core() {
     assert!(matches!(short, Err(FetchCoreError::Boxes)));
 }
 
+/// A core is refused for boxes below its window as it clamps that window, and is built at it. Each row is a window, a count of boxes and whether the core is built, written here: a window of four is refused with three boxes and built with four; a window of zero, which the core holds as one, is refused with no box and built with one; a window one above the largest, which the core holds as the largest, is built with the largest count of boxes and refused with one less.
+#[test]
+fn a_core_is_refused_for_boxes_below_its_clamped_window_and_built_at_it() {
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let rows: [(u32, u32, bool); 6] = [
+        (4, 3, false),
+        (4, 4, true),
+        (0, 0, false),
+        (0, 1, true),
+        (4_097, 4_096, true),
+        (4_097, 4_095, false),
+    ];
+    for (window, boxes, built) in rows {
+        let core = Fetcher::new(
+            FetchConfig {
+                window,
+                boxes,
+                ..FETCH
+            },
+            RequestTable::new(1, 1, 1),
+            &releases,
+            &mut EngineBudget::new(1 << 24),
+        );
+        match core {
+            Ok(_) => assert!(built, "a window of {window} with {boxes} boxes was built"),
+            Err(FetchCoreError::Boxes) => {
+                assert!(
+                    !built,
+                    "a window of {window} with {boxes} boxes was refused"
+                );
+            }
+            Err(other) => panic!("a window of {window} with {boxes} boxes: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_namespace_serves_one_fetch_core() {
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();

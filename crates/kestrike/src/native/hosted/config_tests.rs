@@ -317,6 +317,11 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| config.clients[0].fetch.attempts = FetchConfig::MIN_ATTEMPTS - 1,
     },
     Row {
+        bound: "fetch boxes one below the fetch window",
+        field: "clients.fetch.boxes",
+        change: |config| config.clients[0].fetch.boxes = config.clients[0].fetch.window - 1,
+    },
+    Row {
         bound: "bootstrap resends at the engine's CONFIRM repeats",
         field: "clients.bootstrap_attempts",
         change: |config| config.clients[0].bootstrap_attempts = CONFIRM_REPEATS,
@@ -1282,6 +1287,55 @@ fn a_batch_is_refused_at_load_at_zero_and_where_the_burst_cannot_size_its_retain
     for batch in [1, 65_535, 65_536] {
         assert_eq!(loaded(batch), Ok(()), "a batch of {batch}");
     }
+}
+
+/// The client's fetch boxes are refused at load below its fetch window as the fetch core clamps that window, naming `clients.fetch.boxes`, and by no other bound. Each row is a fetch window, a count of boxes and whether the load takes them, written here: a window of four passes with four boxes and is refused with three; a window of zero, which the core holds as one, is refused with no box and passes with one; a window one above the largest, which the core holds as the largest, passes with the largest count of boxes and is refused with one less. Boxes one above the receive pool's data capacity pass the load: that bound needs the receive view and stays the request driver's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window_alone() {
+    let loaded = |window: u32, boxes: u32| {
+        let mut config = config();
+        let fetch = &mut config.clients[0].fetch;
+        (fetch.window, fetch.boxes) = (window, boxes);
+        config.validate().map(drop)
+    };
+    let rows: [(u32, u32, bool); 6] = [
+        (4, 4, true),
+        (4, 3, false),
+        (0, 0, false),
+        (0, 1, true),
+        (4_097, 4_096, true),
+        (4_097, 4_095, false),
+    ];
+    for (window, boxes, passes) in rows {
+        match loaded(window, boxes) {
+            Ok(()) => assert!(
+                passes,
+                "a fetch window of {window} with {boxes} boxes passed the load"
+            ),
+            Err(refused) => {
+                assert!(
+                    !passes,
+                    "a fetch window of {window} with {boxes} boxes was refused: {refused:?}"
+                );
+                assert_eq!(refused.field(), "clients.fetch.boxes", "{refused:?}");
+            }
+        }
+    }
+    let fixture = config();
+    let receive = |pool: &&PoolSpec| pool.kind == PoolKind::PacketReceive;
+    let pool = fixture.dataplane.pools.iter().find(receive);
+    let data_cap = pool.expect("a receive pool").count - fixture.dataplane.reserve;
+    let window = fixture.clients[0].fetch.window;
+    assert!(data_cap >= window, "premise: the window fits the data cap");
+    assert_eq!(
+        loaded(window, data_cap + 1),
+        Ok(()),
+        "boxes above the receive pool's data capacity pass the load"
+    );
 }
 
 /// The payload pool's descriptor count is refused at load at zero alone, naming `dataplane.descriptors`: one descriptor passes, and so does the largest count, since the load judges no charge and the pool's refusal of a short budget stays its stage's. With the batch at zero as well the refusal names the descriptors, the first failing check, as the payload pool's stage stands ahead of the burst's.
