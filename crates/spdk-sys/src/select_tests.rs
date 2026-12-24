@@ -5320,7 +5320,9 @@ fn archive_rows(lib: &Path) -> String {
 /// under either, though the record holds the thin file's own row and the measure is the
 /// record's; the script's lines name the refused file as a rerun input, and no copy of it stays
 /// in the copies' directory. A directory under that name gives no digest, and the script's lines
-/// name no rerun input at it. With the archive of one object back, an archive of the second
+/// name no rerun input at it. A file of four bytes under that name, whose copy is created and
+/// then fails the read of its first eight bytes, gives no digest, the build passes, and the
+/// copy's file does not stay. With the archive of one object back, an archive of the second
 /// library stands beside it, whose own name and whose shared object's fit a file name and whose
 /// copy's name does not: that copy is not made, the build passes with no digest and with the
 /// library's link line by its own name, and the first library's copy, made ahead of it, does not
@@ -5413,6 +5415,12 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
     let (lines, _) = handed("a directory", false, "");
     assert!(!lines.lines().any(|line| line == watched), "{lines}");
     std::fs::remove_dir(&archive).unwrap();
+    // A file of four bytes under the name: its copy is created, and the read of the copy's first
+    // eight bytes then fails.
+    std::fs::write(&archive, "!<ar").unwrap();
+    let (_, copied) = handed("a copy that fails behind its creation", false, "");
+    assert!(!copied, "the file of the copy that failed stays");
+    std::fs::remove_file(&archive).unwrap();
     archive_of(root, &archive, "kestrike_bare_row", "rcs");
     let second = warm.lib.join(std::format!("lib{long}.a"));
     archive_of(root, &second, "kestrike_long_row", "rcs");
