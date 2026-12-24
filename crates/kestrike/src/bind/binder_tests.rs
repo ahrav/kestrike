@@ -5877,13 +5877,16 @@ fn reap_left(pid: u32) -> std::process::ExitStatus {
     let pid = libc::pid_t::try_from(pid).expect("a process ID fits pid_t");
     let mut status = 0;
     let mut poll = |until: std::time::Instant| loop {
+        // The clock reading precedes the wait, so a child that ended ahead of `until` is reaped before a late
+        // reading can end the poll. `None` means a wait that began at or past `until` found the child running.
+        let late = std::time::Instant::now() >= until;
         // SAFETY: `status` is writable for one `int`.
         let found = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
         if found == pid {
             return Some(std::process::ExitStatus::from_raw(status));
         }
         assert_eq!(found, 0, "wait for {pid}: {}", io::Error::last_os_error());
-        if std::time::Instant::now() >= until {
+        if late {
             return None;
         }
         std::thread::sleep(LEFT_CHILD_POLL);
@@ -5975,11 +5978,12 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_f
         let entry = format!("entered {id}");
         let until = std::time::Instant::now() + LEFT_CHILD_WAIT / 2;
         let held = loop {
+            // The clock reading precedes the read of `stdout`, so an entry line written ahead of `until` is read
+            // before a late reading can end the wait.
+            let late = std::time::Instant::now() >= until;
             let stdout = fs::read_to_string(base.join("stdout"))
                 .unwrap_or_else(|error| format!("unread: {error}"));
-            if stdout.lines().any(|line| line.ends_with(&entry))
-                || std::time::Instant::now() >= until
-            {
+            if late || stdout.lines().any(|line| line.ends_with(&entry)) {
                 break stdout;
             }
             std::thread::sleep(LEFT_CHILD_POLL);

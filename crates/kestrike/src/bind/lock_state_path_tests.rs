@@ -303,13 +303,16 @@ impl Sleeper {
     fn ended(&self, within: Duration) -> bool {
         let until = Instant::now() + within;
         loop {
+            // The clock reading precedes the read of the state, so a copy that ended ahead of `until` is found
+            // before a late reading can end the wait.
+            let late = Instant::now() >= until;
             let stat = fs::read_to_string(format!("/proc/{}/stat", self.copy)).unwrap_or_default();
             // The state is the first field behind the command name, which ends at the last `)`.
             let state =
                 (stat.rsplit_once(')')).and_then(|(_, rest)| rest.trim_start().chars().next());
             match state {
                 Some('Z') => return true,
-                Some(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                Some(_) if !late => std::thread::sleep(Duration::from_millis(10)),
                 _ => return false,
             }
         }
