@@ -17,8 +17,7 @@
 //!
 //! - every slot word is well formed and names a state from `Free` through
 //!   `Quarantined`;
-//! - every held unit lies below the volume's payload units and is held by
-//!   exactly one slot;
+//! - every held unit lies below the volume's payload units;
 //! - the allocator's free runs are exactly the maximal runs of unheld
 //!   units;
 //! - the slot ledger counts each state's words, the free-slot set holds
@@ -122,7 +121,6 @@ pub(crate) struct Holdings {
     pub(super) unreadable: Option<&'static str>,
     pub(super) payload_units: u64,
     pub(super) words: Vec<u64>,
-    /// Every extent a `Filling`, `Resident` or `Retired` slot holds.
     pub(super) extents: Vec<Extent>,
     /// Whether the free-slot set holds each slot, in slot order, through
     /// the last bit of the set's last level-0 word.

@@ -769,7 +769,8 @@ impl<'t> ExtentAllocator<'t> {
     /// `hold` applies [`release`](Self::release)'s held check and preserves the free term, the bitmap, the index
     /// and the placeable count. It returns `Ok(false)` with every table unchanged when the hold set holds
     /// [`HOLD_LIMIT`] entries, when the extent would take the held units past [`hold_unit_limit`], or when the hold
-    /// would leave fewer than `floor` units.
+    /// would leave fewer than `floor.free_units` free units or fewer than `floor.placeable_units` placeable units.
+    /// `hold` returns `Ok(false)` before the held check reads the bitmap.
     ///
     /// # Errors
     ///
@@ -794,15 +795,14 @@ impl<'t> ExtentAllocator<'t> {
             return Ok(false);
         }
         self.prefetch(start);
-        if len == 0
-            || end > self.root.payload_units
-            || self.overlaps_hold(start, end)
-            || !self.taken(start, len)
-        {
+        if len == 0 || end > self.root.payload_units || self.overlaps_hold(start, end) {
             return Err(ExtentStateError::NotHeld);
         }
         if floor.placeable_units > 0 && self.placeable_around(start, len) < floor.placeable_units {
             return Ok(false);
+        }
+        if !self.taken(start, len) {
+            return Err(ExtentStateError::NotHeld);
         }
         let extent = len as usize * IO_UNIT;
         self.root.ledger = (self.root.ledger)

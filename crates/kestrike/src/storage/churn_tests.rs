@@ -289,7 +289,7 @@ impl Census {
             locators: Vec::with_capacity(geometry.slots),
             extents: Vec::with_capacity(geometry.slots + HOLD_LIMIT),
             occupied: Vec::with_capacity(geometry.words()),
-            complement: Vec::with_capacity(geometry.slots + 1),
+            complement: Vec::with_capacity(geometry.slots + HOLD_LIMIT + 1),
         }
     }
 
@@ -4884,6 +4884,51 @@ fn the_census_reconciles_word_crossing_extents_and_fails_each_planted_defect() {
         judged(one_record(original, 0, 63)),
         Err(CensusFault::ReserveSpent)
     );
+}
+
+/// Sixteen one-unit records and sixty-four one-unit hold entries that stand
+/// one unit apart leave eighty-one free runs: one ahead of each occupied
+/// unit and one behind the last.
+#[test]
+fn the_census_scratch_holds_the_free_runs_around_every_slot_and_every_hold_entry() {
+    let geometry = Geometry {
+        units: 1024,
+        ..Geometry::ORIGINAL
+    };
+    assert_eq!((geometry.slots, HOLD_LIMIT), (16, 64));
+    let occupied = (geometry.slots + HOLD_LIMIT) as u64;
+    let extents = (0..occupied)
+        .map(|at| Extent {
+            slot: if at < 16 { at as usize } else { usize::MAX },
+            start: 2 * at + 1,
+            len: 1,
+            charged: 1,
+        })
+        .collect();
+    let mut free_runs: Vec<(u64, u64)> = (0..occupied).map(|at| (2 * at, 1)).collect();
+    free_runs.push((160, 864));
+    assert_eq!(free_runs.len(), 81);
+    let mut counts = [0; 5];
+    counts[SlotState::Resident as usize] = 16;
+    let (resident, waste) = (16 * (IO_UNIT - 300), 16 * 300 + 64 * IO_UNIT);
+    let snapshot = Snapshot {
+        geometry,
+        extents,
+        derived: Derived {
+            counts,
+            resident,
+            waste,
+            held: 80,
+            ..Derived::default()
+        },
+        reported: Reported {
+            slots: counts,
+            raw: [944 * IO_UNIT, 0, resident, 0, waste, 16 * IO_UNIT],
+            total: Some(1040 * IO_UNIT),
+            free_runs,
+        },
+    };
+    assert_eq!(judged(snapshot), Ok(()));
 }
 
 #[test]

@@ -687,7 +687,7 @@ fn release_slot(tables: &mut Tables<'_>, slot: usize) {
 /// validated that the slot owns that extent and that no accessor remains.
 /// Capture eligibility has ended before this first extent return.
 /// One read-modify-write clears every flag, the visited bit, the state,
-/// the policy bits and the recovered-origin marker of the slot's word and leaves its incarnation and its
+/// the policy bits, the recovered-origin marker and [`WRITE_FAILED`] of the slot's word and leaves its incarnation and its
 /// count, which the caller proved zero, so the returned identity can never
 /// be current again and the word is the `Free` value the next claim
 /// expects. The record keeps the returned locator, or the sequence handle
@@ -787,6 +787,11 @@ fn return_held(
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
             let extents = &mut tables.extents();
+            // A direct slot's failed-write mark applies to its sole extent.
+            // The take clears that extent's waiting ranges.
+            if failed {
+                pool.failed_writes.take(locator);
+            }
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), failed);
             Returned {
                 units: locator.len_units(),
@@ -840,7 +845,8 @@ fn return_sequence(
             payload <= locator.len_units() as usize * IO_UNIT,
             "{EXTENT_REFUSED}"
         );
-        if let Some(held) = try_hold(&mut extents, pool, locator, (phase, payload), failed) {
+        let offered = failed && located(pool, locator);
+        if let Some(held) = try_hold(&mut extents, pool, locator, (phase, payload), offered) {
             visits += held;
             continue;
         }
@@ -944,7 +950,8 @@ pub(crate) fn return_last(
         payload <= locator.len_units() as usize * IO_UNIT,
         "{EXTENT_REFUSED}"
     );
-    let (freed, visits) = give_back(&mut extents, pool, locator, (phase, payload), failed);
+    let offered = failed && located(pool, locator);
+    let (freed, visits) = give_back(&mut extents, pool, locator, (phase, payload), offered);
     let extent = ReturnedExtent {
         index,
         units: locator.len_units(),
@@ -961,6 +968,15 @@ pub(crate) fn return_last(
     Some(extent)
 }
 
+/// A matching record identifies `locator`, an extent of a marked sequence, as an extent the failed command may
+/// have written, and `located` clears that record. After `FailedWrites::record` drops a range, `located` returns
+/// true for every extent of a marked sequence.
+#[inline(always)]
+fn located(pool: &Pool, locator: ExtentLocator) -> bool {
+    let recorded = pool.failed_writes.take(locator);
+    recorded || pool.failed_writes.dropped()
+}
+
 /// Returns the units freed and the visits counted.
 #[inline(always)]
 fn give_back(
@@ -968,9 +984,9 @@ fn give_back(
     pool: &Pool,
     locator: ExtentLocator,
     (phase, payload): (HeldPhase, usize),
-    failed: bool,
+    offered: bool,
 ) -> (u32, usize) {
-    match try_hold(extents, pool, locator, (phase, payload), failed) {
+    match try_hold(extents, pool, locator, (phase, payload), offered) {
         Some(visits) => (0, visits),
         None => (
             locator.len_units(),
@@ -985,9 +1001,9 @@ fn try_hold(
     pool: &Pool,
     locator: ExtentLocator,
     (phase, payload): (HeldPhase, usize),
-    failed: bool,
+    offered: bool,
 ) -> Option<usize> {
-    if failed && pool.failed_writes.take(locator) {
+    if offered {
         hold_extent(extents, locator, phase, payload, pool.hold_floor())
     } else {
         None

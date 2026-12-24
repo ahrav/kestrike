@@ -369,8 +369,8 @@ fn a_hold_that_would_split_the_largest_record_s_room_returns_its_extent() {
 #[test]
 fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
     use super::volume_fixture::{DEPTH, attach_sized, maintenance_len, pools_on};
-    for members in [64usize, 65] {
-        let case = format!("a run of {members} members");
+    for (members, last_first) in [(64usize, false), (65, false), (65, true)] {
+        let case = format!("a run of {members} members, the last served first: {last_first}");
         let units = 2048;
         let join = (members * IO_UNIT) as u32;
         let buffer = join.next_power_of_two();
@@ -423,6 +423,30 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
         );
         dev.control.fault(tokens[0], Fault::Status(EIO));
         settle(&mut dev.volume, &dev.control);
+        if last_first {
+            let last = fills.pop().expect("premise: the run holds a last member");
+            let slot = last.id().slot_index();
+            last.abort();
+            let _ = storage.service(&mut WorkBudget::new(1 << 12));
+            super::attempt_tests::service(&storage);
+            assert_eq!(
+                storage.slot_state(SlotIndex(slot)).expect("a slot").0,
+                SlotState::Free,
+                "{case}: premise: service returned the last member's slot ahead of the others"
+            );
+            let probe = reserve(&storage, &key(201), 0, 100).expect("premise: the reservation");
+            assert_ne!(
+                held_units(&storage, probe.id()),
+                (64, 1),
+                "{case}: a reservation takes no unit of the last member's extent"
+            );
+            assert_eq!(
+                write_holds(&storage),
+                (vec![(64, 1)], 1),
+                "{case}: the hold set holds the last member's extent"
+            );
+            probe.abort();
+        }
         for fill in fills {
             assert!(
                 fill.terminal_failed(&dev.volume),
@@ -436,19 +460,26 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
         }
         let (mut holds, held) = write_holds(&storage);
         holds.sort_unstable();
-        let expected: Vec<(u64, u64)> = (0..64).map(|unit| (unit, 1)).collect();
+        holds.dedup();
         assert_eq!(
-            (holds, held),
-            (expected, 64),
-            "{case}: the hold set holds the extent of each member up to its entry cap"
+            (holds.len(), held),
+            (64, 64),
+            "{case}: the hold set holds the extents of 64 members, its entry cap"
+        );
+        assert!(
+            (holds.iter()).all(|&(unit, len)| unit < members as u64 && len == 1),
+            "{case}: each hold entry is one member's extent: {holds:?}"
         );
         assert_eq!(free_units(&storage), free - 64, "{case}");
+        let unheld = (0..=64)
+            .find(|&unit| !holds.contains(&(unit, 1)))
+            .expect("64 entries leave one of 65 units");
         let mut next = reserve(&storage, &key(200), 0, 100).expect("premise: the reservation");
         let taken = held_units(&storage, next.id());
         assert_eq!(
             taken,
-            (64, 1),
-            "{case}: the next fill takes the first unit past the held ones"
+            (unheld, 1),
+            "{case}: the next fill takes the lowest unit that no hold entry covers"
         );
         assert_eq!(
             next.receive(&mut dev.volume, &bytes(100, 200), &mut ample_io()),
@@ -493,4 +524,82 @@ fn a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_ex
         read.placeable_units >= read.low_units,
         "the empty volume reads at its watermark behind the failed fill: {read:?}"
     );
+}
+
+#[test]
+fn a_failed_one_extent_fill_is_held_behind_a_full_table_of_waiting_ranges() {
+    use super::failed_writes::FAILED_WRITE_LIMIT;
+    let body = 2 * BUFFER as usize + 1000;
+    let fills = FAILED_WRITE_LIMIT / 3 + 2;
+    assert!(
+        3 * (fills - 1) >= FAILED_WRITE_LIMIT,
+        "premise: the fills ahead of the last fail as many commands as the ranges hold"
+    );
+    let units = 4096;
+    let mut config = wide_config(8, units);
+    config.volume = crate::storage::test_volume(units * IO_UNIT, fills + 1);
+    config.lease_limit = 2 * (fills + 1);
+    let (limits, fill_records) = ([fills + 1], [fills + 1]);
+    let index = crate::index::IndexConfig {
+        fills: &fill_records,
+        ..super::publish_tests::index_config(&limits, (1, 1), 1)
+    };
+    let platform = TestPlatform::heap(super::publish_tests::PAGE);
+    let storage = super::publish_tests::storage_from(&config, &index, platform);
+    storage.platform.ticks(&[Some(1)]);
+    let buffers = arena_with(4, fills as u32 + 2);
+    let (volume, control) =
+        super::volume_fixture::attach_sized(&storage, &buffers, 8, BUFFER, 32 << 20)
+            .expect("premise: the device holds the volume");
+    let mut dev = Device { volume, control };
+    let free = free_units(&storage);
+    let mut extents = Vec::new();
+    for n in 1..=fills as u8 {
+        let mut fill = reserve(&storage, &key(n), 0, body).expect("premise: the reservation");
+        let (start, len) = held_units(&storage, fill.id());
+        let cursor = dev.control.logged();
+        assert_eq!(
+            fill.receive(&mut dev.volume, &bytes(body, u64::from(n)), &mut ample_io()),
+            Ok(body),
+            "premise: fill {n} takes its whole payload"
+        );
+        let commands = super::owner_fixture::writes_logged_from(&dev.control, cursor);
+        assert_eq!(commands.len(), 3, "premise: fill {n} writes three commands");
+        for command in commands {
+            dev.control.fault(command, Fault::Status(EIO));
+        }
+        settle(&mut dev.volume, &dev.control);
+        assert!(
+            fill.terminal_failed(&dev.volume),
+            "premise: the device failed fill {n}"
+        );
+        fill.abort();
+        extents.push((start, u64::from(len)));
+    }
+    let probe = super::extent::ExtentLocator::new(units as u64 - 1, 1).expect("a locator");
+    let pool = storage.live_pool().expect("a live storage");
+    assert!(
+        !pool.failed_writes.record(probe),
+        "premise: every waiting range is taken ahead of the returns"
+    );
+    for _ in 0..fills {
+        let _ = storage.service(&mut WorkBudget::new(1 << 12));
+        super::attempt_tests::service(&storage);
+    }
+    let total: u64 = extents.iter().map(|extent| extent.1).sum();
+    assert!(
+        fills < HOLD_LIMIT && total <= hold_unit_limit(units as u64),
+        "premise: both caps admit every fill's extent"
+    );
+    let (mut holds, held) = write_holds(&storage);
+    holds.sort_unstable();
+    assert_eq!(
+        (holds, held),
+        (extents, total),
+        "the hold set holds the extent of each failed fill, the last one's among them"
+    );
+    assert_eq!(free_units(&storage), free - total);
+    let mut holdings = super::conservation::Holdings::default();
+    storage.holdings_into(&mut holdings);
+    assert_eq!(holdings.judge(&[]), Ok(()));
 }
