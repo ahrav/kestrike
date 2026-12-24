@@ -66,7 +66,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 const ROUTED: &str = "10.0.2.7:9000";
 const UNROUTED: &str = "10.0.3.3:9000";
 /// The identity the scripted starts carry in their records.
-const RUN: &str = "run-of-the-case";
+const RUN: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
 /// The acquisition and release steps the scripted stages record for a
 /// start that came up and stopped; the runtime's own stage records none.
@@ -101,16 +101,6 @@ const POOLS: [&str; 3] = [
     "read-response:8x16384",
     "packet-receive:8x16384",
     "packet-header:8x4096",
-];
-/// The pools a client host's unit is started with, as the command-line
-/// cases' words give them: 1,024 receive buffers of 16,384 bytes, 508
-/// header buffers of 4,096 bytes and, since a start is a hosted client's
-/// and needs a source buffer, one response buffer of 16,384 bytes, which
-/// together back the arena with nine pages of 2 MiB.
-const UNIT_POOLS: [&str; 3] = [
-    "packet-receive:1024x16384",
-    "packet-header:508x4096",
-    "read-response:1x16384",
 ];
 /// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
 /// over the packet pools of the bring-up cases' configuration, which the
@@ -1081,6 +1071,25 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
+        let typed = match step {
+            "serve" => "Inventory(\\\"instance\\\")",
+            _ => "Inventory(\\\"boot\\\")",
+        };
+        let file = "/var/lib/kestrike/client/mappings";
+        let typed = format!("Config(Mappings(\"\\\"{file}\\\": {typed}\"))");
+        let failed = match step {
+            "serve" => format!(
+                "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
+            ),
+            _ => format!(
+                "the start failed: the mappings: \"{file}\": the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
+            ),
+        };
+        let said = shown.said.first().expect("the failed start's line");
+        assert_eq!(said, &failed, "{step}");
+        for command in ["--release", "bind again"] {
+            assert!(!said.contains(command), "{step}: {said}");
+        }
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
@@ -1089,6 +1098,64 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         assert_eq!(facts, expected, "{step}");
         let timed = end.iter().filter(|(key, _)| key.starts_with("us.")).count();
         assert_eq!(timed, 0, "{step}: no stage's time: {end:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_over_mappings_of_another_instance_and_boot_keeps_the_instance_s_sentence() {
+    let mut other = mappings(false);
+    other.instance = "i-0fffffffffffffff0".into();
+    other.boot = "earlier".into();
+    let state = scratch("stale-both");
+    let (kind, start) = start_of("serve", &state, ROUTED);
+    let two = [free(10), free(10)];
+    let shown = run_over(
+        kind,
+        &start,
+        &held(&state),
+        &other,
+        (None, None),
+        &two,
+        true,
+    );
+    let file = "/var/lib/kestrike/client/mappings";
+    let failed = format!(
+        "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"instance\\\")\"))"
+    );
+    assert_eq!(shown.said.first(), Some(&failed));
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
+    let short = std::io::Error::from_raw_os_error(libc::ENOMEM);
+    for (pools, asked, free_pages) in [
+        (&POOLS[..], "1 hugepage", "1 free 2 MiB page"),
+        (&NINE_PAGES[..], "9 hugepages", "9 free 2 MiB pages"),
+    ] {
+        let state = scratch("arena-short");
+        let (kind, start) = start_over("serve", &state, ROUTED, pools, &[UNIT_BUDGET]);
+        let two = [free(10), free(10)];
+        let script = (Some(Stage::Arena), Some(Plant::ShortMap));
+        let shown = run_in(kind, &start, &held(&state), script, &two, true);
+        assert!(!shown.ok && !shown.reported, "{asked}");
+        let sentence = format!(
+            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}; reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
+        );
+        let said = shown.said.first().expect("the failed start's line");
+        assert!(said.starts_with(&sentence), "{said}");
+        assert!(said.ends_with("retained: None })"), "{said}");
+        let end = record(&state, "end");
+        assert_eq!(value(&end, "failed"), "Arena", "{asked}");
         let _ = std::fs::remove_dir_all(&state);
     }
 }
@@ -1249,56 +1316,34 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
 #[test]
 fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
-    let sizes = [
-        "--page",
-        "2M",
-        "--node",
-        "0",
-        "--reserve",
-        "600",
-        "--descriptors",
-        "256",
-        "--batch",
-        "8",
-        "--port",
-        "9000",
-        "--hugepage-dir",
-        "/dev/hugepages",
-        "--engine-bytes",
-        "67108864",
-        "--recovery-ms",
-        "30000",
-        "--teardown-ms",
-        "60000",
-        "--no-iommu",
-        "allowed",
-    ];
-    let head = ["serve", "--state", "/var/lib/kestrike/client/state"];
-    let mappings = ["--mappings", "/var/lib/kestrike/client/mappings"];
-    let peer = ["--peer", "10.0.2.7:7000", "--shard", "7"];
-    let identity = [
-        "--principal",
-        "3089",
-        "--endpoint",
-        "14745601",
-        "--key-file",
-        "/var/lib/kestrike/client/principal.key",
-        "--slots",
-        "2",
-        "--idle-sleep-us",
-        "0",
-    ];
-    let pools = UNIT_POOLS.iter().flat_map(|pool| ["--pool", *pool]);
-    let words = head.into_iter().chain(mappings).chain(peer).chain(identity);
-    let words = words.chain(pools).chain(sizes).map(OsString::from);
-    let Ok(Step::Start(_, start)) = parse(words) else {
-        panic!("the unit's words name a start");
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
+    let page = std::fs::read_to_string(&page)
+        .unwrap_or_else(|error| panic!("{}: {error}", page.display()));
+    let unit = page
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="));
+    let unit = unit.expect("the page's unit starts the program");
+    let words = unit.split(' ').skip(1).map(OsString::from);
+    let Ok(Step::Start(Kind::Serve, start)) = parse(words) else {
+        panic!("the unit's words name a served start: {unit}");
     };
+    assert_eq!(start.state, state, "the unit's state directory");
+    assert_eq!(start.page, HugepageSize::TwoMiB);
+    let pools = start.pools.iter();
+    let mut pools: Vec<_> = pools
+        .map(|pool| (pool.kind, pool.count, pool.buffer_len))
+        .collect();
+    pools.sort_by_key(|(_, count, _)| *count);
+    let stated = [
+        (PoolKind::ReadResponse, 1, 16_384),
+        (PoolKind::PacketHeader, 508, 4096),
+        (PoolKind::PacketReceive, 1024, 16_384),
+    ];
+    assert_eq!(pools, stated, "the pools the page's prose gives");
+    assert!(!start.dma.allow_no_iommu, "the unit's example refuses");
     let arena = start.config().arena.validate().expect("a valid arena");
-    assert_eq!(1024 * 16_384 + 508 * 4096 + 16_384, 18_874_368);
     assert_eq!(arena.backing_len(), 18_874_368);
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
-    assert_eq!(18_874_368 % 2_097_152, 0);
     assert_eq!(start.backing(), Some(9));
     let valid = start.hosted(&credential()).validate();
     assert!(
@@ -1498,7 +1543,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     crate::exact_child::run(HELD_CHECK, DEADLINE, || {
         let line = |state: &Path, host: Option<Free>| {
             let mut count = || host.clone();
-            check(Ok((&held(state), trusted())), &mut count)
+            check(Ok((&held(state), trusted())), &mut count).0
         };
         let result = |ok: bool, reason: &str| {
             format!(
@@ -1518,7 +1563,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let _ = std::fs::remove_dir_all(&empty);
         // A state directory the step could not admit, and one whose lock another holder has.
         for code in ["check:state", "check:running"] {
-            let refused = check(Err(code), &mut || free(10));
+            let refused = check(Err(code), &mut || free(10)).0;
             assert_eq!(refused, result(false, &format!("\"{code}\"")));
         }
 
@@ -1544,7 +1589,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             std::fs::write(served.join("end"), &later).unwrap();
             free(10)
         };
-        let paired = check(Ok((&held(&served), trusted())), &mut count);
+        let paired = check(Ok((&held(&served), trusted())), &mut count).0;
         assert_eq!(
             paired,
             result(true, "null"),
@@ -1752,6 +1797,327 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     });
 }
 
+/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn check_states_the_cause_of_each_reason_code_it_decides() {
+    let said = |state: &Path, host: Option<Free>| {
+        let mut count = || host.clone();
+        check(Ok((&held(state), trusted())), &mut count).1
+    };
+    let stated = |state: &Path, host: Option<Free>, cause: &str| {
+        assert_eq!(said(state, host).as_deref(), Some(cause));
+    };
+    let (ten, nine) = ("2048kB:10,1048576kB:0", "2048kB:9,1048576kB:0");
+    let unread = "the host's free hugepages under /sys/kernel/mm/hugepages could not be read";
+    let equal = format!("the host's count, {ten}, equals its first count");
+
+    let empty = scratch("cause-empty");
+    let none = "no end record and no ready record stand";
+    stated(&empty, free(10), &format!("check:record: {none}"));
+    stated(&empty, None, &format!("check:count: {unread}; {none}"));
+    let _ = std::fs::remove_dir_all(&empty);
+    for code in ["check:state", "check:running"] {
+        assert_eq!(check(Err(code), &mut || free(10)).1, None, "{code}");
+    }
+
+    let three = no_share(free(10), free(6), free(10));
+    let served = scratch("cause-served");
+    run_start("serve", &served, ROUTED, (None, None), &three, true);
+    let judged = format!("the end record names run={RUN} word=serve ok=true");
+    stated(&served, free(10), &format!("check: ok: {judged}: {equal}"));
+    let unequal = format!(
+        "check:unequal: {judged}: the host's count reads {nine}, and the record holds first={ten}"
+    );
+    stated(&served, free(9), &unequal);
+    stated(&served, None, &format!("check:count: {unread}; {judged}"));
+
+    let whole = std::fs::read_to_string(served.join("end")).unwrap();
+    let other = |from: &str, to: &str| {
+        let changed = whole.replacen(from, to, 1);
+        assert_ne!(changed, whole, "{from}");
+        changed
+    };
+    let before = whole.lines().rev().nth(1).unwrap().split_once('=').unwrap();
+    let wordy = format!("ready={}", "y".repeat(60));
+    let unmade = [
+        (String::new(), "is empty".to_owned()),
+        (
+            whole[..whole.len() - 1].to_owned(),
+            "does not end with a line feed: it is cut inside its last pair".to_owned(),
+        ),
+        (
+            format!("{whole}ready=true\n"),
+            "gives \"ready\" twice".to_owned(),
+        ),
+        (
+            format!("{whole}\n"),
+            "holds the line \"\", which is no pair".to_owned(),
+        ),
+        (
+            other("format=1", "format=2"),
+            "is of the format \"2\", where this program reads 1".to_owned(),
+        ),
+        (other("format=1\n", ""), "holds no format".to_owned()),
+        (other("page=2048kB\n", ""), "holds no page".to_owned()),
+        (
+            other("backing=1\n", "backing=0\n"),
+            "holds backing=\"0\", a value the writer does not write".to_owned(),
+        ),
+        (
+            other("first=2048kB:10,", "first=2048kB:010,"),
+            "holds first=\"2048kB:010,1048576kB:0\", a value the writer does not write".to_owned(),
+        ),
+        (
+            other(&format!("run={RUN}\n"), "run=\n"),
+            "names no run".to_owned(),
+        ),
+        (
+            other(
+                &format!("run={RUN}"),
+                &format!("run={}", RUN.to_uppercase()),
+            ),
+            format!(
+                "holds run={:?}, a value the writer does not write",
+                RUN.to_uppercase()
+            ),
+        ),
+        (
+            other(
+                &format!("run={RUN}"),
+                &format!("run={}", RUN.replace('-', "0")),
+            ),
+            format!(
+                "holds run={:?}, a value the writer does not write",
+                RUN.replace('-', "0")
+            ),
+        ),
+        (
+            other(
+                &format!("run={RUN}"),
+                &format!("run={}", RUN.replacen('7', "g", 1)),
+            ),
+            format!(
+                "holds run={:?}, a value the writer does not write",
+                RUN.replacen('7', "g", 1)
+            ),
+        ),
+        (
+            other(&format!("run={RUN}"), &format!("run={RUN}0")),
+            format!("holds run=\"{RUN}0\", a value the writer does not write"),
+        ),
+        (
+            other(
+                &format!("run={RUN}"),
+                &format!("run={}", RUN.replacen('7', "-", 1)),
+            ),
+            format!(
+                "holds run={:?}, a value the writer does not write",
+                RUN.replacen('7', "-", 1)
+            ),
+        ),
+        (
+            other(&format!("run={RUN}"), &format!("run={}", "r".repeat(60))),
+            format!(
+                "holds run=\"{}\"..., a value the writer does not write",
+                "r".repeat(48)
+            ),
+        ),
+        (
+            other("share=2048kB:0,", "share=2048kB:1,"),
+            "holds share=\"2048kB:1,1048576kB:0\", where its counts give 2048kB:0,1048576kB:0"
+                .to_owned(),
+        ),
+        (
+            format!("{whole}later=5\n"),
+            "ends with the pair \"later\", where the writer puts `ok` last".to_owned(),
+        ),
+        (
+            other("ok=true", "ok=false"),
+            "holds ok=false, where its other pairs meet the start's rule".to_owned(),
+        ),
+        (
+            other("failed=none", "failed=Stations"),
+            "holds ok=true, where its other pairs give: a served start names a stage that refused"
+                .to_owned(),
+        ),
+        (
+            other("ready=true", &wordy),
+            format!(
+                "holds ready=\"{}\"..., a value the writer does not write",
+                "y".repeat(48)
+            ),
+        ),
+        (
+            other("ok=true\n", ""),
+            format!("holds no verdict: its last pair is {:?}", before.0),
+        ),
+        (
+            other(
+                &format!("run={RUN}"),
+                &format!("run={}", "r".repeat(70_000)),
+            ),
+            format!(
+                "holds {} bytes, above the 65536 a record holds at most",
+                whole.len() - RUN.len() + 70_000
+            ),
+        ),
+    ];
+    let end = served.join("end");
+    for (text, rule) in unmade {
+        std::fs::write(&end, text).unwrap();
+        let cause = format!("check:record: the end record {rule}");
+        stated(&served, free(10), &cause);
+    }
+    std::fs::write(&end, &whole).unwrap();
+    std::fs::set_permissions(&end, Permissions::from_mode(0o620)).unwrap();
+    let ruled = format!(
+        "check:record: the end record is to be a file that root or this user owns and no other user can write: it is user {}'s, with mode 0620",
+        user()
+    );
+    stated(&served, free(10), &ruled);
+    std::fs::remove_file(&end).unwrap();
+    std::fs::create_dir(&end).unwrap();
+    let special = "check:record: the end record is no regular file";
+    stated(&served, free(10), special);
+    std::fs::remove_dir(&end).unwrap();
+
+    let unended = "check:record: no end record stands, and the ready record";
+    stated(&served, free(10), &format!("{unended} names run={RUN}"));
+    let ready = served.join("ready");
+    let came_up = std::fs::read_to_string(&ready).unwrap();
+    let misspelled = came_up.replacen(RUN, &RUN.to_uppercase(), 1);
+    std::fs::write(&ready, misspelled).unwrap();
+    let unspelled = format!("{unended} is none a `serve` published whole");
+    stated(&served, free(10), &unspelled);
+    let cut = came_up.rsplit_once("us.Burst=").unwrap().0;
+    std::fs::write(&ready, cut).unwrap();
+    let partial = format!("{unended} is none a `serve` published whole");
+    stated(&served, free(10), &partial);
+    std::fs::write(&ready, came_up.replacen("format=1", "format=2", 1)).unwrap();
+    let foreign = "check:record: no end record stands, and the ready record is of the format \"2\", where this program reads 1";
+    stated(&served, free(10), foreign);
+
+    let sizes: String = (3..153).map(|size| format!("{size}kB:0,")).collect();
+    let many = whole.replace("=2048kB:", &format!("={sizes}2048kB:"));
+    std::fs::write(&end, many).unwrap();
+    std::fs::set_permissions(&end, Permissions::from_mode(0o600)).unwrap();
+    let whole_line = format!(
+        "check:unequal: {judged}: the host's count reads {nine}, and the record holds first={sizes}{ten}"
+    );
+    assert!(
+        whole_line.len() > 1024,
+        "the premise: a line above the bound"
+    );
+    stated(&served, free(9), &format!("{}...", &whole_line[..1024]));
+    let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
+    std::fs::write(&end, refused).unwrap();
+    let unmet = format!(
+        "check:start: the end record names run={RUN} word=serve ok=false (a served start names a stage that refused): a served start names a stage that refused, with the host's count, {ten}, as its third count"
+    );
+    stated(&served, free(10), &unmet);
+    let held_back = other("held=none", "held=Undo").replace("ok=true", "ok=false");
+    std::fs::write(&end, held_back).unwrap();
+    let release = format!(
+        "check:release: the end record names run={RUN} word=serve ok=false (the release held): the release held at Undo"
+    );
+    stated(&served, free(10), &release);
+    let stage = format!("{}\t{}", "h".repeat(10), "h".repeat(60));
+    let long_held = other("held=none", &format!("held={stage}")).replace("ok=true", "ok=false");
+    std::fs::write(&end, long_held).unwrap();
+    let clipped = format!(
+        "check:release: the end record names run={RUN} word=serve ok=false (the release held): the release held at {}\\t{}...",
+        "h".repeat(10),
+        "h".repeat(37)
+    );
+    stated(&served, free(10), &clipped);
+    let mut bytes = whole.clone().into_bytes();
+    let at = whole.find(RUN).unwrap();
+    bytes[at] = 0xff;
+    std::fs::write(&end, bytes).unwrap();
+    let coded = "check:record: the end record holds bytes that are no UTF-8";
+    stated(&served, free(10), coded);
+    std::fs::remove_file(&end).unwrap();
+    std::os::unix::fs::symlink(served.join("ready"), &end).unwrap();
+    let linked = said(&served, free(10)).expect("a line for a record that is a link");
+    let unread_link = "check:record: the end record could not be read: ";
+    assert!(linked.starts_with(unread_link), "{linked}");
+    std::fs::remove_file(&end).unwrap();
+    let _ = std::fs::remove_dir_all(&served);
+
+    let uncounted = scratch("cause-unread");
+    let counts = no_share(None, free(6), free(10));
+    run_start("serve", &uncounted, ROUTED, (None, None), &counts, true);
+    let first = format!(
+        "check:first: the end record names run={RUN} word=serve ok=false (a count is unread): it holds first=unread, so the host's count has no first count to equal"
+    );
+    stated(&uncounted, free(10), &first);
+    let _ = std::fs::remove_dir_all(&uncounted);
+
+    let late = scratch("cause-late");
+    let short = no_share(free(10), free(6), free(9));
+    run_start("serve", &late, ROUTED, (None, None), &short, true);
+    let returned = format!(
+        "check: ok: the end record names run={RUN} word=serve ok=false (the third count is lower than the first less the environment's share): {equal}"
+    );
+    stated(&late, free(10), &returned);
+    let _ = std::fs::remove_dir_all(&late);
+
+    let flat = scratch("cause-flat");
+    let unlowered = no_share(free(10), free(10), free(9));
+    run_start("serve", &flat, ROUTED, (None, None), &unlowered, true);
+    let second = format!(
+        "check:start: the end record names run={RUN} word=serve ok=false (the third count is lower than the first less the environment's share): the second count is not lower than the first less the environment's share, with the host's count, {ten}, as its third count"
+    );
+    stated(&flat, free(10), &second);
+    let _ = std::fs::remove_dir_all(&flat);
+
+    let failed = scratch("cause-failed");
+    run_start("start-fail", &failed, UNROUTED, (None, None), &three, true);
+    let judged = format!("the end record names run={RUN} word=start-fail ok=true");
+    stated(&failed, free(10), &format!("check: ok: {judged}: {equal}"));
+    let _ = std::fs::remove_dir_all(&failed);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_check_behind_a_refused_start_names_the_earlier_start_it_judges() {
+    let root = private_scratch("check-earlier");
+    let state = root.join("state");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&state)
+        .unwrap();
+    let mappings = root.join("unbound/mappings");
+    let changed = [("--mappings", mappings.to_str().unwrap())];
+    let (kind, start) = start_with("serve", &state, ROUTED, &changed);
+    let three = no_share(free(10), free(6), free(10));
+    let earlier = run_in(kind, &start, &held(&state), (None, None), &three, true);
+    assert!(earlier.ok, "the earlier start met its rule");
+    let stood = files(&state);
+    let refused = super::hosted::admitted_on(&Host::system(), &start, Duration::ZERO).map(drop);
+    let refused = refused.expect_err("the mappings' directory is absent");
+    assert!(
+        refused.starts_with("the mappings' directory: "),
+        "{refused}"
+    );
+    assert_eq!(files(&state), stood, "the records stand, and no lock");
+    let (line, said) = check(Ok((&held(&state), trusted())), &mut || free(10));
+    let result = "RESULT {\"ok\": true, \"open\": null, \"reason_code\": null, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}\n";
+    assert_eq!(line, result);
+    let named = format!(
+        "check: ok: the end record names run={RUN} word=serve ok=true: the host's count, 2048kB:10,1048576kB:0, equals its first count"
+    );
+    assert_eq!(said, Some(named));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// An end record whose backing passes the largest extent the arena's validator takes is no record. The
 /// record names 1 GiB pages, and its counts give its backing, so its verdict agrees with its facts and the
 /// host's count equals its first. With 2 to the 33rd pages less one, the largest count whose bytes stay
@@ -1772,7 +2138,7 @@ fn an_end_record_whose_backing_passes_the_arena_s_largest_extent_is_no_record() 
         );
         std::fs::write(&end, text).unwrap();
         std::fs::set_permissions(&end, Permissions::from_mode(0o600)).unwrap();
-        check(Ok((&held(&state), trusted())), &mut || Some(first.clone()))
+        check(Ok((&held(&state), trusted())), &mut || Some(first.clone())).0
     };
     let largest = (1_u64 << 33) - 1;
     let (fits, passes) = (line(largest), line(largest + 1));
@@ -1965,7 +2331,7 @@ fn a_start_publishes_into_the_state_directory_it_holds_whatever_its_path_names()
     };
     assert_eq!(names(&moved), ["end", "ready"], "the held directory");
     assert!(names(&named).is_empty(), "the directory the path names now");
-    let line = check(Ok((&state, trusted())), &mut || free(10));
+    let line = check(Ok((&state, trusted())), &mut || free(10)).0;
     assert!(line.contains("\"ok\": true"), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1989,7 +2355,7 @@ fn a_record_whose_owner_reads_as_the_overflow_user_is_no_record() {
     assert!(run_start("serve", &served, ROUTED, (None, None), &counts, true).ok);
     let owner = std::fs::metadata(served.join("end")).unwrap().uid();
     assert_eq!(owner, user(), "the record is this user's");
-    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10));
+    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10)).0;
     let mapped = line(trusted());
     assert!(mapped.contains("\"ok\": true"), "{mapped}");
     let unmapped = {
@@ -2482,6 +2848,55 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
+/// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
+#[test]
+fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
+    fn served(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
+        Ok(0x6969)
+    }
+    let client = Client::new("serve", false);
+    let admit = || super::hosted::admitted_on(&Host::system(), &client.start, Duration::ZERO);
+    let stood = files(&client.state);
+    crate::bind::STAND_IN_TYPE.set(Some(served));
+    let refused = admit().map(drop);
+    crate::bind::STAND_IN_TYPE.set(None);
+    let rule = "is to stand on a local file system type: its file system's type reads 0x6969";
+    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    assert_eq!(files(&client.state), stood, "the records stand");
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+    fn untyped(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
+        Err(std::io::Error::from_raw_os_error(libc::EIO))
+    }
+    crate::bind::STAND_IN_TYPE.set(Some(untyped));
+    let refused = admit().map(drop);
+    crate::bind::STAND_IN_TYPE.set(None);
+    let rule = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
+    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+    let admitted = admit().map(drop);
+    let went_on = admitted
+        .as_ref()
+        .is_err_and(|said| said.starts_with("the mappings: "));
+    assert!(went_on, "{admitted:?}");
+}
+
+#[test]
+fn a_start_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user() {
+    let client = Client::new("serve", false);
+    let stood = files(&client.state);
+    let refused = {
+        let _overflow = StandInOverflow::holding(&client.root, &format!("{}\n", user()));
+        super::hosted::admitted_on(&Host::system(), &client.start, Duration::ZERO).map(drop)
+    };
+    let rule = format!(
+        "is to be owned by root or this user: its owner reads user {}, the kernel's overflow user ID, which an unmapped user shows",
+        user()
+    );
+    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    assert_eq!(files(&client.state), stood, "the records stand");
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+}
+
 /// A start refuses a mappings file whose own entry is a proc mount of the host's mount table, ahead of both
 /// locks. The file is a whole inventory that the rule of owner admits, and the stand-in table names its
 /// entry, `mappings` in the admitted mappings' directory, and nothing else of the client as a proc mount:
@@ -2522,7 +2937,17 @@ fn a_start_refuses_a_mappings_entry_that_is_a_proc_mount_ahead_of_both_locks() {
     assert!(!stood.is_empty(), "the premise: an earlier start's records");
     let (_locks, given, run) = started.expect("the control: the entry unmarked");
     assert_eq!(given, inventory, "the control is given the inventory");
-    assert!(!run.trim().is_empty(), "the control has its identity");
+    let hyphens = [8, 13, 18, 23];
+    let spelled = run
+        .trim()
+        .bytes()
+        .enumerate()
+        .all(|(at, byte)| match hyphens.contains(&at) {
+            true => byte == b'-',
+            false => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+        });
+    let identity = run.trim().len() == 36 && spelled;
+    assert!(identity, "the control has the kernel's identity: {run:?}");
     assert_eq!(names(&client.state), ["bind.lock"], "the control's records");
     let locked = names(&client.bound);
     assert_eq!(locked, ["bind.lock", "mappings"], "the control's locks");
@@ -2607,12 +3032,12 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
         (
             "a controller beside the interface",
             mappings(true),
-            format!("the mappings: {controller}"),
+            format!("the mappings: {entry:?}: {controller}"),
         ),
         (
             "a controller alone",
             alone,
-            format!("the mappings: {controller}; {interface}"),
+            format!("the mappings: {entry:?}: {controller}; {interface}"),
         ),
     ];
     for (what, inventory, line) in rows {
@@ -2624,7 +3049,9 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     let kept = text.lines().filter(|line| !line.starts_with("eni."));
     let neither: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, neither).unwrap();
-    let read = "the mappings: Format(\"device\")".to_owned();
+    let read = format!(
+        "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed"
+    );
     assert_eq!(admit().map(drop), Err(read), "neither device");
     for (from, to, field) in REFUSED_VALUES {
         written_with(&entry, from, to);
