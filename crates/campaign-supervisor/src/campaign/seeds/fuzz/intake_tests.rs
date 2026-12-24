@@ -2434,6 +2434,9 @@ fn a_start_files_no_directory_whose_handoff_the_killed_run_refused() {
     let (run, aside) = (killed.directory.clone(), case.root.join("aside"));
     drop(killed);
     let next = opened(&plan, &worker, PEN, &locked).unwrap();
+    next.leftover(None).unwrap();
+    assert_eq!(keys(), ["a merge claim"]);
+    assert_eq!(names(&run.join("w0")), ["first-failure.claim"]);
     std::fs::rename(&run, &aside).unwrap();
     std::fs::write(&run, "a file at the refused run's name").unwrap();
     next.leftover(None).unwrap();
@@ -6040,18 +6043,23 @@ fn a_start_returns_what_a_killed_discard_left_ahead_of_its_corpus_count() {
         ("intake-0-3.new".to_owned(), "left", "a merge's output"),
         ("saved.new".to_owned(), "saved", "another party's file"),
         ("intake-00-4.new".to_owned(), "spelled", "no slot of a run"),
+        ("intake-0-05.new".to_owned(), "padded", "no slot number"),
+        (format!("saved.{filed}"), "foreign", "the input"),
+        (format!("intake-0-6.{filed}0"), "long", "the input"),
     ] {
         left_at(&held.join(slot), &[(name, bytes)]);
     }
     let session = opened(&plan, &worker, PEN, &locked).unwrap();
     assert_eq!(
         names(&corpus),
-        ["changed", "kept", "left", "saved", "spelled"]
+        [
+            "changed", "foreign", "kept", "left", "long", "padded", "saved", "spelled"
+        ]
     );
     let left = std::fs::read(corpus.join("left")).unwrap();
     assert_eq!(left, b"an entry a discard held");
     assert!(names(&held).is_empty(), "{:?}", names(&held));
-    assert_eq!(session.before.load(Ordering::Relaxed), 5);
+    assert_eq!(session.before.load(Ordering::Relaxed), 8);
     drop(session);
     std::os::unix::fs::symlink(corpus.join("kept"), held.join("link")).unwrap();
     let special = restored(&held_at(&plan.root));
@@ -6176,6 +6184,11 @@ fn a_filed_mark_whose_sync_fails_leaves_its_slot_to_the_run_s_settle() {
         ["copy"],
         "a later discard leaves the live slot"
     );
+    let Discards { aside, taken } = &mut discards;
+    assert_eq!(aside.len(), 1);
+    aside[0].settled(|| fresh(0, taken)).unwrap();
+    assert!(names(&slots).is_empty(), "{:?}", names(&slots));
+    assert!(names(&case.root.join("corpus")).is_empty());
 }
 
 #[test]
@@ -6506,6 +6519,9 @@ fn a_repair_refuses_directories_and_counts_past_the_key_bound_ahead_of_its_first
         matches!(&absent, Err(Error::Held(reason)) if reason.contains("257 keys")),
         "with no failures/: {absent:?}"
     );
+    let mut full = keys.clone();
+    full.extend([("a claim".to_owned(), 1), (OTHER.to_owned(), 1)]);
+    repaired(session.root, &mut full).unwrap();
     for stored in ["key 0", "a claim", "b claim"] {
         recorded_at(&plan.root, stored);
     }
@@ -6544,12 +6560,16 @@ fn an_append_past_the_list_s_bound_and_a_listing_past_the_scan_s_are_held() {
     }
     assert_eq!(std::fs::metadata(&list).unwrap().len(), full.len() as u64);
     std::fs::remove_file(&list).unwrap();
-    repaired(session.root, &mut BTreeMap::new()).unwrap();
-    assert_eq!(
-        findings(&plan.root).len(),
-        2,
-        "a line for each published directory"
-    );
+    let mut keys = session.filing.lock().unwrap().record.keys.clone();
+    repaired(session.root, &mut keys).unwrap();
+    let lines = findings(&plan.root);
+    let mut listed: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| line["key"].as_str())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, ["a claim", "libfuzzer: crash"]);
+    assert_eq!(keys.len(), 2, "{keys:?}");
     let slot = plan.root.join(ASIDE).join("intake-0-0");
     left_at(&slot, &[("one", "1"), ("two", "2")]);
     let many = left(&session, "w1", &[("crash-1", "a"), ("crash-2", "b")]);

@@ -158,11 +158,20 @@ fn a_start_refuses_an_archive_whose_revision_passes_the_bound_of_a_finding_s_rec
     let locked = claim(&plan.root).unwrap();
     for (length, admitted) in [(64, true), (65, false)] {
         worker.provenance.revision = Text::new(&"a".repeat(length)).unwrap();
+        let slot = plan.root.join("corpus.intake/intake-0-0");
+        std::fs::create_dir_all(&slot).unwrap();
+        let left = slot.join(format!("left-{length}"));
+        std::fs::write(&left, "an entry a discard held").unwrap();
         let number = opened(&plan, &worker, PEN, &locked).map(|session| session.number);
         match admitted {
             true => assert_eq!(number.unwrap(), 0),
             false => assert!(matches!(number, Err(Error::Rejected(_))), "{number:?}"),
         }
+        assert_eq!(
+            left.exists(),
+            !admitted,
+            "the refusal precedes the recovery"
+        );
     }
 }
 
