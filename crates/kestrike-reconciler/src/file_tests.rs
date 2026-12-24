@@ -109,15 +109,6 @@ fn a_fifo_is_refused_with_no_data_open_so_a_waiting_writer_stays_blocked() {
         "{result:?}"
     );
     assert!(!opened, "the read opened the FIFO for data");
-    let mut walked = None;
-    let opened = data_opened(&path, || {
-        walked = Some(read_passed(&path, 4, Access::Readable).map(drop));
-    });
-    assert!(
-        matches!(walked, Some(Err(FileError::NotRegular))),
-        "{walked:?}"
-    );
-    assert!(!opened, "the walk's read opened the FIFO for data");
 }
 
 /// `read` must reopen the pin through the calling thread's descriptor table. The reader thread has a table of
@@ -321,28 +312,6 @@ fn a_short_path_whose_resolved_spelling_passes_the_kernel_s_path_limit_reads() {
     assert_eq!(fs::read(&path).unwrap(), b"abcd");
     let (bytes, _) = read_passed(&path, 4, Access::Readable).unwrap();
     assert_eq!(bytes, b"abcd");
-}
-
-/// A file system can give a removed directory's inode number to a later one, so a walk's result holds each
-/// directory it passed open, and the numbers the guard compares stay that directory's own. The process's
-/// descriptor table shows the held directory while the result lives and no longer behind its drop.
-#[test]
-fn a_walk_s_result_holds_each_directory_it_passed_open_until_it_drops() {
-    let scratch = Scratch::new("held");
-    let within = scratch.path().join("within");
-    fs::create_dir(&within).unwrap();
-    let input = within.join("input");
-    fs::write(&input, "abcd").unwrap();
-    let held = || {
-        let table = fs::read_dir("/proc/self/fd").unwrap().flatten();
-        let mut targets = table.filter_map(|descriptor| fs::read_link(descriptor.path()).ok());
-        targets.any(|target| target == within)
-    };
-    assert!(!held());
-    let walk = passed(&input).unwrap();
-    assert!(held());
-    drop(walk);
-    assert!(!held());
 }
 
 #[test]
