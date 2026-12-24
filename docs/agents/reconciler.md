@@ -1262,11 +1262,11 @@ The files:
   tag: it is a copy for a person who reads `status.json`, and a verifier
   accepts `status.sealed` alone. A document carries `part` from format 5
   on. Three states meet a reader of `part`:
-  - Between a start of a build that writes format 5 and that run's first
-    publish, the document in the state directory is the last one the
-    earlier build wrote, of a lower format and with no `part`. A reader
-    that requires `part` refuses it by its `format` and reads the next
-    tick's document.
+  - Between a start of a build that writes format 5 or above and that
+    run's first publish, the document in the state directory is the last
+    one the earlier build wrote; where that build wrote a format below 5,
+    the document holds no `part`. A reader that requires `part` refuses
+    it by its `format` and reads the next tick's document.
   - A tick whose seal failed removes `status.sealed` and still writes
     `status.json`, whose `part` is the part that tick built.
   - A tick that admitted no directory, or that read no zone listing,
