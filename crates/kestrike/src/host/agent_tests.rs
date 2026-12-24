@@ -3666,6 +3666,48 @@ fn a_waiting_standbys_entry_is_sealed_and_an_owner_claim_under_its_status_is_lef
     );
 }
 
+#[test]
+fn a_waiting_takeovers_entry_is_sealed_at_its_target_and_a_tenure_with_no_takeover_is_left_out() {
+    use crate::failover::report::{Recovery, RecoveryKind, RecoveryOutcome, held_tenure};
+    let records = [record(1, OWN, Some(11)), record(2, 12, Some(OWN))];
+    let waiting = waiting_status(2);
+    let target = held_tenure(waiting.target.unwrap());
+    assert!(target.is_some());
+    let sealed = |kind| {
+        let entry = VolumeEntry {
+            tenure: target,
+            recovery: Recovery {
+                kind: Some(kind),
+                outcome: Some(RecoveryOutcome::Running),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..waiting.entry.unwrap()
+        };
+        let status = Status {
+            entry: Some(entry),
+            ..waiting
+        };
+        let mut agent = synced(&records, &[reporting_status(1), status]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let (_, beats) = beat_to(&out, 11);
+        let beaten: Vec<_> = beats.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(beaten, [1], "{kind:?}");
+        let missing = report.host.producer_missing;
+        assert_eq!(missing, Members::Known { used: 0, limit: 1 }, "{kind:?}");
+        let of = |e: &VolumeEntry| (e.shard.get(), e.phase, e.tenure, e.recovery.kind);
+        report.entries[1..].iter().map(of).collect::<Vec<_>>()
+    };
+    let takeover = RecoveryKind::Takeover;
+    let taking = (2, Some(Phase::Standby), target, Some(takeover));
+    assert_eq!(sealed(takeover), [taking]);
+    assert_eq!(sealed(RecoveryKind::Restart), []);
+}
+
 /// A waiting status leaves the volume's progress baseline to the last tenure's status: an owner status at a tenure,
 /// then a `Standby` status of the same volume and incarnation, then a replay of the owner status add the owner's
 /// counts once.
