@@ -1177,6 +1177,7 @@ fn first_owner_takes_over(world: &mut World) -> (Result<(), takeover::Refused>, 
 
 #[test]
 fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() {
+    let _unfenced = takeover::tests::Unfenced::set();
     for refuses in [false, true] {
         let mut world = World::over(new_shard());
         let first = world.start(match refuses {
@@ -1252,9 +1253,11 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     let first = world.start(Start::exit_behind("store page 0", 0));
     assert!(matches!(first.end, End::Exited), "{:?}", first.end);
     let marker = mark(&world);
+    let unfenced = takeover::tests::Unfenced::set();
     standby_takes_over_and_names_the_first_owner(&mut world);
     let before = shard_now(&world.store);
     let (ran, trace) = first_owner_takes_over(&mut world);
+    drop(unfenced);
     assert_eq!(
         (ran.map_err(|refused| refused.check), trace.len()),
         (Err(takeover::Check::Local(Local::Retained)), 0)
