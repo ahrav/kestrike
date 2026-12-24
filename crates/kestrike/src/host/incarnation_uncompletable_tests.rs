@@ -550,7 +550,8 @@ enum Name {
     StaysOverRepair,
 }
 
-/// The park over such a record is judged for another shard's name as every other end's park is, and its wake
+/// The park over such a record is judged for another shard's name as a park that began with no parked status
+/// is, and its wake
 /// reads no pair that carries the name. The name lands on the volume's record in the caller's stop, between the
 /// refusal and the park's first role read, so that read returns it: the park takes the parked status of the name
 /// rule, with the label `refused` and no entry, in the place of the status it began with, and each call of the
