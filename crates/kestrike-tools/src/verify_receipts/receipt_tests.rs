@@ -295,6 +295,29 @@ fn a_run_with_a_line_past_the_read_child_s_bound_derives_a_receipt_inside_it() {
 }
 
 #[test]
+fn a_malformed_summary_that_quotes_the_marker_s_words_is_a_tool_failure() {
+    let marked = "test result: cancel or timeout marker";
+    let behind = format!("test result: {} cancel or timeout marker", "x".repeat(9000));
+    let target = "     Running unittests src/lib.rs (target/debug/deps/cancel or timeout marker-01)\n\
+                  test result: torn";
+    for quoted in [marked, behind.as_str(), target] {
+        let run = format!("{RUN}{quoted}\n");
+        let planted = Planted::new(&[("report.json", CREDITED), ("run.txt", &run)]);
+        let receipt = planted.receipt("campaigns").unwrap();
+        let shown: String = quoted.chars().take(80).collect();
+        assert_eq!(
+            line(&receipt, &["completion"]),
+            r#""tool failure""#,
+            "{shown}"
+        );
+        let Value::String(detail) = at(&receipt, &["detail"]) else {
+            panic!("the detail is a text");
+        };
+        assert!(detail.to_string().starts_with("malformed summary in "));
+    }
+}
+
+#[test]
 fn only_a_positive_integer_counts_as_a_targets_executions() {
     let report = r#"{"credited": true, "code": 0, "targets": {
         "a": {"executed": 3}, "b": {"executed": true}, "c": {"executed": -4},

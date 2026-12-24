@@ -737,7 +737,7 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         };
         match names {
             Ok(names) => (passed, failed) = names,
-            Err(refusal) if refusal.contains(&Text::from(CANCELLED)) => {
+            Err(refusal) if refusal.starts_with(&Text::from(CANCELLED)) => {
                 (completion, detail) = (Completion::Timeout, Value::String(refusal));
             }
             Err(refusal) if completion == Completion::Completed => {
