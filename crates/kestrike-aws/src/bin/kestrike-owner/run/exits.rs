@@ -1,0 +1,72 @@
+//! The one table of the statuses `run` ends with, and the words of its command line.
+//!
+//! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
+//! starter reads and the text an operator reads cannot differ. The table holds the ends this build's word
+//! reaches and no other.
+
+use kestrike::failover::report::Ended as Label;
+
+/// How a `run` ended. An end's discriminant is its status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum End {
+    /// The start ended short behind an accepted command line, configuration and key file, ahead of every open.
+    Failed = 1,
+    /// The command line, the configuration or the key file is refused.
+    Refused = 2,
+}
+
+/// Each end with its status and the words the usage text gives it, in status order.
+pub(crate) const ENDS: [(End, u8, &str); 2] = [
+    (
+        End::Failed,
+        End::Failed.status(),
+        "the start ended short behind an accepted configuration, ahead of every open",
+    ),
+    (
+        End::Refused,
+        End::Refused.status(),
+        "the command line, the configuration or the key file is refused",
+    ),
+];
+
+/// The words of `--ended`, each with the label it names: `none` for a first start, and the eight labels.
+pub(crate) const LABELS: [(&str, Option<Label>); 9] = [
+    ("none", None),
+    ("stopped", Some(Label::Stopped)),
+    ("rerun", Some(Label::Rerun)),
+    ("held", Some(Label::Held)),
+    ("deposed", Some(Label::Deposed)),
+    ("retire", Some(Label::Retire)),
+    ("refused", Some(Label::Refused)),
+    ("retired", Some(Label::Retired)),
+    ("fault", Some(Label::Fault)),
+];
+
+impl End {
+    /// The end's status.
+    pub(crate) const fn status(self) -> u8 {
+        self as u8
+    }
+}
+
+/// The word of [`LABELS`] that names `label`.
+pub(crate) fn word(label: Option<Label>) -> &'static str {
+    let listed = LABELS.iter().find(|(_, named)| *named == label);
+    listed.map_or("none", |(word, _)| word)
+}
+
+/// The usage text: the one command line, its words and each status of [`ENDS`].
+pub(crate) fn usage() -> String {
+    let labels: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
+    let mut usage = format!(
+        "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n  \
+         N      the incarnation the starter assigns this run, a whole number above zero\n  \
+         LABEL  the label of the volume's last end: {}\nexit status:",
+        labels.join(", ")
+    );
+    for (_, status, words) in ENDS {
+        usage.push_str(&format!("\n  {status}  {words}"));
+    }
+    usage
+}

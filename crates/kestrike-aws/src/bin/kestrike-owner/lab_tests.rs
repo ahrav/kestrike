@@ -750,12 +750,12 @@ const ARMED: &str = "armed";
 static CHILDREN: RwLock<()> = RwLock::new(());
 
 /// Held by a case from ahead of its first owner lock to its end.
-fn locking() -> RwLockReadGuard<'static, ()> {
+pub(crate) fn locking() -> RwLockReadGuard<'static, ()> {
     CHILDREN.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Held across the start of a child process alone.
-fn spawning() -> RwLockWriteGuard<'static, ()> {
+pub(crate) fn spawning() -> RwLockWriteGuard<'static, ()> {
     CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -910,7 +910,10 @@ const INSTANCE: &str = "i-0123456789abcdef0";
 /// A lab host's two directories for one case: one that holds the configuration `owner.conf` and, by its
 /// `keys` line, the key file `principals.1`, and a state directory that holds the mappings of an EBS volume
 /// bound on [`INSTANCE`]. `keys` replaces the key file's path where a row names another.
-fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, PathBuf, PathBuf) {
+pub(crate) fn lab_host(
+    row: &str,
+    keys: Option<&dyn Fn(&Path) -> PathBuf>,
+) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state) = (
         state_dir(&format!("{row}-files")),
         state_dir(&format!("{row}-state")),
@@ -958,7 +961,7 @@ fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, Pat
 }
 
 /// Each regular file of `dirs` by path, mode and bytes, in path order, and each other entry by its path.
-fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
+pub(crate) fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
     let mut entries: Vec<_> = dirs
         .iter()
         .flat_map(|dir| std::fs::read_dir(dir).expect("the directory"))
@@ -1464,7 +1467,7 @@ fn init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner
     // The read the process's own invocation gives, by the module's text.
     let module = include_str!("lab.rs");
     let invocation = module
-        .split_once("pub(crate) fn invoked() -> Option<ExitCode> {")
+        .split_once("pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {")
         .and_then(|(_, behind)| behind.split_once("\n}\n"))
         .map(|(body, _)| body)
         .expect("the process's own invocation");

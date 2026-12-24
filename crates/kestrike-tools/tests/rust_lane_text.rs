@@ -1911,8 +1911,9 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// kernel crate's item and the line feed in one buffer, and the default build's two statements behind it, by
 /// its text: a `main` that hands the line to standard error in pieces, as a formatting write does on that
 /// unbuffered stream, fails here.
-/// Between that write and those two statements `main` holds, under the lab cfg, the call of the lab module's
-/// `invoked`, which answers `init` and `reset`, and the literal below holds those four lines as well.
+/// Between that write and those two statements `main` holds, under the lab cfg, the call of its `answered`,
+/// which answers the three lab words `init`, `reset` and `run`, and the literal below holds those four lines
+/// as well.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1967,8 +1968,8 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "        .lock()\n",
         "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
         "    #[cfg(kestrike_lab)]\n",
-        "    if let Some(status) = lab::invoked() {\n",
-        "        return status;\n",
+        "    if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {\n",
+        "        return ExitCode::from(status);\n",
         "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",

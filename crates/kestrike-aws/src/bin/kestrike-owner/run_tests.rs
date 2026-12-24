@@ -1,0 +1,355 @@
+//! The cases of the word `run`: its usage and status table, its command line, the refusals that end it with
+//! status 2, its end behind an accepted command line, configuration and key file, with no lock taken and no
+//! entry changed, and the binary's answer to a lab word in a child process whose standard error is a regular
+//! file at its size limit.
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use kept_threads::child::{self, ExactChild};
+use kestrike::bind::OwnerLock;
+use kestrike::failover::report::Ended as Label;
+use kestrike::host::link::Incarnation;
+
+use super::exits::{ENDS, End, LABELS, usage, word};
+use super::start::{Words, run};
+use crate::lab_tests::{lab_host, locking, snapshot, spawning};
+
+/// The usage text, whole.
+const USAGE: &str = concat!(
+    "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n",
+    "  N      the incarnation the starter assigns this run, a whole number above zero\n",
+    "  LABEL  the label of the volume's last end: none, stopped, rerun, held, deposed, retire, refused, ",
+    "retired, fault\n",
+    "exit status:\n",
+    "  1  the start ended short behind an accepted configuration, ahead of every open\n",
+    "  2  the command line, the configuration or the key file is refused",
+);
+
+/// The usage text and the statuses are one table: the text is exact, the statuses are 1 and 2 in the table's
+/// order with each end listed once under its own status, and the labels' words are `none` and the eight
+/// labels of the closed set, each read back as its word.
+#[test]
+fn the_usage_text_and_the_statuses_are_one_table() {
+    assert_eq!(usage(), USAGE);
+    let statuses: Vec<u8> = ENDS.iter().map(|(_, status, _)| *status).collect();
+    assert_eq!(statuses, [1, 2]);
+    assert_eq!(
+        [End::Failed.status(), End::Refused.status()],
+        [1, 2],
+        "a start that ended short, and a refusal"
+    );
+    for (at, (end, status, _)) in ENDS.iter().enumerate() {
+        assert_eq!(end.status(), *status);
+        let again = ENDS.iter().skip(at + 1).any(|(other, ..)| other == end);
+        assert!(!again, "{end:?} stands once");
+    }
+    let words: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
+    assert_eq!(
+        words,
+        [
+            "none", "stopped", "rerun", "held", "deposed", "retire", "refused", "retired", "fault"
+        ]
+    );
+    for (named, label) in LABELS {
+        assert_eq!(word(label), named);
+    }
+    let labels: Vec<Label> = LABELS.iter().filter_map(|(_, label)| *label).collect();
+    assert_eq!(labels.len(), 8, "the closed set of labels");
+}
+
+fn words(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+/// The one form reads into its three values, for each label's word; every other command line reads as none:
+/// a word missing or added, the words in another order, an incarnation of zero, beyond its type or no number,
+/// and a label outside the closed set.
+#[test]
+fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
+    for (named, label) in LABELS {
+        let line = words(&[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "7",
+            "--ended",
+            named,
+        ]);
+        let read = Words::read(&line).expect("the one form");
+        assert_eq!(read.config, PathBuf::from("/etc/owner.conf"));
+        assert_eq!(Some(read.incarnation), Incarnation::new(7));
+        assert_eq!(read.ended, label);
+    }
+    let refused: [&[&str]; 9] = [
+        &[],
+        &["--config", "/etc/owner.conf", "--incarnation", "7"],
+        &[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "7",
+            "--ended",
+            "none",
+            "more",
+        ],
+        &[
+            "--incarnation",
+            "7",
+            "--config",
+            "/etc/owner.conf",
+            "--ended",
+            "none",
+        ],
+        &[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "0",
+            "--ended",
+            "none",
+        ],
+        &[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "18446744073709551616",
+            "--ended",
+            "none",
+        ],
+        &[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "seven",
+            "--ended",
+            "none",
+        ],
+        &[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "7",
+            "--ended",
+            "Stopped",
+        ],
+        &[
+            "--config",
+            "/etc/owner.conf",
+            "--incarnation",
+            "7",
+            "--ended",
+            "parked",
+        ],
+    ];
+    for line in refused {
+        assert_eq!(Words::read(&words(line)), None, "{line:?}");
+    }
+}
+
+/// The status and the lines of one run of `line`.
+fn ran(line: &[&str]) -> (u8, String) {
+    let mut lines = Vec::new();
+    let status = run(&words(line), &mut lines);
+    (
+        status,
+        String::from_utf8(lines).expect("the lines are text"),
+    )
+}
+
+/// The command line that runs the configuration at `config` as incarnation `incarnation` behind the last end
+/// `ended`.
+fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str; 6] {
+    let config = config.to_str().expect("the configuration's path is text");
+    [
+        "--config",
+        config,
+        "--incarnation",
+        incarnation,
+        "--ended",
+        ended,
+    ]
+}
+
+/// Writes `text` as the private file `path`, in place of a file that stands there.
+fn private(path: &Path, text: &str) {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{path:?}: {error}"),
+        _ => {}
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .expect("the case's file");
+    file.write_all(text.as_bytes()).expect("the file's text");
+}
+
+/// A command line of another form than the one ends with status 2 and the usage text alone.
+#[test]
+fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
+    let (status, lines) = ran(&["--config", "/etc/owner.conf"]);
+    assert_eq!((status, lines), (2, format!("kestrike-owner: {USAGE}\n")));
+}
+
+/// A configuration that does not load and a key file that does not load each end the run with status 2 and
+/// one line, the loader's refusal: an absent configuration, an absent key file, and a key file that holds a
+/// key for one of the configuration's two clients alone, which the key source refuses for the client without
+/// one. Behind a key file that holds both, the run ends with status 1 and the one line that says where the
+/// word ends, with the incarnation and the label its command line names. The case holds the state
+/// directory's owner lock throughout, so a run that took it would end otherwise, and no entry of the two
+/// directories changes behind the key files the case itself writes.
+#[test]
+fn a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_ends_the_word_with_status_1()
+ {
+    let _locks = locking();
+    let (files, state, config) = lab_host("run-front", None);
+    let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
+    let absent = files.join("absent.conf");
+    let unloaded = "kestrike-owner: run: the configuration is refused: File(Open)\n";
+    assert_eq!(ran(&line(&absent, "1", "none")), (2, unloaded.to_owned()));
+    let unkeyed = "kestrike-owner: run: the key file is refused: File(Open)\n";
+    assert_eq!(ran(&line(&config, "1", "none")), (2, unkeyed.to_owned()));
+    let keys = files.join("principals.1");
+    private(&keys, &format!("11={}\n", "1a".repeat(32)));
+    let unpaired =
+        "kestrike-owner: run: the key file is refused: Ring(Missing { principal: 12 })\n";
+    assert_eq!(ran(&line(&config, "1", "none")), (2, unpaired.to_owned()));
+    private(
+        &keys,
+        &format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32)),
+    );
+    let before = snapshot([&files, &state]);
+    let ended = |incarnation: &str, label: &str| {
+        format!(
+            "kestrike-owner: run: incarnation {incarnation} behind the last end {label}: the command line, \
+             the configuration and the key file are accepted, and this build's word ends there: it builds no \
+             start value, takes no lock and opens no device, store or port\n"
+        )
+    };
+    assert_eq!(ran(&line(&config, "1", "none")), (1, ended("1", "none")));
+    assert_eq!(ran(&line(&config, "7", "rerun")), (1, ended("7", "rerun")));
+    assert_eq!(snapshot([&files, &state]), before);
+    drop(held);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The case whose child answers a lab word with its standard error a regular file at its soft size limit.
+const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal";
+
+/// The standard stream `stream` of this process as `target` until the guard drops, which puts the process's
+/// own back.
+struct Swapped(OwnedFd, i32);
+
+fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped {
+    let own = stream.try_clone_to_owned();
+    let own = own.expect("the standard stream duplicates");
+    let stream = stream.as_raw_fd();
+    // SAFETY: both descriptors are open, and the case's child is the one process that writes to the stream.
+    assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), stream) }, stream);
+    Swapped(own, stream)
+}
+
+impl Drop for Swapped {
+    fn drop(&mut self) {
+        // SAFETY: as in `swapped`; the saved descriptor is open until this guard drops.
+        assert_eq!(unsafe { libc::dup2(self.0.as_raw_fd(), self.1) }, self.1);
+    }
+}
+
+/// A new regular file that holds one line, with the soft file size limit of this one-case child set to the
+/// file's size: a write that would grow it is refused. Returns its path, the file and that size.
+fn file_at_its_limit() -> (PathBuf, std::fs::File, u64) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let name = format!("kestrike-owner-answer-limit-{}-{stamp}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(&path)
+        .expect("the case's file");
+    file.write_all(b"the file's first line\n").expect("a line");
+    let size = file.metadata().expect("the file's size").len();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the limit the first call reads and the second sets, which lowers
+    // the soft limit of this one-case child alone.
+    let set = unsafe {
+        libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
+        limit.rlim_cur = size;
+        libc::setrlimit(libc::RLIMIT_FSIZE, &limit)
+    };
+    assert_eq!(set, 0, "the soft file size limit is set");
+    (path, file, size)
+}
+
+/// The binary's answer to a lab word in a child that starts with the default action for a write at the file
+/// size limit, whatever its parent's was, and whose standard error is a regular file at its soft size limit.
+/// `reset` over a command line of another form answers with its usage on standard error and the status of a
+/// refused command line. The write of that text meets the limit: behind the answer's first act it fails as
+/// a write, the file keeps its size, and the word's status stands.
+fn unprotected() {
+    // An ignored signal stays ignored across the start of a process, so the child sets the default action.
+    // SAFETY: sets one signal's action for this one-case child, which holds no handler of its own.
+    let unset = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+    assert_ne!(unset, libc::SIG_ERR, "the signal's default action is set");
+    let (path, file, size) = file_at_its_limit();
+    let status = {
+        let _filed = swapped(file.as_fd(), io::stderr().as_fd());
+        crate::answered(&words(&["reset"]))
+    };
+    assert_eq!(file.metadata().expect("the file's size").len(), size);
+    child::report(&format!("answered {status:?}"));
+    std::fs::remove_file(&path).expect("the case's file is removed");
+}
+
+/// Starts this case's child and returns its reports once it has ended inside its deadline, which runs from
+/// the child's start.
+fn supervised(id: &str) -> Vec<String> {
+    let (started, deadline) = {
+        let _alone = spawning();
+        (
+            ExactChild::spawn(id, &[]),
+            Instant::now() + Duration::from_secs(60),
+        )
+    };
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}"));
+    let outcome = child.finish(deadline);
+    assert!(
+        child::credited(id, &outcome),
+        "{id} in a fresh child: {outcome:?}"
+    );
+    match outcome {
+        child::Outcome::Completed { reports } => reports,
+        _ => Vec::new(),
+    }
+}
+
+/// A lab word answered in a process that set no signal's action, with its standard error a regular file at
+/// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
+/// ignored ahead of all three lab words, and not for one of them alone, so the write of `reset`'s usage fails
+/// as a write ([`unprotected`]). A child the signal ended reports nothing and fails the case.
+#[test]
+fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
+    if child::is_child(UNPROTECTED_CASE) {
+        child::report(&child::entered(UNPROTECTED_CASE));
+        unprotected();
+        return;
+    }
+    let reports = supervised(UNPROTECTED_CASE);
+    assert!(
+        reports.iter().any(|said| said == "answered Some(2)"),
+        "{reports:?}"
+    );
+}
