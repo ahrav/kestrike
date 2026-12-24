@@ -560,7 +560,8 @@ fn round_trip<'s>(
 
 /// Closes `volume` until it quiesced, releases it for its driver, stops the driver, undoes the registration, then detaches.
 #[cfg(test)]
-fn shut(volume: SpdkVolume<'_, '_, '_>, registration: ArenaRegistration<'_>) {
+fn shut<N: Native>(volume: SpdkVolume<'_, '_, '_, N>, registration: ArenaRegistration<'_>) {
+    let guard = ParkOnUnwind;
     let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
     let (_, mut disk) = close_and_release(
         volume,
@@ -571,6 +572,7 @@ fn shut(volume: SpdkVolume<'_, '_, '_>, registration: ArenaRegistration<'_>) {
         },
     );
     stop(&mut disk);
+    drop(guard);
     teardown(registration, disk);
 }
 
@@ -2846,6 +2848,8 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     )
     .map_err(|(error, _)| error)
     .unwrap();
+    drop(guard);
+    let guard = ParkOnUnwind;
     open_polled(&mut volume, 1 << 20);
     let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
     while volume.authority_state() != crate::failover::serving::State::Serving {

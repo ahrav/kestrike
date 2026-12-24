@@ -14,9 +14,9 @@ use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use crate::storage::device::spdk::disk_tests::{Call, SCRIPT, Scripted, calls};
 use crate::storage::device::spdk::hardware_tests::{
-    ParkOnUnwind, Refused, arena_on, masks, readied,
+    ParkOnUnwind, RAW, Refused, arena_on, masks, readied, scripted_volume, shut,
 };
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::owner_fixture::{TestPlatform, heap_storage_on};
 use crate::storage::{Disk, PoolKind};
 
 /// The patience of a stop that is to be proven.
@@ -154,6 +154,53 @@ fn a_case_that_unwinds_under_the_parking_guard_parks_and_one_that_returns_does_n
             assert_eq!(ran(false), Ok(None), "a case that returns parks nothing");
             let parked = "a hardware case unwound with its controller attached".to_owned();
             assert_eq!(ran(true), Ok(Some(parked)));
+        },
+    );
+}
+
+#[test]
+fn a_volume_s_shut_that_unwinds_parks_inside_the_shut_and_one_that_returns_detaches() {
+    in_child(
+        "a_volume_s_shut_that_unwinds_parks_inside_the_shut_and_one_that_returns_detaches",
+        || {
+            const RETURNED: &str = "scripted:shut-returned";
+            const UNWOUND: &str = "scripted:shut-unwound";
+            let ran = |address: &'static str, unwinds: bool| {
+                let (holding, held) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let (env, arena) = (
+                        Environment::detached(),
+                        arena_on(TestPlatform::heap(4096), 16, 5),
+                    );
+                    let mut registration = registration_tests::ready(&env, &arena);
+                    let storage = heap_storage_on(RAW, 3 * 16384);
+                    let volume =
+                        scripted_volume(&storage, &arena, &mut registration, address, |_| {});
+                    if unwinds {
+                        Scripted::on_disconnect(Box::new(|| panic!("the disconnect unwound")));
+                    }
+                    let parking = holding.clone();
+                    connect::HELD.set(Some(Box::new(move |why: &str| {
+                        let detached = calls().contains(&Call::Detach);
+                        parking.send(Some((why.to_owned(), detached))).unwrap();
+                    })));
+                    shut(volume, registration);
+                    holding.send(None).unwrap();
+                });
+                held.recv_timeout(DEADLINE / 4)
+            };
+            assert_eq!(
+                ran(RETURNED, false),
+                Ok(None),
+                "a shut that returns parks nothing"
+            );
+            assert!(
+                !attached().contains(RETURNED),
+                "the shut that returned detached its controller"
+            );
+            let parked = "a hardware case unwound with its controller attached".to_owned();
+            assert_eq!(ran(UNWOUND, true), Ok(Some((parked, false))));
+            assert!(attached().contains(UNWOUND));
         },
     );
 }
