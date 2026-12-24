@@ -2160,6 +2160,12 @@ extern "C" fn noted(_signal: libc::c_int) {
 fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
     const NAME: &str = "a_startup_wait_that_signals_interrupt_ends_at_its_bound";
     if started_again(START).is_some() {
+        struct Stopping<'a>(&'a AtomicBool);
+        impl Drop for Stopping<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
         // SAFETY: All-zero bytes form a valid `sigaction`.
         let (installed, waiting) = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
@@ -2169,23 +2175,21 @@ fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
         };
         assert_eq!(installed, 0, "{}", io::Error::last_os_error());
         let [far, _near] = pair().expect("the silent socket is made");
-        let done = std::sync::Arc::new(AtomicBool::new(false));
-        let interrupting = std::thread::spawn({
-            let done = std::sync::Arc::clone(&done);
-            move || {
+        let done = AtomicBool::new(false);
+        let (answer, took) = std::thread::scope(|scope| {
+            scope.spawn(|| {
                 let begun = Instant::now();
                 while !done.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(3) {
                     // SAFETY: `waiting` must identify a live thread when `pthread_kill` runs.
                     unsafe { libc::pthread_kill(waiting, libc::SIGUSR1) };
                     std::thread::sleep(Duration::from_millis(20));
                 }
-            }
+            });
+            let _stopping = Stopping(&done);
+            let begun = Instant::now();
+            let answer = answered(&far, 300);
+            (answer, begun.elapsed())
         });
-        let begun = Instant::now();
-        let answer = answered(&far, 300);
-        let took = begun.elapsed();
-        done.store(true, Ordering::SeqCst);
-        interrupting.join().expect("the interrupting thread ends");
         assert_eq!(answer, None, "a silent socket answered");
         assert!(
             NOTED.load(Ordering::SeqCst) > 0,
