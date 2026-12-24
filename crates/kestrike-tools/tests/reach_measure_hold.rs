@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -747,6 +747,74 @@ fn a_stop_end_opened_by_path_or_the_two_ends_of_one_pipe_end_the_tool_with_2() {
         );
         assert!(err.starts_with("reach-measure: descriptor"), "{leg}: {err}");
     }
+}
+
+/// A process that owns the two pipe ends its command line names for a hold calls the tool's
+/// entry, a safe function, with that command line's words. The entry closes no descriptor of
+/// its caller: it ends with 2 and its line, the caller's status end is still open, and the pipe
+/// holds no byte of the tool's. The case runs that process as a run of the test executable of
+/// its own, whose command line is a hold's and names the case as the hold's command.
+#[test]
+fn the_tool_s_entry_in_a_process_with_a_hold_s_command_line_leaves_its_caller_s_status_end_open() {
+    const NAME: &str = "the_tool_s_entry_in_a_process_with_a_hold_s_command_line_leaves_its_caller_s_status_end_open";
+    const REFUSAL: &str =
+        "reach-measure: hold starts from the main function of the tool's own process alone\n";
+    let line: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if matches!(line.get(2..4), Some([tool, word]) if tool == "reach-measure" && word == "hold") {
+        // SAFETY: The parent placed the two ends at descriptors 3 and 4 of this process, and
+        // these two values alone own them.
+        let (_stop, status) = unsafe { (OwnedFd::from_raw_fd(3), OwnedFd::from_raw_fd(4)) };
+        let entry = kestrike_tools::tools::entry("reach-measure").expect("the tool has an entry");
+        let code = entry(std::path::Path::new("."), &line[3..]);
+        // SAFETY: `F_GETFD` takes the descriptor number by value and reads its flags.
+        let open = unsafe { libc::fcntl(4, libc::F_GETFD, WORD) } != -1;
+        if !open {
+            std::mem::forget(status);
+        }
+        assert!(
+            open,
+            "the entry closed its caller's status end and ended with {code}"
+        );
+        assert_eq!(code, 2);
+        return;
+    }
+    let case = Case::new();
+    let (stop_read, stop_write) = pipe();
+    let (status_read, status_write) = pipe();
+    let id = crate::case_id(module_path!(), NAME);
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
+        .args([".", "reach-measure", "hold", "3", "4", &id, "--exact"])
+        .env("RUNNER_TRACKING_ID", &case.0)
+        .stdin(Stdio::null())
+        .stdout(File::create(case.path("out")).expect("the output log"))
+        .stderr(File::create(case.path("err")).expect("the log"));
+    placed(
+        &mut command,
+        [stop_read.as_raw_fd(), status_write.as_raw_fd()],
+    );
+    let mut caller = command.spawn().expect("the test executable starts");
+    drop((stop_read, stop_write, status_write));
+    let mut status = None;
+    within(PREMISE, || {
+        status = caller.try_wait().expect("the caller is polled");
+        status.is_some()
+    });
+    if status.is_none() {
+        let _ = caller.kill();
+        let _ = within(REAP, || !matches!(caller.try_wait(), Ok(None)));
+    }
+    let out = fs::read_to_string(case.path("out")).expect("the output log is read");
+    let report = format!("{status:?}\n{out}\n{}", case.logged());
+    assert!(status.is_some_and(|status| status.success()), "{report}");
+    assert!(out.contains(&format!("test {id} ... ok\n")), "{report}");
+    assert!(out.contains("test result: ok. 1 passed;"), "{report}");
+    assert_eq!(case.logged(), REFUSAL, "{report}");
+    let mut written = Vec::new();
+    File::from(status_read)
+        .read_to_end(&mut written)
+        .expect("the status pipe is read");
+    assert_eq!(written, b"", "the tool wrote to its caller's status end");
 }
 
 fn masked(pid: u32, field: &str, signal: libc::c_int) -> bool {
@@ -1702,10 +1770,7 @@ fn packets() -> (OwnedFd, OwnedFd) {
         io::Error::last_os_error()
     );
     // SAFETY: `pipe2` returned two open descriptors, and the returned values alone own them.
-    unsafe {
-        use std::os::fd::FromRawFd;
-        (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
-    }
+    unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
 }
 
 #[test]
