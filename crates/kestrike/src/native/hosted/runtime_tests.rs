@@ -26,8 +26,9 @@ use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
-    Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
+    Failure, OnLoan, PLANT, Parts, Plant, Polling, Rig, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
+    start_over,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -40,7 +41,9 @@ use crate::net::{
     ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
     FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SourcesError, Status,
 };
-use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
+use crate::storage::{
+    CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, PoolKind, PoolSpec,
+};
 
 mod port_counts;
 
@@ -906,6 +909,127 @@ fn a_held_start_reads_started_to_a_second_and_dropped_leaves_a_later_start_free(
     let runtime = dark_start(&scene, None);
     let release = runtime.stop().release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
+}
+
+/// The blocks a start reserves on its calling thread ahead of its polling thread, counted by hand from what grows with the entries: four of the polling side, its driven records, its list of the driven entries, a turn's work and a turn's reports; and six of the request driver's table, the operation records, the free IDs, the occupied words, the waiting queue, and the heads and the links of the index of sent pending invalidates.
+#[cfg(debug_assertions)]
+const RESERVATIONS: usize = 10;
+
+/// A start whose storage the allocator refuses is refused as its configuration's, naming `entries`, ahead of its polling thread and of every stage, and leaves the process's start unspent. Each of the start's ten reservations is refused in turn by the allocator's scripted refusal, armed where the start's first half takes its reservation of the process's one environment, so the calls it lets through are the storage's own: the first half returns the refusal, which fired once, and keeps nothing, by the calling thread's live bytes. With ten calls let through, the first half holds its start and no refusal fired, so the ten are every allocation the first half makes behind its reservation. A refused start then goes through both halves over a rig that counts its builds, and no polling thread built one. Behind all of them a start of the same process comes up, and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the process inside the case; a block reserved behind the thread's spawn, whose turn's refusal fires in no first half; a refusal that keeps the process's reservation, behind which the last start reads `Started`; and a refusal that names another field.
+#[cfg(debug_assertions)]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_thread_and_every_stage()
+ {
+    let scene = Scripted::new();
+    let latch = scene.latch;
+    // The refusal is armed behind `passed` calls as the reservation of the latch is handed over, so the next allocations of the thread are the ones the start makes behind its reservation.
+    let reserve = move |passed: usize| {
+        move || {
+            let reservation = Reservation::of(latch);
+            crate::instrument::refuse_after(passed);
+            reservation
+        }
+    };
+    let field = |refused: StartError| match refused {
+        StartError::Config(refused) => refused.field(),
+        StartError::Started | StartError::Stage(_) => "no field",
+    };
+    for passed in 0..RESERVATIONS {
+        let (live, fired) = (
+            crate::instrument::live_bytes(),
+            crate::instrument::refusals(),
+        );
+        let held = reserved(config(), reserve(passed));
+        let fired = crate::instrument::refusals() - fired;
+        let refused = held.err().map(field);
+        assert_eq!(
+            fired, 1,
+            "reservation {passed}: the refusal met the start's storage"
+        );
+        assert_eq!(refused, Some("entries"), "reservation {passed}");
+        let kept = crate::instrument::live_bytes().wrapping_sub(live);
+        assert_eq!(kept, 0, "reservation {passed}: nothing is kept");
+    }
+    let fired = crate::instrument::refusals();
+    let held = reserved(config(), reserve(RESERVATIONS));
+    let fired = crate::instrument::refusals() - fired;
+    assert_eq!(fired, 0, "the first half makes ten reservations");
+    assert!(
+        held.is_ok(),
+        "with every reservation granted the start is held"
+    );
+    drop(held);
+    let built = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&built);
+    let unbuilt = move |_: &Config| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err::<Rig<bringup::Native, LinuxPlatform>, _>(StartError::Started)
+    };
+    let fired = crate::instrument::refusals();
+    let refused = start_over(config(), reserve(0), unbuilt).err();
+    let fired = crate::instrument::refusals() - fired;
+    assert_eq!(fired, 1, "the refusal met the start's storage");
+    assert_eq!(refused.map(field), Some("entries"));
+    assert_eq!(
+        built.load(Ordering::SeqCst),
+        0,
+        "a refused start spawns no polling thread, so none builds a rig"
+    );
+    let runtime = dark_start(&scene, None);
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+}
+
+/// The bytes a start of `entries` entries has its polling thread ask the allocator for, from the build of that thread's rig, ahead of every stage, to its first hook between two turns, behind the body's whole build and its first turn. The start runs over the scripted stages with no owner reachable and is stopped behind the reading.
+fn polling_thread_bytes(entries: u32) -> usize {
+    let scene = Scripted::new();
+    let sized = Config {
+        entries,
+        ..config()
+    };
+    let read = Arc::new(Mutex::new((0, None)));
+    let noted = Arc::clone(&read);
+    let started = hosted_start(sized, scene.latch, move |_| {
+        noted.lock().unwrap().0 = crate::instrument::allocated_bytes();
+        Box::new(move |_| {
+            let mut read = noted.lock().unwrap();
+            if read.1.is_none() {
+                read.1 = Some(crate::instrument::allocated_bytes());
+            }
+        })
+    });
+    let runtime = started.expect("the start returned with no owner reachable");
+    let waited = Instant::now();
+    let first = loop {
+        if let Some(first) = read.lock().unwrap().1 {
+            break first;
+        }
+        assert!(waited.elapsed() < PROMPT, "the polling thread turns");
+        thread::sleep(Duration::from_millis(1));
+    };
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+    first - read.lock().unwrap().0
+}
+
+/// What a start's polling thread asks the allocator for does not grow with the entries: from the build of its rig to its first hook between two turns, behind the bring-up's stages, the body's whole build and a first turn, the thread of a start of 260 entries asks for the bytes the thread of a start of 4 entries asks for, every other value of the two configurations being equal. Two starts of 4 entries read alike, so the count is the configuration's. Every block that grows with the entries is the calling thread's to reserve, ahead of the polling thread's spawn.
+///
+/// The case rejects a block reserved behind the spawn or left behind the port's start, a body that drops the storage it is handed and allocates its own, and a body that grows a block it is handed: each has the polling thread ask for more at 260 entries than at 4. The polling side's own four blocks alone are 628 bytes an entry on a 64-bit build, 160,768 bytes over the 256 entries between the two.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_polling_thread_asks_the_allocator_for_no_more_as_the_entries_grow() {
+    let few = polling_thread_bytes(4);
+    assert_eq!(polling_thread_bytes(4), few, "two starts of one count");
+    assert_eq!(polling_thread_bytes(260), few, "260 entries beside 4");
 }
 
 /// Of two starts of one process that overlap, on the public start's own path with a real lock, exactly one gives the runtime and the other reads `Started`, in each of 64 rounds, each a fresh scripted process whose two starts leave a barrier together.
