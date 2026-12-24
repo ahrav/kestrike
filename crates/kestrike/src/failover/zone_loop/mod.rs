@@ -6,7 +6,7 @@
 //! (`silent`). The actuation feeds each step's reservation, attach, reclamation, decision and
 //! create results and each `Reconciler` step error to the status's events. Each [`ZoneLoop::tick`] surveys
 //! the zone ([`plan`]) and builds the tick's part of the reconciler status from the survey's rows and the records and
-//! reports it read (`failover::report::status`). The caller's `now_us` supplies all loop times.
+//! reports it read (`failover::report::status`).
 //!
 //! REPORTS-CONFER-NO-AUTHORITY: a verdict changes no record. A fresh report the loop accepted makes its host read as
 //! live or in conflict on a tick with instance evidence for that host, and vetoes a host-lost verdict from silence.

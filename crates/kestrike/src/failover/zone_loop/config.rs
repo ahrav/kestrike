@@ -289,10 +289,7 @@ pub enum ConfigRefusal {
     Dwell(Field),
     /// `attach_stuck_us` is not above `attach_settle_us`.
     AttachStuck,
-    /// `detach_settle_us` is not above [`DETACH_SETTLE_FLOOR_US`], so an owner's poll could hold a listing longer
-    /// than the settle time.
-    /// `DetachSettle` also reports a settle time at or below `tick_us`. The loop can spend a call only while less
-    /// than `tick_us` has elapsed since the survey's `now_us`.
+    /// `detach_settle_us` is at most [`DETACH_SETTLE_FLOOR_US`] plus `tick_us`.
     DetachSettle,
     /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
     FenceBound,
