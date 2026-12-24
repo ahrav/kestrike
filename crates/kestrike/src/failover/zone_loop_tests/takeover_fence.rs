@@ -2320,3 +2320,52 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     );
     cell.clean();
 }
+
+#[test]
+fn the_fence_ends_no_unbound_owner_entry_by_a_row_that_the_owner_s_statement_contradicts() {
+    use super::first_binding::{bound, run_stray};
+    use super::reclaim::{detaches, rebind};
+    for stated in [Some(false), Some(true), None] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let own = instance(owner.get());
+        let stray = run_stray(&mut cell);
+        rebind(&cell, owner, None);
+        match stated {
+            Some(agrees) => {
+                let states = if agrees { own } else { stray };
+                cell.fixture.stated.insert(owner.get(), states);
+            }
+            None => {}
+        }
+        let end = Step::End {
+            shard: Shard::new(1).unwrap(),
+            host: owner,
+        };
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let at = cell.now_us;
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            let vetoed = survey.plan().mismatched.contains(&end);
+            assert_eq!(vetoed, stated == Some(false), "{stated:?} {at}");
+            seen.push((at, outcomes));
+        }
+        let ended = first_at(&seen, advanced_end(owner)).is_some();
+        let alarmed = first_at(&seen, end_alarmed(owner, Reason::RowMismatch)).is_some();
+        assert_eq!(
+            (ended, alarmed),
+            (stated != Some(false), stated == Some(false)),
+            "{stated:?}"
+        );
+        let held = cell.volume(1);
+        let (_, event) = held.latest(owner).unwrap();
+        match stated {
+            Some(false) => {
+                assert_eq!((event.kind, event.instance), (EventKind::Attach, None));
+                assert_eq!(bound(&cell, 1, owner), None);
+                assert!(!detaches(&cell).contains(&own));
+            }
+            _ => assert_eq!(event.instance, Some(own), "{stated:?}"),
+        }
+    }
+}

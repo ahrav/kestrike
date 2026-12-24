@@ -52,7 +52,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::{
     Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, UNREAD,
-    bound as bound_instance, end_binds, mark_sheds, unrecorded as foreign,
+    bound as bound_instance, end_binds, mark_sheds, misstated, unrecorded as foreign,
 };
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -314,6 +314,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (None, Some(row)) if !bound_instance(held, row) => Some(row),
                 (None, _) => return (Verdict::Alarm(Reason::Binding), None),
             };
+            let stated = stated(&tick.view.hosts);
+            if lookup.is_some_and(|row| misstated(&stated, host, row)) {
+                self.telemetry.events.failed(ReconcileError::RowMismatch);
+                return (Verdict::Alarm(Reason::RowMismatch), None);
+            }
             // At actuation, `nominated` adds `elapsed_us` (time since the survey) to the recovery attempt's
             // reported age.
             let elapsed_us = tick.now_us.checked_sub(tick.surveyed_us);
