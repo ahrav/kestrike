@@ -4968,6 +4968,9 @@ fn a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone
         };
         assert_eq!(case.history(), Ok(()), "{row}");
         assert_eq!(case.order(), order, "{row}");
+        if order.is_some() {
+            assert_eq!(case.verdict(), Ok(None), "{row}: the return passes");
+        }
     }
 }
 
