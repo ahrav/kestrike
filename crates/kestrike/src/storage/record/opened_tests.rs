@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 
 use super::{Differs, Identity, Opened, Sha256Value, Stated};
-use crate::bind::Part;
+use crate::bind::{Host, Part};
 
 const VOLUME_SERIAL: &str = "vol0123456789abcdef0";
 const UNLISTED: &str = "the controller's serial attribute is unreadable or outside a serial's form";
@@ -35,7 +35,7 @@ fn opened(name: &str, bytes: &[u8]) -> (PathBuf, Opened) {
     let path = scratch(name).join("image");
     fs::write(&path, bytes).expect("the image");
     let file = File::open(&path).expect("the image opens");
-    let opened = Opened::of(file).expect("a regular file");
+    let opened = Opened::of(file, &Host::system()).expect("a regular file");
     (path, opened)
 }
 
@@ -269,7 +269,7 @@ fn sizing_an_image_leaves_its_descriptor_at_the_offset_it_had() {
     fs::write(&path, b"abcdef").expect("the image");
     let mut file = File::open(&path).expect("the image opens");
     file.seek(SeekFrom::Start(2)).expect("a seek");
-    let opened = Opened::of(file).expect("a regular file");
+    let opened = Opened::of(file, &Host::system()).expect("a regular file");
     assert_eq!(opened.identity().bytes(), 6);
     let mut rest = String::new();
     opened
@@ -287,11 +287,11 @@ fn sizing_an_image_leaves_its_descriptor_at_the_offset_it_had() {
 fn a_descriptor_that_is_no_regular_file_or_block_device_is_refused() {
     let dir = scratch("kind");
     let directory = File::open(&dir).expect("the directory opens");
-    let refused = Opened::of(directory).expect_err("a directory");
+    let refused = Opened::of(directory, &Host::system()).expect_err("a directory");
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(refused.to_string(), "not a regular file or block device");
     let null = File::open("/dev/null").expect("the null device");
-    let refused = Opened::of(null).expect_err("a character device");
+    let refused = Opened::of(null, &Host::system()).expect_err("a character device");
     assert_eq!(refused.to_string(), "not a regular file or block device");
     let _ = fs::remove_dir_all(&dir);
 }

@@ -38,6 +38,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
+use kestrike::bind::Host;
 use kestrike::failover::rollout::Family;
 use kestrike::storage::{
     Crc32c, Node, Opened, Stated, Target, Window, Withheld, inspect, withheld,
@@ -955,9 +956,9 @@ fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
         });
         apart(named, &shown)?;
         if at % 2 == 0 && image.is_none() {
-            let opened = file
-                .map_err(|error| ("opening", error))
-                .and_then(|file| Opened::of(file).map_err(|error| ("sizing", error)));
+            let opened = file.map_err(|error| ("opening", error)).and_then(|file| {
+                Opened::of(file, &Host::system()).map_err(|error| ("sizing", error))
+            });
             image = Some((shown, opened));
         }
     }

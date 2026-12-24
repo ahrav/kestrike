@@ -205,7 +205,7 @@ impl Identity {
 }
 
 impl Opened {
-    pub fn of(file: File) -> io::Result<Self> {
+    pub fn of(file: File, host: &Host) -> io::Result<Self> {
         let meta = file.metadata()?;
         let kind = meta.file_type();
         if !kind.is_file() && !kind.is_block_device() {
@@ -227,7 +227,7 @@ impl Opened {
         } else {
             let number = meta.rdev();
             let numbers = (libc::major(number), libc::minor(number));
-            let (part, serial) = Host::system().block_device(numbers);
+            let (part, serial) = host.block_device(numbers);
             Identity::Device {
                 number,
                 part,
