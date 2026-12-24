@@ -43,15 +43,21 @@ pub(in super::super) struct Corpus {
 
 impl Corpus {
     pub(in super::super) fn new(input: &[(String, String)], prune: bool) -> Self {
+        let files = input
+            .iter()
+            .filter(|(path, _)| !sources::excluded(path))
+            .map(|(path, text)| index::parse(path, text))
+            .collect();
+        Self::of(files, input, prune)
+    }
+
+    /// The corpus of `files`, the parse of each source of `input` that the
+    /// corpus filter keeps, in `input`'s order.
+    pub(super) fn of(mut files: Vec<File>, input: &[(String, String)], prune: bool) -> Self {
         let omitted: BTreeSet<&str> = input
             .iter()
             .map(|(path, _)| path.as_str())
             .filter(|path| sources::excluded(path))
-            .collect();
-        let mut files: Vec<_> = input
-            .iter()
-            .filter(|(path, _)| !omitted.contains(path.as_str()))
-            .map(|(path, text)| index::parse(path, text))
             .collect();
         let possible = files
             .iter()

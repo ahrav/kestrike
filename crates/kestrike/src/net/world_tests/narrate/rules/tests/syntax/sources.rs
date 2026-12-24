@@ -10,6 +10,14 @@
 //! candidates stand outside `src`, with a `path` or without one, gated on
 //! `test` or not. It follows no `include!`, reads no file that no
 //! declaration names, and exempts no name, directory or path of its own.
+//! It asks nothing of a source under `src` that the module map proves
+//! dead, one that known-false declarations alone reach: ahead of the read
+//! it builds the corpus of `src` alone, whose module map drops each such
+//! source, and a dropped source's declarations are not followed, end no
+//! read and give no file its lookup mode, since no build compiles them.
+//! Every source that the map keeps is asked: a crate root, a source under
+//! a `cfg` the scan cannot decide, one that a live declaration reaches
+//! beside a known-false one, and one with no known owner.
 //! The corpus filter, the scan's rule for test files, omits a file by its
 //! name, outside `src` as under it; the reader reads such a file outside
 //! `src` and does not follow its declarations, and it parses such a file
@@ -81,7 +89,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use super::{index, modules};
+use super::{Corpus, index, modules};
 
 #[cfg(test)]
 #[path = "sources_tests.rs"]
@@ -109,7 +117,8 @@ pub(in super::super) fn read() -> Vec<(String, String)> {
 /// the letters `path`: a declaration's key leaves `src` only through a
 /// `path` attribute of its file. A source that the corpus filter omits is
 /// parsed with the rest, and a declaration of it that names a key outside
-/// `src` ends the read.
+/// `src` ends the read. A source that the module map of `src` proves dead
+/// is not asked for its declarations.
 ///
 /// # Panics
 ///
@@ -140,11 +149,19 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
         );
     }
     let mut files = read_within(src);
+    // A source that the module map proves dead stands in no build, so the
+    // reader asks it for no declaration. The corpus of `src` alone holds a
+    // label for each source that the filter keeps, less the sources that
+    // its module map drops as dead.
+    let kept: Vec<&(String, String)> = files.iter().filter(|(path, _)| !excluded(path)).collect();
+    let parses = of_each(&kept, |path, text| vec![index::parse(path, text)]);
+    let built = Corpus::of(parses, &files, false).modules;
     let parsed: Vec<&(String, String)> = files
         .iter()
         .filter(|(_, text)| text.contains("path"))
+        .filter(|(path, _)| excluded(path) || built.contains_key(path))
         .collect();
-    let mut pending = named_under(&parsed);
+    let mut pending = of_each(&parsed, |path, text| named(path, text, None));
     // Each key outside `src` that a declaration names, with the file's
     // text, or `None` for a key that names no file or that is not read;
     // and each followed key with the mode that loads it.
@@ -209,25 +226,28 @@ struct Named {
     keys: Vec<String>,
 }
 
-/// [`named`] of each source of `sources`, a file under `src`, in their
+/// `of` of each source of `sources`, by its path and its text, in their
 /// order. The sources are parsed on the host's threads: the parse is most
 /// of the read's time, and one source's parse reads nothing of another's.
 #[expect(
     clippy::disallowed_methods,
     reason = "the corpus reader parses source text outside simulation, and its result keeps the sources' order"
 )]
-fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
+fn of_each<T: Send>(
+    sources: &[&(String, String)],
+    of: impl Fn(&str, &str) -> Vec<T> + Sync,
+) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let share = sources.len().div_ceil(threads).max(1);
     std::thread::scope(|scope| {
         let workers: Vec<_> = sources
             .chunks(share)
             .map(|sources| {
-                let of_each = |(path, text): &&(String, String)| named(path, text, None);
-                scope.spawn(move || sources.iter().flat_map(of_each).collect::<Vec<_>>())
+                let each = |(path, text): &&(String, String)| of(path, text);
+                scope.spawn(move || sources.iter().flat_map(each).collect::<Vec<_>>())
             })
             .collect();
-        let ended = |worker: std::thread::ScopedJoinHandle<'_, Vec<Named>>| {
+        let ended = |worker: std::thread::ScopedJoinHandle<'_, Vec<T>>| {
             worker
                 .join()
                 .unwrap_or_else(|ended| std::panic::resume_unwind(ended))
@@ -247,9 +267,9 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
 /// module has a `path` of its own or on an inline module around it, and
 /// where the scan records an `include!` of it. The reader follows no
 /// include, and the module map does not fail on every include of such a
-/// file: one whose file a declaration in a dead file also names is taken
-/// with no failure, and the include's join can give a key that is not the
-/// file the build includes. For a file under `src`, where an inline module
+/// file: the include's join can give a key that is not the file the build
+/// includes, and the map takes with no failure one that names a file under
+/// `src`. For a file under `src`, where an inline module
 /// takes its children from outside `src`, since the reader would follow the
 /// plain declarations below it and not a module that a macro there
 /// declares; where a declaration's keys outside `src` differ between

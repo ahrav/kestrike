@@ -56,11 +56,51 @@ fn read(root: &Path) -> Vec<(String, String)> {
     read_from(root, &root.join("crates/app/src"))
 }
 
+/// The corpus the reader returns for `root`, or the words it ends its
+/// read with.
+fn read_or_end(root: &Path) -> Result<Vec<(String, String)>, String> {
+    std::panic::catch_unwind(|| read(root))
+        .map_err(|ended| ended.downcast_ref::<String>().unwrap().clone())
+}
+
 /// The words the reader ends its read of `root` with, or `None` where it
 /// returns a corpus.
 fn refusal(root: &Path) -> Option<String> {
-    let ended = std::panic::catch_unwind(|| read(root)).err()?;
-    Some(ended.downcast_ref::<String>().unwrap().clone())
+    read_or_end(root).err()
+}
+
+/// What the reader and the scan make of a tree: the keys outside the root
+/// with their labels, an omitted file's being empty, and the scan's rules;
+/// or the words the reader ends its read with.
+type Judged = Result<(Vec<(String, String)>, Vec<String>), String>;
+
+/// [`Judged`] of [`workspace`] with `planted`. The scan has no failure on
+/// a corpus that the reader returns.
+fn judged(planted: &[(&str, &str)]) -> Judged {
+    let root = workspace(planted);
+    let files = read_or_end(&root);
+    fs::remove_dir_all(&root).unwrap();
+    let files = files?;
+    let corpus = Corpus::new(&files, false);
+    let report = corpus.scan();
+    assert!(report.failures.is_empty(), "{report:?}");
+    let labeled = |(key, _): (String, String)| {
+        let label = corpus.modules.get(&key).cloned().unwrap_or_default();
+        (key, label)
+    };
+    let outside = files.into_iter().filter(|(key, _)| key.starts_with(".."));
+    Ok((
+        outside.map(labeled).collect(),
+        report.rules.into_iter().collect(),
+    ))
+}
+
+/// A [`Judged`] corpus of the keys `outside` the root, each with its label,
+/// and of `rules`.
+fn returned(outside: &[(&str, &str)], rules: &[&str]) -> Judged {
+    let labeled = |&(key, label): &(&str, &str)| (key.to_owned(), label.to_owned());
+    let rules = rules.iter().map(|rule| (*rule).to_owned()).collect();
+    Ok((outside.iter().map(labeled).collect(), rules))
 }
 
 /// The reader gives the source root's files and exactly the files that
@@ -181,8 +221,8 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// the scan records, whatever its key: one that climbs past every `..` of
 /// the file's own key and so is joined to a file under the root, one of a
 /// file beside it, one of a file that a declaration of the same file
-/// names, and one of a file that a declaration in a dead file names, which
-/// the module map takes with no failure; a declaration under the root
+/// names, and one of a file that a declaration in a dead file alone names,
+/// which stands in no corpus; a declaration under the root
 /// whose key outside it differs with how its file is loaded, in a source
 /// that spells the attribute with a space; an inline module of a file
 /// under the root whose `path` takes its children from outside it, where a
@@ -213,9 +253,10 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// workspace's root, which a key to a file at that root does not name;
 /// and a file that is no text. A reader
 /// that passed any of them by would return a corpus. The scan judges that
-/// corpus with no failure for each but two: for the include of a file
-/// beside the followed one and for the include of a file that the same
-/// file declares, the module map fails with a text of its own, and the
+/// corpus with no failure for each but three: for the include of a file
+/// beside the followed one, of a file that the same file declares and of
+/// a file that a dead file alone declares, the module map fails with a
+/// text of its own, and the
 /// reader ends at every recorded include by one rule. A reader that ended
 /// only at an include joined to a file under the root returns a corpus
 /// for the last three includes, one that read a macro's definition as
@@ -240,7 +281,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let loose = raises("loose");
     let included = format!("{}include!(\"sibling.rs\");\n", raises("entry"));
     let declared = format!("mod sibling;\n{included}");
-    // The included file stands in the corpus by a declaration in a file that no build reads.
+    // A file that no build reads declares the included file, which stands in no corpus.
     let dead = "#[cfg(any())]\nmod off;\n#[path = \"../benches/f.rs\"]\nmod f;\n";
     let off = "#[path = \"../benches/k.rs\"]\nmod k;\n";
     let includes = format!("{}include!(\"k.rs\");\n", raises("f"));
@@ -494,6 +535,113 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
             "{crates}: a symbolic link on the way to the source root"
         ))
     );
+}
+
+/// A source under the root that the module map proves dead, one that a
+/// known-false declaration alone reaches, asks nothing of the reader. Its
+/// declaration out of the root is not followed, so the file it names
+/// stands in no corpus and that file's plain child with no file ends no
+/// read; its inline module that takes its children from outside the root
+/// ends no read; and its `path` gives no lookup mode to a file that a live
+/// plain declaration loads, which is read and labeled by that declaration.
+/// Each corpus holds the files outside the root that the live declarations
+/// name and the rules that a build compiles, and the scan judges it with
+/// no failure. The reader still follows a holder under a `cfg` that the
+/// scan cannot decide, and a holder that a live declaration reaches beside
+/// the known-false one, to the child with no file; and a file that a live
+/// declaration loads beside the dead holder's still ends the read at its
+/// own child with no file.
+///
+/// A reader that asked a dead holder ends its read at each of the first
+/// three trees, and one that left the dead holder's declarations unfollowed
+/// and still judged them ends at the second. One that took an undecided
+/// `cfg` as false, one that took a holder as dead by one known-false
+/// declaration of it, and one that left out each file a dead holder names
+/// each return a corpus for one of the last three.
+#[test]
+fn a_source_that_no_build_compiles_asks_nothing_of_the_reader() {
+    const LIB: &str = "crates/app/src/lib.rs";
+    const OFF: &str = "crates/app/src/off.rs";
+    const TOOL: &str = "crates/app/src/bin/tool.rs";
+    const LEAF: &str = "crates/app/benches/dead/leaf.rs";
+    const SHARED: &str = "crates/app/benches/tool/shared.rs";
+    const MAIN: &str = "fn main() {}\n";
+    let unbuilt = format!("{}#[cfg(any())]\nmod off;\n", raises("lib"));
+    let undecided = format!("{}#[cfg(feature = \"extra\")]\nmod off;\n", raises("lib"));
+    let to_leaf = "#[path = \"../benches/dead/leaf.rs\"]\nmod leaf;\n";
+    let to_shared = "#[path = \"../benches/tool/shared.rs\"]\nmod shared;\n";
+    let held = "#[path = \"../benches\"]\nmod held {\n    mod kept;\n}\n";
+    let kept = raises("kept");
+    let leaf = format!("{}mod absent;\n", raises("leaf"));
+    let entry = format!("{}mod shared;\n", raises("entry"));
+    let shared = raises("shared");
+    let lacking = format!("{}mod absent;\n", raises("shared"));
+    // A second declaration of the holder, in the binary's root, that every build compiles.
+    let again = "#[path = \"../off.rs\"]\nmod off;\nfn main() {}\n";
+    let absent = |file: &str| -> Judged {
+        Err(format!(
+            "{file}:2:5: module absent names no file outside the source root"
+        ))
+    };
+    let rows: [(&[(&str, &str)], Judged); 6] = [
+        (
+            &[(LIB, &unbuilt), (OFF, to_leaf), (LEAF, &leaf), (TOOL, MAIN)],
+            returned(&[], &["lib"]),
+        ),
+        (
+            &[
+                (LIB, &unbuilt),
+                (OFF, held),
+                ("crates/app/benches/kept.rs", &kept),
+                (TOOL, MAIN),
+            ],
+            returned(&[], &["lib"]),
+        ),
+        (
+            &[
+                (LIB, &unbuilt),
+                (OFF, to_shared),
+                (ENTRY, &entry),
+                (SHARED, &shared),
+            ],
+            returned(
+                &[
+                    ("../benches/tool/entry.rs", "bin/tool/entry/"),
+                    ("../benches/tool/shared.rs", "bin/tool/entry/shared/"),
+                ],
+                &["entry", "lib", "shared"],
+            ),
+        ),
+        (
+            &[
+                (LIB, &undecided),
+                (OFF, to_leaf),
+                (LEAF, &leaf),
+                (TOOL, MAIN),
+            ],
+            absent("../benches/dead/leaf.rs"),
+        ),
+        (
+            &[
+                (LIB, &unbuilt),
+                (OFF, to_leaf),
+                (LEAF, &leaf),
+                (TOOL, again),
+            ],
+            absent("../benches/dead/leaf.rs"),
+        ),
+        (
+            &[
+                (LIB, &unbuilt),
+                (OFF, to_shared),
+                (ENTRY, &entry),
+                (SHARED, &lacking),
+            ],
+            absent("../benches/tool/shared.rs"),
+        ),
+    ];
+    let found = rows.each_ref().map(|(planted, _)| judged(planted));
+    assert_eq!(found, rows.map(|(_, judged)| judged));
 }
 
 /// The reader holds a file outside the root to the bound of one source,
