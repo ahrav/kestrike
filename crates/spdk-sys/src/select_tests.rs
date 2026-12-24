@@ -969,6 +969,12 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
     let climbing = Path::new("../prefix-foreign/share/spdk-sys/build.txt");
     assert!(prefix.join(climbing).is_file());
     assert!(held.beneath(climbing).is_none(), "a place that climbs");
+    let inside = Path::new("share/../share/spdk-sys/build.txt");
+    assert!(prefix.join(inside).is_file());
+    assert!(
+        held.beneath(inside).is_none(),
+        "a place with `..` inside it"
+    );
     assert!(held.beneath(&record).is_none(), "a place at the root");
     let moved = outer.join("moved");
     std::fs::rename(&prefix, &moved).unwrap();
@@ -4078,7 +4084,8 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
 }
 
 /// `native/install.sh record` reads the record of the prefix's own build, and no more of it than
-/// the crate's build reads. Over a prefix and a foreign tree that each hold a record with the
+/// the crate's build reads. Over a prefix and a foreign tree beside it whose name opens with the
+/// prefix's, which each hold a record with the
 /// pinned `Source` line and no metadata, so that a record that passes these checks reaches the
 /// refusal of an install whose flags name no core: the prefix's own record passes, and so does one
 /// behind a `share` that is a link to a directory of the prefix; behind a `share` that is a link
@@ -4091,7 +4098,7 @@ fn record_refuses_a_record_outside_the_resolved_prefix_and_one_above_the_build_s
     const BOUND: usize = 1 << 20;
     const NEXT: &str = "the install's flags name no -mcpu or -march core";
     let tree = Tree::new("install-record-own");
-    let (root, foreign) = (tree.0.join("prefix"), tree.0.join("foreign"));
+    let (root, foreign) = (tree.0.join("prefix"), tree.0.join("prefix-foreign"));
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
     for tree in [&root, &foreign] {
@@ -5496,7 +5503,11 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
     }
     let own = script.libs.iter().filter(|lib| lib.contains("kestrike_"));
     let own: Vec<&String> = own.collect();
-    assert_eq!(own.len(), 2, "{:?}", script.libs);
+    // The first library's line names its copy, by the name of the copy's file between `lib` and
+    // `.a`, and the second's names the library.
+    let named = copy.file_stem().unwrap().to_str().unwrap();
+    let named = std::format!("static:-bundle={}", named.strip_prefix("lib").unwrap());
+    assert_eq!(own, [named.as_str(), "dylib=kestrike_system_row"]);
     let linked = rustc.args(own.iter().flat_map(|lib| ["-l", lib.as_str()]));
     let linked = linked.output().unwrap();
     assert!(
