@@ -1234,6 +1234,34 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
     );
 }
 
+/// A root commit is told by its stored header, which the tool reads within a bound: of each
+/// line behind the first it reads the first word alone, and it holds no byte of the message.
+/// The root here holds a signature of 5,000 lines in its header and a message of two
+/// megabytes, and its range passes as the range of any root does. A reader that holds the
+/// commit within a count of bytes gives the range no verdict, for a reply larger than the
+/// count or for a header that the count cuts.
+#[test]
+fn a_root_with_a_long_header_and_a_long_message_is_read_as_a_root() {
+    let repo = passing("no-python-range-signed-root");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let person = "t <t@example.com> 1 +0000";
+    let stored = format!(
+        "tree {tree}\nauthor {person}\ncommitter {person}\ngpgsig -----BEGIN PGP SIGNATURE-----\n{} \
+         -----END PGP SIGNATURE-----\n\n{}\n",
+        " a line of the signature\n".repeat(5_000),
+        "m".repeat(2 << 20)
+    );
+    let file = repo.temp.join("commit");
+    fs::write(&file, stored).expect("the commit's bytes are written");
+    let file = file.to_str().expect("the scratch path is UTF-8");
+    let root = repo.git(&["hash-object", "-t", "commit", "-w", file]);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &root, "--since", &head], "")),
+        passed(&root)
+    );
+}
+
 /// The tool's run in a clone of the scratch repository, made in a directory of its own. `tip`
 /// and `base` are the words that `git clone` and the fetch of the branch `base` take ahead of
 /// the source, a depth among them.

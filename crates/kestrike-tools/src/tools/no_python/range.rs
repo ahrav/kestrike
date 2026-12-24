@@ -13,17 +13,18 @@ use std::collections::BTreeSet;
 
 use super::rule::{Finding, LINE, SHOWN, Spent, counted, preview, spared, taken};
 use super::tree::{
-    Held, LEFT_PATH, Start, Tree, compared, full, is_object_id, output, read, rows, verdict,
+    Held, LEFT_PATH, Start, Tree, compared, full, headers, is_object_id, output, read, rows,
+    verdict,
 };
 
 /// The rows of one port list: a path and a line each.
 type Rows = Vec<(String, String)>;
 
-/// `rooted` reads the header of a stored commit, the bytes that `git cat-file commit` gives
-/// ahead of the first empty line: `Some(true)` where the header opens with `tree` and a whole
-/// object id and names no parent, `Some(false)` where such a header names one, and `None` for
-/// a reply that holds no whole header, an empty one and one cut ahead of the empty line among
-/// them.
+/// `rooted` reads a stored commit, the bytes that `git cat-file commit` gives, or what
+/// [`headers`] keeps of it, which reads alike: `Some(true)` where the header, the bytes ahead
+/// of the first empty line, opens with `tree` and a whole object id and names no parent,
+/// `Some(false)` where such a header names one, and `None` for a commit that holds no whole
+/// header, an empty one and one cut ahead of the empty line among them.
 fn rooted(stored: &[u8]) -> Option<bool> {
     let end = stored.windows(2).position(|pair| pair == b"\n\n")?;
     let mut lines = stored[..end].split(|&byte| byte == b'\n');
@@ -84,8 +85,9 @@ pub fn chain(
         // history, whose parents this repository leaves out. The stored commit names them in
         // its header: a commit read by its tree alone there would pass what the comparison
         // with its first parent refuses. A reply that holds no whole header shows neither.
+        // The header is read within a bound, and the commit's message is not held.
         if parents.is_empty() {
-            let stored = output(start, &["cat-file", "commit", commit])?;
+            let stored = headers(start, &[commit])?.concat();
             let cause = match rooted(&stored) {
                 Some(true) => None,
                 Some(false) => Some("has a parent that this repository's history leaves out"),
@@ -304,6 +306,7 @@ pub fn ranged(
 #[cfg(test)]
 mod tests {
     use super::rooted;
+    use crate::tools::no_python::tree::header;
 
     /// A stored commit counts as a root only behind a whole header: the `tree` line with a
     /// whole id, no `parent` line and the empty line that ends the header. A header that names
@@ -329,5 +332,40 @@ mod tests {
         assert_eq!(read(tree.clone()), None);
         assert_eq!(read(format!("{tree}{people}")), None);
         assert_eq!(read(format!("tree {}\n{people}\nroot\n", &id[..39])), None);
+    }
+
+    /// What `header` keeps of a stored commit reads to `rooted` as the whole commit does, and
+    /// is its first line and at most ten bytes more, whatever the commit holds. The root here
+    /// holds a signature of 4,000 lines in its header and a message of a megabyte whose last
+    /// line opens with `parent`; the child names a parent ahead of the same signature. What is
+    /// kept of each is written by hand. A reader that holds a header within a count of bytes
+    /// and cuts a longer one keeps no whole header of the root, and one that keeps a header
+    /// whole keeps the signature. The other five commits hold no whole header or no whole id,
+    /// the last in a first line longer than the bound on it.
+    #[test]
+    fn what_is_kept_of_a_stored_commit_tells_a_root_within_a_bound() {
+        let id = "a".repeat(40);
+        let signed = format!(
+            "author a <a@b> 1 +0000\ngpgsig -----BEGIN-----\n{}",
+            " a line of the signature\n".repeat(4_000)
+        );
+        let message = format!("{}\nparent of none\n", "m".repeat(1 << 20));
+        let kept = |stored: &str| header(&mut stored.as_bytes()).expect("a slice reads");
+        let root = format!("tree {id}\n{signed}\n{message}");
+        assert_eq!(kept(&root), format!("tree {id}\n\n").into_bytes());
+        let child = format!("tree {id}\nparent {id}\n{signed}\n{message}");
+        assert_eq!(kept(&child), format!("tree {id}\nparent \n\n").into_bytes());
+        assert_eq!(rooted(&kept(&root)), Some(true));
+        assert_eq!(rooted(&kept(&child)), Some(false));
+        for stored in [
+            String::new(),
+            format!("tree {id}"),
+            format!("tree {id}\nparent {id}\n{signed}"),
+            format!("tree {}\n{signed}\nroot\n", &id[..39]),
+            format!("tree {id}{id}\n\nroot\n"),
+        ] {
+            assert_eq!(rooted(&kept(&stored)), None, "{:?}", stored.get(..90));
+            assert_eq!(rooted(stored.as_bytes()), None, "{:?}", stored.get(..90));
+        }
     }
 }

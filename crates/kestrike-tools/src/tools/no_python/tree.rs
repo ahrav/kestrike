@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ExitStatus};
+use std::process::{Child, ChildStdin, ChildStdout, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -95,14 +95,16 @@ fn command(args: &[&str]) -> String {
     format!("git {}", args.join(" "))
 }
 
-/// A thread that reads or writes one stream of a Git child sends its result as a `Sign`.
-enum Sign {
+/// A thread that reads or writes one stream of a Git child sends its result as a `Sign`. `T`
+/// is what the reader of a batch's replies gives: a tree's [`Held`], or the commits of
+/// [`headers`].
+enum Sign<T = Held> {
     Output(io::Result<Vec<u8>>),
     Said(io::Result<Vec<u8>>),
     Asked(io::Result<()>),
     /// The reader signals progress after each complete batch reply.
     Reply,
-    Read(Result<Held, String>),
+    Read(Result<T, String>),
 }
 
 /// The caller drops the handle so it can continue while a process that outlives a killed Git
@@ -135,7 +137,7 @@ fn said(errors: impl Read) -> io::Result<Vec<u8>> {
     }
 }
 
-fn sign(taken: &Receiver<Sign>, limit: Duration, name: &str) -> Result<Sign, String> {
+fn sign<T>(taken: &Receiver<Sign<T>>, limit: Duration, name: &str) -> Result<Sign<T>, String> {
     taken.recv_timeout(limit).map_err(|error| match error {
         RecvTimeoutError::Timeout => format!(
             "{name}: Git gave no sign for {} seconds and is stopped",
@@ -312,7 +314,7 @@ fn held_within(
         let (Some(mut listed), Some(errors)) = streams else {
             return Err(format!("{name}: the child holds no pipe"));
         };
-        let (send, taken) = mpsc::channel();
+        let (send, taken) = mpsc::channel::<Sign>();
         let listing = send.clone();
         threaded(move || {
             let read = match most {
@@ -480,6 +482,42 @@ fn first_line(batch: &mut impl BufRead, held: &mut Vec<u8>, most: u64) -> io::Re
     Ok(false)
 }
 
+/// The sentence for a reply of the batch that is not the header and the bytes of the object
+/// `id`, a `kind` of object: `header` is the reply's first line as it was read.
+fn another(id: &[u8], kind: &str, header: &[u8]) -> String {
+    format!(
+        "{BATCH}: the reply for the object {} is {:?}, which is not that {kind}'s header and \
+         bytes",
+        String::from_utf8_lossy(id),
+        String::from_utf8_lossy(header)
+    )
+}
+
+/// `sized` reads the first line of one reply of `git cat-file --batch` for the object `id`,
+/// within 256 bytes, and returns it with the size it names: the line is `<id> <kind> <size>`
+/// and a line feed, the size in decimal digits.
+fn sized(batch: &mut impl BufRead, id: &[u8], kind: &str) -> Result<(Vec<u8>, u64), String> {
+    let mut header = Vec::new();
+    batch
+        .by_ref()
+        .take(256)
+        .read_until(b'\n', &mut header)
+        .map_err(|error| format!("{BATCH}: {error}"))?;
+    let size = header
+        .strip_suffix(b"\n")
+        .and_then(|line| line.strip_prefix(id))
+        .and_then(|rest| rest.strip_prefix(b" "))
+        .and_then(|rest| rest.strip_prefix(kind.as_bytes()))
+        .and_then(|rest| rest.strip_prefix(b" "))
+        .and_then(|size| std::str::from_utf8(size).ok())
+        .filter(|size| !size.is_empty() && size.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|size| size.parse::<u64>().ok());
+    match size {
+        Some(size) => Ok((header, size)),
+        None => Err(another(id, kind, &header)),
+    }
+}
+
 /// `reply` reads one reply of `git cat-file --batch` for the blob `id` at `path`: the line
 /// `<id> blob <size>`, that many bytes and one line feed. It returns the blob's bytes where
 /// `list` is set or, in a `judged` read, `scanned` or `source` selects the file. When the path
@@ -497,28 +535,8 @@ fn reply(
     judged: bool,
 ) -> Result<Vec<u8>, String> {
     let failed = |error: io::Error| format!("{BATCH}: {error}");
-    let mut header = Vec::new();
-    batch
-        .by_ref()
-        .take(256)
-        .read_until(b'\n', &mut header)
-        .map_err(failed)?;
-    let other = || {
-        format!(
-            "{BATCH}: the reply for the object {} is {:?}, which is not that blob's header and \
-             bytes",
-            String::from_utf8_lossy(id),
-            String::from_utf8_lossy(&header)
-        )
-    };
-    let size = header
-        .strip_suffix(b"\n")
-        .and_then(|line| line.strip_prefix(id))
-        .and_then(|rest| rest.strip_prefix(b" blob "))
-        .and_then(|size| std::str::from_utf8(size).ok())
-        .filter(|size| !size.is_empty() && size.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|size| size.parse::<u64>().ok())
-        .ok_or_else(other)?;
+    let (header, size) = sized(batch, id, "blob")?;
+    let other = || another(id, "blob", &header);
     let large = |part: &str| {
         format!(
             "{}: {part} of the file of {size} bytes is larger than the {bound} bytes the rule \
@@ -568,16 +586,98 @@ fn reply(
         io::copy(&mut batch.by_ref().take(rest), &mut io::sink())
     };
     let taken = taken.map_err(failed)?;
-    let mut end = [0];
-    let ended = match batch.read_exact(&mut end) {
-        Ok(()) => end == *b"\n",
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
-        Err(error) => return Err(failed(error)),
-    };
-    if taken != rest || !ended {
+    if taken != rest || !closed(batch)? {
         return Err(other());
     }
     Ok(held)
+}
+
+/// `closed` reads the byte behind the bytes of one reply of the batch and tells whether it is
+/// the line feed that closes the reply, which the end of the batch there is not.
+fn closed(batch: &mut impl BufRead) -> Result<bool, String> {
+    let mut end = [0];
+    match batch.read_exact(&mut end) {
+        Ok(()) => Ok(end == *b"\n"),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(format!("{BATCH}: {error}")),
+    }
+}
+
+/// `opened` reads one line of `stored`. It puts the line's first bytes behind `kept`, `most`
+/// at the most and the line feed aside, and passes the bytes of the line behind them without
+/// holding them. It tells whether a line feed ended the line, which the end of `stored` did
+/// otherwise.
+fn opened(stored: &mut impl BufRead, kept: &mut Vec<u8>, most: usize) -> io::Result<bool> {
+    let mut left = most;
+    loop {
+        let chunk = match stored.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if chunk.is_empty() {
+            return Ok(false);
+        }
+        let feed = chunk.iter().position(|&byte| byte == b'\n');
+        let span = feed.unwrap_or(chunk.len());
+        let taken = span.min(left);
+        kept.extend_from_slice(&chunk[..taken]);
+        left -= taken;
+        stored.consume(span + usize::from(feed.is_some()));
+        if feed.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
+/// The most bytes that [`header`] keeps of a stored commit's first line: `tree `, an object
+/// id of 64 digits and three bytes more, so a longer line is kept as one that holds no id.
+const FIRST: usize = 72;
+
+/// `header` reads a stored commit from `stored` as far as the empty line that ends its header
+/// and returns what tells a root from a commit with a parent: the first line within
+/// [`FIRST`] bytes and its line feed, the line `parent ` where a later line of the header
+/// opens with that word, and one line feed more where the empty line ends the header. A
+/// commit that ends ahead of that empty line is kept as its first line alone, with the line
+/// feed where it has one. `header` holds no more than those bytes, whatever the header's
+/// lines hold, a signature among them, and reads no byte behind the empty line.
+pub(super) fn header(stored: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    let mut kept = Vec::with_capacity(FIRST + 10);
+    if !opened(stored, &mut kept, FIRST)? {
+        return Ok(kept);
+    }
+    kept.push(b'\n');
+    let mut parent = false;
+    loop {
+        let mut word = Vec::with_capacity(7);
+        if !opened(stored, &mut word, 7)? {
+            return Ok(kept);
+        }
+        if word.is_empty() {
+            if parent {
+                kept.extend_from_slice(b"parent \n");
+            }
+            kept.push(b'\n');
+            return Ok(kept);
+        }
+        parent |= word == b"parent ";
+    }
+}
+
+/// `headed` reads one reply of `git cat-file --batch` for the commit `id`: the line
+/// `<id> commit <size>`, that many bytes and one line feed. It returns what [`header`] keeps
+/// of the commit and passes the bytes behind the header, the commit's message, without
+/// holding them.
+fn headed(batch: &mut impl BufRead, id: &[u8]) -> Result<Vec<u8>, String> {
+    let failed = |error: io::Error| format!("{BATCH}: {error}");
+    let (line, size) = sized(batch, id, "commit")?;
+    let mut stored = batch.by_ref().take(size);
+    let kept = header(&mut stored).map_err(failed)?;
+    io::copy(&mut stored, &mut io::sink()).map_err(failed)?;
+    if stored.limit() > 0 || !closed(batch)? {
+        return Err(another(id, "commit", &line));
+    }
+    Ok(kept)
 }
 
 /// `asked` writes `lines`, each id of the batch and a line feed, to the batch's standard input
@@ -668,17 +768,23 @@ fn replied(
             return Err(format!("{BATCH}: the caller left"));
         }
     }
+    last(&mut replies)?;
+    Ok(held)
+}
+
+/// `last` holds the batch to its last reply: no byte follows it.
+fn last(replies: &mut impl Read) -> Result<(), String> {
     let mut rest = [0];
     match replies.read(&mut rest) {
-        Ok(0) => Ok(held),
+        Ok(0) => Ok(()),
         Ok(_) => Err(format!("{BATCH}: bytes follow the last reply")),
         Err(error) => Err(format!("{BATCH}: {error}")),
     }
 }
 
-fn worded(
+fn worded<T>(
     git: &mut Git,
-    taken: &Receiver<Sign>,
+    taken: &Receiver<Sign<T>>,
     words: Option<Vec<u8>>,
     sentence: String,
 ) -> String {
@@ -699,26 +805,28 @@ fn worded(
     }
 }
 
-fn answered(
+/// `answered` writes `lines`, the ids of a batch, to the standard input of the batch `git`
+/// and gives its standard output to `read`, which reads one reply for each id and sends a
+/// [`Sign::Reply`] behind each. `limit` bounds each wait for a stream result, for a reply and
+/// for the child's exit.
+fn answered<T: Send + 'static>(
     git: &mut Git,
-    listed: Vec<Entry>,
+    lines: Vec<u8>,
     limit: Duration,
-    judged: bool,
-) -> Result<Held, String> {
+    read: impl FnOnce(BufReader<ChildStdout>, &Sender<Sign<T>>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let failed = |error: io::Error| format!("{BATCH}: {error}");
     let child = &mut git.child;
     let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (Some(input), Some(replies), Some(errors)) = pipes else {
         return Err(format!("{BATCH}: the child holds no pipe"));
     };
-    let ids = listed.iter().filter_map(|(_, id)| id.as_deref());
-    let lines: Vec<u8> = ids.flat_map(|id| id.iter().chain(b"\n")).copied().collect();
     let (send, taken) = mpsc::channel();
     let (asking, saying) = (send.clone(), send.clone());
     threaded(move || drop(asking.send(Sign::Asked(asked(input, &lines))))).map_err(failed)?;
     threaded(move || drop(saying.send(Sign::Said(said(errors))))).map_err(failed)?;
     threaded(move || {
-        let read = replied(BufReader::new(replies), &listed, &send, judged);
+        let read = read(BufReader::new(replies), &send);
         let _ = send.send(Sign::Read(read));
     })
     .map_err(failed)?;
@@ -831,7 +939,49 @@ fn batched(
     let child =
         start(&["cat-file", "--batch"], true).map_err(|error| format!("{BATCH}: {error}"))?;
     let mut git = Git { child, stop: None };
-    answered(&mut git, listed, limit, judged).map_err(|sentence| git.refused(sentence))
+    let ids = listed.iter().filter_map(|(_, id)| id.as_deref());
+    let lines: Vec<u8> = ids.flat_map(|id| id.iter().chain(b"\n")).copied().collect();
+    let read = move |replies: BufReader<ChildStdout>, send: &Sender<Sign>| {
+        replied(replies, &listed, send, judged)
+    };
+    answered(&mut git, lines, limit, read).map_err(|sentence| git.refused(sentence))
+}
+
+/// `headers` returns, for each commit of `ids` in their order, what [`header`] keeps of the
+/// commit as the repository stores it: enough to tell a root from a commit with a parent,
+/// within a bound that no header and no message passes. One `git cat-file --batch` child
+/// gives every commit, under the settings, the waits and the reading of standard error of
+/// every batch.
+///
+/// # Errors
+///
+/// `headers` returns an error where the child fails to start or exits with a failure, where
+/// its standard error holds a line that starts with `error:` or `fatal:`, where a read or a
+/// write of its streams fails, where a wait exceeds [`STALL`], where the reply for an id is
+/// not the line `<id> commit <size>`, that many bytes and a line feed, and where a byte
+/// follows the last reply.
+pub fn headers(start: Start<'_>, ids: &[&str]) -> Result<Vec<Vec<u8>>, String> {
+    let child =
+        start(&["cat-file", "--batch"], true).map_err(|error| format!("{BATCH}: {error}"))?;
+    let mut git = Git { child, stop: None };
+    let ids: Vec<Vec<u8>> = ids.iter().map(|id| id.as_bytes().to_vec()).collect();
+    let lines: Vec<u8> = ids
+        .iter()
+        .flat_map(|id| id.iter().chain(b"\n"))
+        .copied()
+        .collect();
+    let read = move |mut replies: BufReader<ChildStdout>, send: &Sender<Sign<Vec<Vec<u8>>>>| {
+        let mut kept = Vec::new();
+        for id in &ids {
+            kept.push(headed(&mut replies, id)?);
+            if send.send(Sign::Reply).is_err() {
+                return Err(format!("{BATCH}: the caller left"));
+            }
+        }
+        last(&mut replies)?;
+        Ok(kept)
+    };
+    answered(&mut git, lines, STALL, read).map_err(|sentence| git.refused(sentence))
 }
 
 /// `rows` returns the port-list rows from `held`'s tree, or `Ok(None)` if [`LEFT_PATH`] is absent.
