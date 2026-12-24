@@ -13682,22 +13682,69 @@ pub(super) fn private_scratch() -> Scratch {
 }
 
 fn home_base(home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    home_base_by(home, &tmp_made)
+}
+
+fn tmp_made(tmp: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(tmp)
+}
+
+/// `home_base_by` opens `HOME` once and reads and creates `.tmp` through that descriptor. `make` receives the
+/// descriptor-relative path of `.tmp` and runs only when `.tmp` is absent and `HOME` passes the private-chain rule.
+///
+/// # Errors
+///
+/// `home_base_by` returns an error when `.tmp` is a symbolic link, is not a directory, has the device and inode of
+/// `HOME`, or has the set-group-ID bit, and when `HOME` resolves to another directory after those reads. A root
+/// created under a set-group-ID `.tmp` inherits the bit.
+fn home_base_by(
+    home: Option<std::path::PathBuf>,
+    make: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
     let home = home.filter(|home| home.is_absolute());
     let home = home.ok_or("HOME names no absolute directory")?;
-    let directory = |read: std::io::Result<std::fs::Metadata>, path: &Path| match read {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(format!("{} is no directory", path.display())),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    };
-    directory(std::fs::metadata(&home), &home)?;
-    let base = home.join(".tmp");
-    match std::fs::symlink_metadata(&base) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        read => directory(read, &base)?,
+    let unread = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let held = std::fs::File::open(&home).map_err(|error| unread(&home, error))?;
+    let own = held.metadata().map_err(|error| unread(&home, error))?;
+    if !own.is_dir() {
+        return Err(format!("{} is no directory", home.display()));
     }
-    let prepared = super::binding::prepare_state_dir(&base, euid());
-    prepared.map_err(|error| format!("{}: {error}", base.display()))?;
-    directory(std::fs::symlink_metadata(&base), &base)?;
+    let base = home.join(".tmp");
+    let through = within(&held).join(".tmp");
+    let read = || match std::fs::symlink_metadata(&through) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(format!("{} is a symbolic link", base.display()))
+        }
+        Ok(meta) if !meta.is_dir() => Err(format!("{} is no directory", base.display())),
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unread(&base, error)),
+    };
+    let ruled = |path: &Path| {
+        let shared = super::binding::private_state_dir(path, euid());
+        shared.map_err(|shared| {
+            let (base, shared) = (base.display(), shared.display());
+            format!("{base}: the private-chain rule refuses {shared}")
+        })
+    };
+    if read()?.is_none() {
+        ruled(&home)?;
+        make(&through).map_err(|error| unread(&base, error))?;
+    }
+    let tmp = read()?.ok_or_else(|| format!("{} is no directory", base.display()))?;
+    if (tmp.dev(), tmp.ino()) == (own.dev(), own.ino()) {
+        return Err(format!("{} is the home directory itself", base.display()));
+    }
+    if tmp.mode() & 0o2000 != 0 {
+        return Err(format!("{} has the set-group-ID bit", base.display()));
+    }
+    ruled(&base)?;
+    let named = std::fs::metadata(&home).map_err(|error| unread(&home, error))?;
+    if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
+        return Err(format!("{} names another directory", home.display()));
+    }
     Ok(base)
 }
 
@@ -14013,31 +14060,45 @@ fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_dire
 #[test]
 fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_each_other_home() {
     use std::os::unix::fs::MetadataExt;
-    let scratch = private_scratch();
-    let root = scratch.path();
     let absolute = "HOME names no absolute directory";
     assert_eq!(home_base(None), Err(absolute.to_owned()));
     assert_eq!(home_base(Some("relative".into())), Err(absolute.to_owned()));
+    let scratch = private_scratch();
+    let root = std::fs::canonicalize(scratch.path()).unwrap();
+    let root = root.as_path();
+    let moded = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    };
+    let home = |name: &str, mode: u32| {
+        let home = root.join(name);
+        super::owner_tests::private(&home);
+        moded(&home, mode);
+        home
+    };
+    let stat = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.ino(), meta.mode() & 0o7777)
+    };
+    let refused = |home: &Path, why: &str| {
+        let tmp = home.join(".tmp");
+        let stood = std::fs::symlink_metadata(&tmp).is_ok().then(|| stat(&tmp));
+        let read = home_base(Some(home.to_owned()));
+        assert_eq!(read, Err(format!("{}{why}", tmp.display())));
+        let left = std::fs::symlink_metadata(&tmp).is_ok().then(|| stat(&tmp));
+        assert_eq!(left, stood, "{why}: the entry at .tmp stands as it stood");
+    };
     let missing = root.join("missing");
     let why = home_base(Some(missing.clone())).unwrap_err();
     assert!(why.starts_with(missing.to_str().unwrap()), "{why}");
     assert_eq!(listed(root), Vec::<std::ffi::OsString>::new(), "{why}");
-    let filed = root.join("filed");
-    super::owner_tests::private(&filed);
-    drop(std::fs::File::create_new(filed.join(".tmp")).unwrap());
-    let why = home_base(Some(filed.clone())).unwrap_err();
-    assert!(
-        why.starts_with(filed.join(".tmp").to_str().unwrap()),
-        "{why}"
-    );
-    let fresh = root.join("fresh");
-    super::owner_tests::private(&fresh);
+    let filed = home("filed", 0o700);
+    std::fs::write(filed.join(".tmp"), b"kept").unwrap();
+    refused(&filed, " is no directory");
+    assert_eq!(std::fs::read(filed.join(".tmp")).unwrap(), b"kept");
+    let fresh = home("fresh", 0o700);
     let made = home_base(Some(fresh.clone()));
     assert_eq!(made, Ok(fresh.join(".tmp")));
-    let mode = std::fs::symlink_metadata(fresh.join(".tmp"))
-        .unwrap()
-        .mode();
-    assert_eq!(mode & 0o7777, 0o700, "{mode:o}");
+    assert_eq!(stat(&fresh.join(".tmp")).1, 0o700);
     drop(std::fs::File::create_new(fresh.join(".tmp/kept")).unwrap());
     assert_eq!(
         home_base(Some(fresh.clone())),
@@ -14049,24 +14110,110 @@ fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_ea
         ["kept"],
         "and left as it stands"
     );
-    let shared = root.join("shared");
-    super::owner_tests::private(&shared);
-    std::fs::set_permissions(&shared, Permissions::from_mode(0o1777)).unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink("fresh", &link).unwrap();
+    assert_eq!(home_base(Some(link.clone())), Ok(link.join(".tmp")));
+    let open = home("open", 0o755);
+    assert_eq!(home_base(Some(open.clone())), Ok(open.join(".tmp")));
+    let sealed = home("sealed", 0o700);
+    super::owner_tests::private(&sealed.join(".tmp"));
+    moded(&sealed, 0o500);
+    let read = home_base(Some(sealed.clone()));
+    moded(&sealed, 0o700);
+    assert_eq!(read, Ok(sealed.join(".tmp")), "a HOME no user can write");
+    let shared = home("shared", 0o1777);
     let why = home_base(Some(shared.clone())).unwrap_err();
-    assert!(
-        why.starts_with(shared.join(".tmp").to_str().unwrap()),
-        "{why}"
+    let chain = "the private-chain rule refuses";
+    let ruled_out = format!(
+        "{}: {chain} {}",
+        shared.join(".tmp").display(),
+        shared.display()
     );
+    assert_eq!(why, ruled_out);
     assert_eq!(listed(&shared), Vec::<std::ffi::OsString>::new(), "{why}");
-    let linked = root.join("linked");
-    super::owner_tests::private(&linked);
+    let loose = home("loose", 0o700);
+    super::owner_tests::private(&loose.join(".tmp"));
+    drop(std::fs::File::create_new(loose.join(".tmp/kept")).unwrap());
+    moded(&loose.join(".tmp"), 0o770);
+    let ruled_out = format!(": {chain} {}", loose.join(".tmp").display());
+    refused(&loose, &ruled_out);
+    assert_eq!(listed(&loose.join(".tmp")), ["kept"]);
+    let grouped = home("grouped", 0o700);
+    super::owner_tests::private(&grouped.join(".tmp"));
+    moded(&grouped.join(".tmp"), 0o2700);
+    assert_eq!(stat(&grouped.join(".tmp")).1, 0o2700, "premise");
+    refused(&grouped, " has the set-group-ID bit");
+    let calls = std::cell::Cell::new(0_u32);
+    let linked = home("linked", 0o750);
     std::os::unix::fs::symlink(".", linked.join(".tmp")).unwrap();
-    let why = home_base(Some(linked.clone())).unwrap_err();
-    assert!(
-        why.starts_with(linked.join(".tmp").to_str().unwrap()),
-        "{why}"
+    let uncalled = |_: &Path| -> std::io::Result<()> {
+        calls.set(calls.get() + 1);
+        Ok(())
+    };
+    let symbolic = |home: &Path| {
+        Err(format!(
+            "{} is a symbolic link",
+            home.join(".tmp").display()
+        ))
+    };
+    let read = home_base_by(Some(linked.clone()), &uncalled);
+    assert_eq!(
+        (read, calls.get()),
+        (symbolic(&linked), 0),
+        "the first read"
     );
-    assert_eq!(listed(&linked), [".tmp"], "{why}");
+    let target = std::fs::read_link(linked.join(".tmp")).unwrap();
+    assert_eq!((target.as_path(), stat(&linked).1), (Path::new("."), 0o750));
+    assert_eq!(listed(&linked), [".tmp"]);
+    let planted = home("planted", 0o700);
+    let plants = |tmp: &Path| {
+        calls.set(calls.get() + 1);
+        std::os::unix::fs::symlink(".", tmp)
+    };
+    let read = home_base_by(Some(planted.clone()), &plants);
+    assert_eq!(
+        (read, calls.get()),
+        (symbolic(&planted), 1),
+        "the second read"
+    );
+    let (leaving, left) = (home("leaving", 0o700), root.join("left"));
+    let leaves = |tmp: &Path| {
+        std::fs::rename(&leaving, &left)?;
+        tmp_made(tmp)
+    };
+    let why = home_base_by(Some(leaving.clone()), &leaves).unwrap_err();
+    assert!(why.starts_with(leaving.to_str().unwrap()), "{why}");
+    let again = std::fs::symlink_metadata(&leaving).map(drop);
+    let again = again.map_err(|error| error.kind());
+    assert_eq!(
+        again,
+        Err(std::io::ErrorKind::NotFound),
+        "HOME is not made again"
+    );
+    assert_eq!(listed(&left), [".tmp"], "the held directory takes the base");
+}
+
+#[test]
+fn home_base_refuses_the_home_directory_bound_at_its_own_tmp() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "home_base_refuses_the_home_directory_bound_at_its_own_tmp",
+    );
+    super::binding_tests::in_namespaces(id, "a bind mount of HOME at .tmp", || {
+        use super::device_tests::{BuildScratch, bind, bind_admitted, unbind};
+        bind_admitted()?;
+        let scratch = BuildScratch::new();
+        let home = scratch.path().join("home");
+        let tmp = home.join(".tmp");
+        super::owner_tests::private(&home);
+        super::owner_tests::private(&tmp);
+        bind(&home, &tmp).unwrap_or_else(|error| panic!("the bind mount: {error}"));
+        let read = home_base(Some(home.clone()));
+        unbind(&tmp).unwrap_or_else(|error| panic!("the unmount: {error}"));
+        let itself = format!("{} is the home directory itself", tmp.display());
+        assert_eq!(read, Err(itself));
+        Ok(())
+    });
 }
 
 #[test]
