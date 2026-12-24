@@ -1326,11 +1326,13 @@ fn a_second_read_shares_the_aggregates_time_and_a_scan_it_answers_is_no_document
 }
 
 /// A read's reply is a scan only where its `scan` member is true, and tells of an artifact
-/// with no receipt only where its `unread` member is true. Either member of false or of null
-/// makes the reply no artifact document, whatever else it holds: the artifact is refused after
-/// its one read, ahead of the reply's `refused` member and of its receipt, and no read is
-/// asked to judge. A `scan` member of true earns the one read asked to judge, and that read's
-/// covering receipt with an empty list completes the selected barrier lane.
+/// with no receipt only where its `unread` member is true. A `scan` member of false or of null
+/// makes the reply no artifact document whatever else it holds, ahead of the reply's `refused`
+/// member and of its receipt. An `unread` member of false or of null does so ahead of the
+/// receipt, in a reply that holds neither member that decides ahead of it. Each artifact is
+/// refused after its one read, and no read is asked to judge. A `scan` member of true earns
+/// the one read asked to judge, and that read's covering receipt with an empty list completes
+/// the selected barrier lane.
 #[test]
 fn a_scan_or_unread_member_other_than_true_is_no_artifact_document() {
     let selected = domains(&[("barriers", None, Some(NAMES), None)]);

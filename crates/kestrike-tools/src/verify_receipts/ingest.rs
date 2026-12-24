@@ -276,11 +276,12 @@ impl Artifact {
 
     /// `of` reads a document of [`ingest`]. A `scan` member decides ahead of `refused`,
     /// `refused` ahead of `unread`, and `unread` ahead of the receipt. A `scan` member and an
-    /// `unread` member each count only where the member is true: with any other value the
-    /// document is refused as one of no shape, whatever else it holds. A document of any other
-    /// shape, and a receipt that fails [`receipt_shape_gap`], is a refused artifact whose reason
-    /// opens with `what`, so a receipt `of` returns holds a text `job`, a `ci` that is an object
-    /// of texts and nulls where it has one, and a list of texts where it has `executed`.
+    /// `unread` member each count only where the member is true: where one of them decides and
+    /// holds any other value, the document is refused as one of no shape and no later member
+    /// is read. A document of any other shape, and a receipt that fails [`receipt_shape_gap`],
+    /// is a refused artifact whose reason opens with `what`, so a receipt `of` returns holds a
+    /// text `job`, a `ci` that is an object of texts and nulls where it has one, and a list of
+    /// texts where it has `executed`.
     pub fn of(what: &Text, document: Value) -> Self {
         let unread = || Self::unmarked(text!(what, " returned no artifact document"));
         let Value::Object(mut document) = document else {
