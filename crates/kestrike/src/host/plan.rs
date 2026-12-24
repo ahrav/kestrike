@@ -21,10 +21,9 @@
 //!   body ahead of the attach stays where it is judged: the endpoint's start judges its PUT shares against the
 //!   attached volume's write share, and the attach refuses an empty recovery CPU set, which [`recovery_cpus`]
 //!   never returns.
-//! - VET-READS-ONCE: [`Plan::vet`] reads each coverage page of the shard once through the client it is given
-//!   and writes nothing to the store. It is the last check of those pages ahead of a tenure's fence: a page that
-//!   changes behind it is the fence's to judge. A read that raises the client's watermark is made durable in
-//!   the client's own log before it returns, as every read of that client is.
+//! - VET-COMPARES-LAYOUT: [`Plan::vet`] compares the volume record's layout with the plan's, reads no page and
+//!   writes nothing. A shard's coverage pages are the fence's to judge, with the recovery sequences' own ends
+//!   behind it.
 //!
 //! The constants are this module's: the configuration names the volume's bytes, its keys and its largest
 //! object, and every other value of the sizing stands here; the members a host gate compares are the attach
@@ -50,8 +49,7 @@ use std::time::Duration;
 
 use super::config::Config;
 use crate::failover::records::{
-    CoveragePage, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, VolumeRecord, prefix_floor,
-    slot_units,
+    Layout, MAX_ROOT_UNIT, MIN_SLOTS, VolumeRecord, prefix_floor, slot_units,
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
@@ -59,7 +57,6 @@ use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, Ser
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 
-use crate::storage::store::{Client, Key, Store, WatermarkLog};
 use crate::storage::{
     AttachShape, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EXTENT_PAYLOAD,
     EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask, PlacementConfig,
@@ -506,9 +503,8 @@ impl Plan {
         })
     }
 
-    /// Whether the records a role read returned fit this plan: the volume record holds the plan's layout, and
-    /// each coverage page of the shard, read through `client`, reads unsaturated and within the shard's page
-    /// cap (VET-READS-ONCE).
+    /// Whether the volume record a role read returned fits this plan: it holds the plan's layout
+    /// (VET-COMPARES-LAYOUT). The step takes no store client, so it reads no page and writes nothing.
     ///
     /// A matching layout shows an equal entry cap and, since the plan's storage takes its object slots from
     /// that cap, an equal slot count. It does not show an equal payload range or an equal body cap: no record
@@ -518,32 +514,15 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The words of the first record that does not fit, or of the first page read the store failed. A volume
-    /// record of another layout is refused with both layouts, the recorded one first: a changed sizing key or a
-    /// changed constant of this module moves the plan's layout away from a seeded volume's, and the words show
-    /// what each side holds.
-    pub fn vet<S: Store, L: WatermarkLog>(
-        &self,
-        client: &mut Client<S, L>,
-        volume: &VolumeRecord,
-        shard: &ShardRecord,
-    ) -> Result<(), String> {
+    /// A volume record of another layout is refused with both layouts, the recorded one first: a changed sizing
+    /// key or a changed constant of this module moves the plan's layout away from a seeded volume's, and the
+    /// words show what each side holds.
+    pub fn vet(&self, volume: &VolumeRecord) -> Result<(), String> {
         if volume.layout != self.layout {
             let (recorded, planned) = (volume.layout, self.layout);
             return Err(format!(
                 "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}"
             ));
-        }
-        let cap = shard.page_cap.get() as usize;
-        for page in 0..shard.pages.get() {
-            let read = client.read::<CoveragePage>(Key::Page(shard.shard, page));
-            let read = read.map_err(|error| format!("coverage page {page}: {error:?}"))?;
-            let (held, saturated) = (read.value().encoded_len(), read.value().saturated);
-            if saturated || held > cap {
-                return Err(format!(
-                    "coverage page {page} holds {held} bytes of a {cap}-byte cap, saturated {saturated}"
-                ));
-            }
         }
         Ok(())
     }

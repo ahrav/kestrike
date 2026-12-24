@@ -1,25 +1,20 @@
-//! The plan over a configuration built in place: its storage initializes on a heap platform, each refusal
-//! names the keys its constructor was handed, and the vetting step judges the records of a simulated store.
+//! The plan over a configuration built in place: its storage initializes on a heap platform and passes the
+//! serving gate's shape, each refusal names the keys its constructor was handed, and the vetting step compares
+//! a volume record's layout with the plan's.
 
 use std::net::Ipv4Addr;
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use super::{DEPTH, Plan, Refused, SUFFIX, recovery_cpus};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::fresh::tests::volume_record;
-use crate::failover::records::{
-    CoveragePage, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, VolumeRecord, delta_blocks,
-};
+use crate::failover::records::{MAX_ROOT_UNIT, MIN_SLOTS, VolumeRecord, delta_blocks};
 use crate::host::HostGate;
 use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
 use crate::native::SOURCE_PORTS;
 use crate::storage::device::sim::{Mode, SCRIPT, SimConfig, StatusForm};
-use crate::storage::store::sim::{Arm, Shared};
-use crate::storage::store::{Key, Tallied};
-use crate::storage::store_tests::{client, record, seeded, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, attached};
 use crate::storage::{BufferArena, CpuSet, EngineBudget, IO_UNIT, PoolKind, ReservationLimits};
@@ -328,81 +323,26 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     assert_eq!(refusal(&oversized), (sizing, words));
 }
 
-/// The records of the lab configuration's plan: the record of the shard's active volume, with the plan's layout.
-fn fitting(plan: &Plan) -> VolumeRecord {
-    VolumeRecord {
-        volume: record().active,
+/// The vetting step passes a volume record that holds the plan's layout and refuses one of another layout
+/// with both layouts, the recorded one first. It takes no store client, so no case counts its reads.
+#[test]
+fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
+    let plan = planned(&configured()).unwrap();
+    let fitting = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
-    }
-}
-
-/// The requests `store` received for each of the first `pages` coverage pages of the shard, in page order.
-fn page_requests(store: &Shared, pages: u16) -> Vec<u64> {
-    let store = store.0.borrow();
-    let requests = (0..pages).map(|page| store.requests(&Key::Page(shard(), page)));
-    requests.collect()
-}
-
-/// The vetting step passes records that fit the plan and reads each coverage page of the shard once, with no
-/// write; it refuses a volume record of another layout ahead of every page read, a page one byte above the
-/// shard's cap, a page the store fails as unavailable, with the store's words, and a page that reads saturated.
-#[test]
-fn the_vetting_step_reads_each_page_once_and_refuses_records_that_do_not_fit() {
-    let plan = planned(&configured()).unwrap();
-    let (store, shard_record) = (seeded(), record());
-    let pages = shard_record.pages.get();
-    let mut owner = client(&store);
-    let (before, written) = (page_requests(&store, pages), store.0.borrow().received());
-    assert_eq!(plan.vet(&mut owner, &fitting(&plan), &shard_record), Ok(()));
-    let once: Vec<u64> = before.iter().map(|requests| requests + 1).collect();
-    assert_eq!(page_requests(&store, pages), once, "one read a page");
-    assert_eq!(store.0.borrow().received(), written, "no write");
-
+    };
+    assert_eq!(plan.vet(&fitting), Ok(()));
+    // The plan's prefix spans 720 units, and the record's one unit more.
     let other = VolumeRecord {
         layout: crate::failover::records::Layout {
-            units: plan.layout().units + 1,
+            units: 721,
             ..plan.layout()
         },
-        ..fitting(&plan)
+        ..volume_record()
     };
-    let before = page_requests(&store, pages);
-    let refused = plan.vet(&mut owner, &other, &shard_record);
-    // The refusal names both layouts, the recorded one first: the plan's prefix of 720 units and one unit more.
     let words = "the volume record holds another layout than the plan's: \
         Layout { units: 721, slots: 3, slot_units: 151, entries: 6144 } against \
         Layout { units: 720, slots: 3, slot_units: 151, entries: 6144 }";
-    assert_eq!(refused, Err(words.to_owned()));
-    assert_eq!(page_requests(&store, pages), before, "no page is read");
-
-    // An empty page encodes to 19 bytes: its magic, version, fence, flag and entry length. A cap of 19 bytes
-    // holds it, and a cap of 18 refuses the first page with its length and the cap.
-    let capped = |cap| ShardRecord {
-        page_cap: NonZeroU32::new(cap).unwrap(),
-        ..shard_record
-    };
-    assert_eq!(plan.vet(&mut owner, &fitting(&plan), &capped(19)), Ok(()));
-    let refused = plan.vet(&mut owner, &fitting(&plan), &capped(18));
-    let words = "coverage page 0 holds 19 bytes of a 18-byte cap, saturated false";
-    assert_eq!(refused, Err(words.to_owned()));
-
-    store.schedule(Arm::Unavailable);
-    let before = page_requests(&store, pages);
-    let refused = plan.vet(&mut owner, &fitting(&plan), &shard_record);
-    assert_eq!(refused, Err("coverage page 0: Unavailable".to_owned()));
-    assert_eq!(owner.outcomes().total(Tallied::Unavailable), 1);
-    let stopped = vec![before[0] + 1, before[1]];
-    assert_eq!(page_requests(&store, pages), stopped, "no read behind it");
-
-    let page = Key::Page(shard(), 1);
-    let held = owner.read::<CoveragePage>(page).unwrap();
-    let saturated = CoveragePage {
-        saturated: true,
-        ..held.value().clone()
-    };
-    owner.replace(&held, saturated).unwrap();
-    let refused = plan.vet(&mut owner, &fitting(&plan), &shard_record);
-    let words = refused.expect_err("a saturated page is refused");
-    assert!(words.starts_with("coverage page 1 holds "), "{words}");
-    assert!(words.ends_with("saturated true"), "{words}");
+    assert_eq!(plan.vet(&other), Err(words.to_owned()));
 }
