@@ -1294,13 +1294,16 @@ fn a_lookup_through_a_link_to_a_file_outside_the_checkout_is_refused_ahead_of_th
 /// `Constants` resolves the retargeted link for both. A `kept` that read the anchors' table alone
 /// would resolve the link anew, list the Rust file and pass the anchor, where the lookup of the
 /// same path is still refused; one that resolved and listed the file ahead of the kept refusal
-/// would give the anchor its problem and start the lister.
+/// would give the anchor its problem and start the lister. The target `q/src/a.txt` holds more
+/// bytes than the blob limit of the case's `Sources`, and the lister's log holds no start right
+/// behind the first lookup: a lookup that read the linked target ahead of the name's refusal
+/// would refuse the target's size, and one that listed it would start the lister.
 #[test]
 fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link() {
-    let held: Edit = ("q/src/a.txt", LINKED[5].1, None);
+    let held: Edit = ("q/src/a.txt", LONG, None);
     let links = [("p/src/extra.rs", "q/src/a.txt")];
     let planted = checkout(&with(&LINKED, &[held]), &links);
-    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (mut sources, mut constants) = (planted.sources().with_blob_limit(128), Constants::new());
     let (asked, name) = (planted.path("p/src/extra.rs"), Text::from("B"));
     let problem =
         "source <root>/p/src/extra.rs resolves to <root>/q/src/a.txt, which is no Rust file";
@@ -1308,6 +1311,11 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
     assert_eq!(
         refused_source(&planted, first),
         format!("{LINKED_EXTRA}{problem}")
+    );
+    assert_eq!(
+        planted.starts(),
+        0,
+        "a lookup that reads the linked target ahead of the name's refusal starts the lister"
     );
     let (anchor, symbol) = (Text::from("p/src/extra.rs"), Text::from("pub const B"));
     let own = anchored(&mut sources, &mut Constants::new(), &anchor, &symbol)
