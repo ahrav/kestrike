@@ -2,8 +2,6 @@
 //! judge's module, using a lane run of that module.
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, OpenOptions};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY};
@@ -32,9 +30,9 @@ pub(super) struct Loom;
 pub(super) const LOOM: &str = "loom";
 const LOOM_VARIABLE_PREFIX: &str = "LOOM_";
 const LANE_ENVIRONMENT_RECORD: &str = "loom-env.txt";
-const CARGO_ENV_RECORD: &str = "loom-cargo-env.txt";
 const LOOM_PIN_LINE: &str = "- loom v";
 const RECORD_LIMIT: u64 = 1 << 16;
+const BEHIND_THE_LANE: &str = "no verdict on the lane's run, whose Cargo configuration differs behind its steps from the one read ahead of them";
 const HOSTED_STEPS: [&str; 2] = [
     "exec timeout --kill-after=60s 90m bash scripts/rust-lane.sh loom \"$1\"",
     "exec bash scripts/rust-lane.sh summary loom \"$1\"",
@@ -135,15 +133,15 @@ fn overridden(config: &Value) -> Option<String> {
     })
 }
 
-fn configured(environ: &Environ, tree: &Path) -> Result<(), Fault> {
+fn configured(environ: &Environ, tree: &Path, at: &str) -> Result<(), Fault> {
     let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
     let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
         refusal(format!(
-            "no lane run: the Cargo configuration in effect for the scratch copy cannot be read, so no LOOM_ entry of its env table is ruled out: {unread}"
+            "{at}: the Cargo configuration in effect for the scratch copy cannot be read, so no LOOM_ entry of its env table is ruled out: {unread}"
         ))
     })?;
     match overridden(&Value::Object(config)) {
-        Some(why) => Err(refusal(format!("no lane run: {why}"))),
+        Some(why) => Err(refusal(format!("{at}: {why}"))),
         None => Ok(()),
     }
 }
@@ -188,7 +186,12 @@ impl Arm for Loom {
         Ok(format!("{name} ... ok"))
     }
 
-    fn search(&self, evidence: &Path, receipt: &Value) -> Result<Option<String>, Fault> {
+    fn search(
+        &self,
+        evidence: &Path,
+        receipt: &Value,
+        clean_tree: bool,
+    ) -> Result<Option<String>, Fault> {
         let unstated = |why: &str| {
             refusal(format!(
                 "the lane run states no effective search of Loom, so it gives no verdict: {why}"
@@ -198,9 +201,8 @@ impl Arm for Loom {
             let why = "the receipt's tool provenance names no one version of Loom, the line `- loom v<version>` of pins.txt";
             return Err(unstated(why));
         };
-        let empty =
-            |name: &str| recorded(evidence, name).map(|held| held.map(|held| held.is_empty()));
-        match empty(LANE_ENVIRONMENT_RECORD)? {
+        let kept = recorded(evidence, LANE_ENVIRONMENT_RECORD)?;
+        match kept.map(|kept| kept.is_empty()) {
             Some(true) => {}
             Some(false) => {
                 let why = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
@@ -211,16 +213,12 @@ impl Arm for Loom {
                 return Err(unstated(why));
             }
         }
-        let cargo = match empty(CARGO_ENV_RECORD)? {
-            Some(true) => " or in Cargo's env table",
-            Some(false) => {
-                let why = "loom-cargo-env.txt holds a LOOM_ entry of Cargo's env table, which Cargo gives each test it starts";
-                return Err(unstated(why));
-            }
-            None => "",
+        let cargo = match clean_tree {
+            true => ", and none in Cargo's env table ahead of and behind the lane's steps",
+            false => "; Cargo's env table unread",
         };
         Ok(Some(format!(
-            "search loom v{version} under each model's own bounds, with no LOOM_ variable in the lane's environment{cargo}"
+            "search loom v{version}: no LOOM_ variable in the lane's environment{cargo}"
         )))
     }
 
@@ -243,16 +241,11 @@ impl Arm for Loom {
         }
         let tree = copy.tree();
         unlocked(&environ, &tree)?;
-        configured(&environ, &tree)?;
-        let unmade = |error: std::io::Error| Fault::system(evidence, &error);
-        let made = DirBuilder::new().mode(0o700).create(evidence);
-        made.map_err(unmade)?;
-        let record = evidence.join(CARGO_ENV_RECORD);
-        let written = OpenOptions::new().write(true).create_new(true).open(record);
-        written.map_err(unmade)?;
+        configured(&environ, &tree, "no lane run")?;
         if let Some(stopped) = stepped(copy, &environ, &HOSTED_STEPS, Some(module))? {
             return Ok(Some(stopped));
         }
+        configured(&environ, &tree, BEHIND_THE_LANE)?;
         let checkout = Checkout::read(&tree)?;
         let (job, module) = (Text::from(LOOM), Text::from(module));
         let revision = Text::from(run.commit);

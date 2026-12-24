@@ -182,7 +182,7 @@ pub(super) struct Workspace;
 /// How a child of the arm ended: its exit status, or the signal recorded for this process
 /// that stopped it.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Ended {
+enum Ended {
     Exit(i32),
     Signal(i32),
 }
@@ -258,7 +258,7 @@ fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
 /// The temporary directory cannot be made or the child cannot start. Where the child was not
 /// seen to stop, as [`held`] reads the supervisor's outcome and the state of the child's
 /// leader behind it, the copy is kept, through [`Scratch::kept`], and the refusal names it.
-pub(super) fn child(
+fn child(
     copy: &Scratch<'_>,
     name: &str,
     argv: &[&OsStr],

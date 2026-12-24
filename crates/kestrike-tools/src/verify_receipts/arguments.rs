@@ -124,15 +124,16 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     another expected text it is exit 2.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
-    mismatched detail states the search the lane ran under, ahead of the records the row\n\
+    mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\
     assumes: the version of Loom from the lane's pins, and that loom-env.txt of the evidence\n\
-    records no LOOM_ variable, so each model ran under its own builder's bounds. A run from a\n\
-    clean tree also refuses a LOOM_ entry of the env table of the Cargo configuration in\n\
-    effect for its copy, at exit 2 ahead of the lane, and its detail states that as well; a\n\
-    stored run's evidence states the lane's environment alone. Evidence with no loom-env.txt\n\
-    or with a variable recorded there, and a receipt whose pins name no one version of Loom,\n\
-    are exit 2. --mutant reruns each test of the selection through reproduce-test --release\n\
-    under --cfg loom and no LOOM_ variable, with a watchdog of 3600 seconds a test.\n\
+    records no LOOM_ variable in the lane's environment. A run from a clean tree reads the\n\
+    env table of the Cargo configuration in effect for its copy ahead of the lane and behind\n\
+    its steps; a LOOM_ entry at either reading is exit 2, and its detail states both readings.\n\
+    A stored run's detail says that Cargo's env table is unread, and neither detail claims\n\
+    the bounds a model ran under. Evidence with no loom-env.txt or with a variable recorded\n\
+    there, and a receipt whose pins name no one version of Loom, are exit 2. --mutant reruns\n\
+    each test of the selection through reproduce-test --release under --cfg loom and no\n\
+    LOOM_ variable, with a watchdog of 3600 seconds a test.\n\
     For the tlc lane row judges a record of the judge's profile, and exact tests are exit 2.\n\
     A stored run is judged at the path the lane wrote it to, with the receipt the lane's judge\n\
     saved there. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\

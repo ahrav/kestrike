@@ -13,8 +13,8 @@ use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_receipt::Outcome;
 use super::super::starts::Starts;
 use super::{
-    CARGO_ENV_RECORD, HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, Loom, RERUN_BUILD, WORKFLOW_VALUES,
-    bound, library, overridden, reruns,
+    HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, Loom, RERUN_BUILD, WORKFLOW_VALUES, bound, library,
+    overridden, reruns,
 };
 use crate::environ::{self, Environ};
 use crate::json::{self, Text, Value};
@@ -24,7 +24,7 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const MODULE: &str = "route_model";
 const PASSING: &str = "net::route_model::a_read_takes_one_binding";
 const CONTROL: &str = "net::route_model::negative_control_a_read_tears";
-const SEARCH: &str = "search loom v0.7.2 under each model's own bounds, with no LOOM_ variable in the lane's environment";
+const SEARCH: &str = "search loom v0.7.2: no LOOM_ variable in the lane's environment";
 
 fn inventory() -> Value {
     let text = r#"{"loom": {"route_model": {"target": "replay"}, "twice_model": {"target": "shared"},
@@ -181,7 +181,7 @@ fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_n
     let pinned = receipt(r#""- rustc 1.99.0", "- loom v0.7.2", "- release codegen units 16""#);
     let unstated = "the lane run states no effective search of Loom, so it gives no verdict: ";
     let refused = |receipt: &Value, why: &str| {
-        let reason = reason(Loom.search(evidence, receipt));
+        let reason = reason(Loom.search(evidence, receipt, false));
         assert_eq!(reason, format!("{unstated}{why}"));
     };
     let absent = "the evidence holds no loom-env.txt, in which the lane records the LOOM_ variables its environment kept";
@@ -191,8 +191,18 @@ fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_n
     let overriding = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
     refused(&pinned, overriding);
     fs::write(&kept, "").expect("the lane's record");
-    let stated = Loom.search(evidence, &pinned).expect("a stated search");
-    assert_eq!(stated.as_deref(), Some(SEARCH));
+    let stored = format!("{SEARCH}; Cargo's env table unread");
+    let marker = evidence.join("loom-cargo-env.txt");
+    for marked in [None, Some(""), Some("LOOM_MAX_DURATION\n")] {
+        if let Some(text) = marked {
+            fs::write(&marker, text).expect("a file of the recipe's former name");
+        }
+        let stated = Loom
+            .search(evidence, &pinned, false)
+            .expect("a stated search");
+        assert_eq!(stated.as_deref(), Some(stored.as_str()), "{marked:?}");
+        assert!(!stored.contains("bounds"), "a stored run claims no bounds");
+    }
     let unpinned = "the receipt's tool provenance names no one version of Loom, the line `- loom v<version>` of pins.txt";
     for pins in [
         r#""- rustc 1.99.0""#,
@@ -203,17 +213,15 @@ fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_n
         refused(&receipt(pins), unpinned);
     }
     refused(&Value::Null, unpinned);
-    let configured = evidence.join(CARGO_ENV_RECORD);
-    fs::write(&configured, "").expect("the recipe's record");
-    let stated = Loom.search(evidence, &pinned).expect("a stated search");
-    let whole = format!("{SEARCH} or in Cargo's env table");
+    let stated = Loom
+        .search(evidence, &pinned, true)
+        .expect("a stated search");
+    let whole =
+        format!("{SEARCH}, and none in Cargo's env table ahead of and behind the lane's steps");
     assert_eq!(stated.as_deref(), Some(whole.as_str()));
-    fs::write(&configured, "LOOM_MAX_DURATION\n").expect("the recipe's record");
-    let set = "loom-cargo-env.txt holds a LOOM_ entry of Cargo's env table, which Cargo gives each test it starts";
-    refused(&pinned, set);
     fs::remove_file(&kept).expect("the lane's record goes");
-    symlink(&configured, &kept).expect("a link at the lane's record");
-    let linked = reason(Loom.search(evidence, &pinned));
+    symlink(&marker, &kept).expect("a link at the lane's record");
+    let linked = reason(Loom.search(evidence, &pinned, true));
     assert!(linked.ends_with("is a symbolic link"), "{linked}");
 }
 
@@ -326,6 +334,8 @@ fn a_rerun_builds_as_the_lane_does_and_starts_under_no_loom_variable() {
         .collect();
     assert_eq!(tests, [("replay", "lib", PASSING)]);
     let bare = judge(Selection::Record("controls-alone"));
+    let unplanned = reason(Loom.planned(&run(&checkout, &caller, &bare), true));
+    assert!(unplanned.ends_with("holds no test to rerun, so no run of it rejects a mutant"));
     let none = reason(reruns(&run(&checkout, &caller, &bare), "replay"));
     assert!(
         none.ends_with("holds no test to rerun, so no run of it rejects a mutant"),
@@ -348,6 +358,12 @@ fn the_recipe_is_the_loom_job_s_steps_under_the_workflow_s_own_values() {
     }
     let (_, job) = jobs.split_once("\n  loom:\n").expect("the loom job");
     let job = job.split("\n  fuzz:\n").next().unwrap_or_default();
+    for name in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"] {
+        assert!(
+            !job.contains(name),
+            "the loom job sets {name} over the workflow's value"
+        );
+    }
     let words = job.split_whitespace().collect::<Vec<_>>().join(" ");
     let step = |step: &str| step.replace("\"$1\"", "\"$MODULE\"");
     let summary = step(

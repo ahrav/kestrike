@@ -230,7 +230,12 @@ pub(super) trait Arm {
     /// `search` supplies the search description for `Credited` and `Mismatch` details, read
     /// from the lane run's `evidence` and `receipt`. `Ok(None)` preserves the verdict and its
     /// detail. If `search` returns a `Fault`, the caller propagates it.
-    fn search(&self, _evidence: &Path, _receipt: &Value) -> Result<Option<String>, Fault> {
+    fn search(
+        &self,
+        _evidence: &Path,
+        _receipt: &Value,
+        _clean_tree: bool,
+    ) -> Result<Option<String>, Fault> {
         Ok(None)
     }
 
@@ -749,7 +754,7 @@ fn live(
     assumed: &[&str],
     mutated: bool,
 ) -> Result<Verdict, Fault> {
-    let judged_from = |evidence: &Path| {
+    let judged_from = |evidence: &Path, clean_tree: bool| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
         let module = run.judge.module.map(Text::from);
         let saved = named(evidence, "receipt.json");
@@ -757,17 +762,19 @@ fn live(
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
         let judged = verdict(run, arm, &lane, assumed, mutated)?;
-        searched(judged, assumed, || arm.search(evidence, &lane.receipt))
+        searched(judged, assumed, || {
+            arm.search(evidence, &lane.receipt, clean_tree)
+        })
     };
     if let Some(evidence) = stored {
         arm.bound(evidence)?;
-        return judged_from(evidence);
+        return judged_from(evidence, false);
     }
     arm.unstored()?;
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
-            None => judged_from(&evidence),
+            None => judged_from(&evidence, true),
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
                 Ok(Verdict::ended(run.judge, stopped, "interrupted", &reason))

@@ -3578,7 +3578,7 @@ are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
 --job <lane>`, then `--module <module>` for the jobs `loom`, `genmc`,
 `kani` and `tlc`, whose records and receipts a module keys, and for no
 other job, and a selection, `--record <record id>` or, for the
-`workspace` lane, `--package <package> --target <target>` with
+`workspace` and `loom` lanes, `--package <package> --target <target>` with
 `--test <test id>` once or more. The module's word amends the clause of
 the verification contract's specification by which a judge string keeps
 its form: the judge of a keyed job names its record's own module, and the
@@ -3692,23 +3692,27 @@ module, or exact tests of the library that holds the module as
 and a mutant run read the judged commit's targets from Cargo's metadata
 and are exit 2 where the package's library reports its tests under another
 name than the module's declared target. A credited or a mismatched detail
-states the search the lane ran under, ahead of the records the row
-assumes: `search loom v<version> under each model's own bounds, with no
-LOOM_ variable in the lane's environment`. The version is the `- loom v`
-line of the lane's pins, and the rest is what `loom-env.txt` of the
-evidence records, the file in which the lane lists the `LOOM_` variables
-that its environment kept behind their clearing. Evidence with no such
-file, or with a variable listed there, and a receipt whose pins name no
-one version of Loom, are exit 2: a run that states no search gives no
-verdict. A run from a clean tree reads the Cargo configuration in effect
-for its scratch copy ahead of the lane's first step and is exit 2 where
-its `env` table sets a `LOOM_` name, which Cargo would give each test it
-starts; it records that reading as `loom-cargo-env.txt` in the evidence,
-and its detail ends that entry with `or in Cargo's env table`. A stored
-run's evidence states the lane's environment alone, so its detail makes
-no statement on the Cargo configuration of the host that ran it. A model's
-own bounds are the ones its builder sets in the source at the judged
-commit. The recipe is the hosted `loom` job's two steps under the
+states what the run shows of Loom's search, ahead of the records the row
+assumes: `search loom v<version>: no LOOM_ variable in the lane's
+environment`, and then what was read of Cargo's `env` table. The version
+is the `- loom v` line of the lane's pins, and the rest is what
+`loom-env.txt` of the evidence records, the file in which the lane lists
+the `LOOM_` variables that its environment kept behind their clearing.
+Evidence with no such file, or with a variable listed there, and a
+receipt whose pins name no one version of Loom, are exit 2: a run that
+states no search gives no verdict. A run from a clean tree reads the
+Cargo configuration in effect for its scratch copy ahead of the lane's
+first step and again behind its steps, and is exit 2 where its `env`
+table sets a `LOOM_` name at either reading, which Cargo would give each
+test it starts; its detail ends `and none in Cargo's env table ahead of
+and behind the lane's steps`. The two readings bound the time between
+them and prove nothing of it: an entry that is set and taken out between
+them is not seen, and neither is a variable that a Cargo target runner
+sets. The detail of a stored run ends `Cargo's env table unread`, and no
+file of its evidence changes that. Neither detail states the bounds a
+model ran under: Loom takes them from the model's builder in the source
+at the judged commit wherever no `LOOM_` variable reaches the test. The
+recipe is the hosted `loom` job's two steps under the
 workflow's `STABLE`, `NIGHTLY`, `LOOM`, `CARGO_BUILD_JOBS` and
 `RUST_TEST_THREADS`, and then the lane's receipt step. `--mutant` applies
 the row's line and reruns each test of the selection through
