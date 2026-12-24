@@ -150,6 +150,12 @@
     "first_act": "RB-control-plane step 1: tell an outage from a stopped service"
   },
   {
+    "id": "status-late",
+    "earlier_ticks": null,
+    "names": "the zone and the service: `.observed_at_us` is the document's wall-clock time",
+    "first_act": "RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status"
+  },
+  {
     "id": "budget-attempts",
     "earlier_ticks": null,
     "names": "none: the gauge names no shard",
@@ -232,5 +238,11 @@
     "earlier_ticks": null,
     "names": "near: `.shards[] | select(.state == \"Enrolling\") | {shard, need, phase, host, blocker, exposure_us}`; the document prints no enrollment time",
     "first_act": "decision table of RB-route-standby-capacity: read the Enrolling rows on this document and the ones before it, then go by the row's blocker, or by its phase where it prints none"
+  },
+  {
+    "id": "standby-silent",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.blocker == \"StandbySilent\") | .shard`",
+    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation"
   }
 ]

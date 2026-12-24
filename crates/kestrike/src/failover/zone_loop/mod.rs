@@ -2,7 +2,8 @@
 //! zone's fleet directory ([`directory`]), reads evidence from its sources ([`sources`]) to form host and volume
 //! verdicts ([`evidence`]), reads the zone's store records each tick ([`observe`]), plans the tick's steps
 //! ([`plan`]), and carries them out through gated `Reconciler` steps ([`actuate`]), the replacement of a lost active
-//! volume among them ([`replace`]). The actuation feeds each step's reservation, attach, reclamation, decision and
+//! volume among them ([`replace`]). It reads a named standby whose host's reports show no waiting process as silent
+//! (`silent`). The actuation feeds each step's reservation, attach, reclamation, decision and
 //! create results and each `Reconciler` step error to the status's events. Each [`ZoneLoop::tick`] surveys
 //! the zone ([`plan`]) and builds the tick's part of the reconciler status from the survey's rows and the records and
 //! reports it read (`failover::report::status`). The caller's `now_us` supplies all loop times.
@@ -13,8 +14,9 @@
 //! `silence.silent_us <= rule.fresh_us`; a host's first report sets the baseline and leaves `advanced` false.
 //! `DirectoryState::Retired` takes precedence over both `silence` and `instance`: `host_evidence` returns `Lost`.
 //!
-//! In `actuate`, `Lost` verdicts feed the census reservation and release, and an accepted report supplies a
-//! candidate's headroom and the era of its attach entry. Store records authorize every write that changes a shard's
+//! In `actuate`, `Lost` verdicts feed the census reservation and release, the survey's silent reading feeds the
+//! reservation of a silent standby's successor (SILENT-STANDBY), and an accepted report supplies a candidate's
+//! headroom and the era of its attach entry. Store records authorize every write that changes a shard's
 //! owner, generation or attempt. In `replace`, the survey's volume judgement starts a replacement receipt, and the
 //! flip names the host of the replacement's recorded attach event the shard's owner.
 //!
@@ -47,6 +49,7 @@ pub mod observe;
 pub mod plan;
 mod reclaim;
 pub mod replace;
+mod silent;
 pub mod sources;
 pub mod status;
 
@@ -117,6 +120,7 @@ pub struct ZoneLoop<S, L> {
     detach_turns: reclaim::DetachTurns,
     fences: reclaim::Fences,
     deposing: reclaim::Deposing,
+    nominated: reclaim::Nominated,
     tried: actuate::Tried,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
@@ -179,6 +183,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             detach_turns: reclaim::DetachTurns::new(),
             fences: reclaim::Fences::new(),
             deposing: reclaim::Deposing::new(),
+            nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),
             telemetry: StatusMemory::default(),
             opened,

@@ -270,6 +270,7 @@ fn takeover_around(
     mut window: impl FnMut(&mut World),
 ) -> Restarted {
     let (card, local) = world.host(host);
+    super::fence_ahead(&world.records, world.shard, host);
     let path = takeover_of(&world.records, host);
     let store = Dropping {
         store: world.records.clone(),

@@ -158,8 +158,12 @@ pub(super) fn wait(child: &mut Child, done: impl FnMut() -> bool) -> Result<Exit
 /// `child` has not ended [`KILL_WAIT`] after its SIGKILL, and where the SIGKILL or a poll behind it
 /// fails. [`Unwaited::Failed`] where the probe fails with `ECHILD`, and where it fails otherwise with
 /// no signal recorded and the stop behind it succeeds.
-pub(super) fn kept(child: &mut Child) -> Result<bool, Unwaited> {
-    kept_by(child, state, killed, || Monotonic(Instant::now()))
+pub(super) fn kept(child: &mut Child, read: impl Fn()) -> Result<bool, Unwaited> {
+    let probe = |child: &Child| {
+        read();
+        state(child)
+    };
+    kept_by(child, probe, killed, || Monotonic(Instant::now()))
 }
 
 /// Whom a stop sends SIGKILL: the process group a leader leads, or the leader itself, which the

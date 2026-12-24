@@ -1596,13 +1596,46 @@ fn a_single_reach_owner_past_its_window_reads_recovering_with_its_row_through_th
     assert_eq!(read_at, expected);
 }
 
+/// The store fails shard 2's volume read by its request index in `answered`, an earlier tick's read log.
+/// The returned keys are the tick's reads behind the failed one. The schedule counts every store request and the
+/// log counts reads, so the index names the failed read only while the tick's reads are all the store received.
+fn tick_failing_volume_2(fixture: &mut Fixture, answered: &[Key], now_us: u64) -> (Tick, Vec<Key>) {
+    use crate::storage::store::sim::Arm;
+    let companion = Key::Volume(volume(2));
+    let at = answered.iter().position(|key| *key == companion);
+    let at = at.expect("the earlier tick read shard 2's volume record");
+    for _ in 0..at {
+        fixture.store.schedule(Arm::Pass);
+    }
+    fixture.store.schedule(Arm::Unavailable);
+    let before = super::loss::reads(&fixture.world).len();
+    let asked = fixture.store.0.borrow().asked();
+    let failed = tick(fixture, now_us);
+    let reads = super::loss::reads(&fixture.world)[before..].to_vec();
+    let asked = fixture.store.0.borrow().asked() - asked;
+    assert_eq!(
+        u64::try_from(reads.len()),
+        Ok(asked),
+        "the tick's logged reads are every request the store received"
+    );
+    assert_eq!(
+        reads.get(at),
+        Some(&companion),
+        "the request that failed is shard 2's volume read: {reads:?}"
+    );
+    assert!(
+        reads[..at].contains(&Key::Shard(Shard::new(2).unwrap())),
+        "shard 2's record read stands ahead of the failed read: {reads:?}"
+    );
+    (failed, reads[at + 1..].to_vec())
+}
+
 #[test]
 fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_read_fails() {
     use crate::failover::records::ATTEMPTS_MAX;
     use crate::failover::report::Members;
     use crate::failover::zone_loop::observe::Source;
     use crate::storage::store::StoreError;
-    use crate::storage::store::sim::Arm;
     let bumped = |fixture: &Fixture, shard: u32, times: u32| {
         let mut owner = super::observe::owner(&fixture.store);
         for _ in 0..times {
@@ -1634,11 +1667,27 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
         attempts(&every, 3),
     );
     assert!(one < two && two < three, "premise: {one}, {two}, {three}");
+    let before = super::loss::reads(&every.world).len();
     let whole = tick(&mut every, START + 200 * S).part;
     assert_eq!(
         whole.budgets.attempts,
         known(three),
         "every shard listed: the highest attempt counter of the three records"
+    );
+    let reads = super::loss::reads(&every.world)[before..].to_vec();
+    tick(&mut every, START + 210 * S);
+    tick(&mut every, START + 220 * S);
+    let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 230 * S);
+    assert!(!holed.part.flags.store, "the store flag reads false");
+    assert_eq!(
+        holed.part.budgets.attempts,
+        known(three),
+        "shard 3, listed behind the shard whose read failed, still reaches the budget"
+    );
+    let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
+    assert!(
+        third.iter().all(|key| behind.contains(key)),
+        "shard 3's records are read behind the failed read: {behind:?}"
     );
     let mut fixture = made(2);
     let before = super::loss::reads(&fixture.world).len();
@@ -1661,11 +1710,7 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
     );
     assert!(!reads.contains(&Key::Shard(Shard::new(3).unwrap())));
     tick(&mut fixture, START + 220 * S);
-    for _ in 0..companion {
-        fixture.store.schedule(Arm::Pass);
-    }
-    fixture.store.schedule(Arm::Unavailable);
-    let failed = tick(&mut fixture, START + 230 * S);
+    let (failed, _) = tick_failing_volume_2(&mut fixture, &reads, START + 230 * S);
     let row = failed.survey.status().shards[1];
     assert_eq!(
         (row.state, row.blocker),
@@ -1702,13 +1747,14 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
 /// the budget reads the edge and the row fires. On a tick whose read of shard 2's volume record fails, shard 2 is
 /// left out: the budget reads shard 1's end, one LSN below the edge, and the row stays silent. The next complete
 /// tick reads the edge again, and over the three ticks the row fires once.
+/// With every shard listed, a tick reads shard 3's records after shard 2's volume read fails, and the budget still
+/// reads `LSN_LIMIT + 1`.
 #[test]
 fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_fires_from_the_edge()
 {
     use crate::failover::records::{Ancestry, NamedCheckpoint, Record, Suffix};
     use crate::failover::report::Members;
     use crate::failover::report::alarm_tests::fired_on_parts;
-    use crate::storage::store::sim::Arm;
     const ROW: &str = "budget-lsn";
     let limit = crate::storage::LSN_LIMIT + 1;
     let edge = (limit * 9).div_ceil(10);
@@ -1748,9 +1794,25 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
     };
     let fired = |parts: &[ZonePart]| fired_on_parts(ROW, parts);
     let mut every = made(3);
+    let before = super::loss::reads(&every.world).len();
     let whole = tick(&mut every, START + 200 * S).part;
     assert_eq!(whole.budgets.lsn, known(limit), "a spent chain: ratio 1");
     assert_eq!(fired(std::slice::from_ref(&whole)), 1, "at ratio 1");
+    let reads = super::loss::reads(&every.world)[before..].to_vec();
+    tick(&mut every, START + 210 * S);
+    tick(&mut every, START + 220 * S);
+    let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 230 * S);
+    assert!(!holed.part.flags.store, "shard 2's volume read failed");
+    assert_eq!(
+        holed.part.budgets.lsn,
+        known(limit),
+        "shard 3, listed behind the shard whose read failed, still reaches the budget"
+    );
+    let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
+    assert!(
+        third.iter().all(|key| behind.contains(key)),
+        "shard 3's records are read behind the failed read: {behind:?}"
+    );
     let mut fixture = made(2);
     let before = super::loss::reads(&fixture.world).len();
     let listed = tick(&mut fixture, START + 210 * S).part;
@@ -1762,13 +1824,9 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
     );
     assert_eq!(fired(std::slice::from_ref(&listed)), 1, "at the edge");
     let reads = super::loss::reads(&fixture.world)[before..].to_vec();
-    let companion = reads.iter().position(|key| *key == Key::Volume(volume(2)));
     tick(&mut fixture, START + 220 * S);
-    for _ in 0..companion.expect("the tick read shard 2's volume record") {
-        fixture.store.schedule(Arm::Pass);
-    }
-    fixture.store.schedule(Arm::Unavailable);
-    let failed = tick(&mut fixture, START + 230 * S).part;
+    let (failed, _) = tick_failing_volume_2(&mut fixture, &reads, START + 230 * S);
+    let failed = failed.part;
     assert!(!failed.flags.store, "shard 2's volume read failed");
     assert_eq!(
         failed.budgets.lsn,
