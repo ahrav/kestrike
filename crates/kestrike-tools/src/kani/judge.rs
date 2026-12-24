@@ -86,6 +86,11 @@ pub fn check_bound(evidence: &Evidence) -> Result<String, Error> {
     }
 }
 
+/// `binds` identifies candidate evidence-digest keys for [`inputs`].
+pub(super) fn binds(name: &str) -> bool {
+    BOUND.contains(&name) || super::is_batch_file(name) || is_batch_record(name)
+}
+
 pub(crate) fn decode_error(bytes: &[u8], error: &std::str::Utf8Error) -> String {
     let at = error.valid_up_to();
     let byte = bytes[at];

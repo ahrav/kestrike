@@ -33,7 +33,7 @@ use crate::git::git_spawned;
 use crate::json::{self, Value};
 use crate::process::{self, INTERRUPT, Interrupt, Interrupted};
 use crate::python::{iterated, repr, returncode, sorted, truthy, type_name};
-use crate::rust_text::{Unreadable, code_text, lexemes, source_text, utf8_text};
+use crate::rust_text::{Lexeme, Unreadable, code_text, lexemes, source_text, utf8_text};
 use crate::text::{Text, newlines, strip_str};
 
 /// [`compiled_sources`] names these manifests first: the workspace's and those of [`COMPILED`].
@@ -179,11 +179,29 @@ pub fn build_sources(
         PACKAGES.iter().any(|package| file.starts_with(package))
             || read.iter().any(|path| file.starts_with(path))
     };
+    let kept: Vec<PathBuf> = tracked.iter().filter(held).cloned().collect();
+    for file in &kept {
+        let read = read.iter().any(|path| file.starts_with(path));
+        let link = std::fs::symlink_metadata(top.join(file));
+        if read && link.is_ok_and(|entry| entry.file_type().is_symlink()) {
+            return Err(tool_failure(format!(
+                "{} is a symbolic link among the inputs the build read, and the judge reads an \
+                 input through no link",
+                text_of(file).repr()
+            )));
+        }
+        let lone = file.parent() == Some(Path::new(""));
+        if lone && file.to_str().is_some_and(super::judge::binds) {
+            return Err(tool_failure(format!(
+                "the build read {} at the checkout's top, and a receipt binds an evidence file \
+                 under that name",
+                text_of(file).repr()
+            )));
+        }
+    }
     let manifests = std::iter::once(PathBuf::from(MANIFEST))
         .chain(reached.iter().map(|package| manifest_of(package).into()));
-    Ok(manifests
-        .chain(tracked.iter().filter(held).cloned())
-        .collect())
+    Ok(manifests.chain(kept).collect())
 }
 
 fn manifest_of(package: &str) -> String {
@@ -341,12 +359,12 @@ static KANI_CRATE: LazyLock<Regex> = LazyLock::new(|| {
 static KANITOOL: LazyLock<Regex> = LazyLock::new(|| compiled("kanitool"));
 static PROOF_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     let gap = GAP.as_str();
-    compiled(&format!(r"#{gap}*\[{gap}*\z"))
+    compiled(&format!(r"#{gap}*\[{gap}*(?:::{gap}*)?(?:r#)?\z"))
 });
 static PROOF_ITEM: LazyLock<Regex> = LazyLock::new(|| {
     let gap = GAP.as_str();
     compiled(&format!(
-        r#"\A{gap}*\]{gap}*(?:#{gap}*\[[^\]]*\]{gap}*)*(?:pub(?:{gap}*\([^)]*\))?{gap}+)?(?:(?:const|async|unsafe){gap}+)*(?:extern{gap}+(?:"[^"]*"{gap}*)?)?fn{gap}+(?:r#)?({WORD}+)"#
+        r#"\A{gap}*(?:\({gap}*\){gap}*)?\]{gap}*(?:#{gap}*\[[^\]]*\]{gap}*)*(?:pub(?:{gap}*\([^)]*\))?{gap}+)?(?:(?:const|async|unsafe){gap}+)*(?:extern{gap}+(?:"[^"]*"{gap}*)?)?fn{gap}+(?:r#)?({WORD}+)"#
     ))
 });
 
@@ -779,16 +797,22 @@ pub(crate) fn check_surface_in(
         .into_iter()
         .map(|path| top.join(path))
         .collect();
+    let recorded: BTreeSet<&Path> = read.iter().map(Path::new).collect();
     for path in &listed {
+        let relative = path.strip_prefix(top).unwrap_or(path);
         let named = declared.iter().any(|(_, held)| held == path);
-        if !named && path.extension().is_none_or(|extension| extension != "rs") {
+        let rust = path.extension().is_some_and(|extension| extension == "rs");
+        if !(rust || named || recorded.contains(relative)) {
             continue;
         }
-        let raw = source_text(path).map_err(unreadable)?;
+        let raw = match source_text(path) {
+            Ok(raw) => raw,
+            Err(Unreadable::NotUtf8(_)) if !(rust || named) => continue,
+            Err(error) => return Err(unreadable(error)),
+        };
         if !raw.contains("kani") {
             continue;
         }
-        let relative = path.strip_prefix(top).unwrap_or(path);
         let source = text_of(relative);
         let opening = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         if opening.starts_with("#!") && !opening.starts_with("#![") {
@@ -1010,6 +1034,17 @@ fn check_spellings(
     }
     let mut from = 0;
     let mut proved = None;
+    let literals: std::cell::OnceCell<Vec<(usize, usize)>> = std::cell::OnceCell::new();
+    let quoted = |at: usize| {
+        let spans = literals.get_or_init(|| {
+            lexemes(text)
+                .into_iter()
+                .filter(|(kind, _, _)| matches!(kind, Lexeme::String | Lexeme::Char))
+                .map(|(_, begin, end)| (begin, end))
+                .collect()
+        });
+        spans.iter().any(|&(begin, end)| (begin..end).contains(&at))
+    };
     while let Some(path) = word_start(&KANI_PATH, text, from) {
         from = path.get_match().end();
         if !declared {
@@ -1035,8 +1070,7 @@ fn check_spellings(
         }
         if &path[1] == PROOF {
             let found = path.get_match();
-            let named = PROOF_HEAD
-                .is_match(&text[..found.start()])
+            let named = (!quoted(found.start()) && PROOF_HEAD.is_match(&text[..found.start()]))
                 .then(|| PROOF_ITEM.captures(&text[found.end()..]))
                 .flatten();
             proved
@@ -1217,6 +1251,7 @@ pub fn check_listed(proved: &[Proved], listing: &Value) -> Result<(), Error> {
                 continue;
             };
             let last = harness.to_str().and_then(|path| path.rsplit("::").next());
+            let last = last.map(|last| last.strip_prefix("r#").unwrap_or(last));
             if let Some(count) = last.and_then(|last| counts.get_mut(last)) {
                 count.1 += 1;
             }

@@ -1347,8 +1347,8 @@ standard error and exit 2; a failed write to standard output exits 120.
 | record timeout | `--evidence`, `--index` | records the batch the total cut off | 0 |
 
 The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an interrupted run. A
-judgment that cannot read a manifest or another committed input ends with code 2 and still writes its
-report and a receipt, which binds each input it can read. A
+refused judgment whose receipt cannot read a manifest still writes its report and a receipt, which
+binds the evidence files, the catalogs, the declarations and the manifests it can read. A
 judgment keeps the first read of each evidence name that succeeds, an absent name included, so the
 receipt binds the bytes the judgment read; a name whose read was refused or failed is read again at
 the next call, and `compare` reads each of its files once through the same reader and keeps none. The
@@ -1439,22 +1439,34 @@ directory, when a build finishes: one rule, the library's path and a colon, then
 of each file the compiler read for the library and for each local package it depends on, build
 scripts included, and each path a build script asked Cargo to watch, with a space in a path written
 as `\ `. `Built::read` of `crates/kestrike-tools/src/kani/built.rs` requires that form and refuses
-a text of several lines or of none, a first word that is no path and a colon, an empty name, a
-relative path, a path with a NUL and a path that stands twice. The record states the lane's top:
+a record above 16 MiB, a text of several lines or of none, a first word that is no path and a colon,
+an empty name, a relative path, a path with a NUL and a path that stands twice. Cargo escapes a
+space and no backslash, so a backslash, a space and a slash in a row spell one name with a space
+and two names alike; the reader refuses a rule that holds them. The record states the lane's top:
 the directory above the one path that ends in `crates/kestrike/src/lib.rs`, so a judgment on
 another host reads the same names. The judge takes each path below that top, with its `.` and `..`
 steps folded, and refuses one that reaches its place through a symbolic link of the checkout or
-through a step outside the top. Each such path must be a file Git tracks or a directory with a
-tracked file below it, inside the judge's packages and outside them alike; the judgment refuses
+through a step outside the top, one that is written below the top and steps above it, whether or
+not it returns, and one whose `..` step follows a name that is no directory of the judge's
+checkout. Each such path must be a file Git tracks or a directory with a tracked file below it,
+inside the judge's packages and outside them alike; the judgment refuses
 every other path by its name, since no receipt can bind a file that Git does not track. A tracked
 file at or below a path outside the three packages is scanned and bound as a file of the packages
 is: the build script of `crates/spdk-sys` takes `crates/kestrike-tools/src/measure/sha256.rs` by
-`#[path]`, and the record names it. A path outside the top, such as a file of the build's output
-directory or an installed library, is not read. Behind the batches' judgments the judge compares
+`#[path]`, and the record names it. A tracked symbolic link at or below a path the record names
+is refused, inside the packages and outside them, and so is a file the record brings in at the
+checkout's top under a name a receipt gives an evidence file, such as `Cargo.lock`. A file the
+record names itself is scanned whatever its extension, since the record does not say which inputs
+the compiler read as Rust; one that is no UTF-8 and no declared source is passed over as data. A
+path outside the top, such as a file of the build's output directory or an installed library, is
+not read. Behind the batches' judgments the judge compares
 each batch's record with the listing's and refuses a batch whose record is absent or names another
 set of paths. A judgment of evidence with no `kani-list.d` refuses by that name.
-`committed --evidence DIR` prints the paths for the record `DIR` holds, and the packages' files
-alone where `DIR` holds none. The record names no manifest and no lock file; the judge binds the
+`committed --evidence DIR` prints the checkout paths a receipt of `DIR` binds: the declaration,
+the Verus declaration and inventory, the manifests, the packages' tracked files, the tracked files
+at or below the paths that the record of `DIR` names outside the packages, and the judge's hashed
+sources. Where `DIR` holds no record it prints the same list with no file from outside the
+packages. The record names no manifest and no lock file; the judge binds the
 manifests by its own walk and the lane keeps `Cargo.lock` and the Cargo configuration beside it. A
 file that a build script reads without asking Cargo to watch it stands in no record.
 
@@ -1480,14 +1492,18 @@ Two rules hold a declared source to the library target, and each decides what th
   no module declares, or that only a module the Kani build leaves out declares, has no key. A key and
   a source are compared with their `.` and `..` steps folded, with no symbolic link resolved, and a
   key that is absolute or climbs above the checkout names no source. The rule also holds each proof
-  the source rule can name. A proof is named where the attribute `#[kani::proof]` stands on a
-  function with a plain name: behind the attribute come only further attributes that hold no `]`
+  the source rule can name. A proof is named where the attribute `#[kani::proof]`, also written
+  `#[::kani::proof]`, `#[r#kani::proof]` or with an empty argument list, stands outside a string
+  on a function with a plain name: behind the attribute come only further attributes that hold no `]`
   inside, a visibility, `const`, `async`, `unsafe` and `extern` with its ABI, and `fn NAME`. For
   each such name a source spells, counted with repeats, the listing must hold as many harnesses
-  under the source's key whose last path segment is that name, or the judgment refuses by the
-  source, the name and both counts. So a source with one listed harness is refused where a `cfg`
-  leaves out another named proof of the same file, also where the declaration names no such
-  harness. A proof that a macro variable names (`fn $name`), one behind `cfg_attr` and one spelled
+  under the source's key whose last path segment is that name, with or without a leading `r#`, or
+  the judgment refuses by the source, the name and both counts. So a source with one listed
+  harness is refused where a `cfg` leaves out a named proof of another name in the same file, also
+  where the declaration names no such harness. The count is by the name within the file: the
+  listing gives a harness its module path and no place in the file, and the rule reads no module
+  tree, so a listed harness of the same name in another module of the file counts for a proof that
+  a `cfg` leaves out. A proof that a macro variable names (`fn $name`), one behind `cfg_attr` and one spelled
   through an import of `kani::proof` have no name for this rule; the per-file rule and the
   comparison of the harness names with the declaration hold them.
 

@@ -1403,12 +1403,19 @@ fn the_check_names_each_proof_whose_attribute_stands_on_a_plain_function() {
         format!("{proof}\n#[doc = \"a ] b\"]\nfn bracketed() {{}}\n"),
         format!("use {PROOF};\nfn imported() {{}}\n"),
         format!("{proof}\nstruct S;\nfn behind_another_item() {{}}\n"),
+        format!("#[::kani {} proof]\nfn fourth() {{}}\n", "::"),
+        format!("#[r#kani {} proof]\nfn fifth() {{}}\n", "::"),
+        format!("#[kani {} proof()]\nfn sixth() {{}}\n", "::"),
+        format!("const SHOWN: &str = r\"\n{proof}\nfn quoted() {{}}\n\";\n"),
     ]
     .concat();
     let top = checkout(&[(SOURCE, text.as_str())]);
     let proved = check_surface_in(&top, &declared(&[SOURCE], &[]), &isolated(), &[])
         .expect("the source passes");
-    let names = ["first", "second", "third", "try"].map(str::to_owned);
+    let names = [
+        "first", "second", "third", "try", "fourth", "fifth", "sixth",
+    ]
+    .map(str::to_owned);
     assert_eq!(proved, [(Text::from(SOURCE), names.to_vec())]);
 }
 
@@ -1441,6 +1448,9 @@ fn a_source_holds_a_listed_harness_for_each_proof_it_names_counted_with_repeats(
     assert_eq!(refused(held(suffixed, &["x"])), short(1, "x", 0));
     let folded = r#"{"standard-harnesses": {"./a.rs": ["m::x"], "b.rs": ["m::z"]}}"#;
     assert!(held(folded, &["x"]).is_ok());
+    let raw = r##"{"standard-harnesses": {"a.rs": ["m::r#try", "check"], "b.rs": ["m::z"]}}"##;
+    assert!(held(raw, &["try", "check"]).is_ok());
+    assert_eq!(refused(held(raw, &["try", "try"])), short(2, "try", 1));
 }
 
 fn judged(evidence: &crate::kani::evidence::Evidence) -> Option<String> {
@@ -1583,4 +1593,89 @@ fn a_declared_source_of_another_extension_is_read_as_a_rust_source_is() {
     let found = check_surface_in(&top, &declared(&[included], &[]), &isolated(), &[])
         .expect("the source passes");
     assert_eq!(found, [(Text::from(included), vec!["holds".to_owned()])]);
+}
+
+#[test]
+fn a_tracked_link_at_or_below_a_path_the_build_read_refuses_by_its_name() {
+    let none = declared(&[], &[]);
+    for (link, below) in [
+        ("crates/other/src/linked.rs", "crates/other/src"),
+        ("crates/kestrike/src/linked.rs", "crates/kestrike/src"),
+    ] {
+        let top = packaged(PACKAGE, PACKAGE);
+        put(&top, Path::new(below).join("real.rs"), b"fn f() {}\n");
+        std::os::unix::fs::symlink("real.rs", top.join(link)).expect("the link is made");
+        git(&top, &["init", "-q"]);
+        git(&top, &["add", "-A"]);
+        let real = format!("{below}/real.rs");
+        assert!(
+            check_surface_in(&top, &none, &isolated(), &[real]).is_ok(),
+            "a link the build did not read stands as a tracked file"
+        );
+        for read in [link, below] {
+            assert_eq!(
+                refused(check_surface_in(
+                    &top,
+                    &none,
+                    &isolated(),
+                    &[read.to_owned()]
+                )),
+                format!(
+                    "'{link}' is a symbolic link among the inputs the build read, and the \
+                     judge reads an input through no link"
+                ),
+                "{read}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_input_at_the_top_under_a_name_a_receipt_gives_an_evidence_file_refuses() {
+    let none = declared(&[], &[]);
+    for name in ["Cargo.lock", "kani-list.d", "kani-2.txt", "report.json"] {
+        let top = checkout(&[(name, "held\n"), ("crates/other/Cargo.lock", "held\n")]);
+        assert!(check_surface_in(&top, &none, &isolated(), &[]).is_ok());
+        let nested = ["crates/other/Cargo.lock".to_owned()];
+        assert!(check_surface_in(&top, &none, &isolated(), &nested).is_ok());
+        assert_eq!(
+            refused(check_surface_in(
+                &top,
+                &none,
+                &isolated(),
+                &[name.to_owned()]
+            )),
+            format!(
+                "the build read '{name}' at the checkout's top, and a receipt binds an evidence \
+                 file under that name"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_file_the_record_names_is_scanned_whatever_its_extension_and_a_data_file_passes() {
+    let stub = "fn f() { kani::stub(); }\n";
+    let none = declared(&[], &[]);
+    for included in [
+        "crates/kestrike/src/helper.inc",
+        "crates/other/src/helper.inc",
+    ] {
+        let top = checkout(&[(included, stub)]);
+        put(&top, "crates/other/data.bin", b"kani\xff");
+        git(&top, &["add", "-A"]);
+        let inside = included.starts_with("crates/kestrike/");
+        assert!(
+            check_surface_in(&top, &none, &isolated(), &[]).is_ok(),
+            "an unrecorded file of another extension stays unread"
+        );
+        let read = [included.to_owned(), "crates/other/data.bin".to_owned()];
+        assert_eq!(
+            refused(check_surface_in(&top, &none, &isolated(), &read)),
+            format!("{included}:1 uses kani:: outside the declared sources"),
+            "{inside}"
+        );
+        let data = ["crates/other/data.bin".to_owned()];
+        assert!(check_surface_in(&top, &none, &isolated(), &data).is_ok());
+    }
 }
