@@ -1329,9 +1329,12 @@ build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
 of another by name, `Schema { found: <n> }`, ahead of the key lookup and
-the tag. The status line and `status.json` carry the same fields under
-every schema, and the `format` of `status.json` numbers that document
-alone.
+the tag. The status line carries the same fields under every schema.
+`status.json` prints under `part` one count for each label of the schema
+its build seals, so a build of schema 5 prints
+`part.blockers.standby-silent` and a build of schema 4 prints no such
+member, each under `format` 5: the `format` of `status.json` numbers the
+document's other members.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose
@@ -1363,9 +1366,15 @@ among them, until a later tick replaces or removes it.
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at
 every tick and writes a fresh and complete `status.json`. The evaluator
-accepts no status of the zone from that start on, so `status-absent` fires
-after its window and every other row that reads the status stays quiet,
-the pages among them, as each row's `missing` member states. Before the
+accepts no status of the zone from that start on, so `status-late` fires
+20 s and `status-absent` 60 s behind the last status it accepted, and
+every other row that reads the status stays quiet,
+the pages among them, as each row's `missing` member states. An evaluator
+that holds both readers, as the next sentences ask, raises the same two
+rows from the earlier reader's catalog behind every change of the schema,
+a step up and a return alike, while the reader of the running schema
+accepts each status: those tickets show the change, and by themselves
+they tell no missing reader from a kept earlier one. Before the
 first start of a reconciler executable in a zone, read the schema that
 executable seals from that executable, with `--version` run from the file
 ahead of its install (its line `family=status.sealed writes=<n>-<n>` names
@@ -1683,7 +1692,7 @@ further page:
 | `<failure>` | What ended the listing |
 | --- | --- |
 | `<action> failed at Credentials after <time>: <kind>` | The read of the instance role's credentials failed ahead of that page's request, which did not go to EC2; an earlier page of the listing can have. [Credential read](#credential-read) lists the kinds. |
-| `<action> failed at Connect after <time>: <kind>` | The call ended ahead of its first request byte: a name lookup, a connect or a TLS handshake failed, or the listing's deadline had passed. |
+| `<action> failed at Connect (step: <step>) after <time>: <kind>` | The call ended ahead of its first request byte: a name lookup, a connect or a TLS handshake failed, or the listing's deadline had passed. `<step>` names the part of the connection's setup the call ended in, `lookup`, `connect`, `handshake` or `unknown-issuer` ([Name service and network path](#name-service-and-network-path)); a line that reads `failed at Connect after <time>: <kind>` names none. |
 | `<action> failed at Exchange after <time>: <kind>` | The request may have reached EC2 and no whole reply arrived. `timed out` is the listing's deadline; `connection reset` and `unexpected end of file` are a reply that broke off. |
 | `<action> answered HTTP <status> with the code <code>` | EC2 refused the request. `<code>` is the error code of its reply, such as `UnauthorizedOperation` for an action the role lacks, `RequestLimitExceeded` for a throttle, `AuthFailure` for credentials EC2 could not validate and `RequestExpired` for a request time outside the window EC2 accepts. |
 | `<action> answered HTTP <status> with no error code` | A reply of another status whose body holds no EC2 error code of at most 64 letters, digits and periods. |
@@ -1916,8 +1925,16 @@ adds one keeps it above what a run takes:
   has compared them, it holds one descriptor for each of its three input
   files and one for each directory of each file's path, the root among them,
   so three files under `/etc/kestrike-reconciler` take twelve beside the
-  streams and the state directory's own. A start that meets the limit there
-  exits 2, which the unit leaves to an operator. These are counts of the
+  three streams, and the load passes from a limit of 16. Behind the lock
+  the check opens the state directory and walks each input's path once
+  more while the load's twelve are held, so the least limit that starts is
+  21, and `4k + 9` with `k` directories in the inputs' path. A limit of 15
+  or less ends the start at exit 2 in the load, with
+  `Too many open files (os error 24)` on the line of the file it could not
+  open; 16 and 17 end it at exit 4, on the state directory's line; 18 to
+  20 end it at exit 2 with
+  `configuration file: Too many open files (os error 24)`, the check's
+  walk. The unit leaves both exits to an operator. These are counts of the
   runs measured and of the code, and no bound of a run. The
   operation that meets a limit names the exit. An open of the state
   directory's files at a start or at a publish ends the run at exit 4 with
@@ -2098,18 +2115,26 @@ What a failure of the name service or of the path reads as:
   the call ended before its lookup, or at a setup error that carries no
   step. A `TimedOut` names the step in which the call's one deadline ran
   out, and the steps ahead of it drew on the same deadline.
-- Under a run nothing is printed for a failed read. The status line
+- Under a run a failed listing names the step in its line, as
+  `tick <n>: instances: DescribeInstanceStatus failed at Connect (step: lookup) after <time>: <kind>`,
+  with the steps and kinds above, and a failed store read prints
+  `returned Unsent` for a call that ended ahead of its first request byte,
+  with no step ([Failed reads](#failed-reads)). The status line
   leaves the source out of `complete=`, the shards whose reads failed
   read `Unobserved` with the blocker `StoreUnavailable`. A tick that
   lasts longer than `tick_us`, by a lookup wait or by any other cause,
   prints `tick N took ... us, longer than tick_us`.
 
-Two reads on the reconciler's host tell these apart from a store that
-fails. Make each a few times, since one answer in many can be the slow
-one, with the shell variable `region` set to the configured `region`:
+Two reads on the reconciler's host tell these apart from a store or a
+provider that fails. Make each a few times, since one answer in many can
+be the slow one, with the shell variable `region` set to the configured
+`region` and `service` to the endpoint that the failed line names:
+`dynamodb` for a line of the store, `DescribeTable` at a start and
+`GetItem` under a run, and `ec2` for a listing's line,
+`DescribeInstanceStatus`, `DescribeVolumes` or `DescribeVolumeStatus`:
 
 ```sh
-endpoint="dynamodb.${region:?}.amazonaws.com"
+endpoint="${service:?}.${region:?}.amazonaws.com"
 time getent ahosts "$endpoint"
 openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
   </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject

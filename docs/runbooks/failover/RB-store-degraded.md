@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes. |
 | Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
 | Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 1). |
-| Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
+| Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`); the line of a failed open of the store table at a start of the reconciler, which step 3 of RB-control-plane sends to step 1 (behind `status-absent`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
 ## What the code does during an outage
@@ -164,7 +164,9 @@
       connect names the host's network path. Escalate to `{escalation_network}` with the line and the two
       readings, tell `{escalation_owner}`, and send `{escalation_store}` the provider's check alone: the store
       holds no act for it. Change no resolver file and no trust store under this runbook. Where the line names
-      neither step and both readings are clean, take the branch for every other stopped state.
+      neither step and both readings are clean, escalate to `{escalation_owner}` with the line, the provider's
+      check and both readings, and go on to step 2. In each case of this branch issue no start and stop
+      nothing: the unit starts again by itself every 75 s and opens the table once the open's call answers.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
       service answered with an error code, or with a table that fails the open checks. A code that ends in
       `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
@@ -173,10 +175,13 @@
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
-      hosts.
-    - Every other stopped state has a cause of its own, exit 1 with `stage: Credentials` in a
-      `DescribeTable call failed` line among them: there the service's read of its instance role's credentials
-      failed before any request to the store, which no store outage gives. Follow
+      hosts. Issue no start and stop nothing for a unit that ended on such a line.
+    - Exit 1 with `stage: Credentials` in a `DescribeTable call failed` line: the service's read of its
+      instance role's credentials failed before any request to the store, which no store outage gives
+      ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}`
+      with the line, issue no start and stop nothing: the unit starts again by itself every 75 s. Go on to
+      step 2 for the outage with the hosts' entries.
+    - Every other stopped state has a cause of its own. Follow
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 for the outage with the hosts' entries.
   - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the

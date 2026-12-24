@@ -14,7 +14,7 @@
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. `status.json` prints those two fields as `part.hosts.silent` and `part.events.refused.tag` ([reading the reconciler status](README.md#reading-the-reconciler-status)); or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
-| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_store}` for an overrun whose store reads took the tick's time ([a late status](#a-late-status)); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
+| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_store}` for an overrun whose store reads took the tick's time ([a late status](#a-late-status)); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 2, a listing's `failed at Connect` beside a passing CLI listing; step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
 | Entry points | `enumeration-unlisted`, `status-absent`, `status-late` (ticket, this slug); the control-plane guide's rows `sources-unread`, `instances-unread` and `volumes-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
@@ -196,8 +196,15 @@
   A service started on another
   build can seal another schema than the evaluator's reader accepts; that reader refuses each status by name,
   `Schema { found: <n> }`, while the unit, the line and `status.json` read as on any other day, and from that
-  start `status-absent` is the one row of the status that fires
-  ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line,
+  start `status-late` and `status-absent` are the rows of the status that fire, 20 s and 60 s behind the last
+  status that reader accepted
+  ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). An evaluator that holds
+  both readers raises the same two rows from the earlier reader's catalog behind every change of the schema, a
+  return among them, while the reader of the running schema accepts each status: the ticket alone tells no
+  missing reader from a kept earlier one. The record of the status reader entry that covers the running file
+  ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares))
+  states whether the reader of the schema this run seals was shown ahead of the install: name that record, or
+  that none covers the file, in the escalation. Record the line,
   the start's count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start
   followed a change of the binary, with the time of that change held to the start as a count of the same
   epoch; the service runs as built, so
@@ -345,9 +352,16 @@
   - `failed at Connect` or `failed at Exchange`: the name lookup, the connection or the listing's deadline
     (`timed out`) on the reconciler host's road to EC2. Where the CLI listing of the same action fails as
     well, with a server fault, a timeout or a connection failure and no denial or throttle of the read
-    profile, escalate to `{escalation_provider}`; in every other case, to `{escalation_owner}`, each with the
+    profile, escalate to `{escalation_provider}` with the line. Where the CLI listing passes and the line
+    reads `failed at Connect`, the call ended on `{reconciler_host}` ahead of its first request byte, and the
+    line's `(step: <step>)` names the part where it holds one: make the two reads of
+    [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
+    times each, with EC2's endpoint `ec2.{region}.amazonaws.com` in the place of the store's, escalate to
+    `{escalation_network}` with the line and both readings, and tell `{escalation_owner}`. Change no resolver
+    file and no trust store under this runbook. In every other case escalate to `{escalation_owner}` with the
     line. A status of 500 or above, with or without a code and other than `RequestLimitExceeded`, is a
-    server fault of EC2 and goes the same two ways.
+    server fault of EC2 and goes to `{escalation_provider}` or to `{escalation_owner}` by the CLI listing, as
+    above.
   - `holds a further page behind the page bound of <pages>`: the `pages` stop. Compare the counts with what
     `pages` covers, as below.
   - `item <n> of <action> is a row the listing cannot read ...`,
@@ -670,7 +684,17 @@
     `unknown-issuer`, an issuer that is no public authority, or an `openssl` read that does not connect names
     the host's network path. Escalate either to `{escalation_network}` with the line and the two readings, tell
     `{escalation_owner}`, and issue no start while either is named: a start ends the same way while the fault
-    stands. Change no resolver file and no trust store under this runbook. In every other case:
+    stands. Change no resolver file and no trust store under this runbook. A line
+    `store table ...: DescribeTable returned ...` or `store table ...: DescribeTable reply is unusable`, and a
+    `DescribeTable call failed` line with `stage: Exchange`, is the line of a failed open of the store table:
+    the branch of [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) for a unit that
+    ended by exit 1 judges it and names its party. Issue no start for it, and this step's Deviation stops no
+    such unit: the unit starts again by itself every 75 s and opens the table once the store answers the open.
+    A `DescribeTable call failed` line with `stage: Credentials`: the read of the instance role's
+    credentials failed ahead of any request to the store
+    ([the reconciler guide](../../agents/reconciler.md#credential-read)); escalate to `{escalation_owner}` with
+    the line, issue no start and stop nothing. Where the journal already holds two runs in a row that ended by
+    exit 1, issue no start either. In every other case:
     `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 75 s).
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
@@ -921,7 +945,10 @@
     document in place as the baseline, wait for a document of that `InvocationID` whose `tick` reads two or more
     above the baseline and that still shows the refusal, and take the journal's line at the place of that document's tick, with the path
     `{directory_file}`, in the journal of the invocation that reads `active` under one `InvocationID` ahead of
-    that read and ahead of the restore. Where that later document admits the file, repair nothing. Where no
+    that read and ahead of the restore. The line's path is the file the unit rereads, the `directory` of the
+    `{config}` it loaded at its start: repair only where that path equals `{directory_file}` and the path the
+    repair names, and where it differs repair nothing, leave the unit running and escalate to
+    `{escalation_owner}` and `{escalation_security}` with the line and both paths. Where that later document admits the file, repair nothing. Where no
     such document comes within three tick periods of the baseline, or one of the three things the rules ask is not shown, repair
     nothing, release `{directory_lock}`, leave the unit running and escalate to `{escalation_owner}`, with
     the line where one was read. The lock is held through the restore.
@@ -1076,7 +1103,10 @@
   starts the unit on that delay alone.
 - **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
   outside 2 to 4 or by a signal, whether or not the two match: stop the unit
-  (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`.
+  (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`. A run that ended by exit 1
+  on a line that the Action sends to RB-store-degraded step 1 or to `{escalation_owner}` as a failed credential
+  read is not stopped here, however many such runs stand in a row: its party holds the line, and a stopped
+  unit would not open the table when the cause ends.
 - **Retry or reconcile:** at most one start per repair, and no repair and no start without the Action's read of
   step R1's evidence immediately ahead of it: where a record of step R1 holds the unit at that read, or the read
   does not show that none does, start nothing and repair nothing.
