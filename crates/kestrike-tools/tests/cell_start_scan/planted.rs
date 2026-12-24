@@ -1,6 +1,6 @@
 use super::planted_trees;
-use super::rows::{FUNCTIONS, KINDS, REFUSED};
-use super::scan::{Start, parsed, starts};
+use super::rows::{FUNCTIONS, KINDS, REFUSED, START_FORM, START_PLANTS, START_READS};
+use super::scan::{Start, form_starts, parsed, starts};
 
 #[test]
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
@@ -33,7 +33,7 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         ),
         (
             "fn case() {\n    let _ = spawn_quiet();\n    command.spawn();\n}\n",
-            &[(3, ".spawn()", false)],
+            &[(2, "let _ = spawn_quiet", false), (3, ".spawn()", false)],
         ),
         (
             "fn case() {\n    use super::binding::spawn_quiet;\n    command.spawn();\n}\n",
@@ -589,17 +589,8 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     for (row, (text, expected)) in KINDS.into_iter().enumerate() {
         let row = row + 1;
         let bare = starts(text);
-        let read = bare.as_ref().map_err(String::clone).map(|read| {
-            read.iter().map(|start| {
-                let guard = start.credit.as_ref().map(|credit| format!("|{credit}"));
-                format!(
-                    "{}|{}{}",
-                    start.line,
-                    start.token,
-                    guard.unwrap_or_default()
-                )
-            })
-        });
+        let read = bare.as_ref().map_err(String::clone);
+        let read = read.map(|read| listed(read).into_iter());
         let expected = expected.split_terminator(", ").map(str::to_owned);
         differ(
             &mut failed,
@@ -650,6 +641,40 @@ fn placed(read: &[Start], by: usize) -> Vec<String> {
         format!("{line} {} {} {credit:?}", start.function, start.token)
     });
     placed.collect()
+}
+
+fn listed(read: &[Start]) -> Vec<String> {
+    let listed = read.iter().map(|start| {
+        let guard = start.credit.as_ref().map(|credit| format!("|{credit}"));
+        let (line, token) = (start.line, &start.token);
+        format!("{line}|{token}{}", guard.unwrap_or_default())
+    });
+    listed.collect()
+}
+
+#[test]
+fn the_start_scan_credits_a_start_function_s_starts_to_its_guard_parameter_in_a_binding_form_alone()
+{
+    let rows = |rows: &str| -> Vec<String> {
+        let rows = rows.split_terminator(", ").map(str::to_owned);
+        rows.collect()
+    };
+    let read = |read: Result<Vec<Start>, String>| read.map(|read| listed(&read).into_iter());
+    let (form, other) = START_READS;
+    let mut failed = Vec::new();
+    let row = "the baseline as a binding form".to_owned();
+    differ(&mut failed, row, read(form_starts(START_FORM)), rows(form));
+    let row = "the baseline as another source".to_owned();
+    differ(&mut failed, row, read(starts(START_FORM)), rows(other));
+    for (row, (held, planted, expected)) in START_PLANTS.into_iter().enumerate() {
+        let row = format!("start plant {}", row + 1);
+        let text = START_FORM.replacen(held, planted, 1);
+        if text == START_FORM {
+            failed.push(format!("{row}: the baseline holds no {held:?}"));
+        }
+        differ(&mut failed, row, read(form_starts(&text)), rows(expected));
+    }
+    assert_eq!(failed, Vec::<String>::new());
 }
 
 fn differ<T: PartialEq + std::fmt::Debug>(
