@@ -339,16 +339,17 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
     }
 }
 
-/// A listing that names a volume in two forms is fed as no listing to a memory that a whole listing fed one tick
-/// period earlier, as the loop reads tick after tick on one memory. The earlier listing shows the volume in
-/// state `error` and starts its run. The refused listing leaves the memory no row of the volume and no health
-/// for its observation, and a whole listing behind it under the same observation number starts the run anew, so
-/// the volume reads `Impaired` there. The control feeds the same listing with the pair in one form: it continues
-/// the run, and the volume reads `Lost` behind the same whole listing. Each of the four ways in which two rows
-/// of one volume differ reads as the first does.
+/// A refused listing is fed as no listing to a memory that a whole listing fed one tick period earlier, as the
+/// loop reads tick after tick on one memory. The earlier listing shows the volume in state `error` and starts
+/// its run. A listing that names the volume in two forms, and a failed one, each leave the memory no row of the
+/// volume and no health for the observation, and a whole listing behind either under the same observation number
+/// starts the run anew, so the volume reads `Impaired` there. The two forms differ in the capacity, which the
+/// memory does not read, so a read that fed the rows and then refused them would show the volume listed. The
+/// control feeds the same listing with the pair in one form: it continues the run, and the volume reads `Lost`
+/// behind the same whole listing.
 #[test]
-fn a_listing_in_two_forms_behind_a_whole_one_feeds_the_memory_no_listing_and_ends_the_error_run() {
-    let scratch = Scratch::new("verdict-two-forms-fed");
+fn a_refused_listing_behind_a_whole_one_feeds_the_memory_no_listing_and_ends_the_error_run() {
+    let scratch = Scratch::new("verdict-refused-fed");
     let service = load(&scratch.config(|_| {})).unwrap();
     let bounds = &service.bounds;
     let later_us = NOW_US + bounds.config().tick_us;
@@ -357,43 +358,36 @@ fn a_listing_in_two_forms_behind_a_whole_one_feeds_the_memory_no_listing_and_end
     let other = || volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Ok);
     // What a memory reads for the volume behind `middle`, fed as the second observation one tick period
     // behind a whole listing, and then behind a whole listing under that same observation number.
-    let behind = |middle: Vec<ListedVolume>| {
+    let behind = |middle: Result<Vec<ListedVolume>, Unlisted>| {
         let mut memory = VolumeMemory::new(bounds);
         let whole = vec![errored(), other()];
-        let taken = volume_read(&mut memory, Ok(whole.clone()), 1, NOW_US);
-        assert_eq!(taken, Ok(whole));
+        let first = volume_read(&mut memory, Ok(whole.clone()), 1, NOW_US);
+        assert_eq!(first, Ok(whole));
         assert_eq!(memory.health(id, 1), Some(Health::Impaired));
-        let taken = volume_read(&mut memory, Ok(middle), 2, later_us);
-        let read = (memory.listed(id, 2), memory.health(id, 2));
+        let taken = volume_read(&mut memory, middle, 2, later_us);
+        let held = (memory.listed(id, 2), memory.health(id, 2));
         let again = volume_read(&mut memory, Ok(vec![errored()]), 2, later_us);
         assert_eq!(again, Ok(vec![errored()]));
-        (taken, read, memory.health(id, 2))
+        (taken, held, memory.health(id, 2))
     };
-    let seconds = [
-        volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Warning),
-        ListedVolume {
-            attachments: vec!["i-0000000000000000b".to_owned()],
-            ..errored()
-        },
-        ListedVolume {
-            units: 65,
-            ..errored()
-        },
-        ListedVolume {
-            layout: Some(bounds.config().replacement),
-            ..errored()
-        },
+    let resized = ListedVolume {
+        units: 65,
+        ..errored()
+    };
+    let refused = [
+        ("two forms", Ok(vec![errored(), other(), resized])),
+        ("a failed listing", Err(Unlisted)),
     ];
-    for second in seconds {
-        let (taken, read, restarted) = behind(vec![errored(), other(), second.clone()]);
-        assert_eq!(taken, Err(Unlisted), "{second:?}");
-        assert_eq!(read, (false, None), "{second:?}");
-        assert_eq!(restarted, Some(Health::Impaired), "{second:?}");
+    for (case, middle) in refused {
+        let (taken, held, restarted) = behind(middle);
+        assert_eq!(taken, Err(Unlisted), "{case}");
+        assert_eq!(held, (false, None), "{case}");
+        assert_eq!(restarted, Some(Health::Impaired), "{case}");
     }
     let one_form = vec![errored(), other(), errored()];
-    let (taken, read, continued) = behind(one_form.clone());
+    let (taken, held, continued) = behind(Ok(one_form.clone()));
     assert_eq!(taken, Ok(one_form));
-    assert_eq!(read, (true, Some(Health::Lost)));
+    assert_eq!(held, (true, Some(Health::Lost)));
     assert_eq!(continued, Some(Health::Lost));
 }
 
@@ -700,24 +694,29 @@ fn the_command_line_takes_the_word_with_its_configuration() {
     );
 }
 
+/// The body of the function of `main.rs` that `opening` opens, to the line ahead of its closing brace.
+fn body<'a>(main: &'a str, opening: &str) -> &'a str {
+    let (_, rest) = main.split_once(opening).expect(opening);
+    rest.split_once("\n}\n").expect(opening).0
+}
+
+const ENTRY: &str = "\nfn main() -> ExitCode {\n";
+const COMMAND: &str = "\nfn verdict(service: &Service) -> u8 {\n";
+
 /// No write, at the binary: the body of `fn verdict` in `main.rs` and the statements of `fn main` ahead of its
 /// dispatch name nothing through which the binary opens the state directory or the store table. The names are
 /// the ones `fn init` and `fn run` reach the two by: `State` and `.state(` in the first, `aws::table` and
 /// `run::` in the second. The case finds each name in that function's body through the cut it bans the name
 /// with, so a cut that took no text fails here. No case runs `fn verdict`, whose listing calls the provider, so
-/// this one reads names; it holds no statement's text, and
-/// `the_dispatch_hands_the_verdict_command_to_fn_verdict_alone` holds the arms of the dispatch.
+/// this one reads names, and `the_dispatch_hands_the_verdict_command_to_fn_verdict_alone` holds the arms of the
+/// dispatch and the last statement of `fn verdict`.
 #[test]
 fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its_verdict() {
     let main = include_str!("main.rs");
-    let body = |opening: &str| {
-        let (_, rest) = main.split_once(opening).expect(opening);
-        rest.split_once("\n}\n").expect(opening).0
-    };
-    let entry = body("\nfn main() -> ExitCode {\n");
-    let command = body("\nfn verdict(service: &Service) -> u8 {\n");
-    let init = body("\nfn init(service: &Service) -> u8 {\n");
-    let run = body("\nfn run(service: &Service) -> u8 {\n");
+    let entry = body(main, ENTRY);
+    let command = body(main, COMMAND);
+    let init = body(main, "\nfn init(service: &Service) -> u8 {\n");
+    let run = body(main, "\nfn run(service: &Service) -> u8 {\n");
     let opened = [
         ("State", init),
         (".state(", init),
@@ -747,18 +746,20 @@ fn dispatched(main: &str) -> Vec<(&str, &str)> {
 
 /// The dispatch arm, at the binary: `fn main` hands the `verdict` command to `fn verdict` and to no other
 /// function, hands `fn verdict` no other command, names the command's variant in that one arm alone, and calls
-/// what the dispatch bound over the loaded configuration as its last statement. No case runs `fn verdict`, whose
-/// listing calls the provider, so this one reads the arms as text. The control plants `fn run` in the arm of the
-/// `verdict` command, and the same reading names it.
+/// what the dispatch bound over the loaded configuration as its last statement; and `fn verdict` ends in the
+/// call of `process::verdict` over the zone's bounds and its volume listing, so it hands the command on to no
+/// other function of the binary. No case runs `fn verdict`, whose listing calls the provider, so this one reads
+/// the arms and the two statements as text. The control plants `fn run` in the arm of the `verdict` command, and
+/// the same reading names it.
 #[test]
 fn the_dispatch_hands_the_verdict_command_to_fn_verdict_alone() {
     let main = include_str!("main.rs");
     let arms = [("Init", "init"), ("Run", "run"), ("Verdict", "verdict")];
     assert_eq!(dispatched(main), arms);
     assert_eq!(main.matches("Command::Verdict").count(), 1);
-    let (_, entry) = main.split_once("\nfn main() -> ExitCode {\n").unwrap();
-    let (entry, _) = entry.split_once("\n}\n").unwrap();
-    assert!(entry.ends_with("\n    ExitCode::from(serve(&service))"));
+    assert!(body(main, ENTRY).ends_with("\n    ExitCode::from(serve(&service))"));
+    let last = "\n    process::verdict(service.bounds(), &mut volumes)";
+    assert!(body(main, COMMAND).ends_with(last));
     let arm = "Command::Verdict { config } => (config, verdict),";
     let planted = main.replacen(arm, "Command::Verdict { config } => (config, run),", 1);
     let wrong = [("Init", "init"), ("Run", "run"), ("Verdict", "run")];

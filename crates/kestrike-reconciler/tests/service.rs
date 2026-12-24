@@ -345,10 +345,11 @@ fn child_of(name: &str) -> Option<PathBuf> {
 }
 
 /// A child case runs its scenario only where the command line holds its name as the first argument and `--exact`
-/// as the second ([`child_of`]). Under [`CHILD`], with the two words in the other order or behind another
-/// option, libtest still selects the one case, and each of the three children returns at once: the case passes
-/// and the process exits 0. A child that went on would end on a variable or a file that no parent gave it, with
-/// libtest's status.
+/// as the second ([`child_of`]). Under [`CHILD`], with one of the two words or both elsewhere, libtest still
+/// selects the one case, and each of the three children returns at once: the case passes and the process exits
+/// 0. A child that went on would end on a variable or a file that no parent gave it, with libtest's status.
+/// The four command lines move the two words together, in the other order and behind another option, and
+/// each alone, `--exact` from its place behind the name and the name from its place ahead of `--exact`.
 #[test]
 fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
     let scratch = Scratch::new("child-guard");
@@ -356,6 +357,8 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         let lines = [
             ["--exact", name, "--nocapture", "--test-threads", "1"],
             ["--nocapture", name, "--exact", "--test-threads", "1"],
+            [name, "--nocapture", "--exact", "--test-threads", "1"],
+            ["--nocapture", "--exact", name, "--test-threads", "1"],
         ];
         for words in lines {
             let output = Command::new("/proc/self/exe")
