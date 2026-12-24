@@ -1264,13 +1264,14 @@ fn a_root_with_a_long_header_and_a_long_message_is_read_as_a_root() {
 
 /// The tool's run in a clone of the scratch repository, made in a directory of its own. `tip`
 /// and `base` are the words that `git clone` and the fetch of the branch `base` take ahead of
-/// the source, a depth among them.
+/// the source, a depth among them. The source is the repository's path with `--no-local`:
+/// Git copies a local source whole otherwise, whatever depth the clone names.
 fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
     let clone = repo.temp.join(name);
     let path = clone.to_str().expect("the scratch path is UTF-8");
-    let source = format!("file://{}", repo.repo.display());
-    let first: &[&str] = &["clone", "-q"];
-    repo.git(&[first, tip, &[source.as_str(), path]].concat());
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
+    let first: &[&str] = &["clone", "-q", "--no-local"];
+    repo.git(&[first, tip, &[source, path]].concat());
     let second: &[&str] = &["-C", path, "fetch", "-q"];
     repo.git(&[second, base, &["origin", "base:base"]].concat());
     let mut command = repo.command(BINARY);

@@ -427,7 +427,7 @@ fn a_git_that_ignores_the_lazy_fetch_variable_fetches_no_object_of_a_partial_clo
     let repo = passing("no-python-partial");
     repo.git(&["config", "uploadpack.allowFilter", "true"]);
     let clone = repo.temp.join("clone");
-    let url = format!("file://{}", repo.repo.display());
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
     let git = |directory: &Path, args: &[&str]| {
         let mut git = repo.command("git");
         let done = git.current_dir(directory).args(args).output();
@@ -436,9 +436,10 @@ fn a_git_that_ignores_the_lazy_fetch_variable_fetches_no_object_of_a_partial_clo
     let cloned = [
         "clone",
         "-q",
+        "--no-local",
         "--filter=blob:none",
         "--no-checkout",
-        &url,
+        source,
         "clone",
     ];
     assert!(git(&repo.temp, &cloned));
@@ -1089,8 +1090,8 @@ fn the_parentless_commits_of_a_shallow_base_are_read_by_one_child() {
     let tip = repo.commit(&[("notes.txt", "o\n")]);
     let clone = repo.temp.join("ends");
     let path = clone.to_str().expect("the scratch path is UTF-8");
-    let source = format!("file://{}", repo.repo.display());
-    repo.git(&["clone", "-q", "--depth", "3", &source, path]);
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
+    repo.git(&["clone", "-q", "--no-local", "--depth", "3", source, path]);
     let ends = repo.git(&["-C", path, "rev-list", "--max-parents=0", &base]);
     assert_eq!(ends.lines().count(), 2, "{ends}");
     let batches = Cell::new(0);
