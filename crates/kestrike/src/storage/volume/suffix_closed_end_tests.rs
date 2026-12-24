@@ -10,7 +10,6 @@
 //! | at the end or two above it, in each state | another session's suffix, opened warm | opens, applies nothing of it | [`another_sessions_suffix_closes_its_predecessors_end`] |
 //! | at the end, in each state | another session's suffix, opened cold, or with no block | opens, applies nothing of it | [`another_sessions_suffix_closes_its_predecessors_end`] |
 //! | just below the end, unreadable or disputed | another session's suffix | holds | [`a_block_below_a_closed_end_holds`] |
-//! | a failed command over the end | another session's suffix | holds | [`a_failed_command_over_a_closed_end_holds_by_its_block_below`] |
 //! | at the end, unreadable | the same session's extension, a held start, a start with no suffix | holds | [`an_end_no_other_sessions_suffix_follows_stays_open`] |
 //! | at the end, unwritten or disputed | nothing | the unwritten tail opens behind its second read, the disputed block holds | [`the_last_suffix_keeps_its_unwritten_tail_and_its_second_read`] |
 //!
@@ -811,6 +810,7 @@ fn another_sessions_suffix_closes_its_predecessors_end() {
     }
     // The command that fails over blocks 2 and 3 leaves no block below the end unread.
     arms.push((Behind::Warm, END + 2, State::Unreadable, TWO_BLOCKS));
+    arms.push((Behind::Warm, END, State::Unreadable, TWO_BLOCKS));
     each(&arms, |arm| arm.opens_without_them((1, 1)));
 }
 
@@ -821,9 +821,9 @@ fn a_block_below_a_closed_end_holds() {
 }
 
 #[test]
-fn a_failed_command_over_a_closed_end_holds_by_its_block_below() {
-    let over = (Behind::Warm, END, State::Unreadable, TWO_BLOCKS);
-    each(&[over], Arm::holds);
+fn a_failed_command_that_ends_at_a_closed_end_holds() {
+    let below = (Behind::Warm, END - 1, State::Unreadable, TWO_BLOCKS);
+    each(&[below], Arm::holds);
 }
 
 #[test]

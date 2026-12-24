@@ -3121,6 +3121,16 @@ impl<'w> Serving<'w> {
         bounds: crate::storage::checkpoint::SuffixBounds,
         ends: &[(u64, u64)],
     ) -> bool {
+        let opened = self.open_suffix_refusal(records, bounds, ends);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
+    fn open_suffix_refusal(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused, open_suffix};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
@@ -3142,10 +3152,10 @@ impl<'w> Serving<'w> {
         match opened {
             Ok((_, opened)) => {
                 assert!(opened, "a recorded suffix opens the tenure's log");
-                true
+                Ok(true)
             }
-            Err(WriteRefused::Chain) => false,
-            Err(refused) => panic!("the suffix reservation: {refused:?}"),
+            Err(WriteRefused::Chain) => Ok(false),
+            Err(refused) => Err(refused),
         }
     }
 
