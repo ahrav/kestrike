@@ -555,15 +555,17 @@ impl Totals {
 
     fn counts_agree(&self) -> bool {
         self.covered <= self.pass
-            && self
-                .pass
-                .checked_add(self.caught)
-                .is_some_and(|credited| credited <= self.runs)
+            && self.pass <= self.runs
             && self.reached.values().all(|event| {
                 event.runs <= self.covered
                     && event.runs <= event.total
                     && event.total <= event.runs.saturating_mul(u64::from(u32::MAX))
             })
+    }
+
+    fn outcomes_fit(&self) -> bool {
+        let credited = self.pass.checked_add(self.caught);
+        credited.is_some_and(|credited| credited <= self.runs)
     }
 
     fn never_reached(&self, name: &str) -> bool {
@@ -2317,7 +2319,7 @@ fn read(root: &Path) -> Result<Option<Progress>, Error> {
                 profile.len()
             )));
         }
-        if !totals.counts_agree() {
+        if !totals.counts_agree() || !totals.outcomes_fit() {
             return Err(Error::Held(format!(
                 "sweep.json: inconsistent counts for {profile:?}"
             )));
