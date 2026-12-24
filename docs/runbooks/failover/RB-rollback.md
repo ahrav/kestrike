@@ -226,7 +226,7 @@ then record a higher end, behind which builds with the rule apply those blocks a
 format set tells the two builds apart, so the gate admits the pair and step 1's comparison passes it.
 
 A read of the shard records shows that state for its own moment alone. A tenure certifies its predecessor's end
-and then commits its own reservation (`open_suffix` in `storage/checkpoint.rs`), and from that write the record
+and then commits its own reservation (`checkpoint::open_suffix`), and from that write the record
 holds a followed suffix. A reservation changes no format, so the hold of step 2 stops no reservation, and a
 restart that the gate has delivered is not recalled. A zone therefore crosses the rule in two ways alone: with
 every shard of the zone stopped from the first host's change of build to the last host's, or from shard records
