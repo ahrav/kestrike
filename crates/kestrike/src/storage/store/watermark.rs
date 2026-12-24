@@ -1330,15 +1330,24 @@ fn unconverted(error: io::Error) -> io::Error {
 }
 
 fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u8>> {
-    let mut shared = false;
+    let (mut shared, mut long) = (false, false);
     let read = read_log(file, |meta| {
         looked();
         shared = !private(meta, owner);
+        long = meta.len() > LOAD_LIMIT;
         !shared
     });
-    match shared {
-        true => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
-        false => read,
+    match (shared, long) {
+        (true, _) => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
+        // An unread format version in the header takes precedence over the size refusal.
+        (false, true) => {
+            let mut header = [0; SLOT];
+            let headed = file.read_exact_at(&mut header, 0).ok();
+            let unread = headed.map(|()| undecoded(&header));
+            let unread = unread.filter(|error| UnreadFormat::of(error).is_some());
+            unread.map_or(read, Err)
+        }
+        (false, false) => read,
     }
 }
 

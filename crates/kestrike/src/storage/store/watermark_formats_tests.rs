@@ -2283,3 +2283,41 @@ fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_mag
         );
     }
 }
+
+/// For files larger than `LOAD_LIMIT`, `FileLog::load` and `FileLog::reload` give an unread format version in the
+/// header precedence over the size error.
+#[test]
+fn a_log_past_the_longest_read_file_names_an_unread_version_from_its_header() {
+    use super::UnreadFormat;
+
+    let above = "format version 4, this build reads versions 2 and 3";
+    for (version, unread) in [(4, Some(above)), (3, None), (2, None)] {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-long", 0o700);
+        let path = directory.join("mark");
+        put(&path, &header(version, 64)[..SLOT]);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_len(LOAD_LIMIT + 1).unwrap();
+        drop(file);
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let told = |error: std::io::Error| {
+            let cause = UnreadFormat::of(&error).map(|cause| cause.to_string());
+            (error.kind(), cause)
+        };
+        let before = crate::instrument::allocated_bytes();
+        let loaded = log.load().map(|_| ()).map_err(told);
+        let reloaded = log.reload().map(|_| ()).map_err(told);
+        let taken = crate::instrument::allocated_bytes().wrapping_sub(before);
+        let length = std::fs::metadata(&path).unwrap().len();
+        std::fs::remove_dir_all(&directory).unwrap();
+        let refused = Err((std::io::ErrorKind::InvalidData, unread.map(str::to_owned)));
+        assert_eq!(
+            (loaded, reloaded, length),
+            (refused.clone(), refused, LOAD_LIMIT + 1),
+            "(the load, the reload, the file's length): version {version}"
+        );
+        assert!(
+            taken < 1 << 20,
+            "version {version}: the two calls took {taken} bytes"
+        );
+    }
+}
