@@ -1919,13 +1919,13 @@ impl Traced {
     /// On `true`, the thread stays stopped at its entry into the system call `number` whose first
     /// argument is `first`, so the caller acts before the kernel runs that call. A
     /// signal-delivery stop on the way passes its signal to the thread.
-    fn entered(&self, number: libc::c_long, first: u64, bound: Duration) -> bool {
+    fn entered(&self, calls: &[(libc::c_long, libc::pid_t)], bound: Duration) -> Option<usize> {
         let none = std::ptr::null_mut::<libc::c_void>();
         let marked = usize::try_from(libc::PTRACE_O_TRACESYSGOOD).unwrap_or_default();
         let marked = marked as *mut libc::c_void;
         // SAFETY: `PTRACE_SETOPTIONS` ignores `addr` and reads `data` as the option bits.
         if unsafe { libc::ptrace(libc::PTRACE_SETOPTIONS, self.0, none, marked) } != 0 {
-            return false;
+            return None;
         }
         let began = Instant::now();
         let mut signal = 0;
@@ -1935,7 +1935,7 @@ impl Traced {
             let passed = usize::try_from(signal).unwrap_or_default() as *mut libc::c_void;
             // SAFETY: `PTRACE_SYSCALL` ignores `addr` and reads `data` as a signal number.
             if unsafe { libc::ptrace(libc::PTRACE_SYSCALL, self.0, none, passed) } != 0 {
-                return false;
+                return None;
             }
             let mut status = 0;
             let mut read = 0;
@@ -1948,7 +1948,7 @@ impl Traced {
                 }
             }
             if read != self.0 || !libc::WIFSTOPPED(status) {
-                return false;
+                return None;
             }
             let stop = libc::WSTOPSIG(status);
             if stop != libc::SIGTRAP | 0x80 {
@@ -1964,12 +1964,16 @@ impl Traced {
                 unsafe { libc::ptrace(SYSCALL_INFO.into(), self.0, size, call.as_mut_ptr()) };
             // SAFETY: every bit pattern is a valid `Call`, and `call` began zeroed.
             let call = unsafe { call.assume_init() };
-            let wanted = u64::try_from(number).is_ok_and(|number| number == call.number);
-            if filled > 0 && call.op == 1 && wanted && call.arguments[0] == first {
-                return true;
+            let [b0, b1, b2, b3, ..] = call.arguments[0].to_le_bytes();
+            let first = libc::pid_t::from_le_bytes([b0, b1, b2, b3]);
+            let found = calls.iter().position(|&(number, pid)| {
+                u64::try_from(number).is_ok_and(|number| number == call.number) && pid == first
+            });
+            if filled > 0 && call.op == 1 && found.is_some() {
+                return found;
             }
         }
-        false
+        None
     }
 }
 
@@ -2079,9 +2083,7 @@ fn a_child_that_a_tracer_holds_as_a_zombie_reads_125_at_the_reap_bound() {
 /// The scanner pauses at `getpgid(member)` after the pass lists `/proc`, while the member starts a
 /// child and exits. Even though the child starts after the listing, the child must end before the
 /// status line.
-#[test]
-fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_line() {
-    own_proc();
+fn late_child() -> bool {
     let case = Case::new();
     let (pid, gate, started) = (case.path("pid"), case.path("gate"), case.path("started"));
     let held = Gate::made(&gate);
@@ -2105,10 +2107,17 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::started(&case, &words, false, err.into());
     let member = case.written("pid");
+    let id = |pid: u32| libc::pid_t::try_from(pid).expect("a process id fits pid_t");
+    let group = Stat::read(id(member))
+        .ok()
+        .flatten()
+        .map(|record| record.group);
+    let group = group.expect("premise: the member's record reads");
     let tool = Traced::seized(hold.tool.id());
     assert!(tool.halted(), "premise: the tool's first thread stops");
-    assert!(
-        tool.entered(libc::SYS_getpgid, u64::from(member), WALK),
+    assert_eq!(
+        tool.entered(&[(libc::SYS_getpgid, id(member))], WALK),
+        Some(0),
         "premise: a pass reads the process group of the member {member} behind its listing"
     );
     let opened = within(PREMISE, || held.opened());
@@ -2116,13 +2125,22 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     let child = case.written("started");
     let ended = within(PREMISE, || finished(member));
     let runs = state(child).is_some_and(|state| state != b'Z');
-    let resumed = tool.resumed();
+    let next = tool.entered(
+        &[(libc::SYS_getpgid, id(child)), (libc::SYS_kill, -group)],
+        WALK,
+    );
+    let stands = state(child).is_some_and(|state| state != b'Z');
+    if next == Some(0) {
+        // SAFETY: `kill` takes the ID of the case's own child and a signal number by value.
+        unsafe { libc::kill(id(child), libc::SIGKILL) };
+    }
+    let resumed = (next.is_some() || tool.halted()) && tool.resumed();
     assert!(
         ended && runs && resumed,
         "premise: the member {member} ends and its child {child} runs behind the listing: \
          ended {ended}, runs {runs}, resumed {resumed}"
     );
-    let line = hold.line_within(ESCALATE + REAP + PROMPT);
+    let line = hold.line_within(REAP + PROMPT);
     let gone = finished(child);
     let log = case.logged();
     assert_eq!(line.as_deref(), Some("0\n"), "{log}");
@@ -2130,6 +2148,21 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(0), "{log}");
+    assert!(
+        next.is_some(),
+        "premise: the pass reads the child's group or the tool sends the group's SIGKILL: {log}"
+    );
+    next == Some(1) && stands
+}
+
+#[test]
+fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_line() {
+    own_proc();
+    assert!(
+        (0..3).any(|_| late_child()),
+        "premise: in one run of three, the pass that stood at the member's getpgid ends with \
+         the running child out of its listing"
+    );
 }
 
 #[test]
