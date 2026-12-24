@@ -158,6 +158,28 @@ fn a_port_a_failed_close_handed_back_refuses_a_second_close_and_asks_no_driver()
     }
 }
 
+/// A strong count of 1 for `calls` while `failed` is alive shows that `port.close` released the driver's `Rc`.
+#[test]
+fn a_failed_driver_close_releases_the_port_s_driver() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let dir = Dir::new(0x0402, None);
+    let function = Function::file_backed(&dir.0).unwrap();
+    let calls = Rc::new(Cell::new(0_u32));
+    let asked = Rc::clone(&calls);
+    let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet))
+        .driver_close(move || {
+            asked.set(asked.get() + 1);
+            -libc::ENXIO
+        });
+    assert_eq!(Rc::strong_count(&calls), 2, "the port owns its driver");
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let failed = port.close(&undone).expect_err("the driver's close failed");
+    let (asks, owners) = (calls.get(), Rc::strong_count(&calls));
+    assert_eq!((asks, owners), (1, 1), "one ask, and the driver released");
+    drop(failed);
+}
+
 /// The native driver's close returns the native close's own status. A detached port's ID names no port of the native layer, and the pinned ethdev library's source states both returns for such an ID: `rte_eth_dev_callback_unregister` returns `-EINVAL` and `rte_eth_dev_close` returns `-ENODEV`. The case reads the unregistration's return itself, so it fails where the two stop differing. The stopped port then comes back with a native error that names the step `close` and `-ENODEV`: the close's status, and neither the unregistration's nor zero. No environment starts and no device is reached.
 #[test]
 fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() {
