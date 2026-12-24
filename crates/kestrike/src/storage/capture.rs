@@ -215,7 +215,7 @@ impl Pool {
         } = self.capture_identity(tables, id);
         (entry.key, entry.allocation) = (key, allocation);
         (entry.session, entry.version) = (session, version);
-        let stamped = self.boot_stamp.get().is_some();
+        let stamped = self.decided_stamp().is_some();
         let live_s = if stamped {
             self.records()[slot].expires_at_s()
         } else {
@@ -225,6 +225,10 @@ impl Pool {
             Carried::stored((expiry.deadline_ns, expiry.lifetime_ms), live_s);
         entry.tail = tables.tails[slot];
         Ok(())
+    }
+    /// Reading an empty `boot_stamp` fixes its value at `None`.
+    fn decided_stamp(&self) -> Option<super::portable::BootStamp> {
+        *self.boot_stamp.get_or_init(|| None)
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
     #[inline(always)]
@@ -676,11 +680,11 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn stamp_tenure(&self, stamp: super::portable::BootStamp) -> bool {
         self.live_pool()
-            .is_some_and(|pool| pool.boot_stamp.set(stamp).is_ok())
+            .is_some_and(|pool| pool.boot_stamp.set(Some(stamp)).is_ok())
     }
 
     pub(crate) fn boot_stamp(&self) -> Option<super::portable::BootStamp> {
-        self.live_pool()?.boot_stamp.get().copied()
+        self.live_pool()?.decided_stamp()
     }
 
     pub(crate) fn suffix_stamp(&self) -> Result<Option<(super::portable::BootStamp, u64)>, ()> {
@@ -689,6 +693,15 @@ impl<P: Platform> Storage<P> {
         };
         let now = self.platform.now_ticks().ok_or(())?;
         Ok(Some((stamp, now)))
+    }
+
+    pub(crate) fn extend_suffix(
+        &self,
+        log: &mut super::recovery::suffix::SuffixLog,
+        range: (u64, u64),
+    ) -> bool {
+        let stamp = self.boot_stamp();
+        log.extend_from(range, stamp.as_ref(), || self.platform.now_ticks())
     }
 
     #[cfg(test)]

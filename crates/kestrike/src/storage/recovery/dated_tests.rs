@@ -1440,8 +1440,9 @@ fn a_block_of_dated_inserts_holds_fewer_records_than_one_of_undated_inserts_and_
 }
 
 #[test]
-fn a_stamp_takes_a_block_only_where_the_tenure_s_bound_leaves_one_behind_it() {
-    use super::suffix::{SuffixLimits, SuffixLog};
+fn a_stamp_takes_the_first_block_of_its_start_also_where_that_block_is_the_last_below_the_tenure_s_bound()
+ {
+    use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
     let limits = SuffixLimits {
         flush_ns: 1,
         queue_blocks: 8,
@@ -1451,7 +1452,7 @@ fn a_stamp_takes_a_block_only_where_the_tenure_s_bound_leaves_one_behind_it() {
     let stamp = stamped(SESSION - 2);
     let insert = Record::Insert(live_entry(700, SESSION, LIVE));
     for write in BOTH {
-        for (j, stamps) in [(1, false), (2, true)] {
+        for j in [1, 2] {
             let layout = Layout {
                 units: FIRST_SLOT_UNIT + j,
                 ..no_suffix()
@@ -1463,16 +1464,67 @@ fn a_stamp_takes_a_block_only_where_the_tenure_s_bound_leaves_one_behind_it() {
                 certified: 5,
                 end: 5 + j,
             };
-            let mut log = SuffixLog::default();
-            log.seals(write);
-            assert!(log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 5));
+            let opened = || {
+                let mut log = SuffixLog::default();
+                log.seals(write);
+                assert!(log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 5));
+                log
+            };
             let case = format!("{write:?}, a region of {j} blocks");
-            assert_eq!(log.stamps(5, 5 + j), stamps.then_some(true), "{case}");
-            assert_eq!(log.stamp((5, 7), &stamp), stamps, "{case}");
+            let mut log = opened();
+            assert_eq!(log.stamps(5, 5 + j), Some(true), "{case}");
+            assert!(log.stamp((5, 7), &stamp), "{case}");
             let position = log
                 .append(8, &insert)
                 .map(|at| at >> super::durable::LSN_SHIFT);
-            assert_eq!(position, Ok(5 + u64::from(stamps)), "{case}");
+            let behind = match j {
+                1 => Err(SuffixRefusal::Exhausted),
+                _ => Ok(6),
+            };
+            assert_eq!(position, behind, "{case}: the record behind the stamp");
+            assert_eq!(log.handoff_due(1), j == 1, "{case}");
+            let unstamped = opened()
+                .append(8, &insert)
+                .map(|at| at >> super::durable::LSN_SHIFT);
+            assert_eq!(unstamped, Ok(5), "{case}: a log with no stamp");
+        }
+    }
+}
+
+#[test]
+fn the_block_of_a_stamp_at_the_start_alone_makes_no_handoff_due() {
+    use super::suffix::{SuffixLimits, SuffixLog};
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 2,
+        uncertified: 1 << 20,
+    };
+    let (j, margin) = (8, 7);
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + j,
+        ..no_suffix()
+    };
+    let suffix = Suffix {
+        session: SESSION,
+        start: 5,
+        certified: 5,
+        end: 5 + j,
+    };
+    let stamp = stamped(SESSION - 2);
+    for write in BOTH {
+        for stamps in [false, true] {
+            let case = format!("{write:?}, a stamp: {stamps}");
+            let mut log = SuffixLog::default();
+            log.seals(write);
+            assert!(log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 5));
+            assert_eq!(stamps, stamps && log.stamp((5, 7), &stamp), "{case}");
+            assert_eq!(log.head(), 5 + u64::from(stamps), "premise: {case}");
+            assert!(!log.handoff_due(margin), "{case}: no record");
+            let insert = Record::Insert(live_entry(700, SESSION, LIVE));
+            log.append(8, &insert).unwrap();
+            log.seal_cut();
+            assert!(log.handoff_due(margin), "{case}: one block of records");
         }
     }
 }
@@ -1534,5 +1586,91 @@ fn a_continuation_s_stamp_waits_for_the_capacity_that_its_floor_gives() {
         log.certified(10);
         assert!(log.stamp((10, 9), &stamp), "{write:?}");
         assert_eq!(log.head(), 11, "{write:?}");
+    }
+}
+
+#[test]
+fn a_continuation_in_the_last_block_below_the_bound_loads_with_its_stamp_and_the_boot_rule_restores_its_session()
+ {
+    use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 2,
+        uncertified: 1 << 20,
+    };
+    let j = 8;
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + j,
+        ..no_suffix()
+    };
+    let opening = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 0,
+    };
+    let continuation = Suffix {
+        session: SESSION,
+        start: j - 1,
+        certified: j - 1,
+        end: j,
+    };
+    let stamp = stamped(SESSION);
+    let rows = mixed(41);
+    for write in BOTH {
+        let units = dated_slot(write, checkpoint(CAPTURE), &rows, Some(&stamp));
+        for stamps in [true, false] {
+            let case = format!("{write:?}, a stamp in the suffix: {stamps}");
+            let held = stamps.then_some(&stamp);
+            let mut log = SuffixLog::default();
+            log.seals(write);
+            assert!(
+                log.open((Crc32c::detect(), shard()), (limits, &layout), opening, 0),
+                "{case}"
+            );
+            assert!(log.extend_from((0, j - 1), held, || Some(7)), "{case}");
+            let mut taken: Blocks = Vec::new();
+            let mut drain = |log: &mut SuffixLog| {
+                let mut unit = Box::new([0; UNIT_LEN]);
+                while let Some(lsn) = log.take(&mut unit) {
+                    log.written(lsn);
+                    taken.push(unit.clone());
+                }
+            };
+            let mut slot = 700;
+            while log.head() < j - 1 {
+                slot += 1;
+                let insert = Record::Insert(live_entry(slot, SESSION, LIVE));
+                log.append(8, &insert).expect("premise: a reserved block");
+                log.seal_cut();
+                drain(&mut log);
+            }
+            log.certified(j - 1);
+            assert!(log.extend_from((j - 1, j), held, || Some(9)), "{case}");
+            let last = Record::Insert(live_entry(800, SESSION, LIVE));
+            let behind = log
+                .append(10, &last)
+                .map(|at| at >> super::durable::LSN_SHIFT);
+            let expected = match stamps {
+                true => Err(SuffixRefusal::Exhausted),
+                false => Ok(j - 1),
+            };
+            assert_eq!(behind, expected, "{case}: the record behind the cut");
+            log.seal_cut();
+            drain(&mut log);
+            assert_eq!(taken.len() as u64, j, "premise: {case}");
+            let mut decode = decoding(
+                write,
+                (checkpoint(CAPTURE), units.len()),
+                READER,
+                &[continuation],
+            );
+            let first: Blocks = taken[j as usize - 1..].to_vec();
+            feed(&mut decode, j - 1, &first);
+            let loaded = finished(decode, &units, 0, Some(&taken));
+            assert!(loaded.suffix.installable(), "{case}: {:?}", loaded.suffix);
+            assert_eq!(restores(&loaded, SESSION), stamps, "{case}");
+        }
     }
 }

@@ -1188,9 +1188,6 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
                 if log.of_another(tenure) {
                     return Ok(false);
                 }
-                let Ok(stamp) = stamp else {
-                    return Ok(false);
-                };
                 // A log that never opened is placed at its suffix's start, and a replay reads from the floor, so a
                 // start below the floor would have the log take records no replay reads. A log the tenure opened
                 // keeps its place: its own Publish raises the floor past its suffix's start.
@@ -1198,9 +1195,17 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
                     return Err(WriteRefused::Manifest);
                 }
                 log.inherits(inherited);
-                let opened = log.open((Crc32c::detect(), shard), open, suffix, floor);
-                if let Some((stamp, now)) = stamp.filter(|_| opened) {
-                    log.stamp((suffix.start, now), &stamp);
+                let Ok(stamp) = stamp else {
+                    return Ok(false);
+                };
+                let closed = Suffix {
+                    end: suffix.start,
+                    ..suffix
+                };
+                let opened = log.open((Crc32c::detect(), shard), open, closed, floor);
+                if opened {
+                    let (stamp, now) = stamp.unzip();
+                    log.extend_from((suffix.start, suffix.end), stamp.as_ref(), || now);
                 }
                 Ok(opened)
             });
@@ -1268,6 +1273,11 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         let floor = settled_floor(possible, read.value());
         (inherited(read.value(), tenure.1), floor)
     });
+    let own_suffix = |record: &ShardRecord| {
+        let mut chain = record.ancestry.as_slice().iter();
+        chain.find(|kept| kept.session == tenure.1).copied()
+    };
+    let recorded = own_suffix(read.value()).filter(|_| held);
     // The store records what a later recovery replays under the layout the attach bound, and the log bounds what
     // the step asks of the store by the delta region of the layout it opened over.
     let admitted =
@@ -1295,6 +1305,10 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
             if let Some(floor) = floor {
                 log.covered(floor);
             }
+        }
+        if let Some(kept) = recorded.filter(|_| log.tenure().is_some()) {
+            log.certified(kept.certified);
+            storage.extend_suffix(log, (kept.start, kept.end));
         }
         let end = log.head().saturating_add(bounds.step).min(log.capacity());
         let extend = log.needs_extension(bounds.margin) && end > log.recorded().end;
@@ -1326,8 +1340,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     }
     let step = || -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
-        let ancestry = read.value().ancestry;
-        if !(ancestry.as_slice().iter()).any(|kept| kept.session == suffix.session) {
+        let Some(kept) = own_suffix(read.value()) else {
             let cut = read.value().cut;
             // A continuation starts at the cut, below the tenure's bound of `J` blocks from its start.
             if cut >= bound {
@@ -1340,25 +1353,13 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
                 end,
                 ..suffix
             };
-            let stamp = match storage.suffix_stamp() {
-                Ok(None) => None,
-                Ok(Some(stamp)) => match storage.with_suffix(|log| log.stamps(cut, end)) {
-                    Ok(Some(true)) => Some(stamp),
-                    Ok(None) => None,
-                    _ => return Ok(read),
-                },
-                Err(()) => return Ok(read),
-            };
             let read = reserve_suffix(client, possible, (&read, own), continued)?;
             let _ = storage.with_suffix(|log| {
-                log.extend(end);
                 log.certified(cut);
-                if let Some((stamp, now)) = stamp {
-                    log.stamp((cut, now), &stamp);
-                }
+                storage.extend_suffix(log, (cut, end))
             });
             return Ok(read);
-        }
+        };
         if durable > suffix.certified {
             read = certify(client, possible, (&read, own), (suffix.session, durable))?;
             let _ = storage.with_suffix(|log| log.certified(durable));
@@ -1366,7 +1367,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         if let Some(end) = extension {
             let extended = Suffix { end, ..suffix };
             read = reserve_suffix(client, possible, (&read, own), extended)?;
-            let _ = storage.with_suffix(|log| log.extend(end));
+            let _ = storage.with_suffix(|log| storage.extend_suffix(log, (kept.start, end)));
         }
         Ok(read)
     };

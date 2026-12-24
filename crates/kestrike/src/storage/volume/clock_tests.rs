@@ -245,6 +245,25 @@ fn a_volume_under_the_production_reader_stamps_its_tenure_in_the_initial_time_na
 }
 
 #[test]
+fn a_volume_whose_storage_was_read_with_no_stamp_ahead_of_its_open_stamps_no_unit_0() {
+    use super::super::portable::boot_tests::here;
+    for read_first in [false, true] {
+        let storage = storage(TEST_CLOCK);
+        if read_first {
+            assert_eq!(storage.boot_stamp(), None, "premise");
+        }
+        let (provider, script) = ScriptedClock::with_script();
+        script.boot(Some(here()));
+        let buffers = arena_with(4, 5);
+        let dev = Device::clocked(&storage, &buffers, provider);
+        let stamp = storage.boot_stamp();
+        let case = format!("a read ahead of the open: {read_first}");
+        assert_eq!(stamp.is_some(), !read_first, "{case}");
+        assert_eq!(dev.volume.clock.stamp, stamp, "{case}");
+    }
+}
+
+#[test]
 fn a_tenure_stamps_the_floor_its_load_admitted_and_its_own_session_behind_a_refused_or_absent_load()
 {
     use super::super::portable::boot_tests::{BOOT, HOST, here, witness};

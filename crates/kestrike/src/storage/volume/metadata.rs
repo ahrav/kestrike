@@ -1438,6 +1438,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(stamp) = self.clock.stamp_tenure(session) {
             self.storage.stamp_tenure(stamp);
         }
+        self.clock.stamp = self.storage.boot_stamp();
     }
 
     /// `Volume::stop` ends an interrupted bootstrap and closes storage admission. Outside an atomic area scan, the outcome remains `Bootstrapping` or `Unformatted` because a lost or stopped command may have persisted. During the scan, a stop leaves the read position unverified, so the scan reports `SlotUnreadable` at slot B. `hold_bootstrap` writes back the outcome it read ahead of the stop.

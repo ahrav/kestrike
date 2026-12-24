@@ -7953,3 +7953,434 @@ fn a_stamped_tenure_s_suffix_opens_with_a_clock_sample_and_its_continuation_hold
         assert_eq!(wrote, Ok(Ok(end + 1)), "{write:?}: the next record's block");
     }
 }
+
+type Attached = crate::storage::Storage<crate::storage::test_platform::TestPlatform>;
+
+struct AtItsEnd {
+    attached: Attached,
+    store: Shared,
+    possible: PossiblyNamed,
+    published: Read<ShardRecord>,
+    bounds: SuffixBounds,
+    end: u64,
+}
+
+fn published_at_its_reserved_end(
+    write: BlockWrite,
+    step: u64,
+    stamp: Option<crate::storage::portable::BootStamp>,
+) -> AtItsEnd {
+    let layout = *suffix_set(1).layout();
+    let bounds = SuffixBounds {
+        step,
+        ..open_bounds()
+    };
+    let attached = attached_as(write, Some((shard(), SESSION)));
+    if let Some(stamp) = stamp {
+        assert!(attached.stamp_tenure(stamp), "premise: {write:?}");
+    }
+    let store = opened_record(shard(), 1);
+    let mut host = client(&store);
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+    attached.platform.ticks(&[Some(1)]);
+    let current = (read(&mut host), own());
+    let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+    let (retained, opened) = first.0.expect("premise: the tenure opens its suffix");
+    assert!(opened, "premise: {write:?}: the log opens");
+    let end = 40 + step;
+    let cut = attached.with_suffix(|log| {
+        let mut unit = Box::new([0; UNIT_LEN]);
+        let mut at = 0;
+        loop {
+            while let Some(lsn) = log.take(&mut unit) {
+                log.written(lsn);
+            }
+            if log.head() == end {
+                break log.seal_cut();
+            }
+            at += 1;
+            let insert = Record::Insert(entry(at, 1, 8 * at as u64));
+            log.append(0, &insert).expect("premise: a reserved block");
+            log.seal_cut();
+        }
+    });
+    assert_eq!(
+        cut,
+        Ok(end),
+        "premise: {write:?}: the head at the reserved end"
+    );
+    let mut proof = walked_at(1);
+    proof.cut_at(end);
+    let intact = proof.intact((shard(), SESSION), CaptureEpoch::default());
+    let mut stage = staged(&mut possible, named(1, 1));
+    let published = publish(
+        &mut host,
+        &mut possible,
+        &retained,
+        (own(), Some(prior())),
+        (&intact.unwrap(), CaptureEpoch::default()),
+        &mut stage,
+    )
+    .expect("premise: the tenure's Publish at its reserved end commits");
+    assert_eq!(
+        (published.value().cut, published.value().ancestry.as_slice()),
+        (end, &[][..]),
+        "premise: {write:?}: the Publish at the reserved end drops the tenure's suffix"
+    );
+    AtItsEnd {
+        attached,
+        store,
+        possible,
+        published,
+        bounds,
+        end,
+    }
+}
+
+fn taken_stamp(
+    attached: &Attached,
+    write: BlockWrite,
+    lsn: u64,
+) -> Option<crate::storage::portable::BootStamp> {
+    use crate::storage::recovery::delta::{Block, stamp as stamp_of};
+    let mut unit = attached
+        .with_suffix(|log| {
+            let mut unit = Box::new([0; UNIT_LEN]);
+            assert_eq!(log.take(&mut unit), Some(lsn), "{write:?}");
+            log.written(lsn);
+            unit
+        })
+        .unwrap();
+    let block = Block {
+        shard: shard(),
+        session: SESSION,
+        lsn,
+    };
+    stamp_of(Crc32c::detect(), write, block, LATER, &mut unit)
+}
+
+fn appended(attached: &Attached, slot: usize) -> Result<u64, crate::storage::SuffixRefusal> {
+    let insert = Record::Insert(entry(slot, 1, 8 * slot as u64));
+    let wrote = attached.with_suffix(|log| log.append(0, &insert).map(|at| at >> LSN_SHIFT));
+    wrote.expect("the capture mutex is free")
+}
+
+#[test]
+fn a_continuation_that_committed_under_a_lost_reply_takes_its_stamp_at_the_next_step_ahead_of_every_record()
+ {
+    use crate::storage::SuffixRefusal;
+    let stamp = crate::storage::portable::BootStamp::of(
+        &crate::storage::portable::boot_tests::here(),
+        SESSION,
+    );
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let AtItsEnd {
+            attached,
+            store,
+            mut possible,
+            published,
+            bounds,
+            end,
+        } = published_at_its_reserved_end(write, 4, Some(stamp));
+        let mut host = client(&store);
+        store.schedule(Arm::Timeout { commit: true });
+        let (lost, _) = suffix_step(
+            &mut host,
+            &mut possible,
+            (published, own()),
+            &attached,
+            bounds,
+        );
+        assert_eq!(
+            lost.map(|_| ()),
+            Err(WriteRefused::Store(StoreError::Unknown)),
+            "{write:?}"
+        );
+        let continuation = suffix(SESSION, end, end, end + 4);
+        assert_eq!(
+            stored(&store).1.ancestry.as_slice(),
+            &[continuation],
+            "{write:?}: the reservation committed"
+        );
+        assert_eq!(
+            appended(&attached, 90),
+            Err(SuffixRefusal::Reserved),
+            "{write:?}: the range stays closed behind the lost reply"
+        );
+        let current = (read(&mut host), own());
+        let (stepped, _) = suffix_step(&mut host, &mut possible, current, &attached, bounds);
+        let stepped = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+        assert_eq!(stepped, Ok(vec![continuation]), "{write:?}");
+        assert_eq!(
+            taken_stamp(&attached, write, end),
+            Some(stamp),
+            "{write:?}: the continuation's first block"
+        );
+        assert_eq!(
+            appended(&attached, 91),
+            Ok(end + 1),
+            "{write:?}: the next record's block"
+        );
+    }
+}
+
+#[test]
+fn a_continuation_that_committed_while_the_capture_mutex_was_held_takes_its_stamp_at_the_next_step_ahead_of_every_record()
+ {
+    use crate::storage::SuffixRefusal;
+    use crate::storage::store::sim::{Point, hooked};
+    use std::sync::mpsc::channel;
+    let stamp = crate::storage::portable::BootStamp::of(
+        &crate::storage::portable::boot_tests::here(),
+        SESSION,
+    );
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let AtItsEnd {
+            attached,
+            store,
+            mut possible,
+            published,
+            bounds,
+            end,
+        } = published_at_its_reserved_end(write, 4, Some(stamp));
+        let continuation = suffix(SESSION, end, end, end + 4);
+        let ((hold, holds), (held, taken), (free, frees)) = (channel(), channel(), channel());
+        let stepped = std::thread::scope(|scope| {
+            let storage = &attached;
+            scope.spawn(move || {
+                holds.recv().expect("the hook asks for the hold");
+                let guard = storage.pool().capture_lock().expect("a free mutex");
+                held.send(()).expect("the hook waits");
+                frees.recv().expect("the case ends the hold");
+                drop(guard);
+            });
+            let behind_the_commit = move || {
+                hold.send(()).expect("the holder waits");
+                taken.recv().expect("the holder took the mutex");
+            };
+            let hook = hooked(
+                &store,
+                Key::Shard(shard()),
+                Point::AfterWrite,
+                behind_the_commit,
+            );
+            let mut host = Client::open(hook, MemLog::default()).expect("a client over the hook");
+            let (stepped, _) = suffix_step(
+                &mut host,
+                &mut possible,
+                (published, own()),
+                &attached,
+                bounds,
+            );
+            free.send(()).expect("the holder waits");
+            stepped.map(|read| read.value().ancestry.as_slice().to_vec())
+        });
+        assert_eq!(
+            stepped,
+            Ok(vec![continuation]),
+            "{write:?}: the reservation commits"
+        );
+        assert_eq!(
+            appended(&attached, 90),
+            Err(SuffixRefusal::Reserved),
+            "{write:?}: the range stays closed behind the held mutex"
+        );
+        let mut host = client(&store);
+        let current = (read(&mut host), own());
+        let (stepped, _) = suffix_step(&mut host, &mut possible, current, &attached, bounds);
+        let stepped = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+        assert_eq!(stepped, Ok(vec![continuation]), "{write:?}");
+        assert_eq!(
+            taken_stamp(&attached, write, end),
+            Some(stamp),
+            "{write:?}: the continuation's first block"
+        );
+        assert_eq!(
+            appended(&attached, 91),
+            Ok(end + 1),
+            "{write:?}: the next record's block"
+        );
+    }
+}
+
+#[test]
+fn the_steps_behind_the_one_that_sealed_a_continuation_s_stamp_seal_no_second_stamp() {
+    let stamp = crate::storage::portable::BootStamp::of(
+        &crate::storage::portable::boot_tests::here(),
+        SESSION,
+    );
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let AtItsEnd {
+            attached,
+            store,
+            mut possible,
+            published,
+            bounds,
+            end,
+        } = published_at_its_reserved_end(write, 4, Some(stamp));
+        let mut host = client(&store);
+        store.schedule(Arm::Timeout { commit: true });
+        let lost = suffix_step(
+            &mut host,
+            &mut possible,
+            (published, own()),
+            &attached,
+            bounds,
+        );
+        assert!(lost.0.is_err(), "premise: {write:?}: the reply is lost");
+        let state = |attached: &Attached| {
+            attached
+                .with_suffix(|log| (log.head(), log.next_seq(), log.queued()))
+                .expect("a free mutex")
+        };
+        let before = state(&attached).1;
+        for pass in 0..3 {
+            let current = (read(&mut host), own());
+            let (stepped, _) = suffix_step(&mut host, &mut possible, current, &attached, bounds);
+            assert!(stepped.is_ok(), "{write:?}, step {pass}");
+            assert_eq!(
+                state(&attached),
+                (end + 1, before + 1, (1, 0)),
+                "{write:?}, step {pass}: one stamp, sealed alone in the block at the cut"
+            );
+        }
+        assert_eq!(taken_stamp(&attached, write, end), Some(stamp), "{write:?}");
+        assert_eq!(appended(&attached, 91), Ok(end + 1), "{write:?}");
+        attached.with_suffix(|log| log.seal_cut()).unwrap();
+        assert_eq!(
+            taken_stamp(&attached, write, end + 1),
+            None,
+            "{write:?}: the block behind the stamp holds the record"
+        );
+    }
+}
+
+#[test]
+fn a_stamped_tenure_s_continuation_in_the_last_block_below_its_bound_holds_the_stamp_and_refuses_each_record_exhausted()
+ {
+    use crate::storage::SuffixRefusal;
+    let stamp = crate::storage::portable::BootStamp::of(
+        &crate::storage::portable::boot_tests::here(),
+        SESSION,
+    );
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for stamped in [true, false] {
+            let case = format!("{write:?}, a stamp: {stamped}");
+            let AtItsEnd {
+                attached,
+                store,
+                mut possible,
+                published,
+                bounds,
+                end,
+            } = published_at_its_reserved_end(write, 15, stamped.then_some(stamp));
+            let bound = attached.with_suffix(|log| log.bound());
+            assert_eq!(
+                (bound, end),
+                (Ok(56), 55),
+                "premise: {case}: one block below the bound"
+            );
+            let mut host = client(&store);
+            let (stepped, due) = suffix_step(
+                &mut host,
+                &mut possible,
+                (published, own()),
+                &attached,
+                bounds,
+            );
+            let stepped = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+            assert_eq!(stepped, Ok(vec![suffix(SESSION, 55, 55, 56)]), "{case}");
+            assert_eq!(
+                due.map(|due| due.handoff),
+                Some(!stamped),
+                "{case}: the handoff counts no block of the opening's stamp"
+            );
+            let current = (read(&mut host), own());
+            let (_, due) = suffix_step(&mut host, &mut possible, current, &attached, bounds);
+            assert_eq!(due.map(|due| due.handoff), Some(true), "{case}");
+            match stamped {
+                true => {
+                    assert_eq!(
+                        appended(&attached, 91),
+                        Err(SuffixRefusal::Exhausted),
+                        "{case}"
+                    );
+                    assert_eq!(taken_stamp(&attached, write, 55), Some(stamp), "{case}");
+                }
+                false => {
+                    assert_eq!(appended(&attached, 91), Ok(55), "{case}");
+                    attached.with_suffix(|log| log.seal_cut()).unwrap();
+                    assert_eq!(taken_stamp(&attached, write, 55), None, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tenure_that_a_read_found_with_no_stamp_takes_none_behind_that_read() {
+    let stamp = crate::storage::portable::BootStamp::of(
+        &crate::storage::portable::boot_tests::here(),
+        SESSION,
+    );
+    let ahead = attached_as(BlockWrite::Atomic, Some((shard(), SESSION)));
+    assert!(ahead.stamp_tenure(stamp), "a stamp ahead of every read");
+    assert_eq!(ahead.boot_stamp(), Some(stamp));
+    ahead.platform.ticks(&[Some(1)]);
+    assert_eq!(
+        ahead
+            .suffix_stamp()
+            .map(|taken| taken.map(|(stamp, _)| stamp)),
+        Ok(Some(stamp))
+    );
+    let behind = attached_as(BlockWrite::Atomic, Some((shard(), SESSION)));
+    assert_eq!(behind.suffix_stamp(), Ok(None), "the suffix reads no stamp");
+    assert!(!behind.stamp_tenure(stamp), "a stamp behind that read");
+    assert_eq!(behind.boot_stamp(), None);
+    assert_eq!(behind.suffix_stamp(), Ok(None));
+}
+
+#[test]
+fn a_stamped_tenure_s_opening_with_no_clock_sample_is_refused_manifest_over_an_own_suffix_below_the_floor()
+ {
+    let stamp = crate::storage::portable::BootStamp::of(
+        &crate::storage::portable::boot_tests::here(),
+        SESSION,
+    );
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (start, expected) in [(39, Err(WriteRefused::Manifest)), (40, Ok(false))] {
+            let recorded = suffix(SESSION, start, start, 44);
+            let store = Shared::new();
+            let seeded = ShardRecord {
+                attempts: 1,
+                checkpoint: Some(prior()),
+                cut: 40,
+                ancestry: crate::failover::records::Ancestry::new(&[recorded]).unwrap(),
+                ..record()
+            };
+            client(&store).create_shard(seeded).unwrap();
+            let mut host = client(&store);
+            let layout = *suffix_set(1).layout();
+            let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+            let attached = attached_as(write, Some((shard(), SESSION)));
+            assert!(attached.stamp_tenure(stamp), "premise: {write:?}");
+            assert_eq!(attached.suffix_stamp(), Err(()), "premise: no clock sample");
+            let current = (read(&mut host), own());
+            let opened = open_suffix(
+                &mut host,
+                &mut possible,
+                current,
+                (&attached, &[]),
+                open_bounds(),
+            );
+            let opened = opened.0.map(|(_, opened)| opened);
+            let case = format!("{write:?}, start {start}");
+            assert_eq!(opened, expected, "{case}");
+            assert_eq!(
+                log_state(&attached),
+                (false, suffix(0, 0, 0, 0)),
+                "{case}: the log stays unopened"
+            );
+        }
+    }
+}

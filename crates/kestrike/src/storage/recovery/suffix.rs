@@ -187,6 +187,8 @@ pub struct SuffixLog {
     durable: u64,
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
+    /// `true` once [`stamp`](Self::stamp) sealed a stamp into block `start`.
+    stamped: bool,
 }
 
 impl SuffixLog {
@@ -230,9 +232,9 @@ impl SuffixLog {
     }
 
     pub(crate) fn stamps(&self, at: u64, end: u64) -> Option<bool> {
-        let (limits, j) = self.open?;
+        let (limits, _) = self.open?;
         let first = self.head == at && self.packer.empty();
-        if !first || at.saturating_add(1) >= self.exhausted(j) {
+        if !first {
             return None;
         }
         let reserved = self.reserved.max(end).min(self.capacity);
@@ -251,8 +253,30 @@ impl SuffixLog {
             out.extend_from_slice(&bytes);
         });
         self.seq += 1;
+        self.stamped |= at == self.start;
         self.seal_cut();
         true
+    }
+
+    pub(crate) fn extend_from(
+        &mut self,
+        (at, end): (u64, u64),
+        stamp: Option<&BootStamp>,
+        now: impl FnOnce() -> Option<u64>,
+    ) -> bool {
+        let first = self.open.is_some() && self.head == at && self.packer.empty();
+        let Some(stamp) = stamp.filter(|_| first) else {
+            self.extend(end);
+            return true;
+        };
+        if self.stamps(at, end) != Some(true) || stamp.stored(self.session).is_none() {
+            return false;
+        }
+        let Some(now) = now() else {
+            return false;
+        };
+        self.extend(end);
+        self.stamp((at, now), stamp)
     }
 
     pub(crate) fn block_write(&self) -> BlockWrite {
@@ -499,8 +523,9 @@ impl SuffixLog {
     /// Whether the tenure should hand off: the head lies within `margin` blocks of the tenure's bound of `J`
     /// blocks from its start, which only a new tenure clears.
     pub fn handoff_due(&self, margin: u64) -> bool {
+        let used = self.head.saturating_sub(u64::from(self.stamped));
         self.open
-            .is_some_and(|(_, j)| self.head.saturating_add(margin) >= self.exhausted(j))
+            .is_some_and(|(_, j)| used.saturating_add(margin) >= self.exhausted(j))
     }
 
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
