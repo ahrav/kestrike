@@ -24,6 +24,7 @@ enum Wait {
     StandbyUnlisted,
     NoRoom,
     NothingToBind,
+    GoneRelisted,
     SharedInstance,
     Stray,
     BudgetSpent,
@@ -35,13 +36,14 @@ enum Wait {
     PointListingUnreadable,
 }
 
-const LIVE: [Wait; 12] = [
+const LIVE: [Wait; 13] = [
     Wait::ListingUnread,
     Wait::ListingLate,
     Wait::InstancesUnread,
     Wait::StandbyUnlisted,
     Wait::NoRoom,
     Wait::NothingToBind,
+    Wait::GoneRelisted,
     Wait::SharedInstance,
     Wait::Stray,
     Wait::BudgetSpent,
@@ -138,6 +140,17 @@ impl Case {
                     record.events.retain(|entry| entry.host != planted(78));
                     if held {
                         record.push(EventKind::Ended, planted(78), ERA).unwrap();
+                        let entry = record.events.last_mut().unwrap();
+                        entry.instance = Some(instance(host.get()));
+                    }
+                });
+            }
+            Wait::GoneRelisted => {
+                self.bind((!held).then_some(host));
+                plant_volume(&self.cell, 1, |record| {
+                    record.events.retain(|entry| entry.host != planted(80));
+                    if held {
+                        record.push(EventKind::Gone, planted(80), ERA).unwrap();
                         let entry = record.events.last_mut().unwrap();
                         entry.instance = Some(instance(host.get()));
                     }
@@ -576,6 +589,7 @@ fn a_second_shard_that_names_the_volume_counts_its_own_bound() {
         let named = cell.shard(1).standby;
         named.is_some_and(|host| cell.volume(1).enrolled(host).is_some())
     });
+    cell.fixture.owners_serve = false;
     let record = cell.shard(1);
     let owner = record.owner;
     cell.drops = false;
@@ -833,7 +847,7 @@ fn an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_
         .find(|of| Some(of.step) == end.map(|at| steps[at]));
     assert_eq!(
         run.unwrap().verdict,
-        Verdict::Wait(Reason::Unlisted),
+        Verdict::Wait(Reason::Moved),
         "{outcomes:?}"
     );
     assert!(case.cell.volume(1).live(third).is_some());

@@ -207,11 +207,7 @@ pub(crate) fn fence_among(
 ) {
     use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
     let gate = StandbyGate::qualified();
-    let client = crate::storage::store::Client::open(
-        crate::storage::store::sim::AsReconciler(store.clone()),
-        crate::storage::store::sim::MemLog::default(),
-    );
-    let mut steps = Reconciler::new(client.unwrap());
+    let mut steps = Reconciler::new(reconciler_of(store));
     let record = restart_tests::shard_now_of(store, shard);
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
@@ -263,6 +259,65 @@ pub(crate) fn fence_among(
                 .unwrap();
         }
     }
+}
+
+pub(crate) fn end_of(store: &Shared, shard: crate::net::ownership::Shard) {
+    use crate::failover::reconcile::{Reconciler, StandbyGate};
+    let gate = StandbyGate::qualified();
+    let mut steps = Reconciler::new(reconciler_of(store));
+    let record = restart_tests::shard_now_of(store, shard);
+    let standby = record.standby.expect("the fenced shard names a standby");
+    let target = Target::of(&record);
+    let witness = steps
+        .deposition(&gate, shard, target, standby, record.owner, &[])
+        .unwrap();
+    let lookup = Some(instance_of(record.owner));
+    let peers = [crate::failover::attachments::Peer {
+        host: standby,
+        instance: instance_of(standby),
+    }];
+    let held = crate::storage::store_tests::client(store)
+        .read::<VolumeRecord>(Key::Volume(record.active))
+        .unwrap()
+        .into_value();
+    let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
+    let shown = [bound.unwrap_or(instance_of(standby)).as_str().to_owned()];
+    steps
+        .end_deposed(&gate, &witness, lookup, &peers, &shown)
+        .unwrap();
+}
+
+pub(crate) fn mark_of(store: &Shared, shard: crate::net::ownership::Shard) {
+    use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
+    let gate = StandbyGate::qualified();
+    let mut steps = Reconciler::new(reconciler_of(store));
+    let record = restart_tests::shard_now_of(store, shard);
+    let standby = record.standby.expect("the fenced shard names a standby");
+    let target = Target::of(&record);
+    let witness = steps
+        .deposition(&gate, shard, target, standby, record.owner, &[])
+        .unwrap();
+    let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+    let timing = Settle {
+        requested: 0,
+        settle: 1,
+    };
+    steps
+        .mark_deposed(&gate, &witness, &[], &listings, timing)
+        .unwrap();
+}
+
+fn reconciler_of(
+    store: &Shared,
+) -> crate::storage::store::Client<
+    crate::storage::store::sim::AsReconciler<Shared>,
+    crate::storage::store::sim::MemLog,
+> {
+    crate::storage::store::Client::open(
+        crate::storage::store::sim::AsReconciler(store.clone()),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .unwrap()
 }
 
 pub(crate) fn fence_owner(store: &Shared) {
@@ -956,11 +1011,20 @@ fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
 
 #[test]
 fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure() {
-    for (second, rebound) in [(false, false), (true, false), (false, true), (true, true)] {
-        let at = format!("second: {second}, rebound: {rebound}");
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Moved {
+        Unmarked,
+        AnotherInstance,
+        LaterAttach,
+    }
+    let moves = [Moved::Unmarked, Moved::AnotherInstance, Moved::LaterAttach];
+    let rows = moves.map(|moved| [(false, moved), (true, moved)]);
+    for (second, moved) in rows.into_iter().flatten() {
+        let at = format!("second: {second}, {moved:?}");
         let store = restart_tests::store(shard_record(), with_c());
         fence_owner(&store);
-        let (seq, read) = volume_now(&store).deposed(owner_host()).unwrap();
+        let fenced = volume_now(&store);
+        let (seq, read) = fenced.deposed(owner_host()).unwrap();
         let other = instance_of(b_host());
         assert_ne!(read, other, "{at}");
         let reservation = a_holds_c_registered();
@@ -968,16 +1032,26 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         let st = store.clone();
         let hook: Box<dyn FnOnce()> = Box::new(move || {
             rewrite_volume(&st, |volume| {
-                if rebound {
+                let entry = |volume: &mut VolumeRecord, seq: u32, kind, instance| {
                     let mut entries = volume.events.iter_mut();
-                    let ended = entries.find(|event| event.seq == seq).unwrap();
-                    ended.instance = Some(other);
-                    return;
-                }
-                let unmarked = |event: &crate::failover::records::AttachmentEvent| {
-                    !(event.host == owner_host() && event.kind == EventKind::Detach)
+                    let entry = entries.find(|event| event.seq == seq).unwrap();
+                    (entry.kind, entry.instance) = (kind, Some(instance));
                 };
-                volume.events.retain(unmarked);
+                match moved {
+                    Moved::Unmarked => volume.events.retain(|event| {
+                        !(event.host == owner_host() && event.kind == EventKind::Detach)
+                    }),
+                    Moved::AnotherInstance => entry(volume, seq, EventKind::Ended, other),
+                    Moved::LaterAttach => {
+                        entry(volume, seq, EventKind::Gone, read);
+                        let later = volume.push(EventKind::Attach, owner_host(), ERA).unwrap();
+                        entry(volume, later, EventKind::Ended, read);
+                        volume.push(EventKind::Detach, owner_host(), ERA).unwrap();
+                        let mut pairs = volume.pairs.iter_mut();
+                        let own = pairs.find(|recorded| recorded.host == owner_host());
+                        own.unwrap().attach = later;
+                    }
+                }
             });
         });
         if second {
@@ -1001,15 +1075,18 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         };
         assert_eq!(card.log, log, "{at}");
         assert!(matches!(path.next(&refused), Next::Restart(_)));
-        let moved = volume_now(&store);
-        let (_, latest) = moved.latest(owner_host()).unwrap();
-        if rebound {
-            assert_eq!(moved.deposed(owner_host()), Some((seq, other)), "{at}");
-            assert_eq!(latest.kind, EventKind::Detach, "{at}");
-        } else {
-            assert_eq!(moved.deposed(owner_host()), None, "{at}");
-            assert_eq!(latest.kind, EventKind::Ended, "{at}");
-        }
+        let after = volume_now(&store);
+        let (_, latest) = after.latest(owner_host()).unwrap();
+        let (deposed, kind) = match moved {
+            Moved::Unmarked => (None, EventKind::Ended),
+            Moved::AnotherInstance => (Some((seq, other)), EventKind::Detach),
+            Moved::LaterAttach => (Some((fenced.next, read)), EventKind::Detach),
+        };
+        assert_eq!(
+            (after.deposed(owner_host()), latest.kind),
+            (deposed, kind),
+            "{at}"
+        );
     }
 }
 
@@ -1435,7 +1512,8 @@ impl Store for RacedBump {
 }
 
 #[test]
-fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_one_nomination() {
+fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuses_the_earlier_target()
+ {
     use crate::failover::reconcile::{Listing, ReconcileError, Reconciler, Settle, StandbyGate};
     use crate::storage::store::sim::{AsReconciler, MemLog};
     let store = restart_tests::store(shard_record(), with_c());
@@ -1448,7 +1526,7 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_
         let fence =
             (steps.deposition(&gate, shard(), target, c_host(), target.owner, &[])).unwrap();
         let lost = Arm::Timeout { commit: false };
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, lost] {
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, lost] {
             st.schedule(arm);
         }
         let owner_s = Some(instance_of(shard_record().owner));

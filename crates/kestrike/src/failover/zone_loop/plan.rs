@@ -320,7 +320,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, ReconcileError, bind_listed, bindings_hold, bound, detach_ready, end_binds, end_ready,
-    end_refused, foreign, relist_ready, reservable,
+    end_refused, flip_pends, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
@@ -825,6 +825,16 @@ pub(super) fn displaced(
     (other && tenure && named()).then_some(slot.host)
 }
 
+fn owner_serves(view: &ZoneView, records: &ShardRecords) -> bool {
+    let owner = records.record.owner;
+    let live = |view: &HostView| view.entry.host == owner && view.verdict == HostEvidence::Live;
+    Zone::owner_entry(records).is_some_and(serving) && view.hosts.iter().any(live)
+}
+
+fn end_deferred(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
+    records.active.enrolled(host).is_some() && !owner_serves(view, records)
+}
+
 /// Whether the directory lists `host` draining or retired.
 fn retiring(view: &ZoneView, host: Host) -> bool {
     let entry = view.directory.host(host);
@@ -842,8 +852,11 @@ fn retiring(view: &ZoneView, host: Host) -> bool {
 /// failed.
 pub(super) fn drained(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
     let (record, volume) = (&records.record, &records.active);
-    let unended = reclaimable(record, host) && end_ready(volume, host).is_none();
-    retiring(view, host) && (volume.live(host).is_none() || unended)
+    let unended = || {
+        reclaimable(record, host)
+            && (end_ready(volume, host).is_none() || end_deferred(view, records, host))
+    };
+    retiring(view, host) && (volume.live(host).is_none() || unended())
 }
 
 /// `items` as a list that takes one allocation, of `bound` entries, at its first item, and none for no item.
@@ -1962,7 +1975,9 @@ impl<'a> Zone<'a> {
     /// so its end is none the plan refuses.
     fn ended(&mut self, records: &ShardRecords, host: Host) -> bool {
         let failed = self.lost(host) || retiring(self.view, host);
-        (failed && end_ready(&records.active, host).is_some())
+        (failed
+            && end_ready(&records.active, host).is_some()
+            && !end_deferred(self.view, records, host))
             || (self.stuck(records, host) && self.ends_stuck(records, host))
     }
 
@@ -2073,7 +2088,7 @@ impl<'a> Zone<'a> {
             .iter_mut()
             .find(|event| event.seq == seq)?;
         entry.kind = EventKind::Ended;
-        if need == Need::Standby && self.verdict(record.owner) == HostEvidence::Live {
+        if need == Need::Standby && owner_serves(self.view, records) {
             let pinned = |held: &RecordedPair| held.host == host && held.attach == seq;
             freed.active.pairs.retain(|held| !pinned(held));
         }
@@ -2153,6 +2168,7 @@ impl<'a> Zone<'a> {
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         let others = hosts.into_iter().filter(|&host| host != record.owner);
         let hosts = core::iter::once(record.owner).chain(others);
+        let held = pending(records).is_some_and(|receipt| receipt.held);
         for host in hosts.filter(|&host| record.standby != Some(host)) {
             let Some((seq, entry)) = volume.latest_entry(host) else {
                 continue;
@@ -2161,7 +2177,7 @@ impl<'a> Zone<'a> {
             let relisted = volume.marked(host).is_some() && shown == Some(true);
             let releases = volume.pinned(host, seq).is_some() && shown == Some(false);
             if entry.kind == EventKind::Attach {
-                if nominated && !self.defers(records, host) {
+                if nominated && (held || !self.defers(records, host)) {
                     self.awaited.push(Step::End {
                         shard,
                         host,
@@ -2170,7 +2186,7 @@ impl<'a> Zone<'a> {
                 }
             } else if relisted || (!volume.fenced(host) && shown == Some(true)) {
                 self.awaited.push(Step::Detach { shard, host });
-            } else if !volume.fenced(host) && !(releases && self.defers(records, host)) {
+            } else if !volume.fenced(host) && (held || !(releases && self.defers(records, host))) {
                 self.awaited.push(Step::ReleaseAttach { shard, host });
             }
         }
@@ -2193,19 +2209,26 @@ impl<'a> Zone<'a> {
         self.refused.push(end(true));
     }
 
+    fn bindable(&self, records: &ShardRecords, (host, entry): (Host, &AttachmentEvent)) -> bool {
+        let volume = &records.active;
+        let listing = self.view.listing(volume.volume);
+        let listing = listing.unwrap_or(reconcile::UNREAD);
+        let another = |row| reconcile::of_another(volume, &self.peers, listing, host, row);
+        let free = |row: InstanceId| !reconcile::bound(volume, row) && !another(row);
+        let row = self.view.directory.host(host).map(|row| row.instance);
+        entry.instance.is_some() || row.is_some_and(free)
+    }
+
     fn unmarkable(&self, records: &ShardRecords, host: Host) -> bool {
         let volume = &records.active;
         let Some((_, event)) = volume.latest(host) else {
             return false;
         };
         let shared = || reconcile::owner_shares_instance(volume, host, &self.peers);
-        let listed = || self.view.directory.host(host);
         match event.kind {
             EventKind::Attach => {
-                let binds = event.instance.is_some()
-                    || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
                 let unpaired = host == records.record.owner && volume.enrolled(host).is_none();
-                !binds || unpaired || shared()
+                !self.bindable(records, (host, event)) || unpaired || shared()
             }
             EventKind::Ended => event.instance.is_none() || shared(),
             EventKind::Detach | EventKind::Force => !volume.fenced(host),
@@ -2237,10 +2260,9 @@ impl<'a> Zone<'a> {
             };
         }
         let listed = || view.directory.host(host);
-        let binds = event.instance.is_some()
-            || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
-        let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
+        let binds = self.bindable(records, (host, event));
+        let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let full = || !reconcile::mark_room(volume, (standby, host), own, peers, listing);
         let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
         let awaits = self.defers(records, host);
@@ -2868,17 +2890,8 @@ pub(crate) fn marked(records: &ShardRecords) -> Option<loss::FenceMark> {
     (named && mark.volume == records.record.active).then_some(mark)
 }
 
-/// ONE-FENCE: whether the shard's replacement awaits its flip behind the loss fence: the pending receipt is unheld
-/// and in `Phase::Created` for the shard's named spare, or the receipt's fence mark stands (`marked`).
 pub(crate) fn flip_awaits(records: &ShardRecords) -> bool {
-    let spare = records.record.spare.map(|(volume, _)| volume);
-    let named =
-        |receipt: &&Receipt| spare.is_some_and(|spare| receipt.phase == Phase::Created(spare));
-    let unheld = pending(records)
-        .filter(|receipt| next_generation(&records.record, receipt))
-        .filter(named)
-        .is_some_and(|receipt| !receipt.held);
-    unheld || marked(records).is_some()
+    pending(records).is_some_and(|receipt| flip_pends(&records.record, receipt))
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or

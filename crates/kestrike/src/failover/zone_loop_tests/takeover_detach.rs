@@ -62,7 +62,7 @@ pub(super) struct Plane<'a> {
     own: Pair,
     exhid: Option<Exhid>,
     /// `log` records host commands in issue order, including those that fail the `lists` check.
-    log: Vec<&'static str>,
+    pub(super) log: Vec<&'static str>,
 }
 
 impl Plane<'_> {
