@@ -3182,10 +3182,42 @@ fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_dev
             format!("\"{name}=64768:77"),
             "a quote that never closes",
         ),
+        (
+            "each lettered escape",
+            format!("\"{name}=\\a\\b\\t\\n\\v\\f\\r\\e\""),
+            "directory, \"\\u{7}\\u{8}\\t\\n\\u{b}\\u{c}\\r\\u{1b}\"",
+        ),
+        (
+            "each escaped printable byte",
+            format!("\"{name}=\\\\\\\"\\`\\$\""),
+            "directory, \"\\\\\\\"`$\"",
+        ),
+        (
+            "an octal escape of a byte outside UTF-8",
+            format!("\"{name}=64768:7\\3777\""),
+            "directory, \"64768:7\u{fffd}7\"",
+        ),
     ];
+    let shown = format!("\"{name}=64768:7\\0017\"");
+    for held in [(64_768, 70_017), held] {
+        let refused = stated_over(&shown, held).expect_err("an octal escape of a control byte");
+        let another = format!("its {name} names another state directory, \"64768:7\\u{{1}}7\"");
+        assert_eq!(refused, another, "{held:?}");
+    }
     for (what, environment, why) in rows {
         let refused = stated_over(&environment, held).expect_err(what);
         assert!(refused.contains(why), "{what}: {refused}");
+    }
+    let unwritten = [
+        "\\q", "\\'", "\\x01", "\\8", "\\04", "\\048", "\\400", "\\067", "\\012", "\\",
+    ];
+    for escape in unwritten {
+        let environment = format!("\"{name}=64768:7{escape}7\"");
+        let refused = stated_over(&environment, held).expect_err(escape);
+        assert!(
+            refused.contains("an escape systemctl does not write"),
+            "{escape}: {refused}"
+        );
     }
     let quoted = format!("KESTRIKE_CELL_RUN=r\t\"{name}=64768:77\"\n");
     assert_eq!(stated_over(&quoted, held), Ok(()), "a quoted entry");

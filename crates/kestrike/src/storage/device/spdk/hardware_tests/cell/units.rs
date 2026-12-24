@@ -371,7 +371,9 @@ pub(crate) fn own_unit(
 /// `stated_over` returns the reason: an unclosed quote, no entry, more than one entry, or another value.
 pub(crate) fn stated_over(environment: &str, (device, inode): (u64, u64)) -> Result<(), String> {
     let name = Reader::name("STATE_ID");
-    let entries = entries(environment).ok_or("its environment holds a quote that never closes")?;
+    let unread =
+        "its environment holds a quote that never closes or an escape systemctl does not write";
+    let entries = entries(environment).ok_or(unread)?;
     let assigned = format!("{name}=");
     let stated: Vec<&str> = (entries.iter())
         .filter_map(|entry| entry.strip_prefix(assigned.as_str()))
@@ -385,15 +387,16 @@ pub(crate) fn stated_over(environment: &str, (device, inode): (u64, u64)) -> Res
 }
 
 fn entries(environment: &str) -> Option<Vec<String>> {
-    let (mut entries, mut entry, mut begun, mut quoted) = (Vec::new(), String::new(), false, false);
-    let mut chars = environment.chars();
-    while let Some(next) = chars.next() {
+    let (mut entries, mut entry, mut begun, mut quoted) = (Vec::new(), Vec::new(), false, false);
+    let text = |entry: Vec<u8>| String::from_utf8_lossy(&entry).into_owned();
+    let mut bytes = environment.bytes();
+    while let Some(next) = bytes.next() {
         match next {
-            '"' => (quoted, begun) = (!quoted, true),
-            '\\' if quoted => entry.push(chars.next()?),
-            ' ' | '\t' | '\n' | '\r' if !quoted => {
+            b'"' => (quoted, begun) = (!quoted, true),
+            b'\\' if quoted => entry.push(escaped(&mut bytes)?),
+            b' ' | b'\t' | b'\n' | b'\r' if !quoted => {
                 if std::mem::take(&mut begun) {
-                    entries.push(std::mem::take(&mut entry));
+                    entries.push(text(std::mem::take(&mut entry)));
                 }
             }
             other => {
@@ -403,9 +406,34 @@ fn entries(environment: &str) -> Option<Vec<String>> {
         }
     }
     if begun {
-        entries.push(entry);
+        entries.push(text(entry));
     }
     (!quoted).then_some(entries)
+}
+
+/// `escaped` decodes the bytes after a backslash inside double quotes as `systemctl show` writes them: `\\`, `\"`,
+/// `` \` `` and `\$` for those bytes; `a`, `b`, `t`, `n`, `v`, `f` and `r` for bytes 7 through 13 respectively and
+/// `e` for byte 27; and three octal digits for any other byte below 32 or at or above 127. It returns `None` for any
+/// other escape.
+fn escaped(bytes: &mut std::str::Bytes<'_>) -> Option<u8> {
+    let first = bytes.next()?;
+    let lettered = [7, 8, b'\t', b'\n', 11, 12, b'\r'];
+    match first {
+        b'\\' | b'"' | b'`' | b'$' => Some(first),
+        b'a' | b'b' | b't' | b'n' | b'v' | b'f' | b'r' => {
+            let at = b"abtnvfr".iter().position(|letter| *letter == first)?;
+            Some(lettered[at])
+        }
+        b'e' => Some(27),
+        b'0'..=b'3' => {
+            let mut digit = || bytes.next().filter(|digit| (b'0'..=b'7').contains(digit));
+            let (second, third) = (digit()?, digit()?);
+            let byte = (first - b'0') << 6 | (second - b'0') << 3 | (third - b'0');
+            let shown = (byte < b' ' && !lettered.contains(&byte)) || byte >= 127;
+            shown.then_some(byte)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn stop_words(unit: &str) -> Vec<String> {
