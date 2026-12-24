@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{build, command, named};
+use super::{build, command, named, unchanged};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::heap::limited;
@@ -462,4 +462,35 @@ fn a_workspace_run_with_no_identity_of_its_package_is_refused_ahead_of_the_build
     };
     assert_eq!(build(&mut run), Err(refused));
     assert!(run.record().get("build").is_none(), "no build is recorded");
+}
+
+#[test]
+fn a_path_that_holds_no_regular_file_behind_the_build_is_refused_with_the_build_s_digest() {
+    let scratch = Scratch::new("test-run-build-unchanged");
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).expect("the directory is made");
+    let environ: Environ = vec![(OsString::from("PATH"), empty.into_os_string())];
+    let interrupt = Interrupt::new();
+    let executable = scratch.0.join("lib-test");
+    fs::write(&executable, b"test executable").expect("the executable is written");
+    let path = executable.to_str().expect("a scratch path is UTF-8");
+    let output = format!("{}\n", artifact(path));
+    let mut run = opened(&scratch.0, "gone", &output, &interrupt, &environ);
+    let built = build(&mut run).expect("the build names the executable");
+    assert_eq!(
+        unchanged(&run, &built),
+        Ok(()),
+        "the bytes the build hashed"
+    );
+    fs::remove_file(&executable).expect("the executable is removed");
+    fs::create_dir(&executable).expect("a directory takes its path");
+    let refused = Stop::Refused {
+        code: crate::test_run::REJECTED,
+        reason: Text::from(format!(
+            "another build wrote the test executable {path} during the run: its SHA-256 was \
+             ff8715f0270731bbdb0bb3586a77d032f5e883b8909dcafbf3e8909cb8c71201 behind the build, and \
+             no regular file stands at the path behind the last start"
+        )),
+    };
+    assert_eq!(unchanged(&run, &built), Err(refused));
 }

@@ -5945,11 +5945,14 @@ pull request that cites a mutation report, follow
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the
   recorded `environment`, `attempts_requested`, `lane` and the executable's
-  `sha256`. The tool takes that `sha256` once, behind its build, and starts
-  the executable by its path for both listings and each attempt, so the
-  digest names the bytes that ran only while no other build writes the
-  run's Cargo target directory: start no other Cargo command on that
-  directory until the run has ended. A run that ends ahead of a step leaves that step's members out,
+  `sha256`. The tool takes that `sha256` behind its build and again behind
+  its last start of the executable, which it starts by its path for both
+  listings and each attempt. Where the second reading differs, the run ends
+  as `rejected input` and names both digests, so a verdict of the listings
+  and attempts stands beside the digest of the bytes found at that path at
+  both readings. A file that another build replaced and then restored
+  between the readings passes: start no other Cargo command on the run's
+  Cargo target directory until the run has ended. A run that ends ahead of a step leaves that step's members out,
   as a failed build leaves out the executable's. Cite neither the record's
   path nor a value, the result line's among them, that names the host, the
   checkout's place or a user's directory, as `host.uname`,

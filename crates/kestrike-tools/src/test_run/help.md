@@ -52,6 +52,17 @@ input ahead of the build, and so it does where the build names no such
 artifact or more than one. `verify-receipts row --mutant` reruns a row's
 tests with `--workspace`.
 
+The run records the SHA-256 of the test executable behind the build and
+takes it again behind its last start of the file. Where the second reading
+differs, the verdict is `rejected input: another build wrote the test
+executable PATH during the run: its SHA-256 was FIRST behind the build and is
+SECOND behind the last start`, in the place of the verdict that the listings
+and attempts gave; where it finds no regular file, the line ends `behind the
+build, and no regular file stands at the path behind the last start`. A
+fault and an interruption keep their own verdicts. Equal readings show the
+same bytes at the path at both readings: a file that was replaced and then
+restored between them passes.
+
 The verdict is the one line on standard output, and every run that made its
 directory names `artifact: DIR/artifact.json` on standard error once the
 record holds its ending, at exit 0 as well. After N passing attempts the
@@ -60,7 +71,8 @@ verdict is `not reproduced in N attempts`; otherwise it is the result's name,
 (a check above, a `cargo metadata` that fails, as `--locked` makes it fail for
 a tree whose `Cargo.lock` is absent or does not satisfy its manifests, a
 package, build or listing that names other than exactly one, a child that
-cannot start, an unreadable output, a record that cannot be written), 3 a build failure, 4 a crash, 5 an interruption and
+cannot start, an unreadable output, a record that cannot be written, a test
+executable that another build wrote during the run), 3 a build failure, 4 a crash, 5 an interruption and
 6 a watchdog expiry; 120 is a verdict that cannot be written. Argument errors
 exit 2 with the usage and `reproduce-test: error: MESSAGE` on standard error.
 

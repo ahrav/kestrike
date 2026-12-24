@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 
+use super::build::unchanged;
 use super::{
     Host, Reproduction, Request, Run, Stop, attempt, build, finish, release_units, select,
 };
@@ -292,17 +293,26 @@ fn steps(
     run.resolve()?;
     checked()?;
     let executable = build(run)?;
-    checked()?;
-    let ignored = select(run, &executable)?;
-    let mut number: usize = 1;
-    while Integer::from(number) <= *attempts {
+    let started = |run: &mut Run<'_>| {
         checked()?;
-        attempt(run, &executable, number, ignored, watchdog)?;
-        number = number
-            .checked_add(1)
-            .ok_or_else(|| Stop::Fault(text!("the count of attempts passes ", usize::MAX)))?;
+        let ignored = select(run, &executable)?;
+        let mut number: usize = 1;
+        while Integer::from(number) <= *attempts {
+            checked()?;
+            attempt(run, &executable, number, ignored, watchdog)?;
+            number = number
+                .checked_add(1)
+                .ok_or_else(|| Stop::Fault(text!("the count of attempts passes ", usize::MAX)))?;
+        }
+        checked()
+    };
+    match started(run) {
+        ended @ Err(Stop::Fault(_))
+        | ended @ Err(Stop::Refused {
+            code: INTERRUPTED, ..
+        }) => ended,
+        ended => unchanged(run, &executable).and(ended),
     }
-    checked()
 }
 
 /// `ending` reads the signal record after `quiet` returns. It passes [`REJECTED`] to [`finish`] if

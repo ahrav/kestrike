@@ -34,7 +34,7 @@ use super::recorded::{array, object, string};
 use super::standins::raw;
 use super::support::{Carried, ends, names_in, watched_by};
 use crate::pre_push_checks::push::fresh;
-use crate::restart::{bounded, executable};
+use crate::restart::{bounded, executable, shell_word};
 use crate::scratch_support::scratch_root;
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
@@ -543,6 +543,45 @@ const ESCAPED: [&str; 2] = [
 #[test]
 fn the_record_spells_the_executable_as_the_build_does() {
     replayed_all(&ESCAPED);
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn an_executable_replaced_behind_the_build_ends_the_run_as_rejected_input_with_both_digests() {
+    for (name, unbound) in [
+        (CLEAN[0], "not reproduced in 3 attempts\n"),
+        (FIRST_FAILURE[0], "reproduced: reproduced on attempt 2\n"),
+    ] {
+        let row = row_named(name);
+        let run = object(array(row.get("runs")).first());
+        assert_eq!(
+            string(run.get("stdout")),
+            unbound,
+            "{name}: the line of a run that binds its verdict to no digest"
+        );
+        let (state, second) = state_of(row);
+        Expected::of(&state, run, &second).answers();
+        let (path, kept) = (state.path.join("kestrike"), state.path.join("second"));
+        fs::rename(&path, &kept).expect("the row's executable is set aside as the second");
+        let (at, aside) = (shell_word(&path), shell_word(&kept));
+        let first = format!("#!/bin/sh\n/usr/bin/mv {aside} {at} || exit 125\nexec {at} \"$@\"\n");
+        executable(&path, &first);
+        let ended = started(&state, run, &argv(&state, run), &Interrupt::new());
+        let refusal = format!(
+            "rejected input: another build wrote the test executable {} during the run: its SHA-256 \
+             was {} behind the build and is {second} behind the last start\n",
+            path.display(),
+            hex(&Sha256::digest(first.as_bytes()))
+        );
+        assert_eq!((ended.exit, ended.stdout), (2, refusal), "{name}");
+        assert!(
+            !kept.exists(),
+            "{name}: the first start put the second executable at the build's path"
+        );
+    }
 }
 
 #[test]

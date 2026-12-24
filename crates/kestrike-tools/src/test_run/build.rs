@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::run::{Run, decoded, exited, read};
+use super::select::spelling;
 use super::{BUILD_FAILURE, REJECTED, Stop};
 use crate::json::{self, Integer, Object, Value};
 use crate::python::{self, truthy};
@@ -132,6 +133,40 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
         .insert("executable", Value::Object(executable));
     run.save()?;
     Ok(encoded)
+}
+
+pub(super) fn unchanged(run: &Run<'_>, executable: &Path) -> Result<(), Stop> {
+    let spelled = spelling(run, executable);
+    let recorded = match run.record().get("executable") {
+        Some(Value::Object(named)) => named.get("sha256"),
+        _ => None,
+    };
+    let Some(Value::String(recorded)) = recorded else {
+        return Err(Stop::Fault(text!(
+            "the record holds no digest of the test executable ",
+            &spelled
+        )));
+    };
+    let found = digested(executable)
+        .map_err(|error| Stop::Fault(text!("build: ", &spelled, ": ", error.to_string())))?;
+    if found.as_deref().is_some_and(|found| *recorded == found) {
+        return Ok(());
+    }
+    let now = match &found {
+        Some(found) => text!(" behind the build and is ", found.as_str()),
+        None => text!(" behind the build, and no regular file stands at the path"),
+    };
+    Err(Stop::refused(
+        REJECTED,
+        text!(
+            "another build wrote the test executable ",
+            &spelled,
+            " during the run: its SHA-256 was ",
+            recorded,
+            now,
+            " behind the last start"
+        ),
+    ))
 }
 
 fn command(run: &Run<'_>) -> Result<Vec<OsString>, Stop> {
