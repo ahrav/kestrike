@@ -179,6 +179,9 @@ const CORE: u32 = 5;
 /// The MAC the scripted port at the recorded address reports: the one the cases' inventory records for its interface.
 const PORT_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 
+/// Another MAC than the cases' inventory records, for a port that is not the recorded one.
+const OTHER_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x56];
+
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
 
@@ -237,6 +240,8 @@ pub(super) struct Script {
     pub(super) unheld: Cell<bool>,
     /// Whether the port at the recorded address stands only from the port's attach on, where a case sets it: the asking at the environment's stage finds none, and the attach reads the port with its driver's name and the recorded MAC ahead of the step that refuses it.
     pub(super) late: Cell<bool>,
+    /// Whether the port at the recorded address reports another MAC than the inventory records, where a case sets it: the driver's name is the ENA's, so only the MAC tells the port from the recorded one.
+    pub(super) foreign: Cell<bool>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
@@ -940,12 +945,17 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn shown(&mut self, _: &Environment) {
-        // The script's port at the recorded address as a reading gives it: the ENA driver's name and the recorded MAC; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the attach on. What the reading shows is the custody's own judgment.
+        // The script's port at the recorded address as a reading gives it: the ENA driver's name with the recorded MAC, or with another where the script says so; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the attach on. What the reading shows is the custody's own judgment.
         let first = self.readings == 0;
         self.readings += 1;
         let absent = self.script.unheld.get() || (first && self.script.late.get());
+        let mac = if self.script.foreign.get() {
+            OTHER_MAC
+        } else {
+            PORT_MAC
+        };
         self.custody
-            .shown(|_| (!absent).then(|| (c"net_ena".to_owned(), PORT_MAC)));
+            .shown(|_| (!absent).then(|| (c"net_ena".to_owned(), mac)));
     }
 
     fn stop_function(&mut self) -> std::io::Result<()> {

@@ -320,7 +320,10 @@ struct Scene {
     resetless: bool,
     unheld: bool,
     late: bool,
+    foreign: bool,
     ready_panics: bool,
+    /// Whether the start's ready step was entered: set there, ahead of what the step then does.
+    readied: std::sync::atomic::AtomicBool,
     unwritable: bool,
     physical: bool,
 }
@@ -470,6 +473,7 @@ fn run_scene(
             process.script.resetless.set(scene.resetless);
             process.script.unheld.set(scene.unheld);
             process.script.late.set(scene.late);
+            process.script.foreign.set(scene.foreign);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
             scene.keep(process);
@@ -487,6 +491,7 @@ fn run_scene(
     };
     let ran = hosted_started(given, prepare, &read, |_, _| {
         ready_at = Some(scene.steps());
+        scene.readied.store(true, Ordering::SeqCst);
         assert!(!scene.ready_panics, "the case's ready step panics");
         ready
             .then_some(())
@@ -898,6 +903,8 @@ struct Parked {
     notice: String,
     /// How many create steps of a record's writer the parking thread had reached: one for each attempt at a record.
     creates: usize,
+    /// Whether the start's ready step had been entered.
+    readied: bool,
 }
 
 /// How a start ended that a rule may park.
@@ -961,6 +968,7 @@ fn started_over(
                 command: seen.left(),
                 notice: why.to_owned(),
                 creates: reached.iter().filter(|step| create(step)).count(),
+                readied: seen.readied.load(Ordering::SeqCst),
             }));
         })));
         let (start, inventory) = ((kind, &words), mappings(false));
@@ -1312,10 +1320,11 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
     crate::exact_child::run(UNSTOPPED_RETURNS, DEADLINE, || {
         for (history, script, counts, [failed, held], named, port) in unstopped() {
             let state = scratch("unstopped");
-            // A start whose environment holds no port at the address is shown to control no function: it returns only over a function that reads bus mastering off, which this row scripts, and it writes nothing.
+            // A start whose environment holds no port at the address is shown to control no function: it returns only over a function that reads bus mastering off, which this row scripts, and it writes nothing: the access it claimed takes no write here, so a start that wrote the clear back would fail at its write and park.
             let scene = Scene {
                 function: (!port).then_some(QUIET),
                 unheld: !port,
+                unwritable: !port,
                 ..Scene::default()
             };
             let shown = run_given(scene, "start-fail", &state, UNROUTED, script, &counts, true);
@@ -1418,6 +1427,26 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
         assert!(parked.stood, "a function no port of the start holds");
         assert_eq!(parked.clears, 1, "a function no port of the start holds");
         assert_eq!(parked.command, Some(LIVE), "no port, so no write");
+        assert_eq!(failed_and_held(&state), ["PortAttach", "none", "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+
+        // A port stands at the recorded address with the ENA driver's name and another MAC than the inventory records, at the environment's reading and at the attach's: it is not the recorded port, and the attach refuses its identity.
+        let state = scratch("unshown-foreign");
+        let foreign = Scene {
+            foreign: true,
+            ..Scene::default()
+        };
+        let ended = started_over(foreign, false, start, &state, UNROUTED, identity, &counts);
+        let Ended::Parked(parked) = ended else {
+            panic!("a port with another MAC: the start ended in place of parking");
+        };
+        assert!(parked.stood, "a port with another MAC");
+        assert_eq!(parked.clears, 1, "a port with another MAC");
+        assert_eq!(
+            parked.command,
+            Some(LIVE),
+            "a port with another MAC shows no control, so no write"
+        );
         assert_eq!(failed_and_held(&state), ["PortAttach", "none", "false"]);
         let _ = std::fs::remove_dir_all(&state);
 
@@ -1598,9 +1627,9 @@ fn a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the
     });
 }
 
-/// A served start that ends with its network function in reach holds its process also where its starter unwinds out of its ready step. The start comes up over a function that reads all zeroes; its ready step panics, and the unwind drops the runtime, whose polling thread runs the release: the port's stop cannot show its clear, and neither can the start's own. The starter's thread parks with the runtime's notice, behind the runtime's stop, and does not end.
+/// A served start that ends with its network function in reach holds its process also where its starter unwinds out of its ready step. The start comes up over a live function; its ready step is entered and panics, and the unwind drops the runtime, whose polling thread runs the release: the port's own stop clears bus mastering and reads the clear back, the release holds at the header pool, and the clear the start then owes fails at its write. The starter's thread parks with the runtime's notice, behind the runtime's stop, and does not end. The release is one that returns under the parking supervisor, so the park is the starter's hold and no containment's.
 ///
-/// The case rejects a hold that is paid only on the starter's straight line: an unwind out of the ready step never reaches it.
+/// The case rejects a hold that is paid only on the starter's straight line: an unwind out of the ready step never reaches it. It also rejects a start that does not enter its ready step: such a start stops on its straight line and parks behind an end record, with no entry witnessed.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1609,22 +1638,22 @@ fn a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the
 fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice() {
     crate::exact_child::run(UNWOUND_READY, DEADLINE, || {
         let state = scratch("unwound-ready");
-        // A start that came up reads its first count, the two of its stages and its second; the unwind reads no third.
+        // The start comes up over a live function, and its ready step panics once it is entered. The unwind stops the start: the port's own stop clears bus mastering and reads the clear back, the release then holds at the header pool, and the clear the start owes behind that hold fails at its write. A count stands ready for each read of a start that came up and stopped, so a start that did not enter its ready step fails for no missing count.
         let counts = no_share(free(10), free(6), free(10));
-        let counts = &counts[..counts.len() - 1];
         let unshown = Scene {
-            function: Some(0),
+            unwritable: true,
             ready_panics: true,
             ..Scene::default()
         };
-        let up = (None, None);
-        let ended = started_over(unshown, false, "serve", &state, ROUTED, up, counts);
+        let held_pool = (None, Some(Plant::Refuse(ReleaseStage::HeaderPool)));
+        let ended = started_over(unshown, false, "serve", &state, ROUTED, held_pool, &counts);
         let Ended::Parked(parked) = ended else {
             panic!("a ready step that unwinds: the start returned");
         };
+        assert!(parked.readied, "the ready step was entered");
         assert_eq!(parked.notice, HELD_IN_REACH);
         assert_eq!(parked.clears, 1, "one attempt at the clear");
-        assert_eq!(parked.command, Some(0), "the register");
+        assert_eq!(parked.command, Some(QUIET), "the port's own clear");
         assert!(!parked.stood, "the unwind passes the end record by");
         let _ = std::fs::remove_dir_all(&state);
     });
