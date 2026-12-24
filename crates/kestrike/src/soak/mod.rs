@@ -879,7 +879,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.pause();
             return;
         }
-        if progress.failed || self.age(filling.begun) > self.config.patience.as_micros() {
+        if progress.failed || self.past(self.age(filling.begun)) {
             self.fail(SoakFailure::Fill { key: filling.key });
             filling.fill.abort();
             self.settled += 1;
@@ -1284,6 +1284,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         u64::try_from(self.config.patience.as_micros()).unwrap_or(u64::MAX)
     }
 
+    fn past(&self, waited: u128) -> bool {
+        let patience = self.config.patience.as_micros();
+        patience == 0 || waited > patience
+    }
+
     fn age(&self, begun: i128) -> u128 {
         u128::try_from(i128::from(self.now()).saturating_sub(begun)).unwrap_or(0)
     }
@@ -1460,7 +1465,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         };
         filling.paused = true;
-        let inside = self.age(filling.begun) <= self.config.patience.as_micros();
+        let inside = !self.past(self.age(filling.begun));
         #[cfg(test)]
         if self.closing {
             IN_BUDGET.with_borrow_mut(|seen| seen.push(inside));
@@ -1553,7 +1558,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
             let collected = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned)
                 && self.volume.holds_terminals();
-            if (quiesced && !collected) || self.now().saturating_sub(begun) > patience {
+            let waited = u128::from(self.now().saturating_sub(begun));
+            if (quiesced && !collected) || self.past(waited) {
                 break quiesced;
             }
             self.poll();

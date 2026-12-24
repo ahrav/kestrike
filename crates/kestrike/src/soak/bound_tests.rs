@@ -1026,6 +1026,24 @@ fn a_close_whose_commands_never_end_stops_at_its_patience_on_the_soak_s_clock() 
 }
 
 #[test]
+fn a_patience_below_one_microsecond_ends_the_close_at_its_first_unproven_quiesce() {
+    let storage = smoke_storage();
+    let arena = sim_arena();
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, SMOKE);
+    publish(&mut soak, 0);
+    let read = held_reads(&mut soak, &control, 0, 1)[0];
+    soak.config.patience = Duration::from_nanos(1);
+    let at = soak.now();
+    soak.clock = Some(Stepped::still(at).within(64));
+    let ended = soak.close();
+    assert!(
+        matches!(ended.closed, Closed::Retained(_)),
+        "the close ended with the held read's command still owned by the volume"
+    );
+    control.release(read);
+}
+
+#[test]
 fn a_run_whose_thread_pauses_past_its_patience_keeps_its_read_and_its_fill() {
     const PATIENCE: Duration = Duration::from_millis(100);
     let mut storage = smoke_storage();
