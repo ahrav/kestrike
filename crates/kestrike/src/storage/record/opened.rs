@@ -24,7 +24,7 @@ impl Sha256Value {
             return None;
         }
         let mut value = [0; 32];
-        for (byte, pair) in value.iter_mut().zip(digits.chunks_exact(2)) {
+        for (byte, pair) in value.iter_mut().zip(digits.as_chunks::<2>().0) {
             let pair = std::str::from_utf8(pair).ok()?;
             *byte = u8::from_str_radix(pair, 16).ok()?;
         }

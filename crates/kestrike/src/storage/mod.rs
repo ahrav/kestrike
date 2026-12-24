@@ -1261,8 +1261,8 @@ pub(crate) use record::take_zero_run_builds;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use record::{
     Crc32c, Differs, Finding, HeaderMismatch, Image, Opened, Part, RecordConfig, RecordConfigError,
-    RecordIdentity, RecordLayout, Report, RunningCrc, Sha256Value, Stated, ValidRecordConfig, Verdict,
-    Window, WindowError, ZeroRun, ZeroRuns, inspect,
+    RecordIdentity, RecordLayout, Report, RunningCrc, Sha256Value, Stated, ValidRecordConfig,
+    Verdict, Window, WindowError, ZeroRun, ZeroRuns, inspect,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;

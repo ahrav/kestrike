@@ -436,10 +436,10 @@ pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, p
 pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
-pub(crate) use host::{STATUS_BYTES, device_number};
 pub use host::{
     Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
 };
+pub(crate) use host::{STATUS_BYTES, device_number};
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
 pub use identity::{Controller, IdentityError, identities};
