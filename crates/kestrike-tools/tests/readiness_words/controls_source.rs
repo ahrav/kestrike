@@ -6,6 +6,7 @@ use kestrike_tools::text::Text;
 
 use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::read::read_text;
+use super::source::FRONTMATTER;
 use super::{cut, document, written};
 
 const GUARD: &str = "if !unsettled.retires {";
@@ -203,6 +204,51 @@ fn a_rust_file_whose_block_comment_never_closes_is_refused_with_the_comment_s_li
     }
     let whole = r#"[{"written": true}]"#;
     assert_eq!(tree.row(&row_on("open.rs", whole, &within("fn g()"))), NONE);
+}
+
+#[test]
+fn a_rust_file_that_opens_with_a_frontmatter_block_is_refused_with_the_block_s_line() {
+    let tree = Tree::new();
+    for (name, text, line) in [
+        (
+            "block.rs",
+            "---\nlet gate = The_gate_holds;\n---\nfn main() {}\n",
+            1,
+        ),
+        (
+            "marked.rs",
+            "\u{feff}---\nThe_gate_holds\n---\nfn main() {}\n",
+            1,
+        ),
+        (
+            "shebang.rs",
+            "#!/usr/bin/env cargo\n---cargo\nThe_gate_holds = 1\n---\nfn main() {}\n",
+            2,
+        ),
+        (
+            "below.rs",
+            "\n  \n---\nThe_gate_holds\n---\nfn main() {}\n",
+            3,
+        ),
+        (
+            "inset.rs",
+            "\n  ---\nThe_gate_holds\n---\nfn main() {}\n",
+            2,
+        ),
+        ("open.rs", "---\nThe_gate_holds\nfn main() {}\n", 1),
+    ] {
+        let refusal = format!("line {line} opens {FRONTMATTER}");
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
+        for keys in [within("The_gate_holds"), without("fn main()")] {
+            failed_on(name, tree.row(&row_on(name, "[]", &keys)), &[&refusal]);
+        }
+        let whole = r#"[{"written": true}]"#;
+        let read = tree.row(&row_on(name, whole, &within("The_gate_holds")));
+        assert_eq!(read, NONE, "{name}");
+    }
+    tree.write("later.rs", b"fn main() { let a = 1\n---\n2; }\n");
+    assert_eq!(tree.row(&row_on("later.rs", "[]", &within("---"))), NONE);
 }
 
 /// The table reader refuses the cut `written` behind another cut, in a row over a document of

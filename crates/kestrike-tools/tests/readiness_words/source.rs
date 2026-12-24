@@ -1,5 +1,6 @@
 //! The source reader returns the code of a Rust file. It takes the file's tokens from the lexer
 //! crate of the compiler and blanks each comment, a leading byte order mark and a shebang line.
+//! It refuses a file that opens with a frontmatter block, which the compiler reads as metadata.
 
 use std::ops::Range;
 
@@ -7,6 +8,9 @@ use kestrike_tools::text::{LONE_RETURN, lone_return};
 use ra_ap_rustc_lexer::{self as lexer, FrontmatterAllowed, LiteralKind, TokenKind};
 
 use super::cuts::Reading;
+
+pub(super) const FRONTMATTER: &str = "a frontmatter block; a Rust file that the word tables read opens with code, \
+     since the compiler reads the block as metadata";
 
 /// `code` reads each `\r\n` of `text` as `\n` and returns the text with one blank in place of
 /// each character of each comment, of a leading byte order mark and of a shebang line, and with
@@ -17,8 +21,9 @@ use super::cuts::Reading;
 ///
 /// # Errors
 ///
-/// `code` reports the 1-based line number of a carriage return with no line feed behind it, or
-/// the opening line of an unterminated block comment, string literal or character literal. A
+/// `code` reports the 1-based line of a lone carriage return, of the `---` that opens a
+/// frontmatter block, or of the opening of an unterminated block comment, string literal or
+/// character literal. A
 /// line comment extends across a lone carriage return to the next line feed, and the line cuts
 /// end a line at a line feed alone.
 pub(super) fn code(text: &str) -> Result<Reading, String> {
@@ -36,8 +41,10 @@ pub(super) fn code(text: &str) -> Result<Reading, String> {
     blank(&mut code, &text[..start]);
     let mut veils: Vec<Range<usize>> = Vec::new();
     let mut at = start;
-    while let Some(token) = lexer::tokenize(&text[at..], FrontmatterAllowed::No).next() {
+    let mut leading = true;
+    while let Some(token) = lexer::tokenize(&text[at..], fronted(leading)).next() {
         let span = &text[at..at + token.len as usize];
+        leading &= token.kind == TokenKind::Whitespace;
         let unclosed = |what: &str| {
             format!(
                 "line {} opens {what} that never closes",
@@ -45,6 +52,13 @@ pub(super) fn code(text: &str) -> Result<Reading, String> {
             )
         };
         match token.kind {
+            TokenKind::Frontmatter { .. } => {
+                let dashes = at + span.find("---").unwrap_or_default();
+                return Err(format!(
+                    "line {} opens {FRONTMATTER}",
+                    text[..dashes].matches('\n').count() + 1
+                ));
+            }
             TokenKind::LineComment { .. }
             | TokenKind::BlockComment {
                 terminated: true, ..
@@ -74,6 +88,16 @@ pub(super) fn code(text: &str) -> Result<Reading, String> {
         at += span.len();
     }
     Ok(Reading::veiled(code, &veils))
+}
+
+/// The lexer reads a frontmatter block while `leading` holds: ahead of the first token other
+/// than white space.
+fn fronted(leading: bool) -> FrontmatterAllowed {
+    if leading {
+        FrontmatterAllowed::Yes
+    } else {
+        FrontmatterAllowed::No
+    }
 }
 
 fn blank(code: &mut String, span: &str) {
