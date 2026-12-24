@@ -877,6 +877,17 @@ fn spawn_leader_armed_by(
 /// `spawn_leader_held` returns `InvalidInput` if `command` specifies its
 /// own working directory.
 pub(crate) fn spawn_leader_held(command: Passed, directory: File) -> Result<Child, Unstarted> {
+    if standard(directory.as_raw_fd()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "a spawn form holds its working directory on descriptor {}, a standard stream's \
+                 number",
+                directory.as_raw_fd()
+            ),
+        )
+        .into());
+    }
     let directory = Some(Entry::Held(directory));
     led(command, directory, std::process::id())
 }
@@ -5193,15 +5204,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_carried_file_at_a_standard_stream_s_number_is_refused_by_each_start() {
+    fn a_file_at_a_standard_stream_s_number_is_refused_by_each_start() {
         use std::os::fd::AsRawFd;
         const ID: &str =
-            "sys::tests::a_carried_file_at_a_standard_stream_s_number_is_refused_by_each_start";
+            "sys::tests::a_file_at_a_standard_stream_s_number_is_refused_by_each_start";
         let _processes = processes();
         if !enters(ID) {
             return;
         }
+        let forks = counting_forks();
         assert_eq!(close_zero(), 0);
+        let held = File::open("/").unwrap();
+        assert_eq!(held.as_raw_fd(), 0, "premise: the open takes number 0");
+        let refused = super::spawn_leader_held(exits_7(), held).unwrap_err();
+        assert_eq!(
+            refused.error.kind(),
+            io::ErrorKind::InvalidInput,
+            "{refused:?}"
+        );
+        assert!(refused.unreaped.is_none(), "{refused:?}");
         let file = std::sync::Arc::new(File::open("/dev/null").unwrap());
         assert_eq!(file.as_raw_fd(), 0, "premise: the open takes number 0");
         let carrying = || {
@@ -5209,7 +5230,6 @@ pub(crate) mod tests {
             command.carry(std::sync::Arc::clone(&file));
             command
         };
-        let forks = counting_forks();
         let refused = super::spawn_leader(carrying(), None).unwrap_err();
         assert_eq!(refused.error.kind(), io::ErrorKind::InvalidInput);
         assert!(refused.unreaped.is_none(), "{refused:?}");
