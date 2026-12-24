@@ -107,9 +107,8 @@ fn a_root_that_is_no_proc_file_system_is_unverified_whatever_it_lists() {
     assert_eq!(check(&Source::at(&root)), plain, "a time entry");
 }
 
-#[test]
-fn the_host_source_agrees_with_the_link_text_of_this_thread() {
-    let expected = match fs::read_link("/proc/thread-self/ns/time") {
+fn by_link_text() -> Result<(), Refused> {
+    match fs::read_link("/proc/thread-self/ns/time") {
         Ok(link) if link == Path::new("time:[4026531834]") => Ok(()),
         Ok(_) => {
             let inode = fs::metadata("/proc/thread-self/ns/time").unwrap().ino();
@@ -122,9 +121,64 @@ fn the_host_source_agrees_with_the_link_text_of_this_thread() {
             }
         }
         Err(error) => unverified(error.kind()),
-    };
-    assert_eq!(check(&Source::host()), expected);
+    }
+}
+
+#[test]
+fn the_host_source_agrees_with_the_link_text_of_this_thread() {
+    assert_eq!(check(&Source::host()), by_link_text());
     assert_eq!(PROC_TIME_INIT_INO, 4_026_531_834);
+}
+
+fn reads_past_the_mode() -> Option<&'static str> {
+    const CAP_DAC_OVERRIDE: u32 = 1;
+    const CAP_DAC_READ_SEARCH: u32 = 2;
+    // SAFETY: `geteuid` reads the caller's effective user ID and has no precondition.
+    if unsafe { libc::geteuid() } == 0 {
+        return Some("the test user is root");
+    }
+    let status = fs::read_to_string("/proc/thread-self/status").unwrap();
+    let effective = (status.lines())
+        .find_map(|line| line.strip_prefix("CapEff:"))
+        .and_then(|set| u64::from_str_radix(set.trim(), 16).ok())
+        .expect("the thread's status holds its effective capability set");
+    if effective & (1 << CAP_DAC_OVERRIDE) != 0 {
+        return Some("the test user holds CAP_DAC_OVERRIDE");
+    }
+    (effective & (1 << CAP_DAC_READ_SEARCH) != 0)
+        .then_some("the test user holds CAP_DAC_READ_SEARCH")
+}
+
+/// `check` passes a process of the initial time namespace whose user holds search permission alone on the
+/// calling thread's `ns` directory after the process sets `PR_SET_DUMPABLE` to 0.
+#[test]
+fn a_process_that_is_not_dumpable_is_judged_as_a_dumpable_one() {
+    const ID: &str = concat!(
+        "host::time_namespace::tests::",
+        "a_process_that_is_not_dumpable_is_judged_as_a_dumpable_one",
+    );
+    if let Some(holder) = reads_past_the_mode() {
+        let reason = format!("{holder}, so a read open of the directory passes too");
+        return crate::bind::fixture::not_run(&reason);
+    }
+    crate::bind::fixture::run_body(ID, Duration::from_secs(60), || {
+        let dumpable = by_link_text();
+        // SAFETY: `prctl(PR_SET_DUMPABLE)` takes no memory arguments.
+        assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
+        let ns = fs::metadata("/proc/thread-self/ns").unwrap();
+        assert_eq!(
+            (ns.uid(), ns.mode() & 0o777),
+            (0, 0o511),
+            "premise: root owns the directory"
+        );
+        let read = fs::File::open("/proc/thread-self/ns").map_err(|error| error.kind());
+        assert_eq!(
+            read.map(drop),
+            Err(ErrorKind::PermissionDenied),
+            "premise: a read open is denied"
+        );
+        assert_eq!(check(&Source::host()), dumpable);
+    });
 }
 
 const UNSHARE: [&str; 5] = ["-Ur", "-T", "--boottime", "3000", "--kill-child"];

@@ -122,7 +122,14 @@ pub fn check(source: &Source<'_>) -> Result<(), Refused> {
 fn identity(root: &Path, procfs: bool) -> io::Result<Identity> {
     use std::io::ErrorKind;
     use std::os::fd::AsFd;
-    let ns = std::fs::File::open(root.join("thread-self/ns"))?;
+    use std::os::unix::fs::OpenOptionsExt;
+    // `O_PATH` opens a path-only descriptor even when the caller lacks read permission on the directory.
+    // `read(true)` supplies the access mode `OpenOptions` requires; the kernel ignores the access mode under
+    // `O_PATH`.
+    let ns = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(root.join("thread-self/ns"))?;
     if procfs && crate::bind::local_fs::type_of(ns.as_fd())? != libc::PROC_SUPER_MAGIC {
         return Err(ErrorKind::Unsupported.into());
     }
