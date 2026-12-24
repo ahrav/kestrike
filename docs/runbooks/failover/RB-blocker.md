@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -548,10 +548,12 @@ row that tickets a shard that stays blocked this way is `shard-blocked`.
 The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 
 - A restart whose shard record names this host owner and whose Report #1 shows another host's recorded pair
-  holding takes the lineage arm with no operator step: it bumps `E`, registers its own pair when Report #1 listed
+  holding takes the lineage arm with no operator step where the volume record pins that pair to its host's live
+  attach or to the ended entry the takeover fence marked (`VolumeRecord::preemptable` in `failover/records.rs`):
+  it bumps `E`, registers its own pair when Report #1 listed
   none, rereads the record, preempts the holder's key and confirms with Report #2. A handoff target, a successor
   whose takeover committed with an unknown reply, and a tenure that withdrew under another host's recorded holder
-  take this arm. A Report #1 that lists no record of the own pair and counts `owner.registrant_max` registrants
+  take this arm over such a pair. A Report #1 that lists no record of the own pair and counts `owner.registrant_max` registrants
   refuses the arm before its bump (`Lineage::Full`, REGISTER-ROOM), consumes no `E` and pages
   `hold-recorded-holder` ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)). The hold remains only when a
   step of the arm fails; that pages `hold-recorded-holder` when the
@@ -563,11 +565,15 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   whose action the deploy gate still holds, that consumed `E` leaves the gate no release of the action, unless a
   tick of the gate made the reading of condition 6 before the arm's bump: after this procedure go to
   [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
-- A recorded holder of this host's own earlier attach seen at Report #1 does not take the arm. The hold recurs
+- A recorded holder of this host's own earlier attach seen at Report #1 does not take the arm, and neither does
+  another host's recorded pair that the volume record pins to any other entry, such as an attach its host
+  detached, an ended entry with no fence mark, or an entry behind its host's later attach. The restart refuses
+  `recorded-holder` at Report #1 with no bump, no Register, no preempt and no retirement request. The hold recurs
   while that holder holds, and ends by the fresh-host attach or by a designated standby's takeover, whose Report #1
-  admits the holder under SUPERSEDED-TENURE-PREEMPT (`failover/takeover.rs`).
-- A holder seen at Report #2 of the self preempt ends at the rerun, whose Report #1 takes the lineage arm while the
-  record names this host owner.
+  admits a holder the volume record lists for a host other than the standby's own under
+  SUPERSEDED-TENURE-PREEMPT (`failover/takeover.rs`).
+- A holder seen at Report #2 of the self preempt ends at the rerun, whose Report #1 judges that holder by the two
+  entries above while the record names this host owner.
 
 ### Step R1: Observe the hold's recovery
 
@@ -587,7 +593,8 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   standby (a takeover) or to a fresh host. The withdrawn tenure comes to the first of these by a rerun: the
   owner poll that reads a shard record still naming the tenure ends the incarnation (`Rerun::RecordedHolder` in
   `host/exit.rs`, returned by `act` in `host/duties.rs`), the entry reads `entries.ended` `rerun`, and the next
-  incarnation's same-host restart takes the lineage arm. Until a poll reads such a record the tenure stays
+  incarnation's same-host restart takes the lineage arm where the holder's pair passes the first entry above,
+  and refuses `recorded-holder` again where it does not. Until a poll reads such a record the tenure stays
   withdrawn and polling (`withdrawn` in `host/serve.rs`).
 - **Timeout:** `{recovery_wait}`; `shard-blocked` tickets after three reports of class `blocked`. A firing of
   the row ends at a status that counts no blocked shard, and it fires again only once 30 consecutive statuses
