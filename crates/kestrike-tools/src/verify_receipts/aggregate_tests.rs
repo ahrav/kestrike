@@ -388,7 +388,9 @@ fn a_refusal_of_credit_or_of_the_artifacts_own_identity_leaves_the_lane_incomple
 /// as its list, and refuse nothing where the aggregate starts a second judgment. A barrier
 /// artifact, one of the job `barriers` or one whose name opens with `evidence-barriers-`,
 /// holds a `scan` file as well, so its first read answers a scan and the read that judges
-/// returns its document. Returns the verdict and the children, which hold the judgments the
+/// returns its document. The ordinary reader writes an empty list only in the barrier lane's
+/// own receipt, so a receipt of another job with an empty list from that read is the test
+/// children's alone. Returns the verdict and the children, which hold the judgments the
 /// aggregate started.
 fn judged_from_documents(artifacts: &[(&'static str, &str)], refusals: &str) -> (Verdict, Planted) {
     let scratch = Scratch::new("aggregate");
