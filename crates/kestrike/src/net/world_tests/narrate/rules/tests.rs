@@ -9068,3 +9068,50 @@ fn a_gated_block_static_leaves_the_enclosing_callable_reported() {
         format!("{helper} fn run() {{ static send: fn(&str) = ignore; send(\"hidden\"); }}");
     assert_ast_rules(ast_scan(&every_build), &[]);
 }
+
+#[test]
+fn a_statement_macro_can_declare_each_name_its_definition_holds() {
+    let refusal = "a macro's input declares the rule constant";
+    let caller = r#"fn caller() { let rule = "old"; { hide!(); Violation { rule }; } }"#;
+    for definition in [
+        "macro_rules! hide { () => { declare!(rule); }; }",
+        r#"macro_rules! hide { () => { const rule: &str = "hidden"; }; }"#,
+    ] {
+        assert_ast_refusal(&ast_scan(&format!("{definition}\n{caller}")), refusal);
+        let files = [
+            ("lib.rs", "mod a; mod b;"),
+            ("a.rs", definition),
+            ("b.rs", caller),
+        ];
+        assert_ast_refusal(&ast_fixture(&files, false).scan(), refusal);
+    }
+    for source in [
+        r#"const RULE_TEXT: &str = "own"; macro_rules! hide { () => { declare!(RULE_TEXT); }; } fn caller() { hide!(); Violation { rule: RULE_TEXT }; }"#,
+        r#"fn caller() { #[macro_use] mod m { macro_rules! hide { () => { declare!(rule); }; } } let rule = "old"; { hide!(); Violation { rule }; } }"#,
+        r#"fn caller() { define!(hide, rule); let rule = "old"; { hide!(); Violation { rule }; } }"#,
+    ] {
+        assert_ast_refusal(&ast_scan(source), refusal);
+    }
+    let unrelated = r#"macro_rules! note { () => { log(1); }; } fn caller() { let rule = "old"; { note!(); Violation { rule }; } }"#;
+    assert_ast_rules(ast_scan(unrelated), &["old"]);
+}
+
+#[test]
+fn a_name_handed_to_a_statement_macro_is_no_forwarded_rule() {
+    let schedule = |body: &str| {
+        let source = format!("fn of() {{ {body} }}");
+        ast_fixture(&[("net/world_tests/schedule.rs", &source)], false).scan()
+    };
+    for body in [
+        "wrap!(rule); Violation { rule };",
+        "wrap!(rule); { Violation { rule }; }",
+    ] {
+        assert_ast_refusal(
+            &schedule(body),
+            "a macro's input declares the rule constant",
+        );
+    }
+    let report = schedule("let _ = wrap!(rule); Violation { rule };");
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(report.forwarded.len(), 1);
+}

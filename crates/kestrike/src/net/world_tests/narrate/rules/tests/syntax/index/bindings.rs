@@ -414,6 +414,10 @@ impl Index {
                 }
                 if rule_name(name) {
                     Value::Constant(parts, expr.path.span().into())
+                } else if parts.len() == 1
+                    && self.scopes.iter().any(|scope| scope.handed.contains(name))
+                {
+                    Value::Unknown(MACRO_CONSTANT)
                 } else {
                     Value::Unbound(name.clone(), self.function, None)
                 }

@@ -48,10 +48,18 @@ impl Corpus {
             .map(|(path, _)| path.as_str())
             .filter(|path| sources::excluded(path))
             .collect();
-        let mut files: Vec<_> = input
-            .iter()
-            .filter(|(path, _)| !omitted.contains(path.as_str()))
-            .map(|(path, text)| index::parse(path, text))
+        let scanned = || {
+            input
+                .iter()
+                .filter(|(path, _)| !omitted.contains(path.as_str()))
+        };
+        let mut definitions = index::Definitions::new();
+        for (_, text) in scanned() {
+            index::definitions(text, &mut definitions);
+        }
+        let definitions = std::sync::Arc::new(definitions);
+        let mut files: Vec<_> = scanned()
+            .map(|(path, text)| index::parse(path, text, &definitions))
             .collect();
         let possible = files
             .iter()

@@ -324,6 +324,8 @@ struct Scope {
     /// `types` maps bound names to type names.
     types: BTreeMap<String, String>,
     words: BTreeMap<String, BTreeSet<String>>,
+    /// `handed` holds words from the block's active statement macro inputs.
+    handed: BTreeSet<String>,
 }
 
 enum OpaqueSource {
@@ -401,9 +403,44 @@ struct Index {
     /// Each set holds the constant names of one enclosing block's macros and each name in the
     /// tokens of that block's macro definitions.
     macro_defined: Vec<BTreeSet<String>>,
+    /// `definitions` maps each macro name to the words of its
+    /// `macro_rules!` definitions in the scanned sources.
+    definitions: Arc<Definitions>,
 }
 
-pub(super) fn parse(path: &str, text: &str) -> File {
+pub(super) type Definitions = BTreeMap<String, BTreeSet<String>>;
+
+/// When `text` lexes as a `TokenStream` that nests at most `MAX_NESTING`
+/// deep, `definitions` adds each `macro_rules!` body's words to `out`
+/// under the macro's name.
+pub(super) fn definitions(text: &str, out: &mut Definitions) {
+    if !text.contains("macro_rules") {
+        return;
+    }
+    let Ok(tokens) = text.parse::<TokenStream>() else {
+        return;
+    };
+    if nesting(&tokens) > MAX_NESTING {
+        return;
+    }
+    for level in token_levels(&tokens) {
+        for window in level.windows(4) {
+            if let [
+                TokenTree::Ident(keyword),
+                TokenTree::Punct(bang),
+                TokenTree::Ident(ident),
+                TokenTree::Group(body),
+            ] = window
+                && keyword == "macro_rules"
+                && bang.as_char() == '!'
+            {
+                collect_words(&body.stream(), out.entry(name(ident)).or_default());
+            }
+        }
+    }
+}
+
+pub(super) fn parse(path: &str, text: &str, definitions: &Arc<Definitions>) -> File {
     let mut index = Index {
         file: File {
             path: path.to_owned(),
@@ -443,6 +480,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         macro_owner: 0,
         macro_inline: String::new(),
         macro_defined: Vec::new(),
+        definitions: Arc::clone(definitions),
     };
     if let Ok(tokens) = text.parse::<TokenStream>()
         && nesting(&tokens) > MAX_NESTING
@@ -1176,6 +1214,7 @@ impl Index {
                 items: scope.items.clone(),
                 modules: scope.modules.clone(),
                 qualifiers: scope.qualifiers.clone(),
+                handed: scope.handed.clone(),
                 ..Scope::default()
             })
             .collect();
@@ -3051,17 +3090,18 @@ impl Index {
                     // inside a `use` as a module or type name of the block.
                     let mut words = BTreeSet::new();
                     collect_words(&node.mac.tokens, &mut words);
-                    for word in words {
-                        if rule_name(&word)
-                            && !block_values.contains(&word)
-                            && self.lookup(&word).is_some()
+                    for word in &words {
+                        if rule_name(word)
+                            && !block_values.contains(word)
+                            && self.lookup(word).is_some()
                         {
-                            self.unavailable(&Ident::new(&word, node.mac.path.span()));
+                            self.unavailable(&Ident::new(word, node.mac.path.span()));
                         }
                     }
                     let mut modules = callables;
                     macro_modules(&node.mac.tokens, &mut modules);
                     if let Some(scope) = self.scopes.last_mut() {
+                        scope.handed.extend(words);
                         for module in modules {
                             let identity = undetermined_module(&module);
                             scope.modules.entry(module).or_insert(identity);
@@ -3135,6 +3175,19 @@ impl Index {
                         words.extend(names);
                     } else {
                         declared.extend(constants);
+                    }
+                    if let Some(last) = node.mac.path.segments.last() {
+                        let invoked = name(&last.ident);
+                        let handed = self.scopes.iter().map(|scope| &scope.handed);
+                        let bodies = handed
+                            .filter(|words| words.contains(&invoked))
+                            .chain(self.definitions.get(&invoked));
+                        // Parsing each word as `Ident` excludes keywords
+                        // from the candidate item names.
+                        let items = bodies
+                            .flatten()
+                            .filter(|word| syn::parse_str::<Ident>(word).is_ok());
+                        declared.extend(items.cloned());
                     }
                 }
                 _ => {}
