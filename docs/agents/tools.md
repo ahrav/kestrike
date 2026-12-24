@@ -4125,7 +4125,9 @@ removes nothing:
 
 - `installs` and `outputs` are directories and no links.
 - Each entry of `installs`, a dot name among them, is a regular file and no link. The word opens
-  it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor. It
+  it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor, at
+  most 1 MiB of them: a longer entry is the refusal of a failed read, with
+  `it holds more than 1048576 bytes` as its error. It
   holds one line that opens with `Output: `, with 16 lowercase hexadecimal digits behind it, and
   a carriage return only directly ahead of a line feed. The word counts the lines and reads
   bytes: an empty second `Output: ` line and a NUL among the digits are refusals.
@@ -4154,7 +4156,7 @@ programs that take it.
 ``native-install: RECORD is no install record: a record holds one `Output: ` line of 16 lowercase hexadecimal digits and a carriage return only before a line feed``
 at a file of another form, with `native-install: RECORD is no regular file` at a link or an entry
 of another type, and with `native-install: reading RECORD failed: <error>` at a failed open or
-read. `record` gives it the copy it took of the install record.
+read and at a record of more than 1 MiB. `record` gives it the copy it took of the install record.
 
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where

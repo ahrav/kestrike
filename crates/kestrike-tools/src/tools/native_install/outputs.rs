@@ -40,6 +40,9 @@ const STAYS: &str = "so every output stays";
 const RULE: &str = "a record holds one `Output: ` line of 16 lowercase hexadecimal digits and a \
                     carriage return only before a line feed";
 
+/// [`read`] refuses install records larger than 1 MiB.
+const RECORD_BYTES: usize = 1 << 20;
+
 #[derive(Debug)]
 pub(super) enum Refused {
     Irregular,
@@ -80,16 +83,21 @@ pub(super) fn named(bytes: &[u8]) -> Option<&str> {
 /// symbolic-link entry fail with `ELOOP`, which `read` reports as [`Refused::Irregular`].
 /// `O_NONBLOCK` makes opening a FIFO return without a writer.
 pub(super) fn read(entry: &Path) -> Result<Vec<u8>, Refused> {
-    let mut opened =
-        open_nowait(entry, Link::Refused).map_err(|error| match error.raw_os_error() {
-            Some(libc::ELOOP) => Refused::Irregular,
-            _ => Refused::Unread(error),
-        })?;
+    let opened = open_nowait(entry, Link::Refused).map_err(|error| match error.raw_os_error() {
+        Some(libc::ELOOP) => Refused::Irregular,
+        _ => Refused::Unread(error),
+    })?;
     if !opened.metadata().map_err(Refused::Unread)?.is_file() {
         return Err(Refused::Irregular);
     }
     let mut bytes = Vec::new();
-    opened.read_to_end(&mut bytes).map_err(Refused::Unread)?;
+    let mut bounded = opened.take(RECORD_BYTES as u64 + 1);
+    bounded.read_to_end(&mut bytes).map_err(Refused::Unread)?;
+    if bytes.len() > RECORD_BYTES {
+        return Err(Refused::Unread(io::Error::other(format!(
+            "it holds more than {RECORD_BYTES} bytes"
+        ))));
+    }
     Ok(bytes)
 }
 
