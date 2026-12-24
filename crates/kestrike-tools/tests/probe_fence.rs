@@ -1,19 +1,25 @@
 //! The cases run the tool `probe-fence` of the `kestrike-tools` binary Cargo built for this test
-//! executable over a scratch tree whose ledger holds one fence with two stand-in commands that
-//! end at once, and read the contract's validator for its findings on that fence.
+//! executable over a scratch tree whose ledger holds one fence with two stand-in commands, and
+//! read the contract's validator for its findings on that fence. A stand-in ends at once, but
+//! for the one that stops under the tool's trace.
 
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsString;
-use std::fs::{self, Permissions};
+use std::fs::{self, OpenOptions, Permissions};
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use crate::chaos_receipt_replay::{Judge, adopting};
 use crate::host_stop_controller::listing_top;
 use crate::paths::tests::Scratch;
-use crate::restart::bounded;
+use crate::restart::{
+    bounded, role_needs_its_token, shell_token, shell_word, started_by_shell, try_trace_me,
+};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -47,6 +53,11 @@ const ASKED: &str = "identity.started";
 const STARTED: &str = "refused.started";
 /// The fence's receipt, from the top level.
 const PLACE: &str = "chaos/receipts/fences/one-fence.json";
+/// The stand-in that makes the file [`ENDED`], prints the row's expected text and ends itself by
+/// SIGKILL.
+const KILLED: &str = "/bin/sh  killed.sh";
+/// The file [`KILLED`] makes in the top level as it starts.
+const ENDED: &str = "killed.started";
 /// The receipt the tool writes for [`IDENTITY`] and [`REFUSED`], ahead of and behind the time of
 /// its write: sorted keys, two spaces a level and one line feed at the end, the identity's output
 /// without the line feed at its end, and the probe's standard output with its standard error
@@ -115,6 +126,10 @@ fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
         ),
         ("silent.sh", "echo '  '\n".to_owned()),
         ("unformatted", "echo 'unix user stand-in'\n".to_owned()),
+        (
+            "killed.sh",
+            format!(": > {ENDED}\necho 'stand-in: the caller {EXPECT}'\nkill -KILL $$\n"),
+        ),
     ];
     for (name, text) in files {
         fs::write(top.join(name), text).expect("a file of the tree is written");
@@ -122,6 +137,11 @@ fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
     fs::set_permissions(top.join("unformatted"), Permissions::from_mode(0o755))
         .expect("the file is made executable");
     scratch
+}
+
+/// `stand_in` writes the text of the stand-in `name` into `top`.
+fn stand_in(top: &Path, name: &str, text: &str) {
+    fs::write(top.join(name), text).expect("the stand-in is written");
 }
 
 /// `probed` runs the tool for `fence` with `top` as its top level and returns its ending.
@@ -472,4 +492,122 @@ fn a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands() {
             assert!(!tree.0.join(made).exists(), "{name}: {made}");
         }
     }
+}
+
+/// A refusal and an identity are read from an exit status, and a command that a signal ended has
+/// none. The stand-in prints the row's expected text and ends itself by SIGKILL. As the probe it
+/// ends the tool with status 2, one line that names the signal and no receipt, with the earlier
+/// receipt gone: a tool that reads the signal's number as a status other than 0 records a
+/// refusal that did not happen. As the identity it ends the tool so as well, ahead of the probe
+/// that is refused, which does not start.
+#[test]
+fn a_command_that_a_signal_ended_ends_the_tool_with_no_receipt() {
+    let rows = [
+        ("a probe that a signal ended", IDENTITY, KILLED),
+        ("an identity that a signal ended", KILLED, REFUSED),
+    ];
+    for (row, identity, command) in rows {
+        let tree = tree(identity, command, EXPECT);
+        earlier(&tree.0);
+        let ran = probed(&tree.0, FENCE);
+        ended(&ran, &tree.0, 2, row);
+        let cause = text(&ran.stderr);
+        let named = format!("signal {} ", libc::SIGKILL);
+        assert!(cause.contains(&named), "{row}: {cause}");
+        assert!(tree.0.join(ENDED).exists(), "{row}: the stand-in started");
+        assert!(!tree.0.join(STARTED).exists(), "{row}: the probe started");
+    }
+}
+
+/// The variable that names the traced stand-in's directory to it.
+const TRACED_AT: &str = "PROBE_FENCE_TRACED";
+/// The file of that directory that takes the stand-in's process record, which the case makes.
+const RECORD: &str = "record";
+const NO_RECORD: &str = "the case made the file of the stand-in's record";
+
+fn traced_case() -> String {
+    let name = "a_stand_in_prints_the_expected_text_and_stops_under_its_starter_s_trace";
+    crate::case_id(module_path!(), name)
+}
+
+/// `traced_wrapper` is the text of the shell stand-in of the traced probe: it names `place` in
+/// [`TRACED_AT`] and the record's file there in `MARK`, leaves the shell's token in `place` and
+/// replaces the shell with the test executable's case of the traced stand-in.
+fn traced_wrapper(place: &Path) -> String {
+    format!(
+        "{TRACED_AT}={}\nMARK={}\nexport {TRACED_AT} MARK\n{}exec {} --exact {} --nocapture --test-threads 1\n",
+        shell_word(place),
+        shell_word(&place.join(RECORD)),
+        shell_token(TRACED_AT),
+        shell_word(&std::env::current_exe().expect("the test executable")),
+        traced_case()
+    )
+}
+
+/// A process that claimed the wrapper's token writes its `/proc` record into the file the case
+/// made, prints the row's expected text, makes its parent its tracer and replaces itself with a
+/// sleeper whose two streams are the null device. The `execve` of a traced process stops it with
+/// SIGTRAP, which the stand-in sets to be ignored first: the stop is reported to the tracer all
+/// the same, and the sleeper runs on once its tracer has ended. Every other process returns at
+/// once.
+#[test]
+fn a_stand_in_prints_the_expected_text_and_stops_under_its_starter_s_trace() {
+    let Some(place) = started_by_shell(TRACED_AT) else {
+        return;
+    };
+    let mut record = OpenOptions::new()
+        .write(true)
+        .open(place.join(RECORD))
+        .expect(NO_RECORD);
+    let stat = fs::read("/proc/self/stat").expect("the stand-in's record reads");
+    record.write_all(&stat).expect("the record is written");
+    drop(record);
+    let mut out = std::io::stdout();
+    writeln!(out, "stand-in: the caller {EXPECT}")
+        .and_then(|()| out.flush())
+        .expect("the text is printed");
+    // SAFETY: `signal` takes the signal and the action by value.
+    let ignored = unsafe { libc::signal(libc::SIGTRAP, libc::SIG_IGN) };
+    assert_ne!(
+        ignored,
+        libc::SIG_ERR,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    try_trace_me().expect("the starter traces the stand-in");
+    let mut held = Command::new("/usr/bin/sleep");
+    held.arg("60").stdout(Stdio::null()).stderr(Stdio::null());
+    panic!("the stand-in is replaced: {}", held.exec());
+}
+
+#[test]
+fn only_a_claimed_wrapper_start_plays_the_traced_stand_in() {
+    role_needs_its_token(&traced_case(), &[TRACED_AT], TRACED_AT, NO_RECORD);
+}
+
+/// A command that makes the tool its tracer, closes both streams and stops reads to the shared
+/// capture as ended, with a status that holds no exit code. The stand-in prints the row's
+/// expected text ahead of its stop. The tool ends with status 2, one line that names the stop's
+/// signal and no receipt, with the earlier receipt gone: a tool that reads the stop's signal as
+/// a status other than 0 records a refusal with that child alive. The tool leaves the stopped
+/// child, which runs on behind the tool's end; the case holds it by a process descriptor, reads
+/// through it that it runs, and ends it.
+#[test]
+fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
+    adopting();
+    let tree = tree(IDENTITY, "/bin/sh  traced.sh", EXPECT);
+    let place = tree.0.join("traced");
+    fs::create_dir(&place).expect("the stand-in's directory is made");
+    fs::write(place.join(RECORD), "").expect("the record's file is made");
+    stand_in(&tree.0, "traced.sh", &traced_wrapper(&place));
+    earlier(&tree.0);
+    let ran = probed(&tree.0, FENCE);
+    let sleeper = Judge::published(&place.join(RECORD));
+    let row = "a probe that stops under the tool's trace";
+    ended(&ran, &tree.0, 2, row);
+    let cause = text(&ran.stderr);
+    let named = format!("signal {} stopped ", libc::SIGTRAP);
+    assert!(cause.contains(&named), "{cause}");
+    assert!(sleeper.running(), "the tool leaves the child it traced");
+    assert!(sleeper.kill(), "the case ends the child");
 }

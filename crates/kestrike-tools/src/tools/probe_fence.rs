@@ -29,13 +29,17 @@
 //! memory until the command ends or its deadline falls, and cuts it then: a large output that
 //! ends can exhaust the memory, and the deadline bounds what the tool accepts and is no ceiling
 //! of bytes. The tool takes the shared capture's reading of a command's end as it is: a command
-//! that makes the tool its tracer, closes both streams and stops reads as ended, so the tool can
-//! record a refusal with that child alive. No row of the ledger starts such a command.
+//! that makes the tool its tracer, closes both streams and stops reads as ended, with a status
+//! that holds no exit code, so the tool ends with exit 2 and no receipt and leaves that child,
+//! which the kernel takes from the tool's trace at the tool's end. No row of the ledger starts
+//! such a command.
 //!
 //! The tool writes a receipt only for a refused probe, one that exited with another status than 0
 //! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
-//! the contract's validator reads a refusal from. A probe that a signal ended counts as such a
-//! status, since the tool reads the signal's number as a negative status. Every other ending
+//! the contract's validator reads a refusal from. A command whose end gives no exit status, one
+//! that a signal ended or that stopped under the tool's trace, is no refusal and no identity: it
+//! ends the tool with exit 2, the signal's number in its line and no receipt, the identity
+//! command and the probe alike. Every other ending
 //! behind the removal leaves the fence with no receipt, a failed write apart, so a receipt the
 //! tool wrote records its row's two strings as the tool started them and a refusal. An ending
 //! ahead of the removal starts no command and leaves an earlier receipt as it stands: words, an
@@ -79,6 +83,7 @@ mod recorder {
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io::ErrorKind;
+    use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -94,7 +99,6 @@ mod recorder {
     use crate::process::{
         Environment, Interrupt, captured_within, exec_last, refuse_ignored_sigchld,
     };
-    use crate::python::returncode;
     use crate::shell;
     use crate::tools::json_field::document::{Stop, finish};
 
@@ -115,8 +119,8 @@ mod recorder {
         }
     }
 
-    /// `ran` starts `line` in `top` and returns its exit status, negative for the signal that
-    /// ended it, and its output as a receipt keeps it.
+    /// `ran` starts `line` in `top` and returns its exit status and its output as a receipt keeps
+    /// it. A command whose end gives no exit status ends the tool.
     fn ran(line: &Text, top: &Path) -> Result<(i32, Text), Stop> {
         let cannot = |why: String| unrecorded(format!("cannot run {}: {why}", line.repr()));
         let words = shell::split(line)
@@ -149,10 +153,25 @@ mod recorder {
                 "it was not seen to end within {seconds} seconds"
             )));
         }
+        // A refusal and an identity are read from an exit status. The end of a command that a
+        // signal ended, or that stopped with the tool as its tracer, gives none.
+        let Some(status) = output.status.code() else {
+            let ended = output.status.signal().map(|signal| (signal, "ended"));
+            let stopped = output
+                .status
+                .stopped_signal()
+                .map(|signal| (signal, "stopped"));
+            return Err(cannot(match ended.or(stopped) {
+                Some((signal, how)) => {
+                    format!("signal {signal} {how} it, so it has no exit status")
+                }
+                None => "its end gave no exit status".to_owned(),
+            }));
+        };
         let mut bytes = output.stdout;
         bytes.extend(output.stderr);
         let kept: String = String::from_utf8_lossy(&bytes).chars().take(KEPT).collect();
-        Ok((returncode(output.status), Text::from(kept)))
+        Ok((status, Text::from(kept)))
     }
 
     /// `own` is the path of the ledger of the checkout at `top`, `chaos/ledger.json` under the
@@ -262,8 +281,7 @@ mod recorder {
                 expect.repr()
             )));
         }
-        let exit_status = Integer::from_digits(status < 0, &status.unsigned_abs().to_string())
-            .expect("the magnitude of a status is written in decimal digits");
+        let exit_status = Integer::from(u64::from(status.unsigned_abs()));
         let mut shown = Object::new();
         shown.insert("command", Value::String(identity.clone()));
         shown.insert("output", Value::String(who.clone()));
