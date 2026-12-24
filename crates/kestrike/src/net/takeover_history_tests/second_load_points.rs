@@ -19,6 +19,7 @@ enum Kind {
     Short,
     Lying,
     Other,
+    Unlike,
 }
 
 const KINDS: [Kind; 4] = [Kind::Failed, Kind::Short, Kind::Lying, Kind::Other];
@@ -455,6 +456,7 @@ struct Arming {
     seen: BTreeSet<u64>,
     reads: usize,
     fired: bool,
+    again: Option<(u64, u64)>,
 }
 
 fn arm(serving: &Serving<'_>, arming: &mut Arming, plant: Option<(usize, Kind)>) {
@@ -484,12 +486,6 @@ fn arm_under(
                 .is_ok();
             continue;
         }
-        let Some((target, kind)) = plant else {
-            continue;
-        };
-        if at != target {
-            continue;
-        }
         let len = u64::from(u16::from_be_bytes([bytes[11], bytes[12]])) * 512;
         let start =
             u64::from(u32::from_be_bytes([0, bytes[13], bytes[14], bytes[15]])) * IO_UNIT as u64;
@@ -498,12 +494,28 @@ fn arm_under(
         } else {
             start + len
         };
+        if arming.again == Some((start, len)) {
+            let other = Fault::MisdirectedRead { source };
+            if serving.control.try_fault(token, other).is_err() {
+                serving.control.fault(token, Fault::Short { units: 0 });
+            }
+            continue;
+        }
+        let Some((target, kind)) = plant else {
+            continue;
+        };
+        if at != target {
+            continue;
+        }
         let fault = match kind {
             Kind::Failed => Fault::Status(DeviceStatus::Kernel(-5)),
             Kind::Short => Fault::Short { units: 0 },
-            Kind::Lying => Fault::CorruptSuccess,
+            Kind::Lying | Kind::Unlike => Fault::CorruptSuccess,
             Kind::Other => Fault::MisdirectedRead { source },
         };
+        if kind == Kind::Unlike {
+            arming.again = Some((start, len));
+        }
         arming.fired = true;
         if serving.control.try_fault(token, fault).is_err() {
             serving.control.fault(token, Fault::CorruptSuccess);
@@ -1237,6 +1249,7 @@ struct Chained {
     class: String,
     breaks: Vec<String>,
     sigs: Vec<Sig>,
+    d_sigs: Vec<Sig>,
 }
 
 struct First {
@@ -1338,11 +1351,17 @@ fn word(line: &str) -> &str {
     line.split(' ').next().unwrap_or(line)
 }
 
-fn chain(plan: &Plan, limit: Option<u64>, mask: u32) -> Chained {
+type Cut = (Option<u64>, u32);
+
+fn chain(plan: &Plan, (limit, mask): Cut, second: Option<Cut>) -> Chained {
+    let (d_limit, d_mask) = second.unwrap_or((Some(plan.d_cut.0), plan.d_cut.1));
     let mut rng = Rng(plan.seed ^ 0x5EED_5EED);
     let mut world = World::new(50, false);
     let mut breaks = Vec::new();
-    let tag = format!("seed={} limit={limit:?} mask={mask}", plan.seed);
+    let tag = format!(
+        "seed={} limit={limit:?} mask={mask} second={second:?}",
+        plan.seed
+    );
     let c = first_of(&mut world, &mut rng, plan, (limit, mask));
     let (cut, lost, c_line, sigs) = (c.cut, c.lost, c.line, c.sigs);
     let d_ops = match plan.fixed {
@@ -1364,7 +1383,7 @@ fn chain(plan: &Plan, limit: Option<u64>, mask: u32) -> Chained {
     let arming = RefCell::new(Arming::default());
     let mut model = c.model;
     model.gone.extend(lost.iter().copied());
-    let (d_line, model) = serve_rounds(
+    let (d_line, model, d_sigs) = serve_rounds(
         &mut world,
         taken,
         Source::Named,
@@ -1397,7 +1416,7 @@ fn chain(plan: &Plan, limit: Option<u64>, mask: u32) -> Chained {
                 plan.twice.filter(|_| !honest)
             ));
             if outcome != MetadataOutcome::Open {
-                return (line, model);
+                return (line, model, Vec::new());
             }
             let duties = (plan.duties.1).then(|| Box::new(duties_of(world, serving, host)));
             if duties.is_none() {
@@ -1405,13 +1424,13 @@ fn chain(plan: &Plan, limit: Option<u64>, mask: u32) -> Chained {
                 let opened = open_under(serving, &world.records, suffix_bounds(), &ends);
                 if !matches!(opened, Ok(true)) {
                     line.push_str(&format!(" unopened={opened:?}"));
-                    return (line, model);
+                    return (line, model, Vec::new());
                 }
             }
             let mut clock = Clock {
-                left: plan.d_cut.0,
+                left: d_limit.unwrap_or(u64::MAX),
                 ran: 0,
-                survey: false,
+                survey: d_limit.is_none(),
                 sigs: Vec::new(),
                 marks: Vec::new(),
                 duties,
@@ -1421,12 +1440,12 @@ fn chain(plan: &Plan, limit: Option<u64>, mask: u32) -> Chained {
             };
             let whole = play(world, serving, &mut clock, &mut model, &d_ops).is_some();
             model.wrote.extend(writes_of(serving));
-            let (waited, landed) = land(serving, plan.d_cut.1);
+            let (waited, landed) = land(serving, d_mask);
             line.push_str(&format!(
                 " duties={} D{d_ops:?} ran={} whole={whole} exited={:?} waited={waited} landed={landed}",
                 plan.duties.1, clock.ran, clock.exited
             ));
-            (line, model)
+            (line, model, clock.sigs)
         },
     );
     let mut later: Vec<(String, Vec<(u8, Got)>)> = Vec::new();
@@ -1480,11 +1499,12 @@ fn chain(plan: &Plan, limit: Option<u64>, mask: u32) -> Chained {
         class,
         breaks,
         sigs,
+        d_sigs,
     }
 }
 
-fn attempt(plan: &Plan, limit: Option<u64>, mask: u32) -> Result<Chained, String> {
-    let run = std::panic::AssertUnwindSafe(|| chain(plan, limit, mask));
+fn attempt(plan: &Plan, (limit, mask): Cut, second: Option<Cut>) -> Result<Chained, String> {
+    let run = std::panic::AssertUnwindSafe(|| chain(plan, (limit, mask), second));
     std::panic::catch_unwind(run).map_err(|payload| match payload.downcast::<String>() {
         Ok(message) => *message,
         Err(payload) => (payload.downcast::<&str>())
@@ -1510,24 +1530,49 @@ struct Swept {
 
 impl Swept {
     fn take(&mut self, plan: &Plan, limit: Option<u64>, mask: u32) -> Vec<Sig> {
+        self.run(plan, (limit, mask), None).0
+    }
+
+    fn run(&mut self, plan: &Plan, first: Cut, second: Option<Cut>) -> (Vec<Sig>, Vec<Sig>) {
         self.series += 1;
-        match attempt(plan, limit, mask) {
+        match attempt(plan, first, second) {
             Ok(chained) => {
                 if setting("OAR7_LINES", 1) == 1 || !chained.breaks.is_empty() {
                     println!("SLR|{}|breaks={}", chained.line, chained.breaks.len());
                 }
                 *self.classes.entry(chained.class).or_default() += 1;
                 self.breaks.extend(chained.breaks);
-                chained.sigs
+                (chained.sigs, chained.d_sigs)
             }
             Err(message) => {
                 self.panics += 1;
                 let message = message.replace('\n', " ");
                 println!(
-                    "SLR-PANIC|seed={} limit={limit:?} mask={mask}|{message}",
+                    "SLR-PANIC|seed={} first={first:?} second={second:?}|{message}",
                     plan.seed
                 );
-                Vec::new()
+                (Vec::new(), Vec::new())
+            }
+        }
+    }
+
+    fn each_second_point(&mut self, plan: &Plan) {
+        let (sigs, _) = self.run(plan, (None, 0), None);
+        let distinct: Vec<usize> = (0..sigs.len())
+            .filter(|&at| at == 0 || sigs[at] != sigs[at - 1])
+            .collect();
+        let middle = distinct.get(distinct.len() / 2);
+        let middle = middle.map(|&point| (Some(point as u64), 0));
+        for first in [Some((None, 0)), middle].into_iter().flatten() {
+            let (_, later) = self.run(plan, first, Some((None, 0)));
+            for point in 0..later.len() {
+                if point != 0 && later[point] == later[point - 1] {
+                    continue;
+                }
+                self.points += 1;
+                for mask in masks(later[point].waiting) {
+                    self.run(plan, first, Some((Some(point as u64), mask)));
+                }
             }
         }
     }
@@ -1720,4 +1765,44 @@ fn attached_honest<'w>(world: &mut World, ground: (&'w Grounds, &'w Pools<'w>)) 
     let ended = !serving.owner.readiness().initializing();
     assert!(ended, "premise: C's bootstrap finished");
     serving
+}
+
+fn second_of(shard: u64) {
+    planted();
+    let (count, base) = (setting("OAR7_SECOND", 2), setting("OAR7_BASE", 0));
+    let mut swept = Swept::default();
+    for at in 0..count {
+        swept.each_second_point(&drawn(base + shard + 22 * at));
+    }
+    swept.close(&format!("second shard={shard} base={base} seeds={count}"));
+}
+
+cases! {
+    reads_lost_key_unlike: reads_of(Script::LostKey, Kind::Unlike);
+    reads_unit_taken_unlike: reads_of(Script::UnitTaken, Kind::Unlike);
+    reads_removed_unlike: reads_of(Script::Removed, Kind::Unlike);
+    reads_kept_unlike: reads_of(Script::Kept, Kind::Unlike);
+    reads_refill_unlike: reads_of(Script::Refill, Kind::Unlike);
+    second_00: second_of(0);
+    second_01: second_of(1);
+    second_02: second_of(2);
+    second_03: second_of(3);
+    second_04: second_of(4);
+    second_05: second_of(5);
+    second_06: second_of(6);
+    second_07: second_of(7);
+    second_08: second_of(8);
+    second_09: second_of(9);
+    second_10: second_of(10);
+    second_11: second_of(11);
+    second_12: second_of(12);
+    second_13: second_of(13);
+    second_14: second_of(14);
+    second_15: second_of(15);
+    second_16: second_of(16);
+    second_17: second_of(17);
+    second_18: second_of(18);
+    second_19: second_of(19);
+    second_20: second_of(20);
+    second_21: second_of(21);
 }
