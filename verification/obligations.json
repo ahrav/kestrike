@@ -27189,7 +27189,8 @@
         "failover::records::tests::the_leading_run_holds_unlisted_gone_entries_and_unbound_detaches_up_to_the_first_other_event",
         "failover::zone_loop::tests::takeover_fence::a_front_whose_host_takes_no_mark_keeps_the_owner_attached_under_that_host_s_fence_alarm",
         "failover::zone_loop::tests::takeover_fence::a_third_host_s_attach_at_the_front_leaves_the_record_once_the_fence_released_it",
-        "failover::reconcile_deposition_tests::the_room_holds_exactly_where_each_owed_mark_lands_behind_the_ones_ahead_of_it"
+        "failover::reconcile_deposition_tests::the_room_holds_exactly_where_each_owed_mark_lands_behind_the_ones_ahead_of_it",
+        "failover::zone_loop::tests::takeover_set::an_attach_that_would_take_the_row_of_an_owed_mark_is_refused_until_every_displaced_host_is_marked"
       ],
       "controls": [
         {

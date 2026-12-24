@@ -1504,6 +1504,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let next = standby_successor(held, host, era, binding)?;
+        let peers = binding.unbound;
+        let listing = binding.listing.unwrap_or(UNREAD);
+        let leaves = |gone| omits(listing, Some(gone)) && !admits(held, peers, gone);
+        if held.live(tenure.value().owner).is_none()
+            && !marks_fit(&next, |live| live == host, leaves)
+        {
+            return Err(ReconcileError::Conflict);
+        }
         // BIND-AT-ATTACH: the successor rule judges each instance this write gives an entry, so the write that
         // commits walks the successor for it once. Behind the rule's refusal the step judges the whole successor
         // itself and refuses as it does for a record whose own entries share an instance.

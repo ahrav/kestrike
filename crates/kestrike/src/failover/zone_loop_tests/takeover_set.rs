@@ -1100,3 +1100,60 @@ fn a_lost_third_host_that_reclaim_ended_keeps_its_pair_and_holds_the_takeover_un
     assert_eq!(cell.shard(1).owner, standby);
     cell.clean();
 }
+
+#[test]
+fn an_attach_that_would_take_the_row_of_an_owed_mark_is_refused_until_every_displaced_host_is_marked()
+ {
+    use super::actuate::reconciler_client;
+    use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::standbys::Attach;
+    for (free, first) in [(3, true), (2, false), (3, false), (4, true), (4, false)] {
+        let row = format!("{free} free rows, ahead of the first mark {first}");
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let third = free_host(&cell, &[]);
+        let fresh = free_host(&cell, &[third]);
+        attach(&mut cell, third);
+        fill_to(&cell, crate::failover::sim::host(77), MAX_EVENTS - free);
+        cell.drops = false;
+        cell.lose(owner.get());
+        let volume = cell.shard(1).active;
+        let ended =
+            |cell: &Cell| [owner, third].map(|host| cell.volume(1).ended(host)) == [true; 2];
+        let lingers = vec![DetachFault::Lingers; 64];
+        cell.fixture.world.faults.detach.extend(lingers);
+        run(&mut cell, Some(standby), TICKS, ended);
+        assert!(ended(&cell), "{row}: no End within {TICKS} ticks");
+        cell.fixture.world.detach(volume, instance(owner.get()));
+        if !first {
+            run(&mut cell, Some(standby), TICKS, |cell| {
+                cell.volume(1).fenced(owner)
+            });
+            assert!(cell.volume(1).fenced(owner), "{row}: no mark of the owner");
+        }
+        let before = cell.volume(1);
+        assert!(!before.fenced(third), "{row}");
+        let bounds = *cell.bounds.bounds();
+        let open = Attach::reserving(&before, owner, fresh, &bounds) == Attach::Open;
+        assert_eq!(open, free > 3, "{row}");
+        let peers = cell.fixture.directory().peers();
+        let listing = cell.listed(1);
+        let binding = Binding {
+            instance: instance(fresh.get()),
+            unbound: &peers,
+            listing: Some(&listing),
+        };
+        let gate = StandbyGate::qualified();
+        let mut peer = Reconciler::new(reconciler_client(cell.store()));
+        let recorded = peer.record_standby(&gate, shard(1), volume, fresh, ERA, &bounds, &binding);
+        let refused = (free < 4).then_some(ReconcileError::Conflict);
+        assert_eq!(recorded.err(), refused, "{row}");
+        assert_eq!(cell.volume(1) == before, free < 4, "{row}");
+        cell.fixture.world.detach(volume, instance(third.get()));
+        let both = |cell: &Cell| cell.volume(1).fenced(owner) && cell.volume(1).fenced(third);
+        run(&mut cell, Some(standby), TICKS, both);
+        assert!(both(&cell), "{row}: no marks within {TICKS} ticks");
+        cell.clean();
+    }
+}
