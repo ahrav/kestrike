@@ -127,7 +127,7 @@
       connect names the host's network path. Escalate to `{escalation_network}` with the line and the two
       readings, tell `{escalation_owner}`, and send `{escalation_store}` the provider's check alone: the store
       holds no act for it. Change no resolver file and no trust store under this runbook. Where the line names
-      neither step and both readings are clean, take the last branch.
+      neither step and both readings are clean, take the branch for every other stopped state.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
       service answered with an error code, or with a table that fails the open checks. Escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
@@ -144,7 +144,7 @@
     connect, names the host's network path. Under a run a failed read prints no line. Escalate to
     `{escalation_network}` with the readings and the status lines, tell `{escalation_owner}`, and go on to
     step 2 for the hosts. Change no resolver file and no trust store under this runbook. Where the readings
-    are clean, the outage is the store's: go on to step 2.
+    are clean, they name no fault of the host: go on to step 2.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit's state, the documents and entries, and the two readings on `{reconciler_host}`.

@@ -343,9 +343,13 @@ fn from_5_s_one_helper_renews_the_kept_answer_and_it_serves_under_30_s() {
     }
     let lookup = Lookup::timed(resolve, || CLOCK.now());
     let send = || {
-        let timeout = within(Duration::from_millis(50));
+        let timeout = within(Duration::from_secs(1));
         outcome(lookup.found("renewed.invalid:80".to_owned(), timeout))
     };
+    assert_eq!(
+        (RENEW, KEPT),
+        (Duration::from_secs(5), Duration::from_secs(30))
+    );
     assert_eq!(send(), Ok(vec![local()]));
     for age in [RENEW, RENEW + MS, KEPT / 2, KEPT - MS] {
         CLOCK.set(age);

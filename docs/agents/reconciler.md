@@ -803,13 +803,13 @@ either, since the clock is the process's own.
 
 The run reaches three places and no other: the store at
 `dynamodb.<region>.amazonaws.com` and EC2 at
-`ec2.<region>.amazonaws.com`, each on port 443 for the configured
-`region`, and the instance metadata service at its link-local address.
-It connects to each directly, so its host needs a direct route to each.
-The build takes no proxy and no trust anchor from its host. It reads no
-proxy variable of its environment, and its connections go through a TCP
-connect and a TLS handshake alone. It reads no trust store of the host:
-its trust anchors are the public authorities compiled into the binary.
+`ec2.<region>.amazonaws.com`, each over TLS on port 443 for the
+configured `region`, and the instance metadata service at its link-local
+address, over plain HTTP on port 80. It connects to each directly, so its
+host needs a direct route to each. The build takes no proxy and no trust
+anchor from its host. No proxy variable of its environment changes where
+it connects. It reads no trust store of the host: its trust anchors are
+the public authorities compiled into the binary.
 
 The run resolves an endpoint's name through the host's C library: the
 resolver file and the name service switch. A lookup sends two queries,
@@ -819,9 +819,11 @@ keeps the most recent answer that holds an address. A request takes the
 kept addresses while they are younger than 30 s and waits for no lookup.
 From an age of 5 s, a request also starts one lookup that renews them,
 on a helper thread, one at a time for each client. So a tick at the
-default `tick_us` of 10 s runs one lookup for each client at any number
-of shards, and that lookup has about 20 s to answer before the kept
-answer ends at 30 s.
+default `tick_us` of 10 s whose requests to a client end within 5 s runs
+one lookup for that client, at any number of shards, and that lookup has
+about 20 s to answer before the kept answer ends at 30 s. A renewal that
+fails leaves the answer's age as it is, so the next request starts
+another. The ages count the time the host runs.
 
 A request waits for a lookup only where its client keeps no answer
 younger than 30 s: at the client's first request, and behind 30 s in
@@ -841,12 +843,14 @@ then fails with no request sent. So:
   service that gives no answer for 30 s leaves each read to fail at its
   lookup until a lookup answers.
 - An endpoint whose address changes while the earlier address refuses
-  connections fails the requests that take the kept address. The first
-  of them starts the renewal, and each request behind a renewal that
-  answers the new address goes there, so the tick after it reads whole.
+  connections fails the requests that open a connection to the kept
+  address. A request that takes a kept answer of 5 s or older starts the
+  renewal, and each new connection behind a renewal that answers the new
+  address goes there.
 
-The connection is TLS, and the run accepts a certificate only where one
-of its trust anchors signs it and it names the endpoint. A request that
+The connections to the store and to EC2 are TLS, and the run accepts a
+certificate only where one of its trust anchors signs it and it names
+the endpoint. A request that
 takes a kept address makes the same check, since the kept answer
 supplies the address alone. Where the network path answers for the
 endpoint with a certificate of a private authority, as a proxy that
@@ -873,13 +877,15 @@ What a failure of the name service or of the path reads as:
   - `unknown-issuer`: the TLS handshake ended at a certificate that no
     trust anchor of the build signs. Its `kind` reads `InvalidData`.
 
-  A line with `stage: Connect` and no `step` is a call that ended before
-  its lookup.
+  A line with `stage: Connect` and no `step` names no part of the setup:
+  the call ended before its lookup, or at a setup error that carries no
+  step. A `TimedOut` names the step in which the call's one deadline ran
+  out, and the steps ahead of it drew on the same deadline.
 - Under a run nothing is printed for a failed read. The status line
   leaves the source out of `complete=`, the shards whose reads failed
-  read `Unobserved` with the blocker `StoreUnavailable`, and a tick
-  whose requests waited for lookups prints
-  `tick N took ... us, longer than tick_us`.
+  read `Unobserved` with the blocker `StoreUnavailable`. A tick that
+  lasts longer than `tick_us`, by a lookup wait or by any other cause,
+  prints `tick N took ... us, longer than tick_us`.
 
 Two reads on the reconciler's host tell these apart from a store that
 fails. Make each a few times, since one answer in many can be the slow
