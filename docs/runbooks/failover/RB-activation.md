@@ -985,7 +985,7 @@ the deployment runs on AArch64.
   executable. A passing comparison of format sets, a `status_schema=` line and a fresh status document of the
   unit show no reader. The read of the status schema an executable seals, ahead of its start: run the file
   with `--version`, ahead of its install; it reads no file and sends no request, and among the formats it
-  prints the line `family=status.sealed writes=<n>-<n>` names the schema at both ends
+  prints the line `family=status.sealed writes=N-N` names the schema, N, at both ends
   ([the reconciler guide](../../agents/reconciler.md#commands)). It exits 0, or 1 where the build recorded no revision, with
   the format lines on standard output in both cases. A file that answers `--version` with `unknown command` at exit 2 is of a build earlier than that answer: record its schema as unread. The
   read of the evaluator's readers: `TBD - BLOCKS EXECUTION`.
