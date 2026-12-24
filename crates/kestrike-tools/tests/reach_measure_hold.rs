@@ -2437,7 +2437,7 @@ fn a_cut_launch_keeps_one_deadline_from_its_first_sigkill_through_the_drain() {
     let stopped = within(PREMISE, || state(holder.0.id()) == Some(b'T'));
     assert!(stopped, "premise: nsenter stops");
     let (kept, answer) = (Duration::from_secs(6), REAP + PROMPT);
-    lease.holds_for(PROMPT + kept + answer);
+    lease.holds_for(PROMPT);
     hold.stop();
     let by_kill = Some((libc::CLD_KILLED, libc::SIGKILL));
     let killed = within(PROMPT, || traced.ended() == by_kill);

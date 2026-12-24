@@ -1276,15 +1276,27 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
 #[test]
 fn the_runner_variable_holds_ascii_capitals_under_a_turkish_locale_and_an_empty_name_is_refused() {
     let lane = Lane::new();
-    let Some(locale) = turkish(lane.dir()) else {
-        return;
-    };
     executable(&lane.bin().join("rustc"), RUSTC);
     let script = lane_script();
     let function = format!(
         "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\nrunner_variable() {{{}\n}}\n",
         body(&script, "runner_variable")
     );
+    let emptied =
+        format!("{function}printf() {{ :; }}\nrunner_variable\necho \"reached $RUNNER\"\n");
+    let ran = lane.run(bash(&lane, &emptied));
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(1),
+            "",
+            "the host target aarch64-unknown-linux-gnu has no upper-case form in the C locale, so \
+             Cargo's runner variable has no name\n"
+        )
+    );
+    let Some(locale) = turkish(lane.dir()) else {
+        return;
+    };
     let mut named = bash(
         &lane,
         &format!("{function}runner_variable\necho \"$RUNNER\"\n"),
@@ -1313,18 +1325,6 @@ fn the_runner_variable_holds_ascii_capitals_under_a_turkish_locale_and_an_empty_
             ""
         ),
         "a lowercase attribute on LC_ALL"
-    );
-    let emptied =
-        format!("{function}printf() {{ :; }}\nrunner_variable\necho \"reached $RUNNER\"\n");
-    let ran = lane.run(bash(&lane, &emptied));
-    assert_eq!(
-        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
-        (
-            Some(1),
-            "",
-            "the host target aarch64-unknown-linux-gnu has no upper-case form in the C locale, so \
-             Cargo's runner variable has no name\n"
-        )
     );
 }
 

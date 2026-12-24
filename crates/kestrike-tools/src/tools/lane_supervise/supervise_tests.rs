@@ -2699,7 +2699,7 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
         let target = match stage {
             1 => micros(PART),
             2 => micros(BOTH),
-            _ => micros(BOUND),
+            _ => u64::MAX,
         };
         let stands = PACE.load(Ordering::SeqCst);
         let read = stands.saturating_add(micros(time));

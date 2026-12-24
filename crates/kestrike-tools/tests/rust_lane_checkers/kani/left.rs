@@ -285,7 +285,8 @@ pub(super) fn bound_by_the_mode(command: &mut Command) {
     unsafe {
         command.pre_exec(|| {
             let drop = libc::c_ulong::try_from(libc::PR_CAPBSET_DROP).unwrap_or_default();
-            if libc::syscall(libc::SYS_prctl, drop, CAP_DAC_OVERRIDE, 0, 0, 0) == -1 {
+            let none: libc::c_ulong = 0;
+            if libc::syscall(libc::SYS_prctl, drop, CAP_DAC_OVERRIDE, none, none, none) == -1 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
