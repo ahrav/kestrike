@@ -777,6 +777,106 @@ fn a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2() {
     );
 }
 
+struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn the_probe_and_the_stopper_keep_their_descriptors_and_children_beside_concurrent_forks() {
+    use std::os::unix::process::CommandExt as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const ROUNDS: usize = 4;
+    let stand = Stand::new();
+    stand.program(
+        "id",
+        r#"/usr/bin/readlink /proc/$$/fd/1 /proc/$$/fd/2 >> "$STAND/pipes"
+/usr/bin/sleep 0.1; echo tsw"#,
+    );
+    let bench = Scratch::new("chaos-harness-beside");
+    let campaign = bench.0.join("campaign");
+    script(&campaign, "#!/bin/sh\n/usr/bin/sleep 0.1; exit 7\n");
+    let lister = Scratch::new("chaos-harness-lister");
+    let list = lister.0.join("list");
+    let listing = "#!/bin/sh\nfor d in /proc/$$/fd/*; do /usr/bin/readlink \"$d\"; done\nexit 0\n";
+    script(&list, listing);
+    let over = AtomicBool::new(false);
+    let forks = || {
+        let mut listings = Vec::new();
+        while !over.load(Ordering::SeqCst) {
+            let mut lists = Command::new(&list);
+            lists.stdin(Stdio::null()).stderr(Stdio::null());
+            // SAFETY: the `pre_exec` hook only constructs `Ok(())`, an async-signal-safe
+            // operation after `fork`.
+            unsafe {
+                lists.pre_exec(|| Ok(()));
+            }
+            let output = lists.output().expect("the listing starts");
+            assert!(output.status.success(), "{output:?}");
+            listings.push(String::from_utf8(output.stdout).expect("the listing is text"));
+        }
+        listings
+    };
+    let listings: Vec<String> = std::thread::scope(|scope| {
+        let forkers = [scope.spawn(forks), scope.spawn(forks)];
+        let ends = Ends(&over);
+        for round in 0..ROUNDS {
+            let answer = "unix user tsw; aws role <role>; github login octo-cat\n";
+            assert_eq!(
+                stand.probe(&["identity"]),
+                (0, answer.to_owned(), String::new()),
+                "round {round}"
+            );
+            let interrupt = process::Interrupt::new();
+            let deadline = crate::json::Integer::from(3600_u64);
+            let mut stopper = crate::chaos_harness::Stopper::new(&interrupt, &deadline);
+            let argv = [campaign.clone().into_os_string(), OsString::from("sweep")];
+            let out = bench.0.join(format!("{round}.out"));
+            let err = bench.0.join(format!("{round}.err"));
+            let exit = stopper.run(&argv, &Vec::new(), &bench.0, &out, &err);
+            assert_eq!(exit, Ok(Some(7)), "round {round}");
+        }
+        drop(ends);
+        let listed = forkers.map(|forker| forker.join().expect("a forking thread"));
+        listed.into_iter().flatten().collect()
+    });
+    assert!(
+        childless(),
+        "the probe or the stopper left a command unreaped"
+    );
+    let places = [&stand.0.0, &bench.0].map(|place| fs::canonicalize(place).expect("a scratch"));
+    for place in &places {
+        assert_eq!(
+            crate::paths::tests::held_beneath(place),
+            0,
+            "this process holds a descriptor below {}",
+            place.display()
+        );
+    }
+    let pipes = stand.file("pipes");
+    assert_eq!(pipes.lines().count(), 2 * ROUNDS, "{pipes:?}");
+    let leaked = |held: &&str| {
+        let below = |place: &std::path::PathBuf| std::path::Path::new(held).starts_with(place);
+        pipes.lines().any(|pipe| pipe == *held) || places.iter().any(below)
+    };
+    assert!(
+        listings.len() >= ROUNDS,
+        "{} programs started beside {ROUNDS} rounds",
+        listings.len()
+    );
+    for listing in &listings {
+        let held: Vec<&str> = listing.lines().filter(leaked).collect();
+        assert_eq!(
+            held,
+            Vec::<&str>::new(),
+            "a program started beside the probe and the stopper holds a descriptor of theirs"
+        );
+    }
+}
+
 struct Closed;
 
 impl Write for Closed {
