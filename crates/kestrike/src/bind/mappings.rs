@@ -263,13 +263,15 @@ fn spelled(record: &[u8], names: &dyn Fn(&[u8]) -> bool) -> Option<bool> {
     }
 }
 
+pub(crate) fn staging_name(name: &[u8], records: &dyn Fn(&[u8]) -> bool) -> bool {
+    staged_record(name).is_some_and(|record| spelled(record, records).is_some())
+}
+
 pub(crate) fn staging_names(
     directory: &HeldDirectory,
     records: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<Vec<OsString>> {
-    directory.names_where(|name| {
-        staged_record(name).is_some_and(|record| spelled(record, records).is_some())
-    })
+    directory.names_where(|name| staging_name(name, records))
 }
 
 /// `removed_staging` pins `name` once with `O_PATH | O_NOFOLLOW` and attempts to unlink `name` when the pinned

@@ -32,7 +32,7 @@ use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
     OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
-    staged_record,
+    kept_record, kept_stage, staged_record,
 };
 
 impl Locked<'_> {
@@ -217,7 +217,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         Ok(file) => (file, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(record) = entry.record(state, store, None)? {
-                return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+                return Err(named(path, &record));
             }
             still_named(state)?;
             entry.still_parent()?;
@@ -255,7 +255,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     if let Some(pause) = BEHIND_OPEN.take() {
         pause();
     }
-    let scanned = alias(state, &own)?;
+    let scanned = alias(state, &own, path)?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_ALIAS.take() {
         pause();
@@ -271,7 +271,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     }
     still_held(store, scanned.as_ref())?;
     if let Some(record) = entry.record(state, store, scanned.as_ref())? {
-        return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+        return Err(named(path, &record));
     }
     if own.is_file() {
         file.try_lock().map_err(|error| {
@@ -311,7 +311,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     } else if own.is_file()
         && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
     {
-        return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+        return Err(named(path, &record));
     }
     Ok(file)
 }
@@ -766,21 +766,29 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, St
 /// [`listed_store`] returns an error, or if listing the state directory or a scanned directory fails. It propagates
 /// the metadata errors of the fixed records and their staging files other than `NotFound`, and every metadata
 /// error, including `NotFound`, for listed state records and listed entries in scanned directories.
-fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
+fn alias(
+    state: &OwnerLock,
+    own: &Metadata,
+    receipt: &Path,
+) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
-    let same = |directory: &HeldDirectory, mount: u64, shown: &Path, name: &OsStr, listed: bool| {
-        match scanned_entry(directory, mount, name) {
+    let same =
+        |directory: &HeldDirectory, shown: &Path, name: &OsStr, scan: Scan| match scanned_entry(
+            directory,
+            scan.mount,
+            name,
+            scan.followed,
+        ) {
             Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
-            Err(error) if !listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) if !scan.listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
-        }
-    };
+        };
     let state = state.directory();
     let above = state.place().map_err(state_lookup)?.mount;
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
-            if same(state, above, shown, OsStr::new(&staged), false)? {
-                return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
+            if same(state, shown, OsStr::new(&staged), Scan::fixed(above))? {
+                return Err(named(receipt, &staged));
             }
         }
     }
@@ -802,11 +810,9 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         .cloned()
         .collect();
     for name in names {
-        if listed_record(name.as_bytes()) && same(state, above, shown, &name, true)? {
-            return Err(format!(
-                "KESTRIKE_SOAK_RECEIPT names the {} record",
-                name.to_string_lossy()
-            ));
+        let scan = Scan::listed(above, name.as_bytes());
+        if listed_record(name.as_bytes()) && same(state, shown, &name, scan)? {
+            return Err(named(receipt, &name.to_string_lossy()));
         }
     }
     let scan = |directory: &HeldDirectory, spelling: &OsStr| {
@@ -825,12 +831,9 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
             pause();
         }
         for name in names {
-            if same(directory, above, &shown.join(spelling), &name, true)? {
-                return Err(format!(
-                    "KESTRIKE_SOAK_RECEIPT names the {}/{} record",
-                    spelling.to_string_lossy(),
-                    name.to_string_lossy()
-                ));
+            if same(directory, &shown.join(spelling), &name, Scan::stored(above))? {
+                let record = format!("{}/{}", spelling.to_string_lossy(), name.to_string_lossy());
+                return Err(named(receipt, &record));
             }
         }
         Ok(())
@@ -851,22 +854,72 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
 const MOUNTED: &str = "a mount point stands at this entry";
 
 /// `scanned_entry` opens the directory entry `name` itself and returns the metadata the alias scan compares: the
-/// entry's own, or its target's when the entry is a symbolic link. `mount` is the mount ID of `directory`.
+/// entry's own, or its target's when `followed` is true and the entry is a symbolic link. `mount` is the mount ID
+/// of `directory`.
 ///
 /// # Errors
 ///
 /// `scanned_entry` returns an error with the text [`MOUNTED`] when the opened entry's mount ID differs from
 /// `mount`. It propagates the errors of the open, of [`Place::of`] and of the metadata reads.
-fn scanned_entry(directory: &HeldDirectory, mount: u64, name: &OsStr) -> io::Result<Metadata> {
+fn scanned_entry(
+    directory: &HeldDirectory,
+    mount: u64,
+    name: &OsStr,
+    followed: bool,
+) -> io::Result<Metadata> {
     let entry = directory.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
     if Place::of(&entry)?.mount != mount {
         return Err(io::Error::other(MOUNTED));
     }
     let own = entry.metadata()?;
-    if own.file_type().is_symlink() {
+    if followed && own.file_type().is_symlink() {
         return directory.target_metadata(name);
     }
     Ok(own)
+}
+
+#[derive(Clone, Copy)]
+struct Scan {
+    mount: u64,
+    listed: bool,
+    followed: bool,
+}
+
+impl Scan {
+    fn fixed(mount: u64) -> Self {
+        Self {
+            mount,
+            listed: false,
+            followed: true,
+        }
+    }
+
+    fn listed(mount: u64, name: &[u8]) -> Self {
+        Self {
+            mount,
+            listed: true,
+            followed: record_name(name),
+        }
+    }
+
+    fn stored(mount: u64) -> Self {
+        Self {
+            mount,
+            listed: true,
+            followed: true,
+        }
+    }
+}
+
+fn named(receipt: &Path, record: &str) -> String {
+    let refusal = format!("KESTRIKE_SOAK_RECEIPT names the {record} record");
+    let name = record.rsplit('/').next().unwrap_or(record);
+    match kept_stage(name.as_bytes()) {
+        Some(_) => format!(
+            "{refusal}: kestrike-bind --move-kept keeps a staging entry under that name; give the receipt at {receipt:?} another path"
+        ),
+        None => refusal,
+    }
 }
 
 /// `still_store` requires [`STORE_DIR`] in the locked directory to name the store directory that `alias` listed.
@@ -992,13 +1045,17 @@ pub(crate) fn digested(name: &[u8]) -> bool {
 
 /// A case-folding directory resolves every ASCII spelling of a record's name to that record, so the match ignores
 /// the case of ASCII letters. `STORE_DIR` is reserved because the soak store creates its directory under that name.
-fn reserved(name: &[u8]) -> bool {
+fn record_name(name: &[u8]) -> bool {
     let record = staged_record(name).unwrap_or(name);
     FIXED
         .iter()
         .any(|fixed| record.eq_ignore_ascii_case(fixed.as_bytes()))
         || digested(name)
         || name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
+}
+
+fn reserved(name: &[u8]) -> bool {
+    record_name(name) || kept_record(name)
 }
 
 /// `listed_record` selects the listed state names that the alias scan compares by device and inode: the fixed

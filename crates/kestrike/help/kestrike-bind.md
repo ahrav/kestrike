@@ -887,9 +887,12 @@ no staging sweep removes an entry under one, and no record write refuses
 over one. The move frees the staging name and shows nothing of a later
 run: a `kestrike-soak` run's receipt check and a lab build's `reset` read
 an entry under a `.legacy` name by their own rules. The receipt check
-reserves the staging names and not the names the move makes, so a soak's
-`KESTRIKE_SOAK_RECEIPT` names no entry under a `.legacy` name of these
-directories and no other name of such a file. A symbolic link elsewhere
+refuses a `KESTRIKE_SOAK_RECEIPT` whose last name is a `.legacy` name
+that the move gives a staging entry of these directories, or that is
+another name of the file under such a name, as it refuses a staging
+name and ahead of the write that empties a receipt. Its line,
+`KESTRIKE_SOAK_RECEIPT names the <name> record: kestrike-bind --move-kept keeps a staging entry under that name; give the receipt at "<path>" another path`,
+names the receipt's path and the act. A symbolic link elsewhere
 in these directories that leads to a moved entry dangles behind the move,
 and the receipt check refuses over it where it follows that link. `reset` removes each
 regular file of `soak-store`, and each regular file of the state

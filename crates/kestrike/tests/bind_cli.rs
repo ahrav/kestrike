@@ -136,6 +136,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "Exit 3, with the last line `move-kept: stopped after <count> renames with its directory syncs incomplete` on standard error: the run renamed that many entries and did not reach the end of its syncs.",
         "Each of them goes to escalation: a later run that ends at exit 0 moves what still stands at a staging name and shows nothing of the renames this run made.",
         "The lock excludes a process that takes it on the same `bind.lock`: nothing may remove or replace `bind.lock` or the state directory while the run lasts.",
+        "The receipt check refuses a `KESTRIKE_SOAK_RECEIPT` whose last name is a `.legacy` name that the move gives a staging entry of these directories, or that is another name of the file under such a name, as it refuses a staging name and ahead of the write that empties a receipt.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {

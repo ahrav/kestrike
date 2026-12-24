@@ -574,6 +574,33 @@ fn a_receipt_at_a_staging_name_is_refused_before_it_is_created() {
 }
 
 #[test]
+fn a_receipt_at_the_legacy_name_of_a_kept_staging_entry_or_at_another_name_of_its_file_is_refused_before_truncation()
+ {
+    let dir = scratch("kept");
+    let mappings = dir.join("mappings");
+    fs::write(&mappings, b"the binding record").unwrap();
+    let kept = dir.join("authority.tmp.legacy");
+    fs::write(&kept, b"a kept record").unwrap();
+    let outside = scratch("kept-receipts");
+    let linked = outside.join("receipt");
+    fs::hard_link(&kept, &linked).unwrap();
+    for receipt in [kept.clone(), linked] {
+        let output = soak(&mappings, &receipt, "1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let refusal = format!(
+            "KESTRIKE_SOAK_RECEIPT names the authority.tmp.legacy record: kestrike-bind --move-kept keeps a staging entry under that name; give the receipt at {receipt:?} another path"
+        );
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(&refusal), "{stderr}");
+        assert_eq!(
+            fs::read(&kept).unwrap(),
+            b"a kept record",
+            "the kept entry keeps its bytes"
+        );
+    }
+}
+
+#[test]
 fn a_state_directory_open_to_others_refuses_before_the_receipt() {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("shared-state");

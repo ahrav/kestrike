@@ -15,6 +15,9 @@ use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
 use crate::bind::fixture::{not_run, quiet_noting, run_body};
 use crate::bind::held_directory_tests::{OWNER_ALONE, default_acl};
 
+#[path = "receipt_kept_tests.rs"]
+mod kept;
+
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 ///
 /// A child cloned while a case holds an owner lock inherits a descriptor of the lock's open file description. If
@@ -1915,7 +1918,7 @@ fn still_store_refuses_a_file_at_the_store_name_behind_a_scan_that_listed_the_st
     let outside = state.with_extension("receipt");
     fs::write(&outside, b"a receipt").unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
-    let scanned = alias(&lock, &fs::metadata(&outside).unwrap());
+    let scanned = alias(&lock, &fs::metadata(&outside).unwrap(), &outside);
     let aside = state.with_extension("store-aside");
     fs::rename(&store, &aside).unwrap();
     fs::write(&store, b"no directory").unwrap();

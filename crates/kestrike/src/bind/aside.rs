@@ -39,7 +39,7 @@ use sha2::{Digest as _, Sha256};
 use super::binder::{BindError, StateDirFault, StateDirRefusal, Trusted};
 use super::held_directory::{HeldDirectory, Misplaced, reopened};
 use super::lock::{OwnerLock, owner_record};
-use super::mappings::{Mappings, staging_names};
+use super::mappings::{Mappings, canonical_number, staged_record, staging_name, staging_names};
 use super::record_step::{RecordStep, step};
 use super::{ASSIGNMENT_NAME, HOST_KEY_NAME};
 use crate::native::hosted::state_record;
@@ -54,6 +54,8 @@ const DIGEST_BYTES: u64 = 16 << 20;
 
 /// A run tries `<name>.legacy`, then `<name>.2.legacy` through `<name>.99.legacy`.
 const LEGACY_NAMES: u32 = 99;
+
+const LEGACY: &str = ".legacy";
 
 struct Entry {
     kind: &'static str,
@@ -412,10 +414,33 @@ impl<'d> Listed<'d> {
 fn legacy(name: &OsStr, index: u32) -> OsString {
     let mut to = name.to_owned();
     match index {
-        1 => to.push(".legacy"),
-        _ => to.push(format!(".{index}.legacy")),
+        1 => to.push(LEGACY),
+        _ => to.push(format!(".{index}{LEGACY}")),
     }
     to
+}
+
+/// `kept_stage` returns the staging name from which [`legacy`] builds `name` with an index in
+/// `1..=LEGACY_NAMES`. It matches the `.legacy` suffix in any ASCII case.
+pub(crate) fn kept_stage(name: &[u8]) -> Option<&[u8]> {
+    let (stem, suffix) = name.split_at_checked(name.len().checked_sub(LEGACY.len())?)?;
+    if !suffix.eq_ignore_ascii_case(LEGACY.as_bytes()) {
+        return None;
+    }
+    let numbered = stem.iter().rposition(|byte| *byte == b'.').and_then(|dot| {
+        let index: u32 = canonical_number(&stem[dot + 1..])?;
+        (2..=LEGACY_NAMES).contains(&index).then_some(&stem[..dot])
+    });
+    [numbered, Some(stem)]
+        .into_iter()
+        .flatten()
+        .find(|stage| staged_record(stage).is_some())
+}
+
+/// `kept_record` returns true for each name `move_kept` gives a staging entry of a state directory. The soak's
+/// receipt admission reserves these names.
+pub(crate) fn kept_record(name: &[u8]) -> bool {
+    kept_stage(name).is_some_and(|stage| staging_name(stage, &state_name))
 }
 
 impl Pinned<'_> {
