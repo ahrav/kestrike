@@ -77,6 +77,18 @@ fault and an interruption keep their own verdicts. Equal readings show the
 same bytes at the path at both readings: a file that was replaced and then
 restored between them passes.
 
+The record names no host. Its `host` holds `architecture`, the machine word
+of `uname`; `kernel`, the release word; `processors`, the count of
+processors online, or `null` where the system states none; and `cpu`, the
+CPU model of `/proc/cpuinfo`. The record spells `package_root`,
+`executable.path` and the first word of the build's and of each attempt's
+`command` from the working directory where the path lies below it, as
+`target/debug/deps/NAME-HASH`, with `.` for that directory itself, and by
+its last name where it lies elsewhere; a relative word stands as given.
+`result` repeats the verdict line, whose refusals name the test executable
+and a fault's file by their full paths, and `environment`, `revision` and
+`toolchain` repeat what the caller set and what the probes printed.
+
 The verdict is the one line on standard output, and every run that made its
 directory names `artifact: DIR/artifact.json` on standard error once the
 record holds its ending, at exit 0 as well. After N passing attempts the

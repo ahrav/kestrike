@@ -151,8 +151,6 @@ impl std::io::Write for Unflushed {
     }
 }
 
-/// `queried` runs [`super::reproduce`] over `args` with the `uname` `Linux h`, the CPU `c` and the
-/// `PATH` `/nonexistent`, writing standard output to `out`, and returns the exit and standard error.
 fn queried(args: &[std::ffi::OsString], out: &mut dyn std::io::Write) -> (u8, Vec<u8>) {
     let environ: crate::environ::Environ = vec![("PATH".into(), "/nonexistent".into())];
     let interrupt = crate::process::Interrupt::new();
@@ -160,7 +158,9 @@ fn queried(args: &[std::ffi::OsString], out: &mut dyn std::io::Write) -> (u8, Ve
     let fallback = || Text::from("local-1-2");
     let host = || {
         Ok(super::Host {
-            uname: Text::from("Linux h"),
+            kernel: Text::from("Linux h"),
+            architecture: Text::from("a"),
+            processors: None,
             cpu: Text::from("c"),
         })
     };

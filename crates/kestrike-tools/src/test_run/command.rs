@@ -188,12 +188,14 @@ fn local() -> Text {
 }
 
 fn host() -> Result<Host, Text> {
-    let words = crate::hardware_host::Kernel::words()
+    let [_, _, release, _, machine, processor] = crate::hardware_host::Kernel::words()
         .map_err(|error| text!("the host's uname: ", error.to_string()))?;
-    let cpu = crate::cpuinfo::cpu_model(None, Path::new("/proc"), &words[4], &words[5])
+    let cpu = crate::cpuinfo::cpu_model(None, Path::new("/proc"), &machine, &processor)
         .map_err(|error| text!("/proc/cpuinfo: ", error.to_string()))?;
     Ok(Host {
-        uname: Text::join(" ", &words),
+        kernel: release,
+        architecture: machine,
+        processors: crate::cpuinfo::online().map(std::num::NonZeroUsize::get),
         cpu,
     })
 }

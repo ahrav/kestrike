@@ -77,6 +77,7 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
     if run.is_binary() || *run.target() != "lib" {
         shown[selects + 1] = run.target().clone();
     }
+    shown[0] = run.public(&shown[0]);
     let mut entry = Object::new();
     entry.insert(
         "command",
@@ -128,10 +129,11 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
         return Err(refused());
     };
     let mut executable = Object::new();
-    executable.insert("path", Value::String(spelled));
+    executable.insert("path", Value::String(run.public(&spelled)));
     executable.insert("sha256", Value::String(Text::from(digest)));
     run.record_mut()
         .insert("executable", Value::Object(executable));
+    run.set_executable(spelled);
     run.save()?;
     Ok(encoded)
 }

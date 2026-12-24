@@ -388,9 +388,15 @@ fn replayed(row: &Object) {
             } else {
                 bytes
             };
+            let wanted = expected.bytes(value);
+            let wanted = if file == "artifact.json" {
+                fixture::published(&String::from_utf8_lossy(&wanted)).into_bytes()
+            } else {
+                wanted
+            };
             assert_eq!(
                 String::from_utf8_lossy(&bytes),
-                String::from_utf8_lossy(&expected.bytes(value)),
+                String::from_utf8_lossy(&wanted),
                 "{label}: {file}"
             );
         }
@@ -656,6 +662,96 @@ fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
     assert!(ends(&grandchild), "the attempt's grandchild is gone");
 }
 
+fn tool_in(state: &State, run: &Object, directory: &Path) -> (Option<i32>, String, String) {
+    fs::write(state.path.join("cwd"), directory.as_os_str().as_bytes()).expect("cwd");
+    let mut command = Command::new(TOOL);
+    command
+        .arg(&state.path)
+        .arg("reproduce-test")
+        .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
+        .current_dir(directory)
+        .env_clear()
+        .envs(state.environ(run.get("environment")))
+        .stdin(Stdio::null());
+    let output = bounded(command, LIMIT);
+    let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (
+        output.status.code(),
+        shown(&output.stdout),
+        shown(&output.stderr),
+    )
+}
+
+fn said(program: &str, word: &str) -> String {
+    let mut command = Command::new(program);
+    command.arg(word).stdin(Stdio::null());
+    let output = bounded(command, LIMIT);
+    assert!(output.status.success(), "{program} {word}");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[test]
+fn the_record_names_no_host_and_spells_a_path_below_the_top_from_it_and_another_by_its_name() {
+    let row = row_named(CLEAN[0]);
+    let run = object(array(row.get("runs")).first());
+    let (state, digest) = state_of(row);
+    Expected::of(&state, run, &digest).answers();
+    let place = state.path.to_str().expect("the scratch path is UTF-8");
+    let top = state.path.join("tree");
+    let built = "target/debug/deps/kestrike";
+    fs::create_dir_all(top.join("target/debug/deps")).expect("the build's directory is made");
+    fs::create_dir_all(top.join("crates/kestrike")).expect("the package's directory is made");
+    executable(&top.join(built), &wrapper(&state.path));
+    let answers = state.path.join("replay.json");
+    let replay = fs::read_to_string(&answers)
+        .expect("the replay is read")
+        .replace(
+            &format!("{place}/pkg/"),
+            &format!("{place}/tree/crates/kestrike/"),
+        )
+        .replace(
+            &format!("{place}/kestrike\\\""),
+            &format!("{place}/tree/{built}\\\""),
+        );
+    fs::write(&answers, replay).expect("the replay is written");
+    let (exit, stdout, stderr) = tool_in(&state, run, &top);
+    let failed = fs::read_to_string(state.path.join("standin.failed")).unwrap_or_default();
+    assert_eq!(
+        (exit, stdout.as_str()),
+        (Some(0), "not reproduced in 3 attempts\n"),
+        "{stderr}{failed}"
+    );
+    let text = fs::read_to_string(state.path.join("artifacts/ci-7-1-nightly/artifact.json"))
+        .expect("the record is read");
+    let Ok(Value::Object(record)) = json::parse(&text) else {
+        panic!("the record is an object");
+    };
+    assert_eq!(string(record.get("package_root")), "crates/kestrike");
+    assert_eq!(string(object(record.get("executable")).get("path")), built);
+    assert_eq!(
+        words(object(record.get("build")).get("command"))[0],
+        "cargo"
+    );
+    for attempt in array(record.get("attempts")) {
+        assert_eq!(words(object(Some(attempt)).get("command"))[0], built);
+    }
+    let host = object(record.get("host"));
+    let members: Vec<String> = host.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(members, ["architecture", "cpu", "kernel", "processors"]);
+    assert_eq!(string(host.get("kernel")), said("/usr/bin/uname", "-r"));
+    assert_eq!(
+        string(host.get("architecture")),
+        said("/usr/bin/uname", "-m")
+    );
+    let online: u64 = said("/usr/bin/getconf", "_NPROCESSORS_ONLN")
+        .parse()
+        .expect("a count of processors");
+    assert_eq!(host.get("processors"), Some(&Value::Integer(online.into())));
+    let node = said("/usr/bin/uname", "-n");
+    assert!(!node.is_empty() && !text.contains(&node), "{text}");
+    assert!(!text.contains(place), "{text}");
+}
+
 #[test]
 fn a_start_below_the_top_of_its_repository_is_refused_by_the_top_s_name_with_no_directory_made() {
     let row = row_named(CLEAN[0]);
@@ -666,25 +762,7 @@ fn a_start_below_the_top_of_its_repository_is_refused_by_the_top_s_name_with_no_
     let top = state.path.join("tree");
     let below = top.join("below");
     fs::create_dir(&below).expect("the directory below the top is made");
-    let started = |directory: &Path| {
-        fs::write(state.path.join("cwd"), directory.as_os_str().as_bytes()).expect("cwd");
-        let mut command = Command::new(TOOL);
-        command
-            .arg(&state.path)
-            .arg("reproduce-test")
-            .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
-            .current_dir(directory)
-            .env_clear()
-            .envs(state.environ(run.get("environment")))
-            .stdin(Stdio::null());
-        let output = bounded(command, LIMIT);
-        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        (
-            output.status.code(),
-            shown(&output.stdout),
-            shown(&output.stderr),
-        )
-    };
+    let started = |directory: &Path| tool_in(&state, run, directory);
     let refusal = format!(
         "rejected input: {} is not the top level of its repository, {}\n",
         below.display(),

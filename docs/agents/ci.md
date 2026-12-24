@@ -5955,10 +5955,15 @@ pull request that cites a mutation report, follow
   both readings. A file that another build replaced and then restored
   between the readings passes: start no other Cargo command on the run's
   Cargo target directory until the run has ended. A run that ends ahead of a step leaves that step's members out,
-  as a failed build leaves out the executable's. Cite neither the record's
-  path nor a value, the result line's among them, that names the host, the
-  checkout's place or a user's directory, as `host.uname`,
-  `executable.path` and `package_root` do; a lane's own setting, such as
+  as a failed build leaves out the executable's. The record names no host:
+  its `host` holds the machine's architecture, the kernel's release, the
+  count of processors online and the CPU model, and it spells
+  `package_root`, `executable.path` and the first word of each recorded
+  `command` from the tree's top where the path lies below it and by its
+  last name otherwise. Cite neither the record's own path nor a value that
+  names the checkout's place or a user's directory, as the result line does
+  where a refusal quotes a path and as a recorded `environment` value or a
+  failed probe's words can; a lane's own setting, such as
   the `SPDK_PKG_CONFIG_PATH` below, is cited as set. The result line is the
   tool's verdict: `not reproduced in N attempts` means that N attempts
   passed, and `reproduced: reproduced on attempt K` means that the case

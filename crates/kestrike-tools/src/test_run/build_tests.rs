@@ -76,7 +76,9 @@ fn opened<'a>(
     };
     let mut run = Run::new(request, interrupt, environ);
     let host = Host {
-        uname: Text::from("uname"),
+        kernel: Text::from("kernel"),
+        architecture: Text::from("architecture"),
+        processors: Some(2),
         cpu: Text::from("cpu"),
     };
     run.open(&Text::from("fallback"), host)
@@ -358,7 +360,9 @@ fn the_recorded_command_holds_the_names_texts_where_their_bytes_spell_a_utf_8_se
     };
     let mut run = Run::reproducing(request, reproduction, &interrupt, &environ);
     let host = Host {
-        uname: Text::from("uname"),
+        kernel: Text::from("kernel"),
+        architecture: Text::from("architecture"),
+        processors: Some(2),
         cpu: Text::from("cpu"),
     };
     run.open(&Text::from("fallback"), host)
