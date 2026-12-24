@@ -6,7 +6,13 @@ Usage:
       [--run-id ID] [--lane NAME] [--cargo PATH] [--workspace] [--release]
       [--registry-key]
 
-The tree is the working directory. The command reads `--attempts` as Python's
+The tree is the working directory, and a run starts at the top level of its
+repository: where `git rev-parse --show-toplevel`, asked in the working
+directory with the variables that point Git at another repository taken out,
+names another directory, the run ends as rejected input with
+`DIRECTORY is not the top level of its repository, TOP` and makes no
+directory; a working directory in no repository, and a Git that gives no
+answer, refuse nothing. The command reads `--attempts` as Python's
 `int` reads a text and `--watchdog` as Python's `float` does: white space
 around the value, `_` between two digits and a decimal digit of any script
 are read, and so are `inf`, `infinity` and `nan` in any case. It rejects an

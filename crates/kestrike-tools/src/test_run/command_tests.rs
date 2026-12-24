@@ -61,6 +61,7 @@ fn a_recorded_signal_keeps_a_fault_and_interrupts_a_refusal() {
         quiet: &quiet,
         fallback: &fallback,
         host: &host,
+        below: &|| None,
     };
     let unstopped = super::Stop::Fault(Text::from(
         "supervise: the group of 7 cannot be stopped: EPERM",
@@ -169,6 +170,7 @@ fn queried(args: &[std::ffi::OsString], out: &mut dyn std::io::Write) -> (u8, Ve
         quiet: &quiet,
         fallback: &fallback,
         host: &host,
+        below: &|| None,
     };
     let mut err = Vec::new();
     let code = super::reproduce(args, &process, out, &mut err);

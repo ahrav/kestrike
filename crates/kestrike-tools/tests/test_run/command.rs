@@ -231,6 +231,7 @@ fn started(state: &State, run: &Object, args: &[OsString], interrupt: &Interrupt
         quiet: &quiet,
         fallback: &fallback,
         host: &host,
+        below: &|| None,
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let exit = reproduce(args, &process, &mut stdout, &mut stderr);
@@ -621,12 +622,15 @@ fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
     let (state, digest) = state_of(row);
     let expected = Expected::of(&state, run, &digest);
     expected.answers();
+    let top = state.path.join("tree");
+    fs::write(state.path.join("cwd"), top.as_os_str().as_bytes()).expect("cwd is written");
     let mut command = Command::new("/usr/bin/env");
     command
         .args(["--default-signal=HUP,INT,TERM", TOOL])
         .arg(&state.path)
         .arg("reproduce-test")
         .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
+        .current_dir(&top)
         .env_clear()
         .envs(state.environ(run.get("environment")))
         .stdin(Stdio::null())
@@ -650,6 +654,53 @@ fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
     assert_eq!(shown(&output.stderr), expected.member("stderr"));
     assert!(leader.ended(), "the attempt has ended");
     assert!(ends(&grandchild), "the attempt's grandchild is gone");
+}
+
+#[test]
+fn a_start_below_the_top_of_its_repository_is_refused_by_the_top_s_name_with_no_directory_made() {
+    let row = row_named(CLEAN[0]);
+    let run = object(array(row.get("runs")).first());
+    let (state, digest) = state_of(row);
+    let expected = Expected::of(&state, run, &digest);
+    expected.answers();
+    let top = state.path.join("tree");
+    let below = top.join("below");
+    fs::create_dir(&below).expect("the directory below the top is made");
+    let started = |directory: &Path| {
+        fs::write(state.path.join("cwd"), directory.as_os_str().as_bytes()).expect("cwd");
+        let mut command = Command::new(TOOL);
+        command
+            .arg(&state.path)
+            .arg("reproduce-test")
+            .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
+            .current_dir(directory)
+            .env_clear()
+            .envs(state.environ(run.get("environment")))
+            .stdin(Stdio::null());
+        let output = bounded(command, LIMIT);
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (
+            output.status.code(),
+            shown(&output.stdout),
+            shown(&output.stderr),
+        )
+    };
+    let refusal = format!(
+        "rejected input: {} is not the top level of its repository, {}\n",
+        below.display(),
+        top.display()
+    );
+    assert_eq!(started(&below), (Some(2), refusal, String::new()));
+    assert!(
+        !state.path.join("artifacts").exists(),
+        "the refused start makes no directory"
+    );
+    let taken = (
+        Some(i32::from(expected.exit())),
+        expected.member("stdout"),
+        expected.member("stderr"),
+    );
+    assert_eq!(started(&top), taken, "a start at the top runs the row");
 }
 
 fn lock_rows() -> impl Iterator<Item = &'static Object> {

@@ -5940,7 +5940,9 @@ pull request that cites a mutation report, follow
   before the next merge that touches the same Cargo package. Start the tool
   from the checkout's top: its working directory is the tree it records, and
   its record goes under `target/reproduce` of that directory unless
-  `--artifacts` names another. In the PR, cite
+  `--artifacts` names another. A start in a directory below the top ends as
+  `rejected input: DIRECTORY is not the top level of its repository, TOP`
+  and makes no directory. In the PR, cite
   the run's result line and, from its `artifact.json`, each of these members
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the

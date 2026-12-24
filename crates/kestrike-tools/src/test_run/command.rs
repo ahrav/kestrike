@@ -9,8 +9,9 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::LazyLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 
@@ -21,7 +22,9 @@ use super::{
 use super::{INTERRUPTED, REJECTED, STREAM_FAILED};
 use crate::args::{self, Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::Environ;
+use crate::git::git_spawned;
 use crate::json::{self, Integer, Object, Value};
+use crate::kani::top::{LEVEL, below, unredirected};
 use crate::process::{self, INTERRUPT, Interrupt};
 use crate::python;
 use crate::red_green::runner::{self, NOT_REPRODUCED, RESULTS};
@@ -120,6 +123,8 @@ pub struct Process<'a> {
     pub fallback: &'a dyn Fn() -> Text,
     /// `host` returns the record's host information or an error message describing the read failure.
     pub host: &'a dyn Fn() -> Result<Host, Text>,
+    /// `below` returns the refusal for a working directory below its repository's top level.
+    pub below: &'a dyn Fn() -> Option<Text>,
 }
 
 /// `run` installs the crate's handlers of SIGINT, SIGTERM and SIGHUP and ignores SIGXFSZ, then runs
@@ -139,8 +144,33 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         quiet: &process::ignore_signals,
         fallback: &local,
         host: &host,
+        below: &|| below_top(&environ, &INTERRUPT),
     };
     reproduce(args, &process, &mut out, &mut err)
+}
+
+const LEVEL_LIMIT: Duration = Duration::from_secs(60);
+
+fn below_top(environ: &Environ, interrupt: &Interrupt) -> Option<Text> {
+    let here = std::env::current_dir().ok()?;
+    let mut git = git_spawned(environ, |git| {
+        unredirected(git);
+        process::session(git);
+        git.args(LEVEL)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .ok()?;
+    match process::captured_from(&mut git, LEVEL_LIMIT, interrupt) {
+        Ok(Ok(Some(found))) => below(&here, &found).map(Text::from),
+        Ok(Err(_)) => {
+            let _ = git.kill().and_then(|()| git.wait());
+            None
+        }
+        Ok(Ok(None)) | Err(_) => None,
+    }
 }
 
 fn local() -> Text {
@@ -286,6 +316,10 @@ fn steps(
             .recorded()
             .map_or(Ok(()), |signal| Err(Stop::interrupted(signal)))
     };
+    checked()?;
+    if let Some(refusal) = (process.below)() {
+        return Err(Stop::refused(REJECTED, refusal));
+    }
     checked()?;
     let host = (process.host)().map_err(Stop::Fault)?;
     run.open(&(process.fallback)(), host)?;
