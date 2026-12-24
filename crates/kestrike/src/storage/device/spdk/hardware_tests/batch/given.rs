@@ -81,16 +81,20 @@ bounds. Every other name the state directory keeps by a prefix, cell-batch. and 
 its two markers among them, is known by that prefix as it is spelled, and a name that differs behind the prefix
 alone is still kept: in a state directory that folds case, an input stored under another spelling of the prefix
 can pass, so name a state directory that folds no case.
-Behind its admission and ahead of its first removal the command walks both paths again, against the directory
-its admission lock holds, and compares devices and inodes: an input whose path is gone, or leads to another
-file than the one the first walk opened, is refused there. The second walk reads no byte again. The command
+The command walks both paths again, twice, against the directory its admission lock holds, and compares devices
+and inodes: an input whose path is gone, or leads to another file than the one the first walk opened, is
+refused there with exit 2 under its variable. The first of the two stands inside the admission, under its owner
+lock, ahead of the device's read and of the admission's removal of an abandoned claim mark, cell-identity.tmp.
+The second stands behind the admission, ahead of the retirement of an earlier run's record and of the removal of
+cell-record and cell-samples. Neither reads a byte again, and neither stands ahead of the sweep of its staging
+names that the owner lock's acquisition runs. The command
 keeps the directory of its admission open to its end, and holds to that directory's device and inode the
 directory of each lock it takes behind the admission by the state path's name: the tenure's and the one it
 publishes under. Where another directory took the state path behind the admission, the tenure is refused
 behind its lock, in the words of the cell's measure command, ahead of the frame's custody mark and of every act
 of the run in that directory, the command exits 1, and no record is published there. Two limits
-remain: a manifest that is replaced and put back between the two walks is not seen, and a file that another
-writer moves into the held directory between the second walk and a removal is not seen.
+remain: a manifest that is replaced and put back between two of the walks is not seen, and a file that another
+writer moves into the held directory between a walk and the removal behind it is not seen.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
 Exit 0: the batch ran whole, both lines were printed, every teardown step ended, the volume was released inside the
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
@@ -174,7 +178,7 @@ fn listed(dir: &Path, base: &Base, made: bool) -> Result<Kept, String> {
     })
 }
 
-/// `held_inputs` walks the paths of the manifest and of the workload file again, against the state directory that the admission lock holds: `held` is the path of the lock's descriptor, by which that directory is listed. The command calls it behind the admission and ahead of its first removal in that directory, so an input is held against the entries of the directory the removals act in, whatever stood at the state path when [`given`] read it.
+/// `held_inputs` walks the paths of the manifest and of the workload file again, against the state directory that the admission lock holds: `held` is the path of the lock's descriptor, by which that directory is listed. The command calls it twice: inside the admission's probe, under the admission's owner lock, ahead of the device's read and of the admission's removal of an abandoned claim mark, and behind the admission, ahead of the retirement of an earlier run's record and of the removal of the cell's record and samples. An input is so held against the entries of the directory those removals act in, whatever stood at the state path when [`given`] read it. Neither call stands ahead of the sweep of staging names that the owner lock's acquisition runs, and a file that moves to a removed name behind a call is not seen.
 ///
 /// Each path is walked by [`Kept::opened`], as `given` walked it, so a route that a fresh `given` refuses is refused here. The file the walk opens is compared, by device and inode, with the one `given` opened: an input whose path is gone, or names another file by now, is refused, and so is the file that `given` read where the held directory keeps it by now. No byte is read again.
 ///

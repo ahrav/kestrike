@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -11,19 +12,22 @@ use serde_json::Value;
 use super::super::cell::binding::{
     self, Binder, Check, Host, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound, attached,
 };
+use super::super::cell::commands::own_euid;
 use super::super::cell::device::{Bound, Sessions, no_iommu_allowed};
 use super::super::cell::measure::{
-    Claim, Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir, tenures,
+    Claim, Device, Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir,
+    tenures,
 };
 use super::super::cell::measure_tests::{filter_premise, on_low_cpus, unread_affinity};
 use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
+use super::super::cell::record::{Binding, IDENTITY, identity};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
 use super::given::given;
 use super::given_tests::{Inputs, on_a_thread, pair};
 use super::judged_tests::{self, opened};
-use super::measure::{Closing, REFUSAL, bound, measured, recorded, sealed, sealed_dir};
+use super::measure::{Closing, REFUSAL, admitted, bound, measured, recorded, sealed, sealed_dir};
 use super::record;
 use super::requests::Row;
 use super::run::{self, Bench};
@@ -459,7 +463,7 @@ fn the_command_holds_the_log_ahead_of_the_run() {
     assert_eq!(OWN.matches("bound(var, host, ").count(), 1, "one call");
 }
 
-/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, and its name stands there five times, in its statement and in the two reads of its device and inode: a second claim, a drop of the claim or a move of it changes a count. The counts read the source's tokens and observe no descriptor.
+/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. The batch makes that admission through its own `admitted`, whose probe holds the inputs to the locked directory ahead of the device's read, hands the cell's `admitted_alone` that probe, and returns the inputs' refusal in its own words and not behind the device's variable; the later check of the inputs stands in `bound` behind the claim, so the module calls `held_inputs` at those two places. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, and its name stands there five times, in its statement and in the two reads of its device and inode: a second claim, a drop of the claim or a move of it changes a count. The counts read the source's tokens and observe no descriptor.
 #[test]
 fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let end = "\n}\n";
@@ -469,7 +473,6 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
         "kind_gate(var,host,",
         "Manifest::read(",
         "settled(",
-        "admitted_alone(",
         "begun(&binding::held_state(&lock),&device,left)",
         ".and_then(|()|timely(&mutnow,limit_us,&device,lock))",
         "approved(&manifest,device.step)?",
@@ -486,6 +489,21 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     ];
     ordered(&standing, &calls);
     ordered(&own, &calls);
+    ordered(&standing, &["settled(", "admitted_alone(", "begun("]);
+    let admission = "letprobe=|lock:&OwnerLock|device(&given.base,&*binder,lock);let(cycle,Admitted{device,lock,left})=matchadmitted(given,0,probe){Ok(admitted)=>admitted,Err(status)=>returnstatus,};";
+    ordered(&own, &["settled(", admission, "begun("]);
+    let admitted = body(OWN, "\npub(super) fn admitted(", end);
+    ordered(
+        &admitted,
+        &[
+            "letprobe=|lock:&OwnerLock|{letheld=held_inputs(given,&binding::held_state(lock));",
+            "held.inspect_err(|reason|refused.set(Some(reason.clone())))?;device(lock)};",
+            "letadmitted=admitted_alone(&given.base,owner,probe);",
+            "matchrefused.take(){Some(reason)=>Err(usage(&reason)),None=>admitted.map_err(|reason|usage(&reason)),}",
+        ],
+    );
+    assert_eq!(OWN.matches("admitted_alone(").count(), 1, "one admission");
+    assert_eq!(OWN.matches("= held_inputs(").count(), 2, "the two checks");
     let frame = "use super::super::cell::measure::{";
     let imported = body(OWN, frame, "\n};\n");
     assert!(
@@ -524,7 +542,7 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     ordered(
         &own,
         &[
-            "admitted_alone(",
+            admission,
             "letclaim=matchClaim::of(&lock){Ok(claim)=>claim,Err(error)=>{let(name,kind)=(Reader::name(\"\"),error.kind());returnusage(&format!(\"\"));}};",
             "ifletErr(reason)=held_inputs(given,&binding::held_state(&lock)){returnusage(&reason);}",
             "ifletErr(reason)=record::retired(&binding::held_state(&lock),&name){returnusage(",
@@ -573,6 +591,107 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     for absent in ["taped(", "Tools", "judged(", "runnable("] {
         assert!(!own.contains(absent), "{absent}");
     }
+}
+
+/// The name of the claim mark, which the cell's admission removes where it stands abandoned as a file of one link.
+const CLAIM_MARK: &str = "cell-identity.tmp";
+const SERIAL: &str = "vol0123456789abcdef0";
+const NODE: &str = "nvme9n1";
+
+/// A read of the device that succeeds, for a case's admission: it counts its calls in `read` and gives a volume that holds the inputs' bytes, at the binding step `step`.
+fn device_read(
+    read: &Cell<u32>,
+    step: Binding,
+) -> impl FnOnce(&OwnerLock) -> Result<Device, String> + '_ {
+    move |_| {
+        read.set(read.get() + 1);
+        Ok(Device {
+            serial: SERIAL.to_owned(),
+            namespace: NODE.to_owned(),
+            size: u64::MAX,
+            step,
+            bound: None,
+            resolved: None,
+            boot: BOOT.to_owned(),
+        })
+    }
+}
+
+/// A directory of mode 0700 at `dir`, as the admission asks of a state directory.
+fn private_dir(dir: &Path) {
+    std::fs::create_dir(dir).unwrap();
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+}
+
+/// What a case holds of one entry, read with no link followed: its device, its inode, its count of links and its bytes.
+fn entry_of(path: &Path) -> (u64, u64, u64, Vec<u8>) {
+    let meta = std::fs::symlink_metadata(path).unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    (meta.dev(), meta.ino(), meta.nlink(), bytes)
+}
+
+/// An input whose one name, by the time of the admission, is the claim mark's name in the directory the admission locks is refused inside the admission, ahead of the device's read, and keeps its entry. The fixture passes the first gate over an input at that name in a directory beside the state directory; that directory then takes the state path, ahead of the admission's lock. The command's admission, the cell's `admitted_alone` under the case's own user with a device's read that would succeed, ends with the command's status 2 under the input's variable, in the words of the inputs' check and not behind the device's variable; the device is not read; and the entry stands with its device, inode, one link and bytes. The rows hold the workload file and the manifest, each for the two roads on which the admission removes an abandoned mark: a fresh bind, with no identity record, and a standing identity record that matches the run's. An admission that left the check out would read the device, unlink the entry as an abandoned mark and return the admitted lock.
+#[test]
+fn an_input_at_the_claim_mark_s_name_in_the_locked_directory_is_refused_ahead_of_the_device_s_read()
+{
+    for (short, file) in [
+        ("WORKLOAD", "workload.json"),
+        ("WC_MANIFEST", "wc-manifest"),
+    ] {
+        for standing in [false, true] {
+            let row = format!("{short}, a standing identity {standing}");
+            let inputs = Inputs::new("ebs");
+            let (state, taking) = (inputs.state(), inputs.dir().join("taking"));
+            private_dir(&state);
+            private_dir(&taking);
+            let input = taking.join(CLAIM_MARK);
+            std::fs::rename(inputs.dir().join(file), &input).unwrap();
+            let inputs = inputs.with(short, &input);
+            let given = given(&inputs.var(), pair()).expect("premise: the first gate passes");
+            if standing {
+                let line = identity(&given.base, SERIAL, NODE);
+                std::fs::write(taking.join(IDENTITY), line).unwrap();
+            }
+            // The directory that holds the input takes the state path, behind the first gate and ahead of the admission's lock.
+            std::fs::rename(&state, inputs.dir().join("aside")).unwrap();
+            std::fs::rename(&taking, &state).unwrap();
+            let mark = state.join(CLAIM_MARK);
+            let stood = entry_of(&mark);
+            assert_eq!(stood.2, 1, "{row}: premise: a file of one link");
+            let read = Cell::new(0);
+            let step = match standing {
+                true => Binding::Reuse,
+                false => Binding::Bind,
+            };
+            REFUSAL.set(None);
+            let ended = admitted(&given, own_euid(), device_read(&read, step));
+            assert_eq!(ended.err(), Some(2), "{row}: the command's status");
+            let named = format!("KESTRIKE_CELL_{short}");
+            assert_eq!(REFUSAL.take(), Some(named), "{row}: the refusal");
+            assert_eq!(read.get(), 0, "{row}: the device is not read");
+            assert_eq!(entry_of(&mark), stood, "{row}: the entry stays");
+        }
+    }
+}
+
+/// The other side of the inputs' check inside the admission: an abandoned claim mark that is no input is still removed. The state directory holds a file of one link at the mark's name, and the inputs stand where the first gate read them. The command's admission passes, reads the device once, removes the mark and claims the directory for the run: the identity record holds the run's line.
+#[test]
+fn an_abandoned_claim_mark_that_is_no_input_is_still_removed_by_the_admission() {
+    let inputs = Inputs::new("ebs");
+    let state = inputs.state();
+    private_dir(&state);
+    std::fs::write(state.join(CLAIM_MARK), "a cut claim\n").unwrap();
+    let given = given(&inputs.var(), pair()).expect("premise: the first gate passes");
+    let read = Cell::new(0);
+    REFUSAL.set(None);
+    let ended = admitted(&given, own_euid(), device_read(&read, Binding::Bind));
+    assert_eq!((ended.err(), REFUSAL.take()), (None, None), "the admission");
+    assert_eq!(read.get(), 1, "the device is read once");
+    let gone = std::fs::symlink_metadata(state.join(CLAIM_MARK)).map(drop);
+    let gone = gone.map_err(|error| error.kind());
+    assert_eq!(gone, Err(std::io::ErrorKind::NotFound), "the mark");
+    let line = identity(&given.base, SERIAL, NODE);
+    assert_eq!(state::read(&state, IDENTITY).unwrap(), Some(line));
 }
 
 /// Where the case's other directory takes the state directory's path: at no point, ahead of the binder's lock, which then holds the other directory, or behind it.
