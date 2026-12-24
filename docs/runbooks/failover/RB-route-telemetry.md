@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The operator knows which producer went silent or which report the reconciler refused, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `telemetry` and whose `runbook` is this guide. `status-absent` and `status-late` name [RB-control-plane](RB-control-plane.md) directly. |

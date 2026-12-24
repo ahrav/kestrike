@@ -503,7 +503,7 @@ fn a_role_change_while_a_standby_waits_ends_its_begin_with_no_sequence_of_the_ne
 }
 
 /// A named standby whose live attach holds no enrolled pair enrolls through the branch. The step that persists
-/// the local record, which `begin` was given, is asked once, with the key of that attach; the wait's one write
+/// the local record, which `begin` was given, is asked once, with the key of that attach; the wait
 /// enrolls the pair of the record that step answered; and the wait goes on to its stop with no device
 /// connected.
 #[test]
@@ -530,8 +530,11 @@ fn a_named_standby_attached_with_no_pair_enrolls_through_the_branch_and_waits_on
     let writes: Vec<_> = (left.calls.iter()).filter(|(write, _)| *write).collect();
     assert_eq!(
         writes,
-        [&(true, Key::Volume(volume_id()))],
-        "the one enrollment"
+        [
+            &(true, Key::Volume(volume_id())),
+            &(true, Key::Shard(shard()))
+        ],
+        "the one enrollment, then the shard record's write-back"
     );
     assert_eq!(
         volume_now(&records).enrolled(d_host()),
@@ -736,7 +739,7 @@ fn control_a_park_that_ends_at_once_and_stores_no_stop_fails_the_one_view_period
 
 /// The driver lends the wait the caller's step that persists the local record. Through the driver a named
 /// standby whose live attach holds no enrolled pair enrolls as it does through `begin`: the caller's step is
-/// asked once, with the key of that attach, the wait's one write enrolls the pair of the record the step
+/// asked once, with the key of that attach, the wait enrolls the pair of the record the step
 /// answered, and the wait goes on to its stop request with no device connected and no call of the caller's
 /// stop. Where the driver lends a step of its own, the caller's is never asked and the pair stays out of the
 /// volume record.
@@ -780,8 +783,11 @@ fn a_named_standby_attached_with_no_pair_enrolls_through_the_driver_by_the_calle
     let writes: Vec<_> = requests.iter().filter(|(write, _)| *write).collect();
     assert_eq!(
         writes,
-        [&(true, Key::Volume(volume_id()))],
-        "the one enrollment"
+        [
+            &(true, Key::Volume(volume_id())),
+            &(true, Key::Shard(shard()))
+        ],
+        "the one enrollment, then the shard record's write-back"
     );
     assert_eq!(ran.events, ["park", "park", "told"]);
     assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
@@ -900,8 +906,8 @@ fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_f
     let commits = (world.store.0.borrow()).commit_count(&Key::Shard(shard()));
     assert_eq!(
         (commits, shard_now(&world.store)),
-        (3, cleared),
-        "the seed, the takeover's write and the fallback's one clear"
+        (4, cleared),
+        "the seed, the fence's write-back, the takeover's write and the fallback's one clear"
     );
     assert!(
         ending.unpublished.is_none() && !ran.events.contains(&"handed"),

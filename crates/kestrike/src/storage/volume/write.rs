@@ -471,7 +471,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         if self.write_join > 0 {
             let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-            // Between ticks, an unwound tick or `close` counts as a volume loss.
+            // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
             if remaining.min(self.write_max as usize) <= self.write_join as usize {
                 return self.join_at(set, buffer, offset_units);
@@ -889,7 +889,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map_or(u32::MAX, |left| left.saturating_sub(self.waiting_runs()))
     }
 
-    /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick or `close` that unwound while armed.
+    /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick, `close`, `write_at` or `flush_writes` that unwound while armed.
     pub(crate) fn flush_writes(&mut self) {
         if self.open_runs.is_empty() {
             return;
@@ -917,14 +917,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && record.flush_refusal == SavedRefusal::None
             {
                 record.flush_refusal = SavedRefusal::of(refusal);
-                self.write_refused = true;
+                self.refusal_saved = true;
             }
         }
     }
 
-    /// A `true` result means a flush saved a write set's first refusal since the last call. Each call clears `write_refused`.
-    pub(crate) fn take_write_refused(&mut self) -> bool {
-        std::mem::take(&mut self.write_refused)
+    /// Returns `true` if a flush saved a refusal for a write set since the last call. Each call clears `refusal_saved`.
+    pub(crate) fn take_refusal_saved(&mut self) -> bool {
+        std::mem::take(&mut self.refusal_saved)
+    }
+
+    /// Returns `true` if a flush saved a refusal for a write set since the last [`take_refusal_saved`](Self::take_refusal_saved). The mark stays set.
+    pub(crate) fn refusal_saved(&self) -> bool {
+        self.refusal_saved
     }
 
     /// Asks the driver for a loss latched since the table's last record, with the volume armed for the query's length.
