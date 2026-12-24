@@ -46,10 +46,10 @@ impl Scratch {
         }
         let base = std::env::temp_dir();
         match base.is_absolute() {
-            true => Self::under(&base),
+            true => Self::under(&super::binding::scratch_base(base)),
             false => {
                 let working = std::env::current_dir().expect("the working directory");
-                Self::under(&working.join(base))
+                Self::under(&super::binding::scratch_base(working.join(base)))
             }
         }
     }
