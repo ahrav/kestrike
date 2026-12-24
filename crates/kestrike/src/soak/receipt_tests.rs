@@ -4,9 +4,11 @@
 
 use std::fs;
 use std::io::{BufRead, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
+use super::super::output::{AHEAD as AT_ATTEMPT, Attempt};
 use super::super::store::tests::{Held, remove, state};
 use super::*;
 use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
@@ -18,7 +20,7 @@ use crate::bind::held_directory_tests::{OWNER_ALONE, default_acl};
 /// A child cloned while a case holds an owner lock inherits a descriptor of the lock's open file description. If
 /// the case closes its descriptor first, the child's inherited descriptor keeps the lock held, and a nonblocking
 /// acquisition returns `WouldBlock` until the child closes it.
-fn open(path: &Path, state: &Path) -> Result<Receipt, String> {
+fn open(path: &Path, state: &Path) -> Result<File, String> {
     let lock = Held::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
     open_receipt(path, &lock)
 }
@@ -3056,50 +3058,500 @@ fn the_refusal_of_a_fifo_with_no_reader_or_a_socket_names_the_receipt_s_path_and
     );
 }
 
-/// With a reader attached, the receipt at a FIFO opens with `O_NONBLOCK` cleared, and a line written to it reaches
-/// the reader's thread inside the child's ten seconds.
 #[test]
-fn a_receipt_at_a_fifo_with_a_reader_opens_with_blocking_writes() {
+fn a_receipt_at_a_full_fifo_refuses_a_write_at_once_and_its_reader_takes_a_later_line() {
     in_child(
-        "soak::receipt::tests::a_receipt_at_a_fifo_with_a_reader_opens_with_blocking_writes",
+        "soak::receipt::tests::a_receipt_at_a_full_fifo_refuses_a_write_at_once_and_its_reader_takes_a_later_line",
         || {
             let state = state("receipt-fifo-reader");
             let fifo = state.join("fifo");
             make_fifo(&fifo);
-            let reader = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&fifo)
-                .unwrap();
-            // SAFETY: `reader` keeps the descriptor valid throughout the call; `F_SETFL` takes an integer flags
-            // argument, and zero clears `O_NONBLOCK`.
-            let reading_blocks = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, 0) };
-            let mut opened = open(&fifo, &state);
-            let reading = std::thread::spawn(move || {
-                let mut line = String::new();
-                let read = std::io::BufReader::new(reader).read_line(&mut line);
-                read.map(|_| line).map_err(|error| error.kind())
-            });
-            // SAFETY: the borrowed file owns its descriptor for the call; `F_GETFL` reads its status flags.
-            let flags = (opened.as_ref().map_err(Clone::clone))
-                .map(|file| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) });
-            let written = (opened.as_mut().map_err(|error| error.clone()))
-                .map(|file| file.write_all(b"a receipt line\n").is_ok());
-            drop(opened);
-            let line = reading.join();
+            let mut reader = nonblocking(&fifo, fs::OpenOptions::new().read(true));
+            let mut opened = open(&fifo, &state).unwrap();
+            let mut filler = nonblocking(&fifo, fs::OpenOptions::new().write(true));
+            let filled = filler.write(&[b'.'; 1 << 20]).unwrap();
+            let refused = opened
+                .write(b"a receipt line\n")
+                .map_err(|error| error.kind());
+            let mut fill = vec![0; filled];
+            let drained = reader.read(&mut fill).unwrap();
+            let written = opened.write_all(b"a receipt line\n").is_ok();
+            let mut line = String::new();
+            let read = std::io::BufReader::new(reader).read_line(&mut line);
             remove(&state);
-            let flags = flags.unwrap();
-            assert_eq!(reading_blocks, 0, "the reader's reads block");
-            assert!(flags >= 0, "F_GETFL reads the receipt's flags");
-            assert_eq!(flags & libc::O_NONBLOCK, 0, "the receipt's writes block");
-            assert_eq!(written, Ok(true));
+            assert_eq!(refused, Err(io::ErrorKind::WouldBlock));
+            assert_eq!(drained, filled, "premise: the reader empties the FIFO");
+            assert!(written);
             assert_eq!(
-                line.ok(),
-                Some(Ok("a receipt line\n".to_owned())),
-                "the reader's thread ends with the line"
+                (read.ok(), line.as_str()),
+                (Some(15), "a receipt line\n"),
+                "the refused write left no byte ahead of the line"
             );
         },
     );
+}
+
+fn nonblocking(path: &Path, how: &mut fs::OpenOptions) -> File {
+    how.custom_flags(libc::O_NONBLOCK).open(path).unwrap()
+}
+
+const FIRST: &str = "the first line\n";
+
+fn receipt(path: &Path, patience: Duration) -> Receipt {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    Receipt::over(file, None, FIRST.to_owned(), patience)
+}
+
+fn put(receipt: &mut Receipt, bytes: &[u8]) -> io::Result<()> {
+    receipt.write_all(bytes)?;
+    loop {
+        match receipt.flush() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => std::thread::yield_now(),
+            flushed => return flushed,
+        }
+    }
+}
+
+#[test]
+fn a_receipt_keeps_an_earlier_receipt_until_its_first_record_and_opens_with_its_first_line() {
+    let state = state("receipt-first-record");
+    let path = state.join("receipt");
+    let earlier = b"an earlier receipt, longer than both lines of the next one";
+    fs::write(&path, earlier).unwrap();
+    drop(receipt(&path, Duration::from_secs(20)));
+    let undriven = fs::read(&path).unwrap();
+    let mut file = receipt(&path, Duration::from_secs(20));
+    file.flush().unwrap();
+    let flushed = fs::read(&path).unwrap();
+    file.write_all(b"record ").unwrap();
+    let open = file.flush().map_err(|error| error.kind());
+    let held = fs::read(&path).unwrap();
+    let first = put(&mut file, b"1\n").map(|()| fs::read_to_string(&path).unwrap());
+    let split = put(&mut file, b"record 2\nrecord 3\nrec").map_err(|error| error.kind());
+    let whole = fs::read_to_string(&path).unwrap();
+    put(&mut file, b"ord 4\n").unwrap();
+    let ended = fs::read_to_string(&path).unwrap();
+    remove(&state);
+    assert_eq!(undriven, earlier, "a receipt with no record");
+    assert_eq!(flushed, earlier, "a flush with no record");
+    assert_eq!(
+        (open, held.as_slice()),
+        (Err(io::ErrorKind::InvalidInput), &earlier[..]),
+        "a flush of a line with no line feed is refused and writes nothing"
+    );
+    assert_eq!(first.unwrap(), "the first line\nrecord 1\n");
+    assert_eq!(split, Err(io::ErrorKind::InvalidInput));
+    assert!(
+        whole.starts_with("the first line\nrecord 1\nrecord 2\n") && !whole.contains("rec\n"),
+        "{whole}"
+    );
+    assert_eq!(
+        ended,
+        "the first line\nrecord 1\nrecord 2\nrecord 3\nrecord 4\n"
+    );
+}
+
+#[test]
+fn a_line_past_the_receipt_s_limit_ends_the_receipt_and_leaves_an_earlier_one_whole() {
+    let state = state("receipt-line-limit");
+    let path = state.join("receipt");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    let longest = format!("{}\n", "x".repeat(LINE_LIMIT - 1));
+    let mut long = receipt(&path, Duration::from_secs(20));
+    let parts = [&b"x"[..], longest.as_bytes()].map(|part| {
+        let written = long.write_all(part);
+        written.map_err(|error| (error.kind(), error.to_string()))
+    });
+    let behind = put(&mut long, b"record 2\n").map_err(|error| error.to_string());
+    drop(long);
+    let kept = fs::read(&path).unwrap();
+    let mut whole = receipt(&path, Duration::from_secs(20));
+    let fits = put(&mut whole, longest.as_bytes()).is_ok();
+    let written = fs::read_to_string(&path).unwrap();
+    remove(&state);
+    let refused = (
+        io::ErrorKind::InvalidData,
+        "a line of the receipt passes 4096 bytes".to_owned(),
+    );
+    assert_eq!(parts, [Ok(()), Err(refused)]);
+    assert_eq!(
+        behind,
+        Err("an earlier line of the receipt was not written whole".to_owned())
+    );
+    assert_eq!(kept, b"an earlier receipt");
+    assert!(fits, "a line of the limit's length with its line feed");
+    assert_eq!(written, format!("{FIRST}{longest}"));
+}
+
+struct Gated {
+    release: std::sync::mpsc::Sender<()>,
+    reached: std::sync::mpsc::Receiver<()>,
+}
+
+impl Gated {
+    fn at(stalled: Attempt) -> Self {
+        let (release, gate) = std::sync::mpsc::channel();
+        let (reaches, reached) = std::sync::mpsc::channel();
+        AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+            if attempt == stalled && reaches.send(()).is_ok() {
+                let _ = gate.recv_timeout(Duration::from_secs(20));
+            }
+            Ok(())
+        })));
+        Self { release, reached }
+    }
+}
+
+fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
+    use super::super::inputs::{Given, InForce};
+    let state = state(name);
+    let path = state.join("receipt");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    let opened = |lock: &OwnerLock, seed| {
+        let given = |value| Given { value, given: true };
+        let taken = InForce::soak(
+            given(60),
+            given(seed),
+            Given {
+                value: false,
+                given: true,
+            },
+            |_| None,
+        );
+        Locked::under(lock).open_receipt(&path, &taken).unwrap()
+    };
+    let lock = Held::acquire(&state).unwrap();
+    let gate = Gated::at(attempt);
+    let mut stalled = opened(&lock, 1);
+    stalled.patience = Duration::from_millis(200);
+    let begun = Instant::now();
+    let cut = put(&mut stalled, b"the first run\n").map_err(|error| error.kind());
+    let waited = begun.elapsed();
+    let reached = gate.reached.recv_timeout(Duration::from_secs(20));
+    reached.expect("premise: the output thread reaches the gate");
+    let dropping = Instant::now();
+    drop(stalled);
+    drop(lock);
+    let dropped = dropping.elapsed();
+    let next = |lock: OwnerLock| {
+        let mut second = opened(&lock, 2);
+        put(&mut second, b"the second run\n").unwrap();
+        (lock, second)
+    };
+    let early = OwnerLock::acquire(&state).map_err(|error| error.kind());
+    let excluded = early.as_ref().err().copied();
+    let mut second = early.ok().map(next);
+    drop(gate.release);
+    let waiting = Instant::now();
+    while second.is_none() {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(20),
+            "the lock stays taken"
+        );
+        std::thread::yield_now();
+        second = OwnerLock::acquire(&state).ok().map(next);
+    }
+    super::super::acceptance_tests::until("the output threads never ended", || {
+        super::super::output::WRITERS.unfinished() == 0
+    });
+    let (lock, mut second) = second.unwrap();
+    put(&mut second, b"its last line\n").unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+    drop((second, lock));
+    remove(&state);
+    assert_eq!(cut, Err(io::ErrorKind::TimedOut));
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    assert!(
+        dropped < Duration::from_secs(10),
+        "the end waits for no write: {dropped:?}"
+    );
+    let (inputs, lines) = written.split_once('\n').unwrap();
+    assert!(
+        inputs.contains("\"KESTRIKE_SOAK_SEED\": {\"value\": 2,"),
+        "the second run's inputs open its receipt: {written}"
+    );
+    assert_eq!(lines, "the second run\nits last line\n", "{written}");
+    assert_eq!(
+        excluded,
+        Some(io::ErrorKind::WouldBlock),
+        "the stalled write keeps the owner lock"
+    );
+}
+
+#[test]
+fn a_write_past_its_time_keeps_the_owner_lock_until_it_ends_and_no_byte_of_it_reaches_the_next_run()
+{
+    in_child(
+        "soak::receipt::tests::a_write_past_its_time_keeps_the_owner_lock_until_it_ends_and_no_byte_of_it_reaches_the_next_run",
+        || a_run_behind_a_stalled_one("receipt-write-behind-lock", Attempt::Part),
+    );
+}
+
+#[test]
+fn a_truncation_past_its_time_ends_the_first_record_and_cuts_no_byte_of_the_next_run() {
+    in_child(
+        "soak::receipt::tests::a_truncation_past_its_time_ends_the_first_record_and_cuts_no_byte_of_the_next_run",
+        || a_run_behind_a_stalled_one("receipt-truncation-behind-lock", Attempt::Emptying),
+    );
+}
+
+#[test]
+fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_record() {
+    use super::super::inputs::{Given, InForce};
+    let state = state("receipt-run-inputs");
+    let path = state.join("receipt");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let seconds = Given {
+        value: 60,
+        given: false,
+    };
+    let seed = Given {
+        value: 9,
+        given: true,
+    };
+    let switch = Given {
+        value: true,
+        given: true,
+    };
+    let bound = |name: &'static str| (name == "KESTRIKE_N_REG").then(|| "3".to_owned());
+    let taken = InForce::soak(seconds, seed, switch, bound);
+    let mut file = Locked::under(&lock).open_receipt(&path, &taken).unwrap();
+    let opened = fs::read(&path).unwrap();
+    put(&mut file, b"record 1\n").unwrap();
+    drop(file);
+    let written = fs::read_to_string(&path).unwrap();
+    drop(lock);
+    remove(&state);
+    assert_eq!(opened, b"an earlier receipt");
+    assert_eq!(
+        written,
+        "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+         \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
+         \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, \
+         \"KESTRIKE_ALLOW_NO_IOMMU\": {\"value\": true, \"given\": true}, \
+         \"KESTRIKE_N_REG\": {\"value\": 3, \"given\": true}}}\nrecord 1\n"
+    );
+}
+
+#[test]
+fn a_record_that_outlasts_its_bound_ends_a_receipt_that_took_its_first_line() {
+    let state = state("receipt-record-stalled");
+    let fifo = state.join("fifo");
+    make_fifo(&fifo);
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let mut file = receipt(&fifo, Duration::from_millis(200));
+    put(&mut file, b"record 1\n").unwrap();
+    let line = format!("{}\n", "x".repeat(LINE_LIMIT - 1));
+    let cut = (0..1 << 12).find_map(|_| put(&mut file, line.as_bytes()).err());
+    let mut held = vec![0; 1 << 25];
+    let mut read = 0;
+    while let Ok(more @ 1..) = reader.read(&mut held[read..]) {
+        read += more;
+    }
+    let behind = put(&mut file, b"record 3\n").map_err(|error| error.to_string());
+    let rest = reader.read(&mut held[read..]).unwrap_or(0);
+    remove(&state);
+    assert_eq!(
+        cut.map(|error| error.kind()),
+        Some(std::io::ErrorKind::TimedOut)
+    );
+    assert!(held.starts_with(b"the first line\nrecord 1\nxxx"));
+    assert_eq!(
+        behind,
+        Err("an earlier line of the receipt was not written whole".to_owned())
+    );
+    assert_eq!(rest, 0, "no later record stands behind the partial one");
+}
+
+#[test]
+fn a_receipt_whose_first_line_is_refused_or_outlasts_its_bound_takes_no_record() {
+    let state = state("receipt-first-line-refused");
+    let fifo = state.join("fifo");
+    make_fifo(&fifo);
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let mut filler = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    while filler.write(&[b'.'; 4096]).is_ok() {}
+    let patience = Duration::from_millis(200);
+    let mut stalled = receipt(&fifo, patience);
+    let begun = Instant::now();
+    let first = put(&mut stalled, b"record 1\n").map_err(|error| error.kind());
+    let waited = begun.elapsed();
+    let mut held = vec![0; 1 << 20];
+    let read = reader.read(&mut held).unwrap();
+    let second = put(&mut stalled, b"record 2\n").map_err(|error| error.to_string());
+    let rest = reader.read(&mut held[read..]).unwrap_or(0);
+    let mut full = receipt(Path::new("/dev/full"), Duration::from_secs(20));
+    let refused = put(&mut full, b"record 1\n").map_err(|error| error.raw_os_error());
+    let behind = put(&mut full, b"record 2\n").map_err(|error| error.to_string());
+    remove(&state);
+    assert_eq!(first, Err(std::io::ErrorKind::TimedOut));
+    assert!(
+        waited >= patience && waited < Duration::from_secs(20),
+        "{waited:?}"
+    );
+    assert!(held[..read + rest].iter().all(|&byte| byte == b'.'));
+    assert_eq!(refused, Err(Some(libc::ENOSPC)));
+    let ended = Err("an earlier line of the receipt was not written whole".to_owned());
+    assert_eq!((second, behind), (ended.clone(), ended));
+}
+
+#[test]
+fn a_receipt_another_run_still_writes_is_refused_to_a_run_on_another_state_directory() {
+    use super::super::inputs::{Given, InForce};
+    let states = ["receipt-held-first", "receipt-held-second"].map(state);
+    let path = states[0].with_extension("receipt");
+    let link = states[1].with_extension("link");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    fs::hard_link(&path, &link).unwrap();
+    let given = |value| Given { value, given: true };
+    let taken = InForce::soak(
+        given(60),
+        given(1),
+        Given {
+            value: false,
+            given: true,
+        },
+        |_| None,
+    );
+    let locks = [0, 1].map(|at| Held::acquire(&states[at]).unwrap());
+    let gate = Gated::at(Attempt::Part);
+    let mut stalled = Locked::under(&locks[0])
+        .open_receipt(&path, &taken)
+        .unwrap();
+    stalled.patience = Duration::from_millis(200);
+    let cut = put(&mut stalled, b"the first run\n").map_err(|error| error.kind());
+    drop(stalled);
+    let next = || Locked::under(&locks[1]).open_receipt(&link, &taken);
+    let refused = next().err();
+    drop(gate.release);
+    let waiting = Instant::now();
+    let mut second = next();
+    while second.is_err() && waiting.elapsed() < Duration::from_secs(5) {
+        std::thread::yield_now();
+        second = next();
+    }
+    let written = second.and_then(|mut second| {
+        put(&mut second, b"the second run\n").map_err(|error| error.to_string())?;
+        fs::read_to_string(&path).map_err(|error| error.to_string())
+    });
+    drop(locks);
+    fs::remove_file(&path).unwrap();
+    fs::remove_file(&link).unwrap();
+    for state in &states {
+        remove(state);
+    }
+    assert_eq!(cut, Err(io::ErrorKind::TimedOut));
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {}: another run holds this receipt",
+            link.display()
+        ))
+    );
+    let written = written.unwrap();
+    assert!(written.ends_with("}}\nthe second run\n"), "{written}");
+    assert!(!written.contains("the first run"), "{written}");
+}
+
+#[test]
+fn a_look_at_the_receipt_s_kind_that_outlasts_the_deadline_leaves_an_earlier_receipt_whole() {
+    let state = state("receipt-late-kind");
+    let path = state.join("receipt");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    let gate = Gated::at(Attempt::Kind);
+    let mut late = receipt(&path, Duration::from_millis(200));
+    let first = put(&mut late, b"record 1\n").map_err(|error| error.kind());
+    drop(gate.release);
+    super::super::acceptance_tests::until("the output thread never ended", || {
+        gate.reached.recv_timeout(Duration::ZERO)
+            == Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    });
+    let kept = fs::read(&path).unwrap();
+    remove(&state);
+    assert_eq!(first, Err(io::ErrorKind::TimedOut));
+    assert_eq!(kept, b"an earlier receipt");
+}
+
+#[test]
+fn a_receipt_s_truncation_its_first_line_and_its_first_record_share_one_deadline() {
+    let state = state("receipt-one-deadline");
+    let path = state.join("receipt");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    let stall = Duration::from_millis(600);
+    AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+        if attempt != Attempt::Kind {
+            std::thread::sleep(stall);
+        }
+        Ok(())
+    })));
+    let mut slow = receipt(&path, Duration::from_secs(1));
+    let begun = Instant::now();
+    let first = put(&mut slow, b"record 1\n").map_err(|error| error.kind());
+    let waited = begun.elapsed();
+    drop(slow);
+    super::super::acceptance_tests::until("the write never landed", || {
+        fs::read(&path).unwrap() == b"the first line\nrecord 1\n"
+    });
+    remove(&state);
+    assert_eq!(first, Err(io::ErrorKind::TimedOut));
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+}
+
+#[test]
+fn a_first_write_whose_emptying_is_refused_once_empties_the_receipt_on_its_retry() {
+    use super::super::output::delivered;
+    let state = state("receipt-emptying-retried");
+    let path = state.join("receipt");
+    let mut seen = Vec::new();
+    for (step, refusal) in [Attempt::Kind, Attempt::Emptying]
+        .into_iter()
+        .flat_map(|step| [(step, libc::EINTR), (step, libc::EAGAIN)])
+    {
+        fs::write(
+            &path,
+            b"an earlier receipt, longer than the next one's line",
+        )
+        .unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let (count, refusals) = std::sync::mpsc::channel();
+        let mut left = Some(refusal);
+        AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+            match left.take_if(|_| attempt == step) {
+                Some(code) => {
+                    count.send(code).unwrap();
+                    Err(io::Error::from_raw_os_error(code))
+                }
+                None => Ok(()),
+            }
+        })));
+        let mut output = Descriptor::emptying(file, None);
+        let until = Instant::now() + Duration::from_secs(20);
+        let written = delivered(&mut output, b"a line\n", until).map_err(|error| error.kind());
+        let refused = refusals.try_iter().eq([refusal]);
+        seen.push((refusal, refused, written, fs::read(&path).unwrap()));
+    }
+    remove(&state);
+    for (refusal, refused, written, left) in seen {
+        assert!(refused, "premise: the first attempt met errno {refusal}");
+        assert_eq!(written, Ok(true), "errno {refusal}");
+        assert_eq!(
+            left, b"a line\n",
+            "errno {refusal}: no byte of the earlier receipt stands behind the line"
+        );
+    }
 }
 
 fn write_only(path: &Path) -> Result<(), Option<i32>> {
@@ -3257,7 +3709,7 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
 }
 
 #[test]
-fn an_existing_regular_receipt_opens_with_blocking_writes_and_keeps_its_bytes_until_the_first_write_empties_it()
+fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_first_write_empties_it()
  {
     const PREVIOUS: &[u8] = b"the previous run's receipt lines";
     let state = state("receipt-regular");
@@ -3266,15 +3718,16 @@ fn an_existing_regular_receipt_opens_with_blocking_writes_and_keeps_its_bytes_un
     std::os::unix::fs::symlink(&receipt, &link).unwrap();
     let seen = [&receipt, &link].map(|named| {
         fs::write(&receipt, PREVIOUS).unwrap();
-        let opened = open(named, &state).map(|mut file| {
+        let opened = open(named, &state).map(|file| {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
             let behind_open = fs::read(&receipt).ok();
             let empty = file.write(b"").map_err(|error| error.kind());
             let behind_empty = fs::read(&receipt).ok();
-            let first = file.write_all(b"a line\n").is_ok();
+            let first = put(&mut file, b"a line\n").is_ok();
             let behind_first = fs::read(&receipt).ok();
-            let second = file.write_all(b"another\n").is_ok();
+            let second = put(&mut file, b"another\n").is_ok();
             (
                 flags,
                 (behind_open, empty, behind_empty),
@@ -3292,7 +3745,6 @@ fn an_existing_regular_receipt_opens_with_blocking_writes_and_keeps_its_bytes_un
             libc::O_WRONLY,
             "the receipt opens write-only"
         );
-        assert_eq!(flags & libc::O_NONBLOCK, 0, "the receipt's writes block");
         assert_eq!(
             kept,
             (Some(PREVIOUS.to_vec()), Ok(0), Some(PREVIOUS.to_vec())),
@@ -3328,10 +3780,11 @@ fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_i
     let unresolved = fs::canonicalize(&through).err().map(|error| error.kind());
     let seen = [&through, &link].map(|receipt| {
         fs::write(&through, b"the previous run's receipt lines").unwrap();
-        let opened = open(receipt, &state).map(|mut file| {
+        let opened = open(receipt, &state).map(|file| {
             let opened = file.metadata().ok();
             let opened = opened.map(|opened| (opened.dev(), opened.ino(), opened.len()));
-            (opened, file.write_all(b"a line\n").is_ok())
+            let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
+            (opened, put(&mut file, b"a line\n").is_ok())
         });
         (opened, fs::read(&through).ok())
     });
@@ -3385,19 +3838,6 @@ fn a_receipt_at_a_fifo_the_user_cannot_write_is_refused_with_the_open_s_error() 
         refusal,
         Some(Some(format!("receipt: {}: {refused}", fifo.display())))
     );
-}
-
-/// An `O_PATH` descriptor answers `F_GETFL` and refuses `F_SETFL` with `EBADF`, and `blocking` returns that error as
-/// `receipt: <error>`.
-#[test]
-fn blocking_returns_a_failed_flag_clear_with_its_error() {
-    let path = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH)
-        .open("/")
-        .unwrap();
-    let refused = std::io::Error::from_raw_os_error(libc::EBADF);
-    assert_eq!(blocking(path).err(), Some(format!("receipt: {refused}")));
 }
 
 #[test]
