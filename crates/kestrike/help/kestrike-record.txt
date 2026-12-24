@@ -63,13 +63,25 @@ listed and escalate it.
   )
 
 `key refused` leaves the record unread, and no read is made: the commands
-read no whole key, or the command takes no such key. They read no whole key
+read no whole key, or the command's key check ended with status 0 or 2. They
+read no whole key
 where the key's line ends without its newline, or where the shell holds one
 of their names, LC_ALL among them, read-only, which the shell's message on
 standard error names: enter the key again on one whole line, in a new shell
-for a read-only name.
+for a read-only name. Status 2 is the command's status for a key it takes as
+no key of a store record, and the command ends with 2 as well where it
+cannot set up its process or read standard input, so behind that status the
+word can name a fault of the host and none of the key. One check that reads
+no store tells the two apart: `printf x | kestrike-record 'shard#1'` gives
+the command one byte under a key it takes. Where that ends with status 1 and
+the line `kestrike-record: the 1 bytes do not decode as the record of
+shard#1: Length`, the command runs on this host and `key refused` names the
+key that was entered; where it ends with another status or another line, the
+fault is the host's or the build's.
 `no decoder` leaves the record unread too: the command did not run, or its
-key check ended with another status, and no read is made. The key check runs
+key check ended with a status other than 0, 1 and 2, or with status 1 and
+another message than its refusal of the one byte it is given, and no read is
+made. The key check runs
 the command on one byte and reads on only where it exits 1 with the refusal
 of that byte for the key, so a check that the shell could not run prints
 `no decoder` whatever status it gives. `read failed` leaves the record
@@ -148,7 +160,7 @@ Exit status:
      and the message names the decoder's refusal. No field is printed.
   2  a missing, second or malformed key, an empty standard input or one
      longer than the limit, or a read or write error; the message gives the
-     usage.
+     usage. A process whose setup fails ends with 2 and no message.
 
 The decoder's refusal is one of five words. Length: the value is shorter or
 longer than its layout, or holds more events, pairs or suffixes than its

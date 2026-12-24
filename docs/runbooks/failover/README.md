@@ -629,7 +629,13 @@ shell holds read-only
 and a key check that ends with status 0 or 2 each print `key refused`: 2 is
 the decoder's status for a key it refuses, and its setup ends with 2 as well
 where it fails, so behind that status the word can name a fault of the host
-and none of the key. A decoder that does not run, or whose key
+and none of the key. One check that reads no store tells the two apart:
+`printf x | kestrike-record 'shard#1'` gives the decoder one byte under a key
+it takes. Where that ends with status 1 and the line
+`kestrike-record: the 1 bytes do not decode as the record of shard#1: Length`,
+the decoder runs on this host and `key refused` names the key that was
+entered; where it ends with another status or another line, the fault is the
+host's or the build's. A decoder that does not run, or whose key
 check ends with a status other than 0, 1 and 2, or with status 1 and another
 message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
 the read; a read that
@@ -676,11 +682,20 @@ They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 in their case, and each program the commands start runs under the C locale,
 whatever value, attribute or reference the shell holds under `LC_ALL`.
 Build the decoder in a clean checkout of `main`'s head with
-`cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
+`KESTRIKE_SOURCE_REVISION="$(git rev-parse HEAD)" cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
 the native SPDK install the crate links (the build stops and names it where it
 is missing), record that checkout's commit (`git rev-parse HEAD`) when it
 builds, put the checkout's `target/release` directory on `PATH`, since the
 commands call the decoder by its name, and record the commit with each decode.
+The build writes that commit into the decoder. Ahead of each decode read
+`kestrike-record --version`, whose first line, `kestrike-record <revision>`,
+names the commit that the decoder on `PATH` was built from, and record the
+line with the decode. Where the line names another commit than the recorded
+one, ends in `-dirty` or reads `kestrike-record unrecorded`, the decoder that
+runs is another build than the recorded one: correct the build or its place
+on `PATH`, and read again. No command of this tree brings a built decoder to
+a host that holds no such install: a step that reads a store record on such a
+host stops at the read and escalates to its runbook's escalation owner.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its

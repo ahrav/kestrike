@@ -1362,10 +1362,11 @@ mod runs {
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        assert!(
-            log.contains("directory.json: missing field `format`"),
-            "{log}"
+        let failed = format!(
+            "kestrike-reconciler: directory file {}: missing field `format` at line 1 column 2",
+            scratch.path().join("directory.json").display()
         );
+        assert!(log.lines().any(|line| line == failed), "{log}");
         scratch.directory(|directory| directory["version"] = json!(2));
         let admitted = await_line(&scratch, broken + 1, |line| {
             line.contains("states=Initial:1,Unobserved:1")

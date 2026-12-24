@@ -868,6 +868,10 @@ const ACTIONS: &[(&str, &[&str])] = &[
         "[a report](README.md#reading-a-host-report)",
         &["{report_viewer}"],
     ),
+    (
+        "the lines `kestrike-record 'shard#7'` prints",
+        &["kestrike-record"],
+    ),
 ];
 
 #[test]

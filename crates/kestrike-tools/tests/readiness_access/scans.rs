@@ -48,6 +48,7 @@ const DIRECTORY_EDIT: &[&str] = &[
     "the operator hold with [RB-zone-hold]",
 ];
 const EC2_READ: &[&str] = &["aws ec2 ", "{ec2_read_profile}"];
+const DECODER: &str = "kestrike-record";
 const GUIDE_READS: Reads = &[
     (
         "{store_read_role}",
@@ -59,6 +60,7 @@ const GUIDE_READS: Reads = &[
     ("{report_viewer}", &[REPORT_READ]),
     ("{state_dir}", &[STATUS_READ]),
     ("{ec2_read_role}", &[EC2_READ]),
+    (DECODER, &[&[DECODER]]),
 ];
 const STEP_READS: Reads = &[
     ("{ec2_read_role}", &[EC2_READ]),
@@ -76,6 +78,7 @@ const STEP_READS: Reads = &[
     ("{state_dir}", &[STATUS_READ]),
     ("{origin_rate_source}", &[&["{origin_rate_source}"]]),
     ("{report_viewer}", &[REPORT_READ]),
+    (DECODER, &[&[DECODER]]),
 ];
 /// [`step_reads_undeclared`] removes this sentence before it looks for a read of the status.
 pub(crate) const NO_STATUS_READ: &str = "The shard rows of `status.json` are no such list";
