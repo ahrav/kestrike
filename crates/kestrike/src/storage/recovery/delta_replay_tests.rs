@@ -818,7 +818,8 @@ fn a_suffix_whose_first_block_continues_an_unseen_record_is_a_hole() {
 /// Block 0 holds one insert and the first part of a second, and block 1 holds that insert's last part and a third
 /// insert.
 #[test]
-fn a_failed_record_check_names_the_blocks_it_read_and_a_failure_behind_a_hole_names_none() {
+fn a_failed_record_check_names_the_blocks_it_read_and_a_block_that_classes_a_hole_as_damage_names_itself()
+ {
     let (a, wide_b, c) = (wide(0, 0, 1), wide(1, 8, 700), wide(2, 800, 1));
     let past = wide(limits().slot_count, 900, 1);
     let wide_past = wide(limits().slot_count, 8, 700);
@@ -847,7 +848,17 @@ fn a_failed_record_check_names_the_blocks_it_read_and_a_failure_behind_a_hole_na
         (&[chunk][..], &ids(std::slice::from_ref(&c))[..]),
         "block 1 passes its checks behind the hole, and its whole insert is dropped"
     );
-    assert_eq!(checked, Checked::new(), "block 0 fails its chunk check");
+    assert_eq!(
+        checked,
+        [(1, 1)],
+        "block 1 classes the hole in block 0 as damage"
+    );
+    let (report, checked) = medium.checked(0, &[suffix(0, 1, 2)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[chunk][..], &[][..]),
+        "a hole below the certified end is damage by its place"
+    );
 
     let mut medium = Medium::default();
     medium.write(0, blocks(&wide_b, &past));
@@ -861,8 +872,8 @@ fn a_failed_record_check_names_the_blocks_it_read_and_a_failure_behind_a_hole_na
     let (report, checked) = medium.checked(0, &chain);
     assert_eq!(
         (&report.damage[..], &checked[..]),
-        (&[chunk][..], &[][..]),
-        "the same failure behind the hole in block 0 names no range"
+        (&[chunk][..], &[(1, 1)][..]),
+        "behind the hole in block 0, block 1 fails its record check and classes the hole as damage"
     );
 
     let mut medium = Medium::default();

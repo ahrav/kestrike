@@ -130,7 +130,8 @@ struct FirstHole {
     limited: bool,
 }
 
-/// `Checked` stores an inclusive LSN range for each suffix whose first hole results from a failed record check.
+/// `Checked` stores one inclusive LSN range for each suffix whose first hole takes its class from other blocks: the
+/// blocks of a failed record check, or the later block whose passed checks class the hole as damage.
 pub type Checked = Vec<(u64, u64)>;
 
 #[cfg(test)]
@@ -629,6 +630,9 @@ fn records(
             load.missed += u64::from(missed);
             load.unread.extend(missed.then_some(lsn));
             if let (Some(first), true) = (first.as_mut(), passed) {
+                if !first.damaged {
+                    range = Some((lsn, lsn));
+                }
                 first.damaged = true;
             }
             for (at, &part) in decoded.iter().flatten().enumerate() {
