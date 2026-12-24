@@ -129,6 +129,7 @@ pub(crate) fn sample(zone: u16, rows: usize) -> ZonePart {
         omitted: if rows == MAX_ROWS { 3 } else { 0 },
         gate_state: Some(crate::failover::rollout::State::Halted),
         gate_reason: Some(crate::failover::rollout::Reason::ProgressUnverified),
+        gate_hold_alarm: HoldAlarm::Clear,
         owners_ended: 29,
         enrolling_past: 11,
         rows: (0..rows)
@@ -220,6 +221,7 @@ pub(crate) fn tables() -> Value {
         ],
         "gate.state": ([&["absent".to_owned()][..], &of(&crate::failover::rollout::State::ALL)].concat()),
         "gate.reason": ([&["none".to_owned()][..], &of(&crate::failover::rollout::Reason::ALL)].concat()),
+        "gate.hold_alarm": of(HOLD_ALARMS),
     })
 }
 
@@ -299,6 +301,7 @@ pub(crate) fn part_view(p: &ZonePart) -> Value {
         "gate": {
             "state": p.gate_state.map_or("absent".to_owned(), kebab),
             "reason": p.gate_reason.map_or("none".to_owned(), kebab),
+            "hold_alarm": kebab(p.gate_hold_alarm),
         },
         "owners_ended": p.owners_ended,
         "enrolling_past": p.enrolling_past,
@@ -474,17 +477,17 @@ fn status_fields_and_fixtures() {
     );
 }
 
-/// `StatusReader::accept` returns `Schema { found: 3 }` for the contract's sealed schema-3 status before key lookup.
-/// A schema-3 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
-/// boot's high-water marks and accepts the schema-4 status at that sequence.
+/// `StatusReader::accept` returns `Schema { found: 4 }` for the contract's sealed schema-4 status before key lookup.
+/// A schema-4 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
+/// boot's high-water marks and accepts a status with a supported schema at that sequence.
 #[test]
-fn a_sealed_schema_3_status_refuses_by_schema() {
+fn a_sealed_schema_4_status_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
-    let bytes = unhex(contract["refusals"]["schema-3"]["bytes"].as_str().unwrap());
-    // Each schema-3 zone contributes a 587-byte fixed part. The two zones contain 35 rows in total.
+    let bytes = unhex(contract["refusals"]["schema-4"]["bytes"].as_str().unwrap());
+    // The two zones contain 35 rows in total.
     assert_eq!(
         (&bytes[..6], bytes.len()),
-        (&b"RSTS\0\x03"[..], 48 + 2 * 587 + 35 * ROW_LEN + 32)
+        (&b"RSTS\0\x04"[..], 48 + 2 * 595 + 35 * ROW_LEN + 32)
     );
     assert_eq!(retagged(bytes.clone()), bytes, "the fixture's tag");
     let mut writer = writer();
@@ -504,7 +507,7 @@ fn a_sealed_schema_3_status_refuses_by_schema() {
         });
         assert_eq!(
             (refused, calls.get()),
-            (Err(ReportError::Schema { found: 3 }), 0),
+            (Err(ReportError::Schema { found: 4 }), 0),
             "{why}"
         );
         assert_eq!(format!("{reader:?}"), kept, "{why}");
@@ -514,14 +517,17 @@ fn a_sealed_schema_3_status_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_4_reader_reads_both() {
+fn a_schema_4_reader_refuses_the_hold_alarm_by_schema_and_a_schema_5_reader_reads_it() {
+    use crate::failover::rollout::{Reason, State};
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9];
+    (part.gate_state, part.gate_reason) = (Some(State::Held), Some(Reason::Authorization));
+    part.gate_hold_alarm = HoldAlarm::Raised;
     let bytes = sealed(core::slice::from_ref(&part));
     let calls = std::cell::Cell::new(0);
     let three = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", 3, b"ebs-recon-status"),
+        (b"RSTS", 4, b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);
@@ -530,12 +536,42 @@ fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_4_reader_re
     );
     assert_eq!(
         (three.err(), calls.get()),
-        (Some(ReportError::Schema { found: 4 }), 0)
+        (Some(ReportError::Schema { found: 5 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
-    let alarms = &part_view(&read.zones[0])["events"]["alarms"];
-    assert_eq!(*alarms, json!({"foreign": 7, "fence": 9}));
+    let view = part_view(&read.zones[0]);
+    assert_eq!(view["events"]["alarms"], json!({"foreign": 7, "fence": 9}));
+    let held = json!({"state": "held", "reason": "authorization", "hold_alarm": "raised"});
+    assert_eq!(view["gate"], held);
+    let hold = 48 + PART_LEN - 1 - 4 * ALARMS.len() - 4 - 4 - 1;
+    assert_eq!(
+        bytes[hold - 2..=hold],
+        [4, 3, 1],
+        "held, authorization, raised"
+    );
+    let mut clear = bytes.clone();
+    clear[hold] = 0;
+    let read = StatusReader::default().accept(&retagged(clear), key_of);
+    assert_eq!(read.unwrap().zones[0].gate_hold_alarm, HoldAlarm::Clear);
+    for (state, reason) in [(5, 33), (3, 0), (0, 0)] {
+        let mut beside = bytes.clone();
+        (beside[hold - 2], beside[hold - 1]) = (state, reason);
+        let refused = StatusReader::default().accept(&retagged(beside), key_of);
+        assert_eq!(
+            refused,
+            Err(ReportError::Field),
+            "raised beside state {state}"
+        );
+    }
+    let mut past = bytes.clone();
+    past[hold] = 2;
+    let refused = StatusReader::default().accept(&retagged(past), key_of);
+    assert_eq!(
+        refused,
+        Err(ReportError::Flag),
+        "a hold alarm past its table"
+    );
 }
 
 /// The field at the dotted `path` of `scope`, `None` when a key is missing.
@@ -758,7 +794,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 16_768);
+    assert_eq!(bytes.len(), 16_784);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -813,7 +849,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
 #[test]
 fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     let bytes = sealed(&[sample(1, 3)]);
-    let alarm_at = 48 + PART_LEN - 1 - 4 * ALARMS.len() - 4 - 4 - 2 - 4 - 4 * 50 - 16 - 1;
+    let alarm_at = 48 + PART_LEN - 1 - 4 * ALARMS.len() - 4 - 4 - 3 - 4 - 4 * 50 - 16 - 1;
     assert_eq!(
         usize::from(bytes[alarm_at]),
         at_code(STORE_ALARMS, StoreAlarm::Namespace)
@@ -838,7 +874,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 5] {
+    for found in [1, 2, 3, 4, 6] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -1043,8 +1079,8 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let lsn = generation + 17;
     let row = part + PART_LEN;
     let alarms = row - 1 - 4 * ALARMS.len();
-    let omitted = alarms - 14;
-    let gate = alarms - 10;
+    let omitted = alarms - 15;
+    let gate = alarms - 11;
     let edited = |edits: &[(usize, u8)], cut: usize| {
         let mut edited = bytes.clone();
         for &(at, byte) in edits {

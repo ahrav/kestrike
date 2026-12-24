@@ -44,8 +44,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
-    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, LSN_END_MAX, RECEIPTS,
-    ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at,
+    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, HoldAlarm, LSN_END_MAX,
+    RECEIPTS, ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at,
     verdict_at,
 };
 use crate::failover::assignment::hmac;
@@ -304,6 +304,13 @@ impl<'a> Builder<'a> {
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
         part.gate_state = zone_status.gate.as_ref().map(|gate| gate.state);
         part.gate_reason = zone_status.gate.as_ref().and_then(|gate| gate.reason);
+        if zone_status
+            .gate
+            .as_ref()
+            .is_some_and(|gate| gate.hold_alarm)
+        {
+            part.gate_hold_alarm = HoldAlarm::Raised;
+        }
         let mut enrolling = std::mem::take(&mut memory.spare);
         enrolling.clear();
         let mut builder = Self {

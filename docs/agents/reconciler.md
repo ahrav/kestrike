@@ -691,7 +691,9 @@ The files:
   - `state` and `reason`, under their variant names in
     `crates/kestrike/src/failover/rollout/gate.rs`.
   - `hold_alarm`: true once a hold has stood for the gate's hold-alarm
-    bound.
+    bound. The sealed status holds the same reading as
+    `zones.gate.hold_alarm`, label `raised` or `clear`, which the alarm
+    row `wave-held` reads and `part.gate.hold_alarm` prints.
   - `unreleased`: the count of the gate's unreleased actions.
   - `moves`: the count of standing moves outside the gate.
   - `rebuilt`: whether the gate has taken a rebuild.
@@ -821,7 +823,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 4` for schema 4. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 5` for schema 5. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status

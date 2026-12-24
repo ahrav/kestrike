@@ -10,8 +10,9 @@ use serde_json::Value;
 use crate::failover::loss::Health;
 use crate::failover::records::Host;
 use crate::failover::report::status::{
-    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS,
-    REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
+    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, HoldAlarm,
+    RECEIPTS, REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm,
+    ZonePart,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
@@ -579,6 +580,13 @@ pub(crate) fn wave_halted() -> Twin<(GateState, Option<GateReason>)> {
     }
 }
 
+pub(crate) fn wave_held() -> Twin<HoldAlarm> {
+    Twin {
+        fault: HoldAlarm::Raised,
+        clean: HoldAlarm::Clear,
+    }
+}
+
 /// A fresh-host need under the zone host hold, and the same need with the hold clear.
 pub(crate) fn fresh_held_zone_host() -> Twin<bool> {
     Twin {
@@ -792,7 +800,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 76] = [
+    let rows: [(&'static str, Build); 77] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1154,6 +1162,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let (state, reason) = wave_halted().pick(f);
             zones(span(row), |_, z| {
                 (z.gate_state, z.gate_reason) = (Some(state), reason)
+            })
+        }),
+        ("wave_held", |row, f| {
+            let alarm = wave_held().pick(f);
+            zones(span(row), |_, z| {
+                (z.gate_state, z.gate_reason) =
+                    (Some(GateState::Held), Some(GateReason::Authorization));
+                z.gate_hold_alarm = alarm;
             })
         }),
         ("fresh_held_zone_host", |row, f| {

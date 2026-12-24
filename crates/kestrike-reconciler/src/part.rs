@@ -174,6 +174,7 @@ pub fn view(part: &ZonePart) -> Value {
         "gate": {
             "state": part.gate_state.map_or_else(|| "absent".to_owned(), kebab),
             "reason": part.gate_reason.map_or_else(|| "none".to_owned(), kebab),
+            "hold_alarm": kebab(part.gate_hold_alarm),
         },
         "owners_ended": part.owners_ended,
         "enrolling_past": part.enrolling_past,

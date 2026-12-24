@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use super::events::at;
 use super::part::{
     ALARMS, ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS,
-    ExceptionRow, Flags, GENERATION_MAX, HEALTHS, LSN_END_LIMITS, NEEDS, OUTCOMES, RECEIPTS,
-    RECLAIMS, REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, VERDICTS,
-    ZonePart,
+    ExceptionRow, Flags, GENERATION_MAX, HEALTHS, HOLD_ALARMS, HoldAlarm, LSN_END_LIMITS, NEEDS,
+    OUTCOMES, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS, STORE_ALARMS,
+    Standby, VERDICTS, ZonePart,
 };
 use super::{MAX_ROWS, MAX_ZONES, ROW_LEN, ReconcilerStatus, SCHEMA};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
@@ -56,10 +56,10 @@ const COUNTS: usize = CLASSES.len()
     + ALARMS.len();
 /// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
 /// volumes (9 each), six pairs of 17 bytes (the census, the pairs, the silent hosts and the three budgets), the store
-/// alarm (1), the deploy gate's state and reason (1 each) and the row count (1).
-pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 2 + 1;
+/// alarm (1), the deploy gate's state, reason and hold alarm (1 each) and the row count (1).
+pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 3 + 1;
 
-const _: () = assert!(PART_LEN == 595 && ROW_LEN == 14 && super::MAX_LEN == 16_768);
+const _: () = assert!(PART_LEN == 596 && ROW_LEN == 14 && super::MAX_LEN == 16_784);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -280,6 +280,8 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.coded(&State::ALL, &mut part.gate_state)?;
     f.coded(&Reason::ALL, &mut part.gate_reason)?;
     field(paired(part.gate_state, part.gate_reason))?;
+    f.label(HOLD_ALARMS, &mut part.gate_hold_alarm)?;
+    field(part.gate_hold_alarm == HoldAlarm::Clear || part.gate_state == Some(State::Held))?;
     f.count(&mut part.owners_ended)?;
     field(u64::from(part.owners_ended) <= MAX_SLOTS as u64)?;
     f.count(&mut part.enrolling_past)?;

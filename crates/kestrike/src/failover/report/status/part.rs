@@ -155,6 +155,11 @@ labels! {
     Alarmed, pub ALARMS, [Foreign, Fence]
 }
 
+labels! {
+    /// The deploy gate's hold alarm at the part's tick.
+    HoldAlarm, pub HOLD_ALARMS, [Clear, Raised]
+}
+
 /// The highest generation a replacement can activate, the limit of the generation budget.
 pub const GENERATION_MAX: u64 = u32::MAX as u64 - 1;
 
@@ -384,6 +389,7 @@ pub struct ZonePart {
     /// The deploy gate's state and reason at the loop's last deploy phase; both `None` while the phase is not open.
     pub gate_state: Option<State>,
     pub gate_reason: Option<Reason>,
+    pub gate_hold_alarm: HoldAlarm,
     /// Shards whose record names an owner whose attach of the active volume reads ended or gone.
     pub owners_ended: u32,
     /// Shards that read [`Standby::Enrolling`] on the tick with their exposure clock open, and that the builder has
@@ -438,6 +444,7 @@ impl ZonePart {
             omitted: 0,
             gate_state: None,
             gate_reason: None,
+            gate_hold_alarm: HoldAlarm::Clear,
             owners_ended: 0,
             enrolling_past: 0,
             rows: Vec::new(),

@@ -2078,7 +2078,8 @@
     "exit-stuck",
     "handoff-due",
     "report-schema",
-    "wave-halted"
+    "wave-halted",
+    "wave-held"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
