@@ -22,7 +22,7 @@ use std::os::fd::{AsRawFd, RawFd};
 #[cfg(test)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(test)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -358,6 +358,25 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     let child = command.spawn();
     drop(quiet);
     child?.wait()
+}
+
+/// Writes `text` to `path` through a descriptor of this process and gives the file mode 0755. `beside`
+/// runs between the write and the close, while that descriptor is open.
+///
+/// A child that another thread forks while the descriptor is open shares it until that child executes,
+/// and the kernel refuses the start of a file while any process holds it open for writing.
+///
+/// # Panics
+///
+/// - If the file cannot be created or written.
+/// - If the file cannot be given its mode.
+#[cfg(test)]
+pub(crate) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
+    let mut file = File::create(path).unwrap();
+    io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+    beside();
+    drop(file);
+    fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
 }
 
 /// `KESTRIKE_REPLAY_TOOLS` selects the tools binary for replay. When unset, the command uses

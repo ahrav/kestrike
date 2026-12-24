@@ -245,7 +245,7 @@ pub(super) fn keeps_ended_children(action: &libc::sigaction) -> bool {
 ///
 /// `forked` gives `SIGCHLD` its default action, so an ended copy keeps its process ID until the guard reaps
 /// it. Dropping the guard kills and reaps the copy and restores the earlier action.
-struct Sleeper {
+pub(super) struct Sleeper {
     copy: libc::pid_t,
     earlier: libc::sigaction,
 }
@@ -254,7 +254,7 @@ impl Sleeper {
     /// `forked` returns `Some` after it reads the byte the copy writes once its `prctl` call has succeeded.
     /// `forked` returns `None` if PID conversion, pipe creation, `sigchld`, `fork`, or the readiness read
     /// fails.
-    fn forked() -> Option<Self> {
+    pub(super) fn forked() -> Option<Self> {
         let parent = libc::pid_t::try_from(std::process::id()).ok()?;
         let (mut ready, set) = io::pipe().ok()?;
         let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;
@@ -285,7 +285,7 @@ impl Sleeper {
     }
 
     /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
-    fn holds(&self, file: &Path) -> bool {
+    pub(super) fn holds(&self, file: &Path) -> bool {
         let Ok(wanted) = fs::metadata(file) else {
             return false;
         };
@@ -317,7 +317,7 @@ impl Sleeper {
 
     /// Kills and reaps the copy and restores the earlier action of `SIGCHLD`. Returns `true` when each call
     /// succeeds and `waitpid` reports that `SIGKILL` ended the copy.
-    fn killed(self) -> bool {
+    pub(super) fn killed(self) -> bool {
         let ended = self.end();
         std::mem::forget(self);
         ended

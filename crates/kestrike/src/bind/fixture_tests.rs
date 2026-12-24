@@ -7,6 +7,7 @@ use std::any::Any;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -17,9 +18,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::fixture::{
-    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, inotify_premise, not_run, output_quiet,
-    quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet, tools_from,
+    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, executable_beside, inotify_premise,
+    not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet,
+    tools_from,
 };
+use super::lock_state_path_tests::Sleeper;
 use crate::exact_child::{self, ExactChild, Outcome};
 
 /// How long a test holds its state before it reads what the other thread
@@ -521,6 +524,56 @@ fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
             "a membership began while the child had yet to execute"
         );
         assert!(late, "no membership began while the child ran");
+    });
+}
+
+/// A copy forked while this process has a file open for writing keeps that descriptor past this process's
+/// close, and the kernel refuses the start of a file that any process holds open for writing: the file's
+/// start fails with `ETXTBSY` until the copy ends. A file that [`executable_beside`] wrote starts while a
+/// copy forked beside its writer lives, since that copy holds no descriptor of the file.
+#[test]
+fn a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote() {
+    let id = "bind::fixture_tests::a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        const TEXT: &str = "#!/bin/sh\nexit 7\n";
+        let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in", 0o700);
+        let started = |file: &Path| {
+            let ended = status_quiet(&mut Command::new(file));
+            ended
+                .map(|status| status.code())
+                .map_err(|error| error.raw_os_error())
+        };
+        let here = scratch.join("written-here");
+        let mut file = fs::File::create(&here).unwrap();
+        file.write_all(TEXT.as_bytes()).unwrap();
+        let copy = Sleeper::forked();
+        drop(file);
+        fs::set_permissions(&here, PermissionsExt::from_mode(0o755)).unwrap();
+        let held = copy.as_ref().is_some_and(|copy| copy.holds(&here));
+        let busy = started(&here);
+        let killed = copy.is_some_and(Sleeper::killed);
+        let freed = started(&here);
+
+        let by_child = scratch.join("written-by-the-child");
+        let mut copy = None;
+        executable_beside(&by_child, TEXT, || copy = Sleeper::forked());
+        let forked = copy.is_some();
+        let holds = copy.as_ref().is_some_and(|copy| copy.holds(&by_child));
+        let free = started(&by_child);
+        let ended = copy.is_some_and(Sleeper::killed);
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            (held, busy, killed, freed),
+            (true, Err(Some(libc::ETXTBSY)), true, Ok(Some(7))),
+            "premise: (the copy holds the file this process wrote, that file's start beside the copy, the kill \
+             ended the copy, the file's start behind the copy's end)"
+        );
+        assert_eq!(
+            (forked, holds, free, ended),
+            (true, false, Ok(Some(7)), true),
+            "(a copy was forked beside the writer, the copy holds the file the writer wrote, that file's start \
+             beside the copy, the kill ended the copy)"
+        );
     });
 }
 
