@@ -58,6 +58,7 @@ pub(crate) fn zone_status(shards: Vec<ShardStatus>) -> ZoneStatus {
         },
         unnamed: Some(0),
         gate: None,
+        owed: 0,
         tick: 1,
         started_us: 0,
     }
@@ -81,6 +82,8 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         verdict,
         answered: true,
         report: report.map(std::sync::Arc::new),
+        advanced_us: None,
+        preceded_us: None,
         down: verdict == HostEvidence::Lost,
         held_us: 0,
         gap_us: None,
@@ -1052,7 +1055,12 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
         (class, vec![row])
     };
     type Shape = fn(&mut VolumeEntry);
-    let shapes: [Shape; 3] = [|_| {}, |e| e.phase = None, |e| e.serving = None];
+    let shapes: [Shape; 4] = [
+        |_| {},
+        |e| e.phase = None,
+        |e| e.serving = None,
+        |e| e.withheld = true,
+    ];
     for (at, shape) in shapes.into_iter().enumerate() {
         assert_eq!(read(&shape), (Class::Served, vec![]), "shape {at}");
     }
@@ -1068,16 +1076,29 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
                 "{refusal:?}, shape {at}"
             );
         }
-        let held = read(&|e| {
-            e.phase = Some(Phase::Held);
-            e.refusal = Some(refusal);
-        });
-        assert_eq!(held, excepted(Class::Blocked), "{refusal:?}");
-        let withdrawn = read(&|e| {
-            e.serving = Some(State::Withdrawn);
-            e.refusal = Some(refusal);
-        });
-        assert_eq!(withdrawn, excepted(Class::Withdrawn), "{refusal:?}");
+        let beside: [(Shape, Class); 8] = [
+            (|e| e.phase = Some(Phase::Held), Class::Blocked),
+            (|e| e.phase = Some(Phase::Parked), Class::Blocked),
+            (|e| e.hold = Some(Hold::Held), Class::Blocked),
+            (|e| e.metadata = Some(Metadata::Unloadable), Class::Blocked),
+            (|e| e.serving = Some(State::Withdrawn), Class::Withdrawn),
+            (|e| e.serving = Some(State::Closed), Class::Withdrawn),
+            (
+                |e| (e.serving, e.phase) = (None, Some(Phase::Withdrawn)),
+                Class::Withdrawn,
+            ),
+            (
+                |e| (e.serving, e.phase) = (None, Some(Phase::Closing)),
+                Class::Withdrawn,
+            ),
+        ];
+        for (at, (reading, class)) in beside.into_iter().enumerate() {
+            let read = read(&|e| {
+                reading(e);
+                e.refusal = Some(refusal);
+            });
+            assert_eq!(read, excepted(class), "{refusal:?}, reading {at}");
+        }
     }
 }
 
@@ -1904,6 +1925,7 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
     let session = |epoch: u32| session_of(u32::try_from(record().generation.get()).unwrap(), epoch);
     let shard_at = |number: u32, cut: u64, ends: &[u64]| {
         let mut records = records(number, v3(), vec![]);
+        records.active.volume = records.record.active;
         let r = &mut records.record;
         r.attempts = u32::try_from(ends.len().max(1)).unwrap();
         if cut > 0 {
@@ -1983,6 +2005,10 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
         edit(&mut shard.0, records);
         let r = &records.record;
         assert_eq!(ShardRecord::decode(&r.encode()).as_ref(), Ok(r));
+        assert_eq!(
+            records.active.volume, r.active,
+            "the active companion is the record of the volume the shard record names"
+        );
         shard
     };
     let generation = record().generation.get();
@@ -2038,7 +2064,7 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
     let created = ReceiptPhase::Created(v3().volume);
     type Counted = ([u32; 4], u32);
     const NONE: Counted = ([0; 4], 0);
-    let forms: [(&str, Edit<'_>, Counted); 16] = [
+    let forms: [(&str, Edit<'_>, Counted); 18] = [
         (
             "an enrolling shard",
             &|s, _| {
@@ -2056,6 +2082,24 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
             NONE,
         ),
         (
+            "a replacement in flight ahead of its receipt",
+            &|s, r| {
+                s.state = ShardState::Replacing {
+                    phase: ReceiptPhase::Open,
+                };
+                r.judgement.health = Some(Health::Lost);
+            },
+            NONE,
+        ),
+        (
+            "a held replacement ahead of its receipt",
+            &|s, r| {
+                s.state = ShardState::ReplacementHeld;
+                r.judgement.health = Some(Health::Lost);
+            },
+            NONE,
+        ),
+        (
             "a replacement in flight: a lost volume beside the shard's own open receipt",
             &|s, r| {
                 s.state = ShardState::Replacing {
@@ -2067,11 +2111,12 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
             ([1, 0, 0, 0], 0),
         ),
         (
-            "a replacement whose create returned its volume, beside the shard's own receipt",
+            "a replacement whose create returned its volume, beside the shard's own receipt and that volume's record",
             &|s, r| {
                 s.state = ShardState::Replacing { phase: created };
                 r.judgement.health = Some(Health::Lost);
                 r.receipt = Some(own_receipt(r, created, false));
+                r.replacement = Some(v3());
             },
             ([0, 0, 1, 0], 0),
         ),
@@ -2177,6 +2222,7 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
     let first = edited(chain.clone(), &|s, r| {
         s.state = ShardState::Initial;
         r.record = flipped;
+        r.active.volume = flipped.active;
     });
     assert_eq!(
         budgets(std::slice::from_ref(&first)).lsn,
@@ -2192,7 +2238,29 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
         },
         "an initial shard's record holds the highest generation"
     );
-    let fallen = edited(chain.clone(), &|_, r| r.record = dropped);
+    let named = edited(cut.clone(), &|s, r| {
+        s.state = ShardState::Initial;
+        r.record.attempts = 0;
+    });
+    assert_eq!(
+        budgets(std::slice::from_ref(&named)).lsn,
+        known(40, limit),
+        "an initial shard's record at E = 0 that names a checkpoint reads its cut"
+    );
+    let fallen = edited(chain.clone(), &|_, r| {
+        r.record = dropped;
+        r.active.volume = dropped.active;
+        r.spare = dropped.spare.map(|(volume, _)| {
+            let mut spare = v3();
+            spare.volume = volume;
+            spare
+        });
+    });
+    assert_eq!(
+        fallen.1.as_ref().map(|r| r.spare.is_some()),
+        Some(dropped.spare.is_some()),
+        "a dropped record that names a spare stands beside that spare's record"
+    );
     assert_eq!(
         budgets(&[fallen]).lsn,
         known(0, limit),
@@ -2206,6 +2274,45 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
         "a chain that ends at the limit"
     );
     crate::failover::report::status::tests::sealed(std::slice::from_ref(&part));
+}
+
+#[test]
+fn a_next_lsn_past_the_limit_seals_at_the_limit() {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
+    use crate::net::ownership::session_of;
+    const LIMIT: u64 = (1 << 32) - 1;
+    let session = session_of(u32::try_from(record().generation.get()).unwrap(), 2);
+    let ending_at = |end: u64| {
+        let mut records = records(5, v3(), vec![]);
+        records.active.volume = records.record.active;
+        let r = &mut records.record;
+        r.attempts = 1;
+        r.checkpoint = Some(NamedCheckpoint {
+            slot: 0,
+            session,
+            capture: 1,
+            units: 1,
+        });
+        r.cut = LIMIT - 8;
+        let suffix = Suffix {
+            session,
+            start: LIMIT - 8,
+            certified: LIMIT - 8,
+            end,
+        };
+        r.ancestry = Ancestry::new(&[suffix]).unwrap();
+        [(row(5, ShardState::Protected, None), Some(records))]
+    };
+    for (end, used, why) in [
+        (LIMIT - 1, LIMIT - 1, "a chain that ends below the limit"),
+        (LIMIT, LIMIT, "a chain that ends at the limit"),
+        (LIMIT + 1, LIMIT, "a chain that ends one past the limit"),
+        ((1 << 48) - 1, LIMIT, "a chain that ends at 2^48 - 1"),
+    ] {
+        let part = build(&[], &ending_at(end), &mut Memory::default(), &wide(), 5);
+        assert_eq!(part.budgets.lsn, known(used, LIMIT), "{why}");
+        crate::failover::report::status::tests::sealed(std::slice::from_ref(&part));
+    }
 }
 
 /// Each source's completeness, each hold and the cap warning reaches its own flag of the part and no other.
@@ -2421,5 +2528,120 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
         }
         let enrolled = read(state, (11, lost), unknown, 12);
         assert_eq!(enrolled, Standby::Unknown, "{state:?}: an enrolled pair");
+    }
+}
+
+#[test]
+fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_whole_one_behind() {
+    use crate::failover::records::VolumeId;
+    type Step = (
+        (bool, bool),
+        Option<Option<Health>>,
+        Option<&'static str>,
+        u32,
+    );
+    let lost = Some(Some(Health::Lost));
+    let impaired = Some(Some(Health::Impaired));
+    let available = Some(Some(Health::Available));
+    let unjudged = Some(None);
+    let (failed, error, other) = ((false, false), (true, true), (true, false));
+    let histories: [&[Step]; 9] = [
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (failed, unjudged, None, 1),
+            (error, impaired, None, 1),
+            (error, impaired, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (error, impaired, None, 0),
+            (failed, unjudged, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, available, None, 0),
+            (failed, unjudged, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (error, unjudged, None, 1),
+            (error, unjudged, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, None, None, 0),
+            (failed, unjudged, None, 1),
+            (error, lost, None, 1),
+            (error, unjudged, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, Some("vol-0b"), 0),
+            (failed, unjudged, None, 0),
+        ],
+        &[(failed, unjudged, None, 0), (error, impaired, None, 0)],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, impaired, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, unjudged, None, 0),
+        ],
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    for (history, steps) in histories.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, &((listed, errored), read, active, expected)) in steps.iter().enumerate() {
+            let fed = read.map(|health| {
+                let mut fed = records(1, v3(), Vec::new());
+                fed.judgement.health = health;
+                if let Some(other) = active {
+                    fed.record.active = VolumeId::new(other).unwrap();
+                }
+                fed
+            });
+            let state = match fed {
+                Some(_) => ShardState::Protected,
+                None => ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+            };
+            let mut status = zone_status(vec![row(1, state, None)]);
+            status.complete.volumes = listed;
+            let clock = Clock {
+                now_us: 1_000,
+                fresh_us: FRESH_US,
+                stuck_us: STUCK_US,
+            };
+            let store = (Alarm::Clear, &tally);
+            let hosts: [(&HostView, bool); 0] = [];
+            let mut builder = Builder::new(
+                (Zone(1), &status),
+                hosts,
+                &mut memory,
+                &bounds,
+                store,
+                clock,
+            );
+            let named = fed.as_ref().map(|fed| fed.record.active);
+            builder.errored(named.filter(|_| errored));
+            builder.shard(&status.shards[0], fed.as_ref(), false);
+            let part = builder.finish();
+            assert_eq!(
+                part.volumes[health_at(Some(Health::Lost))],
+                expected,
+                "history {history} step {step}"
+            );
+            assert_eq!(
+                part.volumes.iter().sum::<u32>(),
+                u32::from(fed.is_some()),
+                "history {history} step {step}: a read shard's volume counts once"
+            );
+        }
     }
 }

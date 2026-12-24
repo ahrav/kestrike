@@ -1278,7 +1278,13 @@ impl Fleet<'_> {
         let fill = serving_fill(self.config.shape.objects);
         let submitted = self.page_counts(at);
         let serving = live[at].as_mut().expect("the serving tenure");
-        let published = serving.fill(&mut self.cells[at].world, fill);
+        let (world, flights) = (&mut self.cells[at].world, &mut self.flights);
+        let version = crate::storage::CacheVersion(0);
+        let published = serving.fill_stepped(world, fill, version, |serving, world| {
+            super::read_flights(flights, at, world, serving);
+            serving.step();
+            super::read_flights(flights, at, world, serving);
+        });
         let round = self.round - self.host_start;
         let entry = Fill {
             shard: shard.get(),

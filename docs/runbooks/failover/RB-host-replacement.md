@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -237,10 +237,13 @@
   (`TBD - BLOCKS EXECUTION` on this tree).
 - **Timeout:** the wait above, then one tick, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
 - **Deviation:** The directory edit is refused (the tick reads `Unobserved` with source `Succession` or
-  `Directory`): restore the previous content as the README's rule states, then start the old host's processes again,
+  `Directory`): apply the README's rule for a refusal. Only where that rule restored the previous content,
+  start the old host's processes again,
   which the reversible stop allows, and enter this step again. Started again, the host is the named standby, and
   behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
-  takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. While they stay
+  takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. On every other
+  outcome of the rule the new directory file stands: keep the processes stopped, and wait or escalate as the rule
+  states. While they stay
   stopped, each shard that names the host standby runs without a standby that can act, and so it does once the host
   reads `retired`: its takeovers refuse `Unfenced` where the owner's latest entry on the active volume record is a
   live attach with no ended entry and no mark, until the loop enrolls another standby, and behind an ended entry or a
@@ -328,7 +331,57 @@ For the shard of each role, the named host:
    the first report after a start of the reconciler, or after a change of the host's report key, sets a baseline
    only, and an advance older than the window gives no live verdict. Beside them its instance reads running and
    its status checks pass in
-   `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --instance-ids <instance id>`;
+   `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --instance-ids <instance id>`.
+   Its last accepted report also holds no entry for the shard and its active volume whose `entries.serving`
+   reads `pre-boundary`, `recovering` or `serving` (DEPOSED-WAITS and `Zone::unwithdrawn` in
+   `failover/zone_loop/plan.rs`). Such an entry is an owner process's whose serving machine stands, and the
+   shard record names another owner: a takeover or a handoff deposed the host from the shard, and the report
+   was sealed before the host's process withdrew from the tenure it lost. That report reads the host live for
+   the fresh window, also where the host stopped while its instance still lists running. While it is the
+   host's last accepted report, the planner reserves the shard's census entry for this host on no tick,
+   whether or not the host is the shard's incumbent. A census entry at the shard record's target that already
+   names the host takes no step while that report stands (`Zone::enroll`): the plan holds no attach record,
+   attach request or designation of the host, and the shard row reads `Enrolling`, with `NoEligibleHost` where
+   no earlier blocker of the plan stands. Where the volume record closes the host's attach the row reads
+   `Closed` with `AttachClosed`, and on a full volume the capacity end for the host's new attach waits
+   (`Zone::crowded`). While the shard stands without a protecting standby, a host whose live attach of the
+   active volume holds an enrolled pair also waits for an advance of its own report that counts
+   (`Zone::undated`). The rule dates the report against the later of two surveys, the first that read the
+   shard so and the first that read the shard's present tenure, its owner at its attempt: an advance counts
+   where the loop stamps it in
+   that survey, or behind it after a read of the host's report source that answered at or behind that survey.
+   A read answers with a
+   report the loop accepts, with the same report again or with no publication; a failed read, a refused
+   report and a replay are no answer. Behind a takeover or a handoff that is the first survey that
+   reads the new shard record, whether or not the shard row held an `exposure_us` ahead of it: a report that
+   advanced ahead of it shows the host under the tenure it
+   lost, whatever its entries read, and so may a report that the loop first reads behind it with no answered
+   read since that survey. A host that stopped behind either is counted on no tick, and a host that runs on
+   is counted from its next advance behind an answered read.
+   Count the host for the shard from its first accepted
+   report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
+   `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
+   `host/recover.rs`). Where the host's live attach of the shard's active volume holds an enrolled pair and
+   the shard row holds an `exposure_us`, the planner counts it only where its last advance counts, as above.
+   `status.json` shows no host's last advance and no time at which the loop read a report, so no document
+   shows that comparison. Read the host's own report twice instead: note its `writer.boot` and `sequence`
+   once the shard record shows its present owner and attempt, and count the host once a later report of the same
+   `writer.boot` carries a `sequence` higher by two. The first of those two reports can be the one the loop
+   reads late, and the second is then an advance behind it. That count is an estimate: the loop reads a
+   host's latest publication alone and can pass over the first of the two. The shard record's standby naming
+   the host proves that the planner counted it. A census entry naming the host proves that a reservation
+   exists, which another writer can have made: it shows this loop's count only where the entry
+   stands at the shard record's target and the shard row reads `Enrolling` with no blocker, since the planner
+   takes no step for an entry at an earlier target, or for one whose row carries `NoEligibleHost`.
+   A report that holds no entry
+   for the shard counts the same, and that includes the report
+   of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
+   such a host on its kept attach, and the shard then reads `Protected` behind a standby with no waiting
+   process. Behind a takeover, read the named standby's last accepted report for the entry its waiting process
+   seals: an entry for the shard and its active volume whose `entries.phase` reads `standby`, with no
+   `entries.serving`, in a report sealed since the takeover. Its `entries.tenure` reads null, or, where
+   `entries.recovery.kind` reads `takeover`, the tenure which that takeover aimed at. The role alone does not
+   tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
    listing has shown its instance for `enroll_stuck_us` (300 s); an entry with no request time counts
@@ -488,10 +541,11 @@ For the shard of each role, the named host:
    clock that was set back: the later of two runs can then read the earlier run's difference, or a lower one. The
    check shows the run that published both documents and nothing later, so the read of the list right before
    the edit repeats it. The check also asks that the run that published the two documents still runs. Ahead of
-   the first document's read record the unit's `InvocationID`
-   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`), as this item's hold records
-   it at its first document. Behind the later document read the `InvocationID` again with the unit's state
-   (`systemctl is-active kestrike-reconciler` on `{reconciler_host}`). The two documents count only while the
+   the first document's read take the unit's state and `InvocationID` from one reply
+   (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`) and record the
+   `InvocationID`, as this item's hold records
+   it at its first document. Behind the later document take both again from one reply of the same command. A
+   reply that lacks one of the two is a reading that failed. The two documents count only while the
    unit reads `active` and its `InvocationID` equals the one recorded at the first document: one invocation of
    the unit then ran from ahead of the first document's read to behind the later one's, so it published the
    later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
@@ -521,12 +575,34 @@ For the shard of each role, the named host:
    count again: the new loop's restart read dates each debt it starts to the loop's first survey
    (`ZoneLoop::recall` in `failover/zone_loop/plan.rs`), the `started_us` of its documents, so such a debt can
    charge its host until `debt_max_us` behind that time, past the end of a hold counted from its beginning
-   alone. At the hold's first document record the unit's `InvocationID`
-   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`). The hold's deadline is
+   alone. At the hold's first document record the unit's `InvocationID`, from one reply with the unit's state
+   as this item's check takes it
+   (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`), beside the
+   shard, that document's `tick` and `observed_us`, and the `debt_max_us` that the running unit loaded, all in
+   `{evidence_store}`: the person who closes the hold, the same one or another behind a
+   hand-over, takes there the record that names this shard and this hold, and a record of another hold shows
+   no restart. Each reading of the `InvocationID` for the hold, the first and each closing one, is one reply
+   of that command with the unit's state, and a reply that lacks one of the two is a reading that failed.
+   `debt_max_us` is, here and wherever this item names it, the value that the running unit loaded at its
+   start, by which the loop charges: the `debt_max_us` of `{config}` or, where `{config}` holds none, the
+   larger of 900000000 and three times the `detach_settle_us` in force
+   ([the reconciler guide](../../agents/reconciler.md#configuration-file)), and `{config}` shows it only where
+   that file has not changed
+   since the unit's start, by the comparison that
+   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+   makes. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
+   escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
+   value. The hold's
+   deadline is
    `debt_max_us` above that document's `observed_us`, and it stands unless a restart behind the hold's beginning
-   is shown. Two things show a restart: the unit's `InvocationID` reads another value than the recorded one, or
-   the run age `observed_us - started_us` at the closing documents is shorter than the time since the hold began
-   on the operator's own clock. An `InvocationID` that reads as recorded shows one run from the first document
+   is shown. One thing shows a restart: the unit's `InvocationID` reads another value than the recorded one.
+   The time since the hold began on the operator's own clock shows none and decides nothing, whatever the run
+   age `observed_us - started_us` at the closing documents reads beside it; and where the `InvocationID` was
+   not recorded at the first document, or cannot be read at a closing one, neither one run nor a restart is
+   shown. The run age is a difference in microseconds of two readings of the loop's clock, which counts from
+   the run's start and gives no time of day, and `debt_max_us` counts microseconds as well:
+   `jq '.observed_us - .started_us'` on a document prints the run age, and either count divided by 1000000
+   reads in seconds. An `InvocationID` that reads as recorded shows one run from the first document
    on, whatever a clock reads, and a changed difference `observed_at_us - observed_us` alone shows no restart.
    The hold has run once two documents of one run, told as this item states, each read a run age of at least
    `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
