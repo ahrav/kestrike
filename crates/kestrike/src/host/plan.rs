@@ -348,7 +348,8 @@ impl Plan {
         let keys =
             usize::try_from(config.keys_max).map_err(|_| words("the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, so every plan that a volume record's layout
-        // fits holds the slot count the volume was seeded with.
+        // fits holds one slot count. It is the count the volume was seeded with where its seeder took its slots
+        // from the entry cap as well.
         let slots = layout.entries as usize;
         let bytes = usize::try_from(config.volume_bytes)
             .map_err(|_| words("the volume's bytes pass their type"))?;
@@ -523,10 +524,11 @@ impl Plan {
     /// (VET-COMPARES-LAYOUT). The step takes no store client, so it reads no page and writes nothing.
     ///
     /// A matching layout shows an equal entry cap and, since the plan's storage takes its object slots from
-    /// that cap, an equal slot count. It does not show an equal payload range or an equal body cap: no record
-    /// holds `volume_bytes` or `object_bytes`, so both stay fixed for a volume once it is seeded. A start over a
-    /// changed value can refuse the warm load for a limit and drop an intact checkpoint, which loses the warm
-    /// cache and serves no wrong byte.
+    /// that cap, a slot count equal to that of every plan the layout fits; it is the seeded volume's own where
+    /// the volume's seeder took its slots from the entry cap as well. It does not show an equal payload range
+    /// or an equal body cap: no record holds `volume_bytes` or `object_bytes`, so both stay fixed for a volume
+    /// once it is seeded. A start over a changed value can refuse the warm load for a limit and drop an intact
+    /// checkpoint, which loses the warm cache and serves no wrong byte.
     ///
     /// # Errors
     ///
