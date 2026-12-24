@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
-use super::store::{Hold, Locked, STORE_DIR};
+use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
     OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
@@ -819,7 +819,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
                 shown.join(spelling).display()
             ));
         }
-        let names = (directory.names()).map_err(|error| spelled_lookup(spelling, error))?;
+        let names = (directory.names()).map_err(|error| unlisted(directory, spelling, error))?;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
@@ -938,10 +938,37 @@ fn store_lookup(error: io::Error) -> String {
 }
 
 fn spelled_lookup(spelling: &OsStr, error: io::Error) -> String {
-    format!(
+    let line = format!(
         "receipt: the {} directory: {error}",
         spelling.to_string_lossy()
+    );
+    match error.kind() {
+        io::ErrorKind::NotADirectory => format!("{line}; {}", store_act(spelling)),
+        _ => line,
+    }
+}
+
+fn store_act(spelling: &OsStr) -> String {
+    if spelling == STORE_DIR {
+        return PRIVATE_STORE.to_owned();
+    }
+    format!(
+        "{STORE_DIR} names no entry here: where this volume was soaked before, {RESTORE}; where this is its first run, move {} out of the state directory and run again",
+        spelling.to_string_lossy()
     )
+}
+
+fn unlisted(directory: &HeldDirectory, spelling: &OsStr, error: io::Error) -> String {
+    let denied = error.kind() == io::ErrorKind::PermissionDenied;
+    let open = |own: Metadata| {
+        let user = std::fs::metadata("/proc/self").map(|user| user.uid());
+        own.mode() & 0o777 != 0o700 || user.is_ok_and(|user| user != own.uid())
+    };
+    let line = spelled_lookup(spelling, error);
+    match denied && directory.metadata().is_ok_and(open) {
+        true => format!("{line}; {}", store_act(spelling)),
+        false => line,
+    }
 }
 
 const FIXED: [&str; 4] = [

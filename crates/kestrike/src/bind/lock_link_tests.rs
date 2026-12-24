@@ -285,7 +285,7 @@ fn a_directory_and_a_socket_at_a_lock_path_are_refused_with_permission_denied() 
     for path in &paths {
         fs::remove_dir(path).unwrap();
         let above = fs::File::open(path.parent().unwrap()).unwrap();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap();
+        let name = Path::new(path.file_name().unwrap());
         drop(UnixListener::bind(address(&above, name)).unwrap());
     }
     let sockets = acquire();
