@@ -216,8 +216,7 @@ pub(crate) enum Scenario {
     PlannedHandoff,
     /// The planned handoff of [`Scenario::PlannedHandoff`] with its target's attach ended inside the transfer: the
     /// duty store ends H5's live attach of the shard's volume just before the transfer write commits, and every host
-    /// agent's restart grace is [`HANDOFF_GRACE_ROUNDS`] rounds, so the parked target's silence drops its health bit
-    /// inside the run.
+    /// agent's restart grace is [`HANDOFF_GRACE_ROUNDS`] rounds.
     PlannedHandoffEnded,
     /// The planned handoff of [`Scenario::PlannedHandoff`] under one fault cell of
     /// [`super::handoff_faults::HandoffFault`].

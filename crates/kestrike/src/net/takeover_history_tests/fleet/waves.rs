@@ -838,8 +838,8 @@ impl<'c> Fleet<'c> {
             return Ok(());
         };
         self.open_loss(live, vec![at], super::hosts::Ends::Takeover)?;
-        // The ended form scales every agent's restart grace as `Fleet::hand_off` does, so the parked target's silence
-        // drops its health bit inside the run; `Plant::UnscaledGrace` keeps the production grace.
+        // The ended form sets every agent's restart grace to `HANDOFF_GRACE_ROUNDS` rounds, as `Fleet::hand_off` does;
+        // `Plant::UnscaledGrace` keeps the production grace.
         if self.config.scenario.hands_off() == Some(true) {
             let unscaled = self.config.planted_at(super::Plant::UnscaledGrace, at);
             self.planted |= unscaled;
