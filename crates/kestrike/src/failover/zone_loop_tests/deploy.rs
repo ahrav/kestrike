@@ -6286,7 +6286,7 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
     };
     let gate = StandbyGate::qualified();
     let (mut zone, _) = reporting_old();
-    let widened = (zone.fixture.zone).open_served(&gate, bounds(2, 2, 0), deadline(), 101);
+    let widened = (zone.fixture.zone).open_served(&gate, bounds(2, 3, 0), deadline(), 101);
     assert_eq!(
         widened,
         Ok(()),
@@ -6306,7 +6306,7 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
     let standing = zone.survey();
     let abandon = Command::Abandon { id: restart.id };
     zone.fixture.zone.command(abandon).unwrap();
-    let refusals = [bounds(2, 2, 1), bounds(1, 2, 0), bounds(2, 1, 0)]
+    let refusals = [bounds(2, 3, 1), bounds(1, 3, 0), bounds(2, 2, 0)]
         .map(|to| (zone.fixture.zone).open_served(&gate, to, deadline(), 102));
     assert_eq!(
         refusals,
@@ -6327,13 +6327,13 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
         (vec![Decision::Accepted], 0),
         "the survey taken ahead of the refusal is actuated, and the gate decides the queued abandon"
     );
-    let lower = (zone.fixture.zone).open_served(&gate, bounds(1, 2, 0), deadline(), 102);
+    let lower = (zone.fixture.zone).open_served(&gate, bounds(1, 3, 0), deadline(), 102);
     assert_eq!(
         lower,
         Err(OpenRefusal::Unfit(Reason::HostCap)),
         "a host cap below the gate's own is refused over its unsettled wave"
     );
-    let own = (zone.fixture.zone).open_served(&gate, bounds(2, 2, 0), deadline(), 102);
+    let own = (zone.fixture.zone).open_served(&gate, bounds(2, 3, 0), deadline(), 102);
     let reopened = zone.fixture.zone.gate().unwrap();
     assert_eq!(
         (own, reopened.rebuilt(), reopened.halt()),

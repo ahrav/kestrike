@@ -21,7 +21,8 @@ labels! {
     Class, pub CLASSES, [
         /// The owner's entry at the shard record's tenure reads serving and carries no refusal.
         Served,
-        /// The owner's entry reads a recovery in progress, or a serving state short of serving.
+        /// The owner's entry reads a recovery in progress, a serving state short of serving, or serving with a
+        /// refusal.
         /// `Recovering` is the fallback after the `Blocked`, `Served` and `Withdrawn` checks.
         Recovering,
         /// The owner's entry reads withdrawn or closed.
