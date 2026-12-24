@@ -11,7 +11,7 @@
 [[ -R POSIXLY_CORRECT || :$SHELLOPTS: == *:posix:* ]] || { POSIXLY_CORRECT=1; } 2> /dev/null
 [[ :$SHELLOPTS: == *:posix:* ]] ||
   POSIX_MODE=${SHELLOPTS[1]:?POSIXLY_CORRECT does not turn posix mode on, so a function can stand in for a builtin the lane runs}
-\unset -f unset exit set shopt unalias printf command && \unalias -a || {
+\unset -f unset exit set shopt unalias printf && \unalias -a || {
   { \unset -f printf; } 2> /dev/null &&
     \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2

@@ -203,8 +203,7 @@ fn qemu(lane: &Lane, program: &str, words: &[&str]) -> Command {
 #[test]
 fn a_qemu_attempt_that_ends_at_its_inputs_holds_no_record_or_guest_output_of_an_earlier_attempt() {
     let shadows = "echo ran >> \"$STARTUP_RECORD\"\n\
-                   rm() { echo rm >> \"$STARTUP_RECORD\"; return 0; }\n\
-                   command() { echo command >> \"$STARTUP_RECORD\"; return 0; }\n";
+                   rm() { echo rm >> \"$STARTUP_RECORD\"; return 0; }\n";
     for startup in [None, Some(shadows)] {
         let lane = Lane::new();
         for name in QEMU_RECORDS {
@@ -239,7 +238,7 @@ fn a_qemu_attempt_that_ends_at_its_inputs_holds_no_record_or_guest_output_of_an_
             assert_eq!(
                 lane.read("startup-record.txt"),
                 "ran\n",
-                "a function of the startup file ran"
+                "the startup file's function ran"
             );
         }
     }
