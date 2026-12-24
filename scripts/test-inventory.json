@@ -3244,6 +3244,7 @@
             "host::standby_tests::a_takeover_refused_with_no_write_is_nominated_again_and_commits",
             "host::standby_tests::a_takeover_s_attach_error_is_its_cause_where_its_check_names_none",
             "host::standby_tests::a_takeover_that_unwinds_leaves_its_attempt_running",
+            "host::standby_tests::a_wait_entered_once_in_each_view_period_counts_its_refusals_across_the_calls",
             "host::standby_tests::a_wait_that_runs_no_takeover_marks_no_attempt",
             "host::standby_tests::a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_read",
             "host::standby_tests::a_waiting_standbys_report_holds_a_standby_entry_for_its_shard_and_active_volume",

@@ -32,6 +32,7 @@ pub struct RecoveryStatus {
     /// The cold-fallback record, and whether [`RecoveryStatus::acknowledge`] took an owner's entry that reports it.
     fell_back: Option<(FellBack, bool)>,
     dropped: Option<Target>,
+    refusals: u32,
 }
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped.
@@ -64,7 +65,16 @@ impl RecoveryStatus {
         last: None,
         fell_back: None,
         dropped: None,
+        refusals: 0,
     };
+
+    pub fn checked(&mut self, refused: bool) -> u32 {
+        self.refusals = match refused {
+            true => self.refusals.saturating_add(1),
+            false => 0,
+        };
+        self.refusals
+    }
 
     /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
     /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.

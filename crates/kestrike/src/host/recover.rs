@@ -865,10 +865,11 @@ pub struct Signals<'w, W, N, T> {
     /// window shorter than the role read, as one of a few microseconds is, starts none under any wait. A window
     /// below twice [`STATUS_US`] wakes the wait twice a window.
     pub window_us: u64,
-    /// The volume's recovery status, the caller's accumulator, which the arm does not reset. The arm starts one
-    /// attempt of kind `takeover` on it for each takeover it runs, at the reading of `now` the nomination was
-    /// accepted at, and ends that attempt as STATUS-FOLLOWS-SEQUENCE states; a view period that runs no takeover
-    /// leaves it as it is.
+    /// The caller uses `recovery` to accumulate the volume's recovery attempts across arm runs.
+    /// The arm starts one attempt of kind `takeover` on `recovery` for each takeover the arm runs.
+    /// Each attempt starts at the reading of `now` when `stand_by` accepted the nomination.
+    /// STATUS-FOLLOWS-SEQUENCE defines when the attempt ends.
+    /// A view period without a takeover preserves the existing recovery attempts.
     pub recovery: &'w mut RecoveryStatus,
 }
 
@@ -940,7 +941,7 @@ pub struct Signals<'w, W, N, T> {
 ///
 /// LOCAL-CHECK: each view period whose role read passes [`recorded`] calls `restart::bound` once, with `local` and
 /// that read's volume record, which is the call [`Takeover::run`] makes as its step 2.
-/// The arm counts the view periods in a row whose call refused, and a call that passes sets the count to 0.
+/// The wait counts consecutive view periods in which the local check refuses, even across separate calls.
 /// From a count of [`LOCAL_REFUSALS`] the arm publishes the status [`standing`] builds with `refused` true.
 /// `restart::bound` reads `local` and checks its record against the role read's volume record.
 ///
@@ -1022,7 +1023,6 @@ where
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
     let pending = Cell::new(None);
-    let refusals = Cell::new(0u32);
     let witness = || {
         let taken = pending.take();
         (nominations.borrow_mut())().or(taken)
@@ -1044,11 +1044,7 @@ where
             let attempt = recovery.takeover(now());
             let checked =
                 recorded(&holder, volume, shard).then(|| restart::bound(&holder, local, volume));
-            refusals.set(match checked {
-                Some(Err(_)) => refusals.get().saturating_add(1),
-                Some(Ok(_)) | None => 0,
-            });
-            let refused = refusals.get() >= LOCAL_REFUSALS;
+            let refused = recovery.checked(matches!(checked, Some(Err(_)))) >= LOCAL_REFUSALS;
             let records = (volume, shard);
             let standing = standing((&holder, inputs.shard(), run), records, attempt, refused);
             publisher.publish(standing, now());

@@ -110,6 +110,8 @@ struct Stood {
     recovery: crate::failover::report::Recovery,
     /// The reads of the host-local record.
     locals: u32,
+    /// The volume's recovery status as the run left it.
+    status: crate::failover::report::RecoveryStatus,
 }
 
 /// The time past a run's last clock reading at which the run reads the volume's recovery part.
@@ -372,6 +374,7 @@ fn stood(
         persists: persists.into_inner(),
         recovery: attempts.recovery(run.now.get() + AGE_US),
         locals: locals.get(),
+        status: attempts,
     }
 }
 
@@ -3076,4 +3079,41 @@ fn the_wait_keeps_its_standing_entry_until_its_local_check_refuses_on_three_view
     assert!(writes(&stood.calls).is_empty());
     assert!(commands(&registry).is_empty());
     assert_eq!(stood.recovery.attempts, Some(0));
+}
+
+#[test]
+fn a_wait_entered_once_in_each_view_period_counts_its_refusals_across_the_calls() {
+    use crate::failover::report::{RecordedRole, RecoveryStatus};
+    use crate::failover::restart::Local;
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let link = super::Link::default();
+    let now = Cell::new(0);
+    let mut found = RecoveryStatus::NO_ATTEMPT;
+    let mut published = Vec::new();
+    for call in 1..=4 {
+        let refusal = |_| (call != 4).then_some(Local::Absent);
+        let run = Standby {
+            link: Some(&link),
+            refusal: &refusal,
+            found,
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let stood = stood(
+            &store,
+            &run,
+            &mut |period, stop| {
+                stop.store(period == 2, Ordering::Release);
+                None
+            },
+            &no_persist,
+        );
+        assert_eq!((stood.exit, stood.locals), (Some(Exit::Stopped), 1));
+        found = stood.status;
+        let entry = link.status.take().and_then(|status| status.entry);
+        published.push(entry.and_then(|entry| entry.role));
+    }
+    let (standby, unrecorded) = (RecordedRole::Standby, RecordedRole::Unrecorded);
+    let expected = [standby, standby, unrecorded, standby].map(Some);
+    assert_eq!(published, expected);
 }
