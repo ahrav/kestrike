@@ -3966,6 +3966,49 @@ fn a_latency_object_of_no_sample_holds_a_minimum_a_mean_and_a_maximum_of_0() {
     let empty = latency(&no_minimum, "write-rate", "sync", "mean", "0.000000");
     let judged = judge(&workload, empty.as_bytes());
     assert!(judged.is_ok(), "one write with no sync: {judged:?}");
+    let longest = latency(&empty, "write-rate", "sync", "max", 1);
+    assert_eq!(
+        judge(&workload, longest.as_bytes()),
+        refusal(1, "0.000000", 0),
+        "a maximum of 1 ns alone above 0"
+    );
+}
+
+#[test]
+fn a_driven_side_of_no_sample_holds_a_minimum_a_mean_and_a_maximum_of_0() {
+    let idle = member(OUTPUT, "read-rate", "read", "total_ios", 0);
+    let idle = member(&idle, "read-rate", "read", "io_bytes", 0);
+    let idle = latency(&idle, "read-rate", "read", "N", 0);
+    let job = || "read-rate".to_owned();
+    assert_eq!(
+        refused(&idle),
+        Refusal::Longest(
+            job(),
+            "read",
+            5_881_665,
+            0,
+            "2001015.745255".to_owned(),
+            1_296_393
+        ),
+        "the summary of 1,001 samples left under an N of 0"
+    );
+    let cleared = latency(&idle, "read-rate", "read", "max", 0);
+    let cleared = latency(&cleared, "read-rate", "read", "min", 0);
+    for (mean, max) in [("0.000001", 0u128), ("0.000000", 1)] {
+        let output = latency(&cleared, "read-rate", "read", "mean", mean);
+        let output = latency(&output, "read-rate", "read", "max", max);
+        assert_eq!(
+            refused(&output),
+            Refusal::Longest(job(), "read", max, 0, mean.to_owned(), 0),
+            "a mean of {mean} and a maximum of {max}"
+        );
+    }
+    let zeros = latency(&cleared, "read-rate", "read", "mean", "0.000000");
+    assert_eq!(
+        refused(&zeros),
+        Refusal::NoBytes(job()),
+        "a summary of zeros passes the rule and the side then holds no request"
+    );
 }
 
 #[test]
