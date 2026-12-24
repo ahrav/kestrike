@@ -729,32 +729,44 @@ fn the_overflow_user_id_read_refuses_a_text_one_byte_over_its_bound_and_a_text_t
 
 #[test]
 fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_directory() {
-    use super::fixture::data_opened;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use super::fixture::opens;
     let base = scratch("lock-directory-overflow-opens");
     let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
     fs::write(&file, "65534\n").unwrap();
     super::fixture::make_fifo(&fifo);
     fs::create_dir(&directory).unwrap();
-    let control = data_opened(&fifo, || {
+    let control = opens(&fifo, || {
         drop(super::host::Host::regular(&fifo));
     });
     let seen = [&file, &fifo, &directory].map(|path| {
+        let pin = opens(path, || {
+            let flags = libc::O_PATH | libc::O_NOFOLLOW;
+            drop(
+                fs::File::options()
+                    .read(true)
+                    .custom_flags(flags)
+                    .open(path),
+            );
+        });
         let mut read = None;
-        let opened = data_opened(path, || {
+        let opened = opens(path, || {
             read = Some(overflow_uid_at(path).map_err(|error| error.kind()));
         });
-        (read.unwrap(), opened)
+        (read.unwrap(), opened.checked_sub(pin))
     });
     fs::remove_dir_all(&base).unwrap();
-    assert!(
-        control,
-        "the premise: an open of the FIFO for reading raises an event"
+    assert_eq!(
+        control, 1,
+        "the premise: an open of the FIFO for reading raises one event"
     );
     let refused = Err(io::ErrorKind::InvalidData);
     assert_eq!(
         seen,
-        [(Ok(65534), true), (refused, false), (refused, false)],
-        "(the read, whether it opened the file for data) for [a regular file, a FIFO, a directory]"
+        [(Ok(65534), Some(1)), (refused, Some(0)), (refused, Some(0))],
+        "(the read, the events of its opens beyond those the kernel raises for an `O_PATH` open of the same \
+         path) for [a regular file, a FIFO, a directory]"
     );
 }
 

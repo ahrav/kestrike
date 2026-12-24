@@ -1164,6 +1164,13 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 /// read returns an error other than `WouldBlock`.
 #[cfg(test)]
 pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+    opens(path, act) > 0
+}
+
+/// After `act` returns, `opens` counts the `IN_OPEN` events in one read of up to 4096 bytes from the inotify
+/// watch on `path`.
+#[cfg(test)]
+pub(crate) fn opens(path: &Path, act: impl FnOnce()) -> usize {
     use std::os::fd::{FromRawFd, OwnedFd};
     // SAFETY: `inotify_init1` takes flags alone.
     let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
@@ -1176,11 +1183,20 @@ pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
     assert!(added >= 0, "{}", io::Error::last_os_error());
     act();
     let mut buffer = [0u8; 4096];
-    match io::Read::read(&mut File::from(watch), &mut buffer) {
-        Ok(read) => read > 0,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
+    let read = match io::Read::read(&mut File::from(watch), &mut buffer) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
         Err(error) => panic!("the watch's read: {error}"),
+    };
+    // Each inotify event starts with a 16-byte header. Its final four bytes encode the padded byte length of the
+    // name field.
+    let (mut events, mut at) = (0, 0);
+    while let Some(length) = buffer[..read].get(at + 12..at + 16) {
+        let name = u32::from_ne_bytes(length.try_into().expect("a slice of four bytes"));
+        at += 16 + name as usize;
+        events += 1;
     }
+    events
 }
 
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
