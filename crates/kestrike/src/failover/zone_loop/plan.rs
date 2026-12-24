@@ -2964,6 +2964,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             }),
             Ok(Some(records)) if !records.record.storable() => {
                 shards.push(zone.unwritten(records));
+                zone.sightings(records, None);
             }
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
