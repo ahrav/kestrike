@@ -60,7 +60,7 @@
 //! archive stays in the copies' directory. Where the record holds
 //! `Archive: ` lines, under a stated measure and with none, the
 //! digest is handed on only where besides the SHA-256 of each copy, the
-//! plan's and the bare names', stands in the record's line of
+//! plan's and the bare names', stands in the record's one line of
 //! the archive's name, and no such line names a bare name's archive that
 //! does not stand. With the variable unset the build names the install's prefix
 //! and its library directory
@@ -359,7 +359,7 @@ fn main() {
     // Where the record so describes the archives, each archive of a bare name is staged beside the
     // plan's under its checked link name, and its copy is held to the archive's magic as the
     // plan's copies are. Where the record holds `Archive: ` lines, each copy, the plan's and the
-    // bare names', is held to the record's row of its archive by the SHA-256 of the copy, whatever
+    // bare names', is held to the record's one row of its archive by the SHA-256 of the copy, whatever
     // the lane states, and a bare name whose archive the record states a row for has a copy. A
     // bare name's copy that fails, a copy that the record states no such row for or that is not
     // read, and such a row with no copy give no digest and fail no build, and the copies of the

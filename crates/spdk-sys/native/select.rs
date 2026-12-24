@@ -462,22 +462,29 @@ pub fn install_patches(opened: fs::File) -> Option<Recorded> {
     })
 }
 
-/// Whether `rows`, a record's [`Recorded::archives`], state the SHA-256 `digest` for the archive
-/// of the installed file name `name`: one line that is `Archive: `, the digest, two spaces and
+/// The digests that `rows`, a record's [`Recorded::archives`], state for the archive of the
+/// installed file name `name`, one for each line that is `Archive: `, a digest, two spaces and
 /// the name, as `native/install.sh measure` writes one for each archive of a library directory.
+/// The rows are split at line feeds alone, so a row whose name ends in a carriage return is no
+/// row of the name without it.
+fn stated<'r>(rows: &'r str, name: &'r str) -> impl Iterator<Item = &'r str> {
+    let rows = rows.split('\n');
+    let rows = rows.filter_map(|line| line.strip_prefix(MEASUREMENT[3])?.split_once("  "));
+    rows.filter_map(move |(digest, file)| (file == name).then_some(digest))
+}
+
+/// Whether `rows` state the SHA-256 `digest` for the archive of the installed file name `name`
+/// by the one line they hold of that name: a record that holds two lines of one name states no
+/// digest for it, whatever the two state.
 pub fn states(rows: &str, name: &str, digest: &str) -> bool {
-    let row = std::format!("{}{digest}  {name}", MEASUREMENT[3]);
-    rows.lines().any(|line| line == row)
+    let mut stated = stated(rows, name);
+    stated.next() == Some(digest) && stated.next().is_none()
 }
 
 /// Whether `rows` hold a line for the archive of the installed file name `name`, whatever
 /// digest it states: the record then describes an archive under that name.
 pub fn names(rows: &str, name: &str) -> bool {
-    let rows = rows
-        .lines()
-        .filter_map(|line| line.strip_prefix(MEASUREMENT[3]));
-    rows.filter_map(|row| row.split_once("  "))
-        .any(|(_, file)| file == name)
+    stated(rows, name).next().is_some()
 }
 
 /// The install's digest as the build hands it to the library: `patches`,

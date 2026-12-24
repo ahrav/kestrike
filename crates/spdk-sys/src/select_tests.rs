@@ -744,6 +744,19 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     ] {
         assert_eq!(names(&lines, name), named, "{name}");
     }
+    // Two lines of one name state no digest for it, neither the first's nor the second's, and the
+    // name stands. A line whose name ends in a carriage return is no line of the name without
+    // it, and is a line of the name with it.
+    let twice = std::format!("Archive: {APPLIED}  libspdk_nvme.a\n{archive}");
+    for digest in [APPLIED, INPUTS] {
+        assert!(!states(&twice, "libspdk_nvme.a", digest), "{digest}");
+    }
+    assert!(names(&twice, "libspdk_nvme.a"));
+    let returned = std::format!("Archive: {INPUTS}  libspdk_nvme.a\r\n");
+    for (name, held) in [("libspdk_nvme.a", false), ("libspdk_nvme.a\r", true)] {
+        assert_eq!(states(&returned, name, INPUTS), held, "{name:?}");
+        assert_eq!(names(&returned, name), held, "{name:?}");
+    }
     // The digest is handed on where the lane's measure of the linked archives is the SHA-256 of the
     // record's `Archive: ` lines, and with no measure stated. A value that is no UTF-8 is read as
     // Cargo keys it, as no value.
@@ -5374,7 +5387,9 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
 /// digest and names three link search paths, the library directory last, both where it states
 /// the lane's measure of the record's rows and where it states none: the copies are held to the
 /// rows that the record holds, whatever the lane states, and no copy of the first library's
-/// archive stays in the copies' directory behind such a build. Under the rows of the copy's archives as
+/// archive stays in the copies' directory behind such a build. A record that holds two rows of
+/// the first library's archive, an older digest ahead of the copy's own, gives no digest either,
+/// with no measure stated. Under the rows of the copy's archives as
 /// they stand and the lane's measure of them the build hands on the record's digest and names two
 /// paths, the copies' directory and its output directory, and the first library's archive stands
 /// in the copies' directory byte for byte, as a file of its own and no link to the archive, with
@@ -5455,6 +5470,16 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
             assert_eq!(copy_of_first(&script), None, "{state}");
         }
     }
+    // Two rows of the first library's archive, an older digest and the copy's, with no measure
+    // stated: the record states that archive's digest by no one row.
+    let twice = std::format!("Archive: {APPLIED}  libkestrike_read_row.a\n{rows}");
+    let (digest, script) = built(&twice, false);
+    assert_eq!(digest.as_deref(), Some(""), "two rows of one name");
+    assert_eq!(
+        script.paths,
+        searched(&script, true),
+        "two rows of one name"
+    );
     let (digest, script) = built(&rows, true);
     assert_eq!(digest.as_deref(), Some(APPLIED), "the copy's own rows");
     assert_eq!(script.paths, searched(&script, false));
