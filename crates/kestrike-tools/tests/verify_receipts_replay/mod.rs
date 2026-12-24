@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::{json, python};
+use kestrike_tools::{git, json, python};
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
@@ -102,6 +102,20 @@ fn admit_replays_its_recorded_rows_through_the_command_line() {
 #[test]
 fn an_altered_admit_verdict_fails_the_command_line_replay() {
     control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
+}
+
+#[test]
+fn the_runner_s_git_reads_maintenance_auto_as_false_over_the_repository_s_own_setting() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    let said = |words: &[&str]| {
+        let printed = runner::git(&top, words).unwrap_or_else(|failure| panic!("{failure}"));
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    said(&["init", "-q", "-b", "main", "--template="]);
+    said(&["config", "maintenance.auto", "true"]);
+    assert_eq!(said(&["config", "--get", "maintenance.auto"]), "false\n");
 }
 
 /// The two admit rows of a rule the tool adds hold under `script` a copy, written by hand, of
@@ -239,7 +253,7 @@ fn aggregate_rows_with_an_artifact_replay_through_the_command_line() {
 
 #[test]
 fn an_altered_aggregate_verdict_fails_the_command_line_replay() {
-    control(&CommandLine, "aggregate", CHILDREN, "stale-evidence");
+    control(&CommandLine, "aggregate", CHILDREN, "other-revision");
 }
 
 #[test]

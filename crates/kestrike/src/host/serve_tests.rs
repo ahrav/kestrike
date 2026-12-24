@@ -1833,7 +1833,7 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
         assert_eq!(exit, Exit::Rerun(Rerun::Unactivated), "commit {commit}");
         assert!(matches!(device, Release::Driver(_)), "commit {commit}");
         drop(device);
-        assert!(!local.refused, "commit {commit}: the retention released");
+        assert!(!local.refused, "commit {commit}: nothing is retained");
         assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
         assert!(
             control.accepted(Operation::Write) > 0,
@@ -2329,6 +2329,7 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         let load = RefusedLoad {
             refusal,
             cause: entry.load_cause,
+            class: entry.clock_class,
             retention: entry.retention,
             served: 0,
         };

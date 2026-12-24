@@ -7,6 +7,9 @@ use campaign_supervisor::record::{
 use campaign_supervisor::store::{Name, Store};
 use std::{fs, process::Command};
 
+#[path = "findings/words.rs"]
+mod words;
+
 fn text(value: &str) -> Text {
     Text::new(value).unwrap()
 }
@@ -107,7 +110,11 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
             comparison: None,
             manifest: Some(manifest_digest),
             output: None,
-            reason: text("failure"),
+            reason: text(if matches!(kind, FindingKind::Panic | FindingKind::Abort) {
+                "the run panicked at engine.rs:1:1: a payload"
+            } else {
+                "failure"
+            }),
             run_id: text(&id),
             session: None,
             session_original: None,
@@ -232,6 +239,34 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
         .map(|group| group["findings"].as_array().unwrap().len())
         .sum();
     assert_eq!(grouped, 9);
+    let build = admission.job().experiment().pins.build.as_str();
+    let joined = |kind: &str| -> Vec<serde_json::Value> {
+        let groups = shown["failure_groups"].as_array().unwrap().iter();
+        groups
+            .filter(|group| group["kind"] == kind)
+            .map(|group| serde_json::json!([group["place"], group["build"], group["reason"]]))
+            .collect()
+    };
+    assert_eq!(
+        joined("panic"),
+        [serde_json::json!([
+            "engine.rs:1:1",
+            build,
+            "the run panicked at engine.rs:1:1: a payload"
+        ])]
+    );
+    assert_eq!(
+        joined("watchdog"),
+        [serde_json::json!([null, build, "failure"])]
+    );
+    for group in shown["failure_groups"].as_array().unwrap() {
+        if group["kind"] != "panic" && group["kind"] != "watchdog" {
+            assert!(
+                group["place"].is_null() && group["build"].is_null() && group["reason"].is_null(),
+                "{group}"
+            );
+        }
+    }
     assert_eq!(run(&state, "status", &["--bogus"]).status.code(), Some(2));
     assert_eq!(listed["findings"].as_array().unwrap().len(), 9);
     let labels: std::collections::BTreeSet<_> = listed["findings"]
@@ -358,5 +393,53 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
         fs::read(directory.join("0001.disposition.json")).unwrap(),
         first_disposition
     );
+    let entries = || {
+        let mut entries: Vec<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (path.clone(), fs::read(path).unwrap())
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let dispose = |decision: &str, evidence: &str| {
+        let line = [
+            "--finding",
+            id,
+            "--disposition",
+            decision,
+            "--evidence",
+            evidence,
+        ];
+        let ended = run(&state, "dispose", &line);
+        (
+            ended.status.code(),
+            String::from_utf8(ended.stderr).unwrap(),
+        )
+    };
+    let before = entries();
+    assert_eq!(
+        dispose("resolved", "fixed in <commit>"),
+        (
+            Some(2),
+            "campaign dispose: --evidence holds the placeholder <commit>; a resolved disposition \
+             names the evidence itself\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        dispose("fixed", "evidence"),
+        (
+            Some(2),
+            "campaign dispose: unknown disposition fixed; a disposition is one of resolved, \
+             harness, release-blocker\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(entries(), before);
+    assert_eq!(dispose("resolved", "the fix returns Vec<u8>").0, Some(0));
+    assert_eq!(entries().len(), before.len() + 1);
     fs::remove_dir_all(root).unwrap();
 }
