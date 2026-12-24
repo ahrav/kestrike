@@ -4349,9 +4349,13 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
 }
 
 fn plan_silent(scene: &Scene, silent: &BTreeSet<(Shard, Host)>) -> Plan {
-    let (bounds, exposure) = (bounds_with(|_| {}), Exposure::default());
+    plan_silent_under(scene, &bounds_with(|_| {}), silent)
+}
+
+fn plan_silent_under(scene: &Scene, bounds: &ZoneBounds, silent: &BTreeSet<(Shard, Host)>) -> Plan {
+    let exposure = Exposure::default();
     let context = Context {
-        bounds: &bounds,
+        bounds,
         now_us: START,
         tick: 1,
         warming: false,
@@ -4433,6 +4437,24 @@ fn a_full_volume_ends_a_third_attach_for_the_unreserved_start_of_a_silent_standb
         assert_eq!(state_of(&silent, 1), named, "{bound}, {slot}");
         assert_eq!(silent.steps, [end], "{bound}, {slot}");
     }
+}
+
+#[test]
+fn a_silent_shard_that_the_last_census_place_leaves_out_reads_standby_silent() {
+    let waiting = records(1, OWNER, None, volume_record());
+    let silenced = records(2, OWNER, Some(13), volume_record());
+    let scene = Scene::new(vec![waiting, silenced]);
+    let bounds = bounds_with(|config| config.population_cap = 1);
+    let silent = BTreeSet::from([(shard(2), host(13))]);
+    let plan = plan_silent_under(&scene, &bounds, &silent);
+    let reserved: Vec<Shard> = (plan.steps.iter())
+        .filter(|step| matches!(step, Step::Reserve { .. }))
+        .map(Step::shard)
+        .collect();
+    assert_eq!(reserved, [shard(1)]);
+    assert_eq!(plan.steps.len(), 1);
+    let named = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
+    assert_eq!(state_of(&plan, 2), named);
 }
 
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which

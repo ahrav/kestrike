@@ -814,6 +814,55 @@ fn a_successor_that_waits_behind_its_bound_in_a_zone_with_no_other_host_takes_th
     assert_eq!(named, Some(successor));
 }
 
+/// Another writer reserves the shard's census slot for a live rival between the survey that reserves a silent
+/// standby's successor and its actuation. The survey's silent reading names the standby alone, so the
+/// reservation waits `Taken` and the slot stays with the rival.
+#[test]
+fn a_live_rival_reserved_behind_the_survey_keeps_the_slot_from_a_silent_standby_s_successor() {
+    use crate::failover::reconcile::{Reconciler, StandbyGate};
+    use crate::failover::standbys::{Population, Refusal};
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
+    let mut cell = designated(9);
+    let record = cell.shard(1);
+    let silent = record.standby.unwrap();
+    cell.fixture.stopped.insert((silent.get(), 1));
+    for _ in 0..10 {
+        tick(&mut cell);
+    }
+    let survey = cell.survey();
+    let [("reserve", successor)] = kinds(&survey)[..] else {
+        panic!("{:?}", survey.plan().steps)
+    };
+    let taken = [successor, silent, record.owner];
+    let hosts = (1..=9).map(crate::failover::sim::host);
+    let rival = hosts.filter(|host| !taken.contains(host)).next().unwrap();
+    let mut other = Reconciler::new(super::actuate::reconciler_client(cell.store()));
+    let reserved = other.reserve(
+        &StandbyGate::qualified(),
+        &Population { cap: 1 },
+        cell.bounds.bounds(),
+        super::observe::ZONE,
+        shard(1),
+        crate::storage::store_tests::target_now(cell.store(), shard(1)),
+        &crate::failover::standbys::tests::roomy(rival),
+        |_| None,
+        |host| host == silent,
+    );
+    reserved.unwrap();
+    let outcomes = cell.actuate(&survey);
+    let verdicts: Vec<Verdict> = (outcomes.iter())
+        .filter(|outcome| matches!(outcome.step, Step::Reserve { .. }))
+        .map(|outcome| outcome.verdict)
+        .collect();
+    assert_eq!(
+        verdicts,
+        [Verdict::Wait(Reason::Population(Refusal::Taken))]
+    );
+    let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    let held = (slot.map(|slot| slot.host), cell.shard(1).standby);
+    assert_eq!(held, (Some(rival), Some(silent)));
+}
+
 mod kept_attach;
-mod share;
 mod run_ends;
+mod share;
