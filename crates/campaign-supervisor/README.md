@@ -1249,7 +1249,8 @@ files, stands in no entry's `keys`. A run directory with no `run.json`
 reads `"record": "absent"`: a
 run in flight, a killed run and a run that ended ahead of its record
 leave one. A `run.json` that the command cannot read or decode reads
-`"record": "unread"` with the `reason`.
+`"record": "unread"` with the `reason`; a record whose `merge`, or a
+worker's `key` or `rerun`, is absent is one.
 
 ### The fuzz root
 

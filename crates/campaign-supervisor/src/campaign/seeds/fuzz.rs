@@ -1020,12 +1020,13 @@ fn pruned(runs: &Path) -> io::Result<()> {
 }
 
 /// `Closed` holds the members of a run's `run.json` that [`summary`]
-/// reads.
+/// reads. A record states its `merge` as an object or `null`.
 #[derive(Deserialize)]
 struct Closed {
     ended: u64,
     ending: String,
     failed: u64,
+    #[serde(deserialize_with = "Option::deserialize")]
     merge: Option<Adopted>,
     workers: Vec<Left>,
 }
@@ -1035,11 +1036,13 @@ struct Adopted {
     adopted: bool,
 }
 
-/// `Left` pairs a worker's optional failure key with its optional rerun
-/// result.
+/// `Left` pairs a worker's failure key with its rerun result. A record
+/// states each as text or `null`.
 #[derive(Deserialize)]
 struct Left {
+    #[serde(deserialize_with = "Option::deserialize")]
     key: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     rerun: Option<String>,
 }
 

@@ -1252,6 +1252,46 @@ fn the_status_lists_each_kept_run_by_its_record() {
     assert_eq!(snapshot(&root), before);
 }
 
+#[test]
+fn a_run_record_that_lacks_a_member_reads_unread() {
+    let case = Case::new();
+    let root = recorded(&case, &Record::default());
+    let runs = root.join("runs");
+    let whole = json!({"ended": 10, "ending": "deadline", "failed": 1, "merge": null,
+                       "workers": [{"key": "a", "rerun": null}]});
+    let mut lacking = [whole.clone(), whole.clone(), whole.clone()];
+    lacking[0].as_object_mut().unwrap().remove("merge");
+    lacking[1]["workers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("key");
+    lacking[2]["workers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("rerun");
+    for (number, record) in [&whole].into_iter().chain(&lacking).enumerate() {
+        let run = runs.join(number.to_string());
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(run.join("run.json"), record.to_string()).unwrap();
+    }
+    let status = status(&root).unwrap().unwrap();
+    let listed = status["runs"].as_array().unwrap();
+    assert_eq!(
+        listed[0],
+        json!({"run": 0, "ended": 10, "ending": "deadline", "failed": 1, "merge": null,
+               "keys": {"a": {"failures": 1, "rerun": null}}})
+    );
+    for (entry, member) in listed[1..].iter().zip(["merge", "key", "rerun"]) {
+        assert_eq!(entry["record"], "unread", "{entry}");
+        let reason = entry["reason"].as_str().unwrap();
+        assert!(
+            reason.contains(&format!("missing field `{member}`")),
+            "{reason}"
+        );
+    }
+    assert_eq!(listed.len(), 4);
+}
+
 /// Status lists runs in ascending numeric order.
 #[test]
 fn the_status_lists_the_runs_a_root_keeps() {
