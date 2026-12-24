@@ -809,6 +809,10 @@ fn macro_constants_reach_the_scopes_that_invoke_a_macro() {
             "7:13: a macro's input declares the rule constant",
         ),
         (
+            "fn caller() {\nmacro_rules! hide { () => { const rule: &str = \"hidden\"; }; }\nlet rule = \"old\";\n{\nother!();\nViolation { rule };\n}\n}",
+            "7:13: a macro's input declares the rule constant",
+        ),
+        (
             "fn caller() {\nmacro_rules! hide { () => { declare!(rule); }; }\nlet rule = \"old\";\n{\nhide!();\nViolation { rule };\n}\n}",
             "7:13: a macro's input declares the rule constant",
         ),
@@ -9177,4 +9181,51 @@ fn an_attribute_of_a_block_item_can_declare_each_name_it_holds() {
     }
     let derive = r#"const RULE_TEXT: &str = "own"; fn run() { #[derive(Debug)] struct Marker; Violation { rule: RULE_TEXT }; }"#;
     assert_ast_rules(ast_scan(derive), &["own"]);
+}
+
+#[test]
+fn a_renamed_import_beside_a_method_helper_of_its_name_fails_the_scan() {
+    let source = "impl Checker { fn send(&self, rule: &str) { Violation { rule }; } fn run(&self) { self.send(\"actual\"); } }\nuse unrelated::{send as other, Marker};";
+    assert_eq!(
+        ast_scan(source).failures,
+        ["fixture.rs:2:17: cannot resolve helper path unrelated::send"]
+    );
+}
+
+#[test]
+fn rebound_gated_and_guarded_names_fail_the_scan() {
+    for row in [
+        r#"conditional rule binding | fixture.rs: #[cfg(windows)] const RULE_TEXT: &str = "decoy"; wrap!(Kind, const RULE_TEXT: &str = "actual"); fn raise() { Failure::Violation(0, RULE_TEXT); }"#,
+        r#"conditional rule binding | fixture.rs: #[cfg(not(unix))] const RULE_TEXT: &str = "old"; #[cfg(unix)] pass! { const RULE_TEXT: &str = "new"; } fn raise() { Failure::Violation(0, RULE_TEXT); }"#,
+        r#"conditional rule binding | fixture.rs: const RULE_TEXT: &str = "parent"; mod child { use super::*; #[cfg(windows)] const RULE_TEXT: &str = "gated"; fn raise() { Failure::Violation(0, RULE_TEXT); } }"#,
+        r#"opaque wrap can declare rule constant RULE_TEXT | fixture.rs: wrap! { static RULE_TEXT = "hidden"; } fn raise() { Failure::Violation(0, RULE_TEXT); } | remote.rs: const RULE_TEXT: &str = "remote";"#,
+        r#"send may name a block import | fixture.rs: mod other { pub fn send(_: &str) {} } fn run() { let send = |rule: &'static str| { Violation { rule }; }; { use other::send; send("uncalled"); } }"#,
+        r#"a block item can rebind the module of the rule path | fixture.rs: mod real { pub const RULE_TEXT: &str = "actual"; } mod chosen { pub const RULE_TEXT: &str = "decoy"; } fn run() { use crate::real as chosen; let chosen = 0; Violation { rule: chosen::RULE_TEXT }; }"#,
+        r#"a block item can rebind the module of the rule path | fixture.rs: mod real { pub const RULE_TEXT: &str = "actual"; } mod chosen { pub const RULE_TEXT: &str = "decoy"; } fn run() { let chosen = 0; { use crate::real as chosen; Violation { rule: chosen::RULE_TEXT }; } }"#,
+        r#"cannot resolve rule constant path chosen::RULE_TEXT | fixture.rs: mod real { pub const RULE_TEXT: &str = "actual"; } mod chosen { pub const RULE_TEXT: &str = "decoy"; } fn run() { use crate::real::{self as chosen}; Violation { rule: chosen::RULE_TEXT }; }"#,
+        r#"no string constant RULE_TEXT | fixture.rs: mod chosen { pub const RULE_TEXT: &str = "decoy"; } fn run() { struct chosen; impl chosen { const RULE_TEXT: &str = "actual"; } Violation { rule: chosen::RULE_TEXT }; }"#,
+        r#"send may name a helper of a rebound module | fixture.rs: mod real { pub fn send(_: &str) {} } mod chosen { fn send(rule: &'static str) { Violation { rule }; } } fn run() { use crate::real as chosen; let chosen = 0; chosen::send("uncalled"); }"#,
+        r#"send may name a conditional binding | fixture.rs: fn run() { let send = |rule| Violation { rule }; { #[cfg(windows)] let send = |_: &str| {}; send("missing"); } }"#,
+        r#"send may name a conditional binding | fixture.rs: fn send(rule: &'static str) { Violation { rule }; } fn run() { #[cfg(windows)] let send = |_: &str| {}; send("missing"); }"#,
+        r#"send may name a conditional item | fixture.rs: fn send(rule: &'static str) { Violation { rule }; } fn run() { #[cfg(windows)] fn send(_: &str) {} send("missing"); }"#,
+        r#"send may name a conditional item | fixture.rs: fn run() { let send = |rule: &'static str| { Violation { rule }; }; { #[cfg(windows)] fn send(rule: &'static str) { Violation { rule }; } send("either"); } }"#,
+        r#"unsupported named rule source | net/world_tests/schedule.rs: fn of() { wrap!(use other::TEXT as rule;); Violation { rule }; }"#,
+        r#"no string constant RULE_TEXT | lib.rs: fn caller() { macro_rules! expose { () => { pub const RULE_TEXT: &str = "hidden"; }; } #[path = "child.rs"] mod inner; Violation { rule: inner::deep::RULE_TEXT }; } | child.rs: pub mod deep { expose!(); }"#,
+        r#"cannot resolve helper path ::send | fixture.rs: struct Maker; impl Maker { fn send(rule: &'static str) { Violation { rule }; } } fn run() { macro_rules! m { ($send:ident) => { let $send = 0; }; } m!(x); <Maker>::send("missing"); }"#,
+        r#"unsupported forwarded return | net/world_tests/cluster.rs: impl Cluster { fn binding_rule(&self) -> Option<&'static str> { use crate::provider::{pick as Some}; Some("credited") } fn check(&self) { if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); } } }"#,
+    ] {
+        let mut parts = row.split(" | ");
+        let refusal = parts.next().unwrap();
+        let files: Vec<_> = parts.map(|file| file.split_once(": ").unwrap()).collect();
+        assert_refusal_includes(&ast_fixture(&files, false).scan(), refusal);
+    }
+    let child = [
+        ("lib.rs", "pub mod inner;"),
+        (
+            "inner.rs",
+            "pub const RULE_TEXT: &str = \"decoy\";\nfn caller() { #[path = \"child.rs\"] mod inner; Violation { rule: inner::RULE_TEXT }; }",
+        ),
+        ("child.rs", "pub const RULE_TEXT: &str = \"actual\";"),
+    ];
+    assert_ast_rules(ast_fixture(&child, false).scan(), &["actual"]);
 }
