@@ -564,6 +564,12 @@ impl HeldDirectory {
     }
 }
 
+impl AsFd for HeldDirectory {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
 /// `past_pin` maps `NotFound` from `step` to `Other` so callers can distinguish a failed step behind a pin from a missing entry.
 pub(crate) fn past_pin(step: &'static str) -> impl Fn(io::Error) -> io::Error {
     move |error| match error.kind() {

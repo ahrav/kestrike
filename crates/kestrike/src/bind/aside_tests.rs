@@ -76,7 +76,7 @@ fn inode(at: &Path) -> u64 {
 
 fn run(state: &Path) -> (Result<usize, Unmoved>, Vec<String>) {
     let mut lines = Vec::new();
-    let ended = move_kept(state, &mut |moved| lines.push(moved.to_string()));
+    let ended = move_kept(state, &mut |line| lines.push(line));
     (ended, lines)
 }
 

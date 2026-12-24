@@ -411,7 +411,7 @@ mod wc_tests;
 #[cfg(test)]
 mod wc_value_equals_tests;
 
-pub use aside::{ESCALATE, Moved, Unmoved, move_kept};
+pub use aside::{ESCALATE, Unmoved, move_kept};
 pub use authority::FreshRecords;
 #[cfg(test)]
 pub(crate) use authority::private_read;

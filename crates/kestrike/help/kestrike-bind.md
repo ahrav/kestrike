@@ -770,7 +770,13 @@ are `mappings`, `authority`, `authority-refused-<digest>`,
 `standbys-<n>`, `volume-<id>`, `page-<n>-<n>` and `watermark` in
 `soak-store`. The run takes every entry at such a name, an entry that the
 lock's sweep removes among them, so a record that an earlier build
-published under such a name stays, under its new name.
+published under such a name stays, under its new name. One entry stays
+for a sweep: a staged `watermark` of the store's user with one name whose
+bytes the store's own sweep proves whole. That sweep removes it at the
+store's next open, once it has written the log beside it back and synced
+that log, and a rename does neither. For it the run prints
+`left the staging entry "watermark.tmp" in "<directory>" for the store's next open, whose sweep writes the log beside it back and removes the entry`
+on standard output, opens that log for reading alone, and counts no move.
 
 The run holds the state directory's path to the rule a bind holds it to,
 with the directory's owner in the place of root, and takes the directory's
@@ -864,7 +870,9 @@ of a later run: a `kestrike-soak` run still makes its receipt check and
 its other checks. A lab build's `reset` removes each regular file of
 `soak-store`, and each regular file of the state directory whose name
 opens with `authority-refused-` or `authority-unconfirmed-`, a `.legacy`
-file among them.
+file among them. `reset` lists both directories by names that are text,
+and ends over an entry whose name holds a byte outside UTF-8, under a
+`.legacy` name as under a staging name.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:

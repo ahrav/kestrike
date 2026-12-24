@@ -150,7 +150,7 @@ fn files_at_record_names(root: &Path) -> Result<Vec<String>, i32> {
     Ok(rows)
 }
 
-fn run_over(dir: &Path) -> Result<&'static str, String> {
+pub(super) fn run_over(dir: &Path) -> Result<&'static str, String> {
     let volume = VolumeId::new("vol-0a").unwrap();
     let held = HeldDir::open(dir).map_err(|error| error.to_string())?;
     open_in(held, owner(), &volume, Reach::Shared).map(|_| "opened")

@@ -29,6 +29,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::{self, Read as _};
+use std::os::fd::AsFd as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,7 @@ use super::{ASSIGNMENT_NAME, HOST_KEY_NAME};
 use crate::native::hosted::state_record;
 use crate::soak::store::{DirectoryLock, store_record};
 use crate::soak::{STORE_DIR, digested};
+use crate::storage::store::FileLog;
 
 pub const ESCALATE: &str = "escalate with this output to the owner of the host's bindings";
 
@@ -53,8 +55,7 @@ const DIGEST_BYTES: u64 = 16 << 20;
 /// A run tries `<name>.legacy`, then `<name>.2.legacy` through `<name>.99.legacy`.
 const LEGACY_NAMES: u32 = 99;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
+struct Entry {
     kind: &'static str,
     user: u32,
     names: u64,
@@ -64,7 +65,6 @@ pub struct Entry {
     digest: Sha,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum Sha {
     Unasked,
     Read(String),
@@ -154,8 +154,7 @@ impl io::Write for Hashed<'_> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Moved {
+struct Moved {
     directory: PathBuf,
     name: OsString,
     to: OsString,
@@ -191,6 +190,28 @@ struct Listed<'d> {
     shown: PathBuf,
     records: &'d dyn Fn(&[u8]) -> bool,
     followed: &'d dyn Fn(&[u8]) -> bool,
+    swept: &'d dyn Fn(&HeldDirectory, &OsStr, &File, &Metadata) -> bool,
+}
+
+const WATERMARK: &str = "watermark";
+
+fn log_sweeps(store: &HeldDirectory, name: &OsStr, pin: &File, meta: &Metadata) -> bool {
+    let staged = [WATERMARK.as_bytes(), super::STAGING_SUFFIX.as_bytes()].concat();
+    if name.as_bytes() != staged || !meta.is_file() || meta.len() == 0 || meta.nlink() != 1 {
+        return false;
+    }
+    if !store
+        .metadata()
+        .is_ok_and(|store| store.uid() == meta.uid())
+    {
+        return false;
+    }
+    let judged = reopened(name, pin, false)
+        .and_then(|file| FileLog::staged_bytes(&file, |_| true))
+        .and_then(|bytes| {
+            FileLog::in_dir(store.as_fd(), WATERMARK)?.judged(store.as_fd(), bytes, false)
+        });
+    matches!(judged, Ok(Some(_)))
 }
 
 struct Pinned<'d> {
@@ -259,12 +280,13 @@ fn store_of(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
 }
 
 impl<'d> Listed<'d> {
-    fn pinned(&'d self, causes: &mut Vec<String>) -> Vec<Pinned<'d>> {
+    fn pinned(&'d self, causes: &mut Vec<String>, awaited: &mut Vec<String>) -> Vec<Pinned<'d>> {
         let Self {
             directory,
             shown,
             records,
             followed,
+            swept,
         } = self;
         let mut names = match staging_names(directory, records) {
             Ok(names) => names,
@@ -296,6 +318,12 @@ impl<'d> Listed<'d> {
             if meta.file_type().is_symlink() && followed(name.as_bytes()) {
                 let link = "a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well";
                 causes.push(left(&name, shown, link));
+                continue;
+            }
+            if swept(directory, &name, &pin, &meta) {
+                awaited.push(format!(
+                    "left the staging entry {name:?} in {shown:?} for the store's next open, whose sweep writes the log beside it back and removes the entry"
+                ));
                 continue;
             }
             let read = Entry::read(&name, &pin, &meta);
@@ -393,7 +421,7 @@ impl Pinned<'_> {
 /// for a symbolic link under FOLLOWED-LINK, and for a first rename that fails or whose staging name links
 /// another file than its pin. [`Unmoved::Stopped`] for the same rename failures after a successful rename,
 /// for a rename whose following check fails, and for a directory sync that fails.
-pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(&Moved)) -> Result<usize, Unmoved> {
+pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize, Unmoved> {
     admitted(state_dir).map_err(|cause| Unmoved::Refused(vec![cause]))?;
     let lock = OwnerLock::acquire_unswept(state_dir)
         .map_err(|error| Unmoved::Refused(unlocked(state_dir, error)))?;
@@ -417,6 +445,7 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(&Moved)) -> Result<usize
         shown: state_dir.to_owned(),
         records: &state_name,
         followed: &digested,
+        swept: &|_, _, _, _| false,
     }];
     if let Some(store) = &store {
         listed.push(Listed {
@@ -424,15 +453,17 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(&Moved)) -> Result<usize
             shown: store_shown.clone(),
             records: &store_record,
             followed: &|_| true,
+            swept: &log_sweeps,
         });
     }
-    let mut causes = Vec::new();
+    let (mut causes, mut awaited) = (Vec::new(), Vec::new());
     let pinned: Vec<Pinned<'_>> = (listed.iter())
-        .flat_map(|listed| listed.pinned(&mut causes))
+        .flat_map(|listed| listed.pinned(&mut causes, &mut awaited))
         .collect();
     if !causes.is_empty() {
         return Err(Unmoved::Refused(causes));
     }
+    awaited.into_iter().for_each(&mut *told);
     let mut moved = 0;
     for entry in pinned {
         let to = match entry.renamed() {
@@ -442,12 +473,13 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(&Moved)) -> Result<usize
             Renamed::Unconfirmed(cause) => return Err(Unmoved::Stopped(moved + 1, cause)),
         };
         moved += 1;
-        told(&Moved {
+        let moved = Moved {
             directory: entry.shown.to_owned(),
             name: entry.name,
             to,
             read: entry.read,
-        });
+        };
+        told(moved.to_string());
     }
     for Listed {
         directory, shown, ..

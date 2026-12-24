@@ -853,7 +853,7 @@ impl FileLog {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
-            match self.judged(directory, Self::staged_bytes(file, |_| true)?)? {
+            match self.judged(directory, Self::staged_bytes(file, |_| true)?, true)? {
                 None => Ok(false),
                 Some(None) => Ok(true),
                 Some(Some((live, held))) => self.written_back(&live, &held).map(|()| true),
@@ -874,6 +874,7 @@ impl FileLog {
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
         staged: Vec<u8>,
+        write: bool,
     ) -> io::Result<Option<Option<Live>>> {
         let converted = match Staged::of(&staged) {
             Staged::Unproved => return Ok(None),
@@ -882,7 +883,7 @@ impl FileLog {
             Staged::Converted(marks, slots) => Some((marks, slots)),
         };
         drop(staged);
-        let (live, held, beside, capacity) = self.beside(directory)?;
+        let (live, held, beside, capacity) = self.beside(directory, write)?;
         match converted.is_some_and(|(marks, slots)| beside != marks || capacity != slots) {
             true => Ok(None),
             false => Ok(Some(Some((live, held)))),
@@ -892,6 +893,7 @@ impl FileLog {
     fn beside(
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
+        write: bool,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
         let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
             Some(_) => error,
@@ -912,7 +914,7 @@ impl FileLog {
             )
         })?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let file = held.regular_placed(&self.name, true).map_err(refused)?;
+        let file = held.regular_placed(&self.name, write).map_err(refused)?;
         let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
         let (mark, _, slots, _) = Watermark::decode_slots(&bytes)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;

@@ -22,10 +22,10 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, ESCALATE, EarlierBoot, EniClass,
     EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging,
-    KernelFault, ManifestStep, MappingsError, ModuleLine, Moved, PathFault, Released,
-    StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, VFIO_MODULES, VfioPosture, WcError,
-    WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
-    move_kept, prepare_state_dir, serial_of, shell_word,
+    KernelFault, ManifestStep, MappingsError, ModuleLine, PathFault, Released, StateDirFault,
+    StateDirRefusal, SysfsKernel, Unmoved, VFIO_MODULES, VfioPosture, WcError, WcManifest,
+    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path, move_kept,
+    prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -1701,7 +1701,7 @@ fn moved_kept(state_dir: &Path) -> u8 {
     {
         return 1;
     }
-    let mut told = |moved: &Moved| said(std::io::stdout(), format!("{moved}\n"));
+    let mut told = |line: String| said(std::io::stdout(), format!("{line}\n"));
     match move_kept(state_dir, &mut told) {
         Ok(moved) => {
             said(

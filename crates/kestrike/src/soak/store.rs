@@ -1902,8 +1902,11 @@ fn unguarded(
             .and_then(|file| FileLog::staged_bytes(&file, own));
         let judged = read.and_then(|bytes| match bytes.is_empty() {
             true => Ok(Some(None)),
-            false => FileLog::in_dir(store.dir.0.as_fd(), "watermark")?
-                .judged(store.dir.0.as_fd(), bytes),
+            false => FileLog::in_dir(store.dir.0.as_fd(), "watermark")?.judged(
+                store.dir.0.as_fd(),
+                bytes,
+                true,
+            ),
         });
         match judged {
             Err(error) if Misplaced::of(&error).is_some() => Err(error),
