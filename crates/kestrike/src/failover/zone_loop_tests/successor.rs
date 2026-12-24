@@ -307,6 +307,30 @@ fn a_successor_takes_the_designation_once_its_own_wait_entry_stands() {
     assert_eq!(state_of(survey.plan(), 1), PROTECTED);
 }
 
+#[test]
+fn a_successor_with_no_wait_entry_takes_no_designation_behind_a_survey_gap() {
+    let (mut cell, silent, successor) = succeeding(6);
+    cell.fixture.stopped.insert((successor.get(), 1));
+    for _ in 0..4 {
+        tick(&mut cell);
+    }
+    assert!(cell.volume(1).enrolled(successor).is_some());
+    cell.now_us += 40 * super::observe::S;
+    for at in 0..8 {
+        let (survey, named, slot) = tick(&mut cell);
+        let steps = kinds(&survey);
+        assert!(
+            steps.iter().all(|step| step.0 != "designate"),
+            "tick {at}: {steps:?}"
+        );
+        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+    }
+    cell.fixture.stopped.remove(&(successor.get(), 1));
+    let (survey, named, _) = tick(&mut cell);
+    assert_eq!(kinds(&survey), [("designate", successor)]);
+    assert_eq!(named, Some(successor));
+}
+
 /// The first standby keeps its enrolled attach and no waiting process, and the successor's process stops behind
 /// its designation. The successor reads `Protected` for its own bound and then `StandbySilent`, and it stays
 /// named: the first standby is no candidate, and its attach closes the volume to a third host. A plan that passes

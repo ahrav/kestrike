@@ -731,6 +731,17 @@ fn role_entry(
     listed
 }
 
+fn wait_entry(shard: u32, volume: VolumeId) -> VolumeEntry {
+    VolumeEntry {
+        phase: Some(OwnerPhase::Standby),
+        ..role_entry(
+            shard,
+            volume,
+            crate::failover::report::RecordedRole::Standby,
+        )
+    }
+}
+
 /// Shards 1 to `shards` under `OWNER` name no standby and have no census entry. Host 12, the one candidate, holds
 /// an enrolled live attach of each active volume and reports `attachments` with the entries `listed`.
 fn live_on_12(shards: u32, attachments: Gauge, listed: Vec<VolumeEntry>) -> Scene {
@@ -998,9 +1009,8 @@ fn an_entry_host_s_attach_request_waits_for_the_slot_its_host_s_debt_owes() {
     let enrolled_and_listed = |used: u64| {
         let mut scene = displacing(used);
         enrolled(&mut scene.shards[0].active, host(12));
-        let standby = crate::failover::report::RecordedRole::Standby;
         let report = scene.reports.get_mut(&12).unwrap();
-        report.entries = vec![role_entry(1, volume(1), standby)];
+        report.entries = vec![wait_entry(1, volume(1))];
         scene
     };
     let designation = Step::Designate {
@@ -6146,6 +6156,8 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
         )]);
         scene.shards[0].active.volume = volume(1);
         scene.census = census_of(&[(shard_record(1, slot_owner, None), 12)]);
+        let waiting = wait_entry(1, volume(1));
+        scene.reports.get_mut(&12).unwrap().entries.push(waiting);
         change(&mut scene);
         scene.plan()
     };
@@ -6157,7 +6169,8 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
     let plan = displaced(OWNER, &|_| {});
     assert_eq!(plan.steps, [designate], "control");
     let plan = displaced(OWNER, &|scene| {
-        let full = report_of(host(12), Gauge::known(0, 64), Gauge::known(2, 2));
+        let mut full = report_of(host(12), Gauge::known(0, 64), Gauge::known(2, 2));
+        full.entries.push(wait_entry(1, volume(1)));
         scene.reports.insert(12, full);
     });
     let enrolled = ShardState::Enrolling {
@@ -6207,6 +6220,43 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
         assert_eq!(state_of(&plan, 1).0, ShardState::Protected);
         assert!(plan.steps.is_empty(), "{:?}", plan.steps);
     }
+}
+
+#[test]
+fn a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wait_entry_stands() {
+    let displaced = |waits: bool| {
+        let mut scene = Scene::new(vec![records(
+            1,
+            OWNER,
+            Some(13),
+            lineage(&[(host(12), c_pair())]),
+        )]);
+        scene.shards[0].active.volume = volume(1);
+        scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+        drain(&mut scene, 13);
+        if waits {
+            let waiting = wait_entry(1, volume(1));
+            scene.reports.get_mut(&12).unwrap().entries.push(waiting);
+        }
+        scene.plan()
+    };
+    let designate = Step::Designate {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&shard_record(1, OWNER, Some(13))),
+    };
+    assert_eq!(displaced(true).steps, [designate]);
+    let held = displaced(false);
+    let enrolled = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Enrolled,
+        host: host(12),
+    };
+    assert_eq!(
+        state_of(&held, 1),
+        (enrolled, Some(Blocker::NoEligibleHost))
+    );
+    assert!(held.steps.is_empty(), "{:?}", held.steps);
 }
 
 #[test]
@@ -6291,6 +6341,13 @@ fn a_resumed_bare_reservation_records_no_attach_past_the_in_flight_limit() {
     ]);
     attaching.shards[0].active.volume = volume(1);
     attaching.census = census_of(&[(shard_record(1, OWNER, None), 16)]);
+    let waiting = wait_entry(1, volume(1));
+    attaching
+        .reports
+        .get_mut(&16)
+        .unwrap()
+        .entries
+        .push(waiting);
     let plan = attaching.plan_under(&one);
     assert_eq!(plan.inflight, 1);
     assert!(reserves(&plan).is_empty());

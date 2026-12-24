@@ -1098,7 +1098,9 @@ impl<'a> Zone<'a> {
             waits(entry) && (entry.shard, entry.volume) == (record.shard, record.active)
         };
         let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
-        self.silent(records).is_none()
+        let displaces = (record.standby)
+            .is_some_and(|named| named != host && self.verdict(named) == HostEvidence::Live);
+        !displaces
             || records.active.enrolled(host).is_none()
             || report.is_some_and(|report| report.entries.iter().any(wait))
     }

@@ -278,6 +278,7 @@ fn moved_inside_the_designation(cell: &mut Cell) -> (Host, Host) {
 fn a_slot_moved_to_a_live_host_inside_a_designation_designates_that_host_over_the_named_standby() {
     for slot_host_rule in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         cell.slot_host = slot_host_rule;
         let (first, next) = moved_inside_the_designation(&mut cell);
         let before = cell.shard(1);
@@ -474,6 +475,7 @@ fn reserved_by_a_blind_second(cell: &mut Cell, second: &mut Second) -> (Host, Ho
 fn a_second_loops_healed_loss_verdict_leaves_both_loops_converging_on_the_slots_host() {
     for slot_host_rule in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         cell.slot_host = slot_host_rule;
         let mut second = Second::open(&cell);
         second.slot_host = slot_host_rule;
@@ -620,6 +622,7 @@ fn a_failed_slot_host_yields_its_slot_to_the_named_standby_only_on_its_loss() {
 fn an_owner_bump_inside_the_displacement_retargets_the_slots_host_and_converges() {
     for slot_host_rule in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         cell.slot_host = slot_host_rule;
         let (first, next) = moved_inside_the_designation(&mut cell);
         let mut client = owner(cell.store());
@@ -670,6 +673,7 @@ fn an_owner_bump_inside_the_displacement_retargets_the_slots_host_and_converges(
 fn a_takeover_by_the_displaced_standby_wins_or_loses_by_the_shards_exact_version_write() {
     for takeover_first in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         let (first, next) = moved_inside_the_designation(&mut cell);
         let designating =
             |step: &Step| matches!(*step, Step::Designate { host, .. } if host == next);
