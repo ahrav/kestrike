@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
-use std::{fs::File, io, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{ffi::CString, fs::File, io, os::unix::ffi::OsStrExt, path::Path};
 
 #[cfg(target_os = "linux")]
 use crate::python::hexdigest;
@@ -14,7 +14,7 @@ use crate::tools::json_field::document::{Stop, read};
 #[cfg(target_os = "linux")]
 pub(super) use crate::verify_receipts::{DESCRIPTORS, on_procfs};
 #[cfg(target_os = "linux")]
-use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, reopened_within};
+use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, open_at, reopened_within};
 use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
 
 const CASES: usize = 9;
@@ -150,11 +150,18 @@ pub(super) fn entry(
     procfs: impl Fn(&File) -> io::Result<bool>,
     file: &OsStr,
 ) -> Result<Entry, Unopened> {
-    let held = File::options()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(file)
-        .map_err(Unopened::Named)?;
+    let name = CString::new(file.as_bytes()).map_err(|_| {
+        Unopened::Named(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file name contained an unexpected NUL byte",
+        ))
+    })?;
+    let held = loop {
+        match open_at(None, &name, libc::O_PATH) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            opened => break opened.map_err(Unopened::Named)?,
+        }
+    };
     let named = held.metadata().map_err(Unopened::Status)?;
     if named.file_type().is_symlink() {
         return Err(Unopened::Named(io::Error::from_raw_os_error(libc::ELOOP)));
