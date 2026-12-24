@@ -2616,7 +2616,7 @@ fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
             uncertified: 16,
         },
         step: 2,
-        margin: 1,
+        margin: 5,
     }
 }
 
