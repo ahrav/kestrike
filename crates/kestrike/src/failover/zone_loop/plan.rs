@@ -1157,24 +1157,28 @@ impl<'a> Zone<'a> {
         (record.standby).filter(|_| self.silent.contains(&record.shard))
     }
 
-    fn waits(&self, records: &ShardRecords, host: Host) -> bool {
+    fn wait_entry(&self, records: &ShardRecords, host: Host) -> Option<&VolumeEntry> {
         let record = &records.record;
-        let wait = |entry: &VolumeEntry| {
+        let wait = |entry: &&VolumeEntry| {
             waits(entry) && (entry.shard, entry.volume) == (record.shard, record.active)
         };
-        let entries = |host: Host| {
-            let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
-            report.map_or(&[][..], |report| &report.entries[..])
-        };
+        let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref())?;
+        report.entries.iter().find(wait)
+    }
+
+    fn waits(&self, records: &ShardRecords, host: Host) -> bool {
+        let record = &records.record;
         let waiting = |named: Host| {
-            let named_wait = |entry: &VolumeEntry| wait(entry) && entry.named == Some(true);
-            entries(named).iter().any(named_wait)
+            let entry = self.wait_entry(records, named);
+            entry.is_some_and(|entry| entry.named == Some(true))
         };
         let displaces = (record.standby).is_some_and(|named| {
             let unproven = !waiting(named) || self.silenced.contains(&record.shard);
             named != host && self.verdict(named) == HostEvidence::Live && unproven
         });
-        !displaces || records.active.enrolled(host).is_none() || entries(host).iter().any(wait)
+        !displaces
+            || records.active.enrolled(host).is_none()
+            || self.wait_entry(records, host).is_some()
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
@@ -1202,8 +1206,8 @@ impl<'a> Zone<'a> {
     /// target, its host has not failed and the shard is not `stalled`, and a host the record names standby still
     /// needs enrollment, its live attach or the attach it records next holding no enrolled pair and no `Closed`
     /// bound on a volume that accepts census reservations, and its live attach standing outside the context's stuck
-    /// and overdue sets. Beside a silent standby, a slot host whose pair is enrolled holds an in-flight unit only
-    /// while its report holds the host's wait entry (`Zone::waits`). A named standby's attach is
+    /// and overdue sets. A slot host that is enrolled beside another named standby holds an in-flight unit only
+    /// while its held report contains its wait entry for the shard and its active volume. A named standby's attach is
     /// never ended as stuck and takes requests past the stuck bound, so its entry in either set is what returns its
     /// unit to the tick's other starts. Such a slot keeps its unit where the context's units hold it, and asks for
     /// one otherwise (UNITS): a clause that fails on one survey and holds on a later one gives the slot no unit
@@ -1232,6 +1236,11 @@ impl<'a> Zone<'a> {
                 && Closed::reserving(volume, record.owner, host, self.bounds.bounds()).is_none()
                 && !waited(host)
         };
+        let idle = |host: Host| {
+            (record.standby).is_some_and(|named| named != host)
+                && volume.enrolled(host).is_some()
+                && self.wait_entry(records, host).is_none()
+        };
         let slot = self.census.slot(record.shard).filter(|slot| {
             record.reach == Reach::Shared
                 && slot.target == Target::of(record)
@@ -1241,7 +1250,7 @@ impl<'a> Zone<'a> {
                 && !(self.hosts.get(&slot.host))
                     .is_some_and(|view| Self::unwithdrawn(view, records))
                 && !(self.hosts.get(&slot.host)).is_some_and(|view| self.undated(view, records))
-                && self.waits(records, slot.host)
+                && !idle(slot.host)
         })?;
         let kept = (self.units).contains(&(record.shard, slot.host, slot.target));
         Some((slot, if kept { Claim::Kept } else { Claim::Asks }))
