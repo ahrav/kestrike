@@ -38,8 +38,8 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::{Fail, Log, Op};
 use crate::storage::volume_fixture::{attached, config_for, facts_for};
 use crate::storage::{
-    AttachShape, BufferArena, CommandToken, CpuSet, EngineBudget, Native, Operation, OsCode,
-    PoolKind, Region, RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
+    AttachShape, BufferArena, CommandToken, CpuSet, EngineBudget, Native, OsCode, PoolKind, Region,
+    RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
 };
 
 const EBS: AttachShape = AttachShape::EBS;

@@ -40,8 +40,4 @@ impl Stepped {
         self.at.set(at.saturating_add(self.step));
         at
     }
-
-    pub(crate) fn reads_left(&self) -> u64 {
-        self.left.get()
-    }
 }
