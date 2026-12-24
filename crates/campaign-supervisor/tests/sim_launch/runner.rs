@@ -262,6 +262,10 @@ const CASES: &[(&str, fn())] = &[
         a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written,
     ),
     (
+        "a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_signal",
+        a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_signal,
+    ),
+    (
         "counts_with_no_decision_is_incomplete",
         counts_with_no_decision_is_incomplete,
     ),
