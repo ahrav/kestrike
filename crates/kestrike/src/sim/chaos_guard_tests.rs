@@ -25,7 +25,7 @@
 //! one. The attempt guard follows such a path in the one form that the
 //! closed-clients guard's walk follows (`clients_closed_tests`), to a file
 //! of the map that guard reads, and reads the file as it reads the
-//! crate's own. Every other path of the non-test source that leaves `src`
+//! crate's own. Every other path of the product source that leaves `src`
 //! is a finding: one in another form or place, one that names a file
 //! outside that map, an absolute one, and each `include!`. So is a path
 //! that names again a directory it has left, one that leaves `src` and
@@ -48,8 +48,9 @@
 //! own declarations followed the same way, and a declaration there whose
 //! file the guard cannot name is a finding. In a file under `src` such a declaration is
 //! a finding where its `path` leaves `src` or is one the walk does not
-//! read, and so is a test-only `include!` that leaves `src`, whether the
-//! walk reads the file or only test builds compile it: the macro fires in
+//! read, and so is an `include!` that such a build leaves out and that
+//! leaves `src`, whether the walk reads the file or that build leaves out
+//! the whole of it: the macro fires in
 //! test builds, and the
 //! catalog guard reads `src` alone. For the same reason the attempt guard
 //! holds each file it reaches outside `src` to no mention of `chaos`. A
@@ -800,7 +801,8 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// written. So is an import that renames `include`: the walk reads no call
 /// under the new name.
 ///
-/// A declaration inside a skipped range, which only a test build compiles,
+/// A declaration inside a skipped range, which a build with `test` off and
+/// the `measure` feature off leaves out,
 /// is not walked for attempts. In a file under `src` it is not handed over:
 /// the walk still reads such a range
 /// for its paths, since the macro `chaos` fires in test builds and the
@@ -808,7 +810,7 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// leaves `src` is a finding, in the followed form too, and so is each
 /// `path` the walk does not read and an `include!` with no string literal.
 /// In a file outside `src` such a declaration is resolved as any other of
-/// that file and handed over as one that a test build alone compiles, for
+/// that file and handed over as one that such a build leaves out, for
 /// [`compiled`] to read the file it names; where the walk cannot name that
 /// file, by a `path` it does not read or does not follow or an `include!`
 /// with no string literal, the declaration is a finding as under `src`.
@@ -1010,12 +1012,13 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// path that names no file of `files` under `src`, a declaration that
 /// resolves to no file or that the walk does not read, a file whose first
 /// line the compiler drops (`clients_closed_tests::dropped_line`), a
-/// followed path out of `src` to a file outside `files`, a test-only
-/// declaration whose `path` leaves `src`, in a file the walk reads or in a
+/// followed path out of `src` to a file outside `files`, a declaration
+/// inside a skipped range whose `path` leaves `src`, in a file the walk
+/// reads or in a
 /// file under `src` that it does not reach, and a file whose skipped
 /// ranges reach their block's end past an open `<`. Beside those files it
-/// gives each file outside `src` that a test build alone compiles: the
-/// file that a declaration inside a skipped range of a file outside `src`
+/// gives each file outside `src` that a declaration inside a skipped
+/// range of a file outside `src`
 /// names, and each file that a declaration of such a file names in turn.
 /// Such a file is read whole as a skipped range is, so no attempt is
 /// counted in it, and it is held as each reached file outside `src` is; a
@@ -1047,8 +1050,8 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
         .map(|file| (file, parent(file).to_owned(), false))
         .collect();
     let mut units: BTreeMap<&str, Compiled<'a>> = BTreeMap::new();
-    // The files outside `src` that a test-only declaration names, each read
-    // whole as a skipped range is.
+    // The files outside `src` that a declaration inside a skipped range
+    // names, each read whole as a skipped range is.
     let mut tests: BTreeMap<&str, Compiled<'a>> = BTreeMap::new();
     let mut walked = BTreeSet::new();
     while let Some((file, owned, gated)) = pending.pop() {
@@ -1101,8 +1104,8 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
             }
         }
     }
-    // A file under `src` that the walk does not reach is compiled by a test
-    // build alone, where any build compiles it, so the whole of it is read
+    // A file under `src` that the walk does not reach is left out of a build
+    // with `test` off and the `measure` feature off, so the whole of it is read
     // as a skipped range is. It is taken as one that owns its directory,
     // the shallowest directory its declarations can resolve against. Its
     // first line is asked of every such file, since behind a dropped line
@@ -2366,7 +2369,8 @@ fn each_attempt_fixture_fails_its_own_rule() {
             .each_ref()
             .map(|(_, _, finding)| vec![format!("storage/mod.rs: {finding}")])
     );
-    // A declaration that only a test build compiles is not walked, and the
+    // A declaration that a build with `test` off and the `measure` feature
+    // off leaves out is not walked, and the
     // macro fires in test builds alone. In a file under `src` a test-only
     // `path` or `include!` that leaves `src` is a finding: in a file the
     // walk reads, in a file under `src` that only a test-only declaration
@@ -2376,14 +2380,14 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // it would leave `src` from the file's directory and stays under it from
     // the inline module that holds it. An `include!` there with no string
     // literal is a finding, and so is a first line that the compiler drops
-    // in a file only a test build compiles, whether or not that file's text
+    // in a file under `src` that the walk does not reach, whether or not that file's text
     // holds the letters `path` or `include`: behind such a line the tokens
     // read a qualified call of the macro as part of a comment, and a walk
     // that asked the line of the files it reads for their paths alone
     // passes the last tree. An import there that renames `include` is a
     // finding: a call under the new name takes in a file the walk does not
-    // read. A file that only a test build
-    // compiles is read where it holds an `include!` and no `path`, and it
+    // read. A file under `src` that the walk does not reach
+    // is read where it holds an `include!` and no `path`, and it
     // owns its directory: a `path` below its inline module leaves `src`
     // from there, where it would stay under `src` from a directory of the
     // file's name. A walk that passed such a
