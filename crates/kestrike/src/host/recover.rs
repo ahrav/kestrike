@@ -1047,7 +1047,8 @@ where
             _ => None,
         };
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
-            let attempt = recovery.takeover(now());
+            let read_us = now();
+            let attempt = recovery.takeover(read_us);
             let refusals = match (arrived.is_some(), recorded(&holder, volume, shard)) {
                 (true, _) => recovery.refusals(),
                 (false, false) => recovery.checked(false),
@@ -1059,7 +1060,7 @@ where
             let refused = refusals >= LOCAL_REFUSALS;
             let records = (volume, shard);
             let standing = standing((&holder, inputs.shard(), run), records, attempt, refused);
-            publisher.publish(standing, now());
+            publisher.publish(standing, read_us);
         }
         match read {
             Err(_) => {

@@ -22,9 +22,7 @@ use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
 use crate::failover::report::Recovery;
 use crate::failover::report::{RecoveryCheck, RecoveryNext};
 use crate::failover::restart;
-use crate::failover::restart::tests::{
-    Stored, host as owner_host, own, shard_now, store, volume_id,
-};
+use crate::failover::restart::tests::{host as owner_host, own, shard_now, store, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
     b_host, bound_record, c_host, c_pair, d_host, designate, fence_page_zero, holder_of, holder_on,

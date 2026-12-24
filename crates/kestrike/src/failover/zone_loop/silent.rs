@@ -141,7 +141,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
             let yields = self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS;
-            if yields && (owner_unread || live(holder)) && live(standby) {
+            if yields && live(holder) && live(standby) {
                 silent.insert(held.shard);
             }
             let owner = owner_of(holder);

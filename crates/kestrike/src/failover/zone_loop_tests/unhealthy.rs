@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::failover::records::Host;
 use crate::failover::report::Health;
 use crate::failover::sim::host;
@@ -8,6 +6,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 
 use super::actuate::{Cell, take_over};
 use super::survey::state_of;
+use super::units::slot_host;
 
 type Row = (ShardState, Option<Blocker>);
 
@@ -179,10 +178,7 @@ fn a_census_entry_s_host_that_reads_unhealthy_takes_no_step_until_a_report_reads
     let mut cell = Cell::new(6, 1);
     cell.fixture.waiting = true;
     cell.run_until(80, Cell::designated);
-    let slot = |cell: &Cell| {
-        let census = super::actuate::census_of(cell.store()).unwrap();
-        census.slot(super::actuate::shard(1)).map(|slot| slot.host)
-    };
+    let slot = |cell: &Cell| slot_host(cell, 1);
     let first = cell.shard(1).standby.unwrap();
     cell.lose(first.get());
     cell.run_until(40, |cell| slot(cell).is_some_and(|host| host != first));
@@ -194,15 +190,13 @@ fn a_census_entry_s_host_that_reads_unhealthy_takes_no_step_until_a_report_reads
     }
     assert!(cell.volume(1).live(entry).is_some());
     cell.unenrolled.clear();
-    let mut taken = BTreeMap::new();
     for at in 0..8 {
         let (survey, _) = cell.tick();
-        taken.insert(at, steps(&survey));
+        assert_eq!(steps(&survey), [0u32; 0], "tick {at}");
         assert_eq!(cell.shard(1).standby, Some(first), "tick {at}");
         assert_eq!(slot(&cell), Some(entry), "tick {at}");
     }
     assert!(cell.volume(1).enrolled(entry).is_some());
-    assert!(taken.values().all(Vec::is_empty), "{taken:?}");
     declare(&mut cell, &[entry.get()], Health::Healthy);
     cell.run_until(10, |cell| cell.shard(1).standby == Some(entry));
 }
@@ -219,10 +213,7 @@ fn the_successor_of_a_standby_that_yields_as_unhealthy_is_designated_once_its_ow
         .stopped
         .extend(others.map(|number| (number, 1)));
     declare(&mut cell, &[named.get()], Health::Unhealthy);
-    let slot = |cell: &Cell| {
-        let census = super::actuate::census_of(cell.store()).unwrap();
-        census.slot(super::actuate::shard(1)).map(|slot| slot.host)
-    };
+    let slot = |cell: &Cell| slot_host(cell, 1);
     let enrolled = |cell: &Cell| {
         slot(cell).is_some_and(|host| host != named && cell.volume(1).enrolled(host).is_some())
     };

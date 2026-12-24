@@ -2144,7 +2144,9 @@ reads live and whose report does not read `health` `unhealthy`, it reads the sta
 its candidate rules, names another standby, with no act of a person. Where the owner's host is lost or its report
 reads unhealthy the loop counts no silence, each nomination of that standby is refused at its local check, and the
 shard has no owner: read it by the ownership guide ([RB-route-ownership](RB-route-ownership.md)) and escalate to
-`{escalation_owner}` with the entry. The host keeps its attach of the volume and its enrolled pair.
+`{escalation_owner}` with the entry. The host keeps its attach of the volume and its enrolled pair. While its record
+refuses it stays a candidate of a start that displaces no named standby, so the plan can name it again there, and
+the loop then replaces it again at that bound.
 
 Repairing a host-local record: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the entry. The
 reason is the code's: it holds no act for it. One function writes the record, inside an enrollment

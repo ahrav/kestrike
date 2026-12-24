@@ -560,7 +560,7 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
             true => cell.lose(record.owner.get()),
             false => cell.silent.push(record.owner.get()),
         }
-        for at in 0..60 {
+        for at in 0..70 {
             let (survey, named, slot) = tick(&mut cell);
             assert_eq!(state_of(survey.plan(), 1), PROTECTED, "{gone}: tick {at}");
             assert_eq!(
