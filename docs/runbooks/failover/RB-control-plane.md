@@ -973,7 +973,9 @@
   its memory from the write it spends on it until that receipt write commits or the entry ends in another way
   that ABANDON-OWED states ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 reads that rule). On this tree the service actuates no step, so `owed` reads 0 on every tick. A
   restarted loop starts at 0 as well: it holds no entry of an earlier run, and it reads a receipt whose abandon
-  that run owed as a rejection, which waits for the operator ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2).
+  that run owed as a rejection, which waits for the operator until the volume reads lost again on a complete view
+  over the loss run, where the loop abandons it anew over a retired record that is paired with the shard
+  ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2).
 - **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until the settle time passed and each source
   read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host
   in the zone.
@@ -986,8 +988,9 @@
   (`crates/kestrike-aws/src/ec2/actions.rs`), and the read of the provider's create errors is
   `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_provider}` and to `{escalation_owner}` with the rows, and
   stop.
-  `owed` stays above 0 over many ticks: on each of those ticks the loop held at least one abandon whose receipt
-  write had not committed, one entry that stays or one entry behind another. For an entry that stays, the
+  `owed` stays above 0 over many ticks: on each of those ticks the loop still held at least one entry, one that
+  stays or one behind another. An entry shows that the receipt's write had not returned committed to the loop,
+  and a write that committed with its reply lost leaves the entry until an actuation reads the receipt moved. For an entry that stays, the
   retirement or the receipt write keeps failing or returning an unknown
   outcome at the store, the shard's replace step waits behind the receipt's hold, a due latch or a tick's spent
   write budget, or the surveys leave the shard's records unread. The count names no shard and no cause, and at 64

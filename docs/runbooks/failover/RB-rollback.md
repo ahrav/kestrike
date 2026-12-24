@@ -100,10 +100,10 @@ in RB-wave), so a wave of that artifact does not reach the parked owner.
 The recovery block's read range holds the root versions a build's decoders read (the same table). A build of this
 revision declares reads of the root versions `0x8004` and `0x8005`. Its attach writes
 the sealed root `0x8005` only on a device admitted as sealed blocks, a device of kind `nvme` or `hdd`, and two
-builds of the crate alone attach a device of those kinds: its `measure` build and its test build. The declared
+builds of the crate alone attach a device of those kinds through the crate's SPDK driver: its `measure` build and its test build. The declared
 write range follows the Cargo feature `measure`: a build of this revision without the feature declares writes of
 `0x8004` alone, and its `measure` build declares writes of `0x8004` and `0x8005` (`FormatSet::current`). The
-crate's test build declares the range of a build without the feature, and a `measure` build of an earlier
+crate's test build without the feature declares the range of a product build, and a `measure` build of an earlier
 revision declares `0x8004` alone, so each of those two can seal a root above the range it declares
 ([a possible writer of the sealed root](#a-possible-writer-of-the-sealed-root) names them). The gate admits a rollback to a build of this revision without the feature from a build that
 reads `0x8004` and `0x8005` and declares writes within those two, a writer of `0x8005` included. That decision
@@ -167,22 +167,26 @@ generations only rise across it. A shard record that names no checkpoint where t
 ### A possible writer of the sealed root
 
 A possible writer of `0x8005` is a build that can have sealed a root of recovery block version `0x8005` on a
-device it attached. It is any of three builds:
+device it attached. It is any of four builds:
 
 - a build whose declared recovery block write range holds `0x8005`;
 - a `measure` build of the crate, built with the Cargo feature `measure` that the binary `kestrike-measure`
   requires, whatever write range it declares: one built before this revision declares `0x8004` alone;
-- a test build of the crate, whatever write range it declares: it declares the range of a build without the
-  feature.
+- a test build of the crate, whatever write range it declares: without the feature it declares the range of a
+  product build;
+- a build that attaches a volume through a driver whose attach facts state sealed blocks
+  (`BlockWrite::Sealed`), whatever write range it declares: the volume's attach takes the block write that the
+  driver's facts state, and the crate's SPDK driver states sealed blocks for an `nvme` or `hdd` device alone.
 
-A listed build whose kind cannot be told, a product build, a `measure` build or a test build, counts as a
-possible writer. Step 1's stop on the second list, step 2's hold on attaches and each later read of the two lists
+A listed build counts as a possible writer where its kind (a product build, a `measure` build or a test build)
+or the driver it attaches through cannot be told. Step 1's stop on the second list, step 2's hold on attaches and each later read of the two lists
 take a writer of `0x8005` by this definition, and so do [RB-wave](RB-wave.md) step 1's stop, its step 2's hold
-and its step 6's read, and the rollback summary of
+and its step 6's read, step 11 of [RB-activation](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) for the roots a build left on a host's devices, and the rollback summary of
 [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses). The gate's comparison reads the
-declared ranges alone (`rollout::compatible`): over the set a `measure` build of this revision declares, it
-refuses an artifact whose declared read range leaves `0x8005` out, in both directions, and over the set a test
-build or an earlier `measure` build declares, it passes that artifact in this family.
+declared ranges alone (`rollout::compatible`): beside an artifact that reads and writes `0x8004` alone, it
+refuses the set a `measure` build of this revision declares, in both directions, and passes this family for the
+set that a test build without the feature or an earlier `measure` build declares. A pass there shows no device
+free of a `0x8005` root.
 
 ### Step 1: Compare the format sets
 
