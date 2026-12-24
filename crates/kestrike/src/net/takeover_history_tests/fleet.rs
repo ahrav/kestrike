@@ -5023,7 +5023,7 @@ impl<'c> Fleet<'c> {
             self.window = false;
         }
         for flight in std::mem::take(&mut self.flights) {
-            let Some(flight) = self.landed(live, flight) else {
+            let Some(flight) = self.land_ended(live, flight) else {
                 continue;
             };
             let served_by = live[flight.at].as_ref().map(|serving| serving.tenure);
@@ -5034,7 +5034,7 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    fn landed(&mut self, live: &mut Live<'_>, mut flight: Flight) -> Option<Flight> {
+    fn land_ended(&mut self, live: &mut Live<'_>, mut flight: Flight) -> Option<Flight> {
         let sent_to = flight.get.tenure;
         let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
         if let (None, Some(serving)) = (flight.get.ended, serving) {
@@ -5231,6 +5231,11 @@ impl<'c> Fleet<'c> {
             missing,
             whole,
         } = got;
+        assert!(
+            whole || !served,
+            "a served GET surfaced its object's whole bytes"
+        );
+        assert!(!(missing && whole), "a missed GET surfaced no byte");
         match purpose {
             Purpose::Sweep => {
                 self.swept += u32::from(served);

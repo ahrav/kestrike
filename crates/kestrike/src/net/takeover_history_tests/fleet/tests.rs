@@ -2818,6 +2818,17 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
 }
 
 #[test]
+#[should_panic(expected = "a served GET surfaced its object's whole bytes")]
+fn a_settle_of_a_served_get_with_no_whole_bytes_is_refused() {
+    let config = Config::six(1);
+    let got = Got {
+        served: true,
+        ..Got::default()
+    };
+    seeded(&config).settle(0, (Purpose::Sweep, None), got);
+}
+
+#[test]
 fn the_survey_counts_an_unnamed_standby_and_panics_on_an_unreadable_record() {
     use crate::storage::store::sim::Arm;
     let config = Config::six(1);

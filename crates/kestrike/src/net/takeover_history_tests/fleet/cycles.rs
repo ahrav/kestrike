@@ -958,7 +958,7 @@ impl Fleet<'_> {
             .partition(|f| f.purpose == Purpose::Background && cells[f.at].holder == member);
         self.flights = kept;
         for flight in cut {
-            if let Some(flight) = self.landed(live, flight) {
+            if let Some(flight) = self.land_ended(live, flight) {
                 self.interrupt(flight);
             }
         }
