@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `31005fdadf0e12037ff8c03a6ffc870ee34ef9b9`, for the device kind `ebs`.
+The cited places were read at commit `cd86d274c4573b225009e09131c16a08b327d64c`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
@@ -93,8 +93,9 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   FLIP-FENCE (`crates/kestrike/src/failover/reconcile.rs`, `Reconciler::flip_to`:
   "FLIP-FENCE: `flip_to` applies `Reconciler::flip` to `fence.witness.shard` when the shard and listings"
   "satisfy the witness checks. The shard read must equal the witness's target, active volume and spare.").
-  That comment states the rule under the wrapper's name, and the documentation of `Reconciler::fenced_flip`
-  in the same file ties the two:
+  That comment states the rule under the wrapper's name. `Reconciler::fenced_flip` returns a refusal with its
+  mark of whether it came ahead of every store write, `flip_to` returns the refusal's error alone, and the
+  documentation of `fenced_flip` in the same file ties the two:
   "[`Reconciler::flip_to`], whose refusal states whether it came ahead of every store write of the flip".
   The fence is the flip's precondition (`crates/kestrike/src/failover/zone_loop/replace.rs`, FLIP-ENTRY:
   "`Reason::Spare`. A receipt at any other later generation raises a step conflict. The flip's precondition is its"
@@ -891,7 +892,7 @@ at `399ab7e0`, replay skipped such a REPLACE if its new entry failed the reader'
 under the decision it excludes the old identity first. Both orders leave the damaged history unfit to install.
 In citations
 to places outside the three records, the quoted words stand at that commit except for ten groups: nine that
-the base branch took later, and one that stands at the commit this record cites. The open qualification and close clause of EXCLUSION-BEFORE-REUSE in
+the base branch took later, and one that stands at `7874f0c859d6b3d1d0eba467f6283c7f468edd63`. The open qualification and close clause of EXCLUSION-BEFORE-REUSE in
 `crates/kestrike/src/storage/recovery/mod.rs` stand at `399ab7e0`. The words of FRONTIER and NO-SKIP and the
 comment in the body of `resolve`, quoted from `crates/kestrike/src/storage/recovery/delta_replay.rs`, and the
 cold fallback row's documentation of `fall_back` on a drop that reaches the clear stand at `d0e27e47` and not
@@ -916,12 +917,12 @@ entries, the sentence of row `unit-0-counts` on a torn unit 0 and the words of r
 forms, both of `crates/kestrike/src/storage/recovery/mod.rs`, and the two quotations of
 `crates/kestrike/src/storage/recovery/checkpoint.rs`, on the form tally and on the form the encode writes,
 with the case's name quoted from `crates/kestrike/src/storage/recovery/compact_unit_tests.rs`.
-One group stands at the commit this record cites and not at `b6dc9b3f22bd5035b2211219edddd0c165a8c165`: in
+One group stands at `7874f0c859d6b3d1d0eba467f6283c7f468edd63` and not at `b6dc9b3f22bd5035b2211219edddd0c165a8c165`: in
 the loss rows of a checkpoint unit that fails its check and of the unflushed tail of a suffix, the five
 quotations of `crates/kestrike/src/storage/recovery/checkpoint.rs` on a load's second read, from
 CONFIRM-BEFORE-COUNT, the type `Seen`, `ReplayJob::replay` and `SlotDecode::compare`, and the case's name
 quoted from `crates/kestrike/src/storage/volume/suffix_failed_tail_tests.rs`. That commit is a commit of the
-change that joins those two rows with this record's other rows, and no commit of the base branch.
+change that joined those two rows with this record's other rows.
 The guarantees keep that date unless amended by
 decision; the later wording of the close clause does not move it. At the end of 2026-12-15 (UTC), the date the
 decisions give for the guarantees and the recovery behavior retained by the 2026-12-16 decision in
