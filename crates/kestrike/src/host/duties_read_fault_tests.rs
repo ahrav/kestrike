@@ -524,6 +524,13 @@ fn live<'w>(
             exit
         },
     );
+    assert!(
+        checks_done.get(),
+        "the tenure ended {:?} ahead of its GET sweep, with {} of {} keys answered",
+        ending.exit,
+        served.len() + odd.len(),
+        keys.len()
+    );
     Ran {
         exit: ending.exit,
         served,
@@ -1056,6 +1063,10 @@ fn a_read_that_fails_once_in_a_warm_load_holds_the_start_and_the_next_start_open
         for unit in [0, 1] {
             let mut world = base.world.fork();
             let incs = recover(&mut world, (unit, Form::Always(Bad::Failed)), [1, 0]);
+            assert!(
+                incs[0].applied >= 1,
+                "root slot {unit}: the start reads the slot and its read fails"
+            );
             let served = tally(incs[0].ran(), &base.world.held, &base.ever);
             assert_eq!(served, whole(&base.world.held), "root slot {unit}");
         }
