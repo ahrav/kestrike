@@ -476,7 +476,7 @@ fn status_fields_and_fixtures() {
 
 /// `StatusReader::accept` returns `Schema { found: 3 }` for the contract's sealed schema-3 status before key lookup.
 /// A schema-3 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
-/// boot's high-water marks and accepts the schema-4 status at that sequence.
+/// boot's high-water marks and accepts the schema-5 status at that sequence.
 #[test]
 fn a_sealed_schema_3_status_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
@@ -514,7 +514,7 @@ fn a_sealed_schema_3_status_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_4_reader_reads_both() {
+fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_5_reader_reads_both() {
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9];
     let bytes = sealed(core::slice::from_ref(&part));
@@ -530,7 +530,7 @@ fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_4_reader_re
     );
     assert_eq!(
         (three.err(), calls.get()),
-        (Some(ReportError::Schema { found: 4 }), 0)
+        (Some(ReportError::Schema { found: 5 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -758,7 +758,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 16_768);
+    assert_eq!(bytes.len(), 16_832);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -838,7 +838,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 5] {
+    for found in [1, 2, 3, 4, 6] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
