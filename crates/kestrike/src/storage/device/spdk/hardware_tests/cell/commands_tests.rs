@@ -18256,16 +18256,14 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
     assert!(lifecycle(cell.dir()).is_ok(), "the check freed the lock");
 }
 
-mod lease {
-    include!("lease_tests.rs");
-}
+mod lease_tests;
 
 #[test]
 fn the_lock_file_case_takes_its_lease_request_from_the_cell_s_own_directory() {
     let root = concat!("crate::", "lease");
     let source = include_str!("commands_tests.rs");
     assert!(!source.contains(root), "the cell's cases name {root}");
-    let request = include_str!("lease_tests.rs");
+    let request = include_str!("commands_tests/lease_tests.rs");
     assert!(
         !request.contains("crate::"),
         "the request names an item of the crate"
@@ -18286,7 +18284,7 @@ fn a_lock_file_whose_open_would_block_is_an_open_error_and_no_held_lock() {
     let mut opened = std::fs::OpenOptions::new();
     let leased = opened.write(true).open(dir.join(LIFECYCLE)).unwrap();
     let fd = leased.as_raw_fd();
-    let granted = lease::granted(&leased, libc::F_WRLCK);
+    let granted = lease_tests::granted(&leased, libc::F_WRLCK);
     let granted = granted.unwrap_or_else(|refused| panic!("the lock file's lease: {refused}"));
     if !granted {
         eprintln!("skipped: the file system gives no lease on the lock file");

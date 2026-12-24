@@ -3,4 +3,4 @@
 //! Invariant: [`granted`] returns `Ok(false)` only when `F_SETLEASE` reports `EINVAL` or reports `EAGAIN` at or
 //! after [`WAIT`] on NFS or SMB.
 
-include!("storage/device/spdk/hardware_tests/cell/lease_tests.rs");
+include!("storage/device/spdk/hardware_tests/cell/commands_tests/lease_tests.rs");
