@@ -122,7 +122,11 @@ directory above it, the manifest and each approved module file must be
 root-owned and writable by root only.
 For the state directory, and for every entry on the way to it, the kernel
 must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs,
-F2FS, bcachefs or overlayfs. The state directory's file system must take
+F2FS, bcachefs or overlayfs. The manifest must be a regular file on one of
+those file system types: the tool refuses with `Manifest("file system")` a
+manifest on another type, and with `Manifest("file")` a path that names a
+symbolic link, a FIFO, a directory or a device, and a manifest whose open,
+file system type read, `fstat` or read fails. The state directory's file system must take
 an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one,
 and refuses at its `mappings` step, before any driver write, where the
 file system refuses that open. A volume owner gives `--state-dir` a 0700
@@ -659,7 +663,9 @@ and once for a failure of its sweep, as
 refusal's line and also beside a `bound` or `released` line, and the exit
 status is the bind's or the release's with them or without.
 RB-bind-volume step 3 routes the line of a kept entry, which names the
-step; the line of a failed sweep names no entry and no step.
+step unless its cause is that the mount of the entry or of its directory
+could not be read: that line ends at its cause. The line of a failed
+sweep names no entry and no step.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:
