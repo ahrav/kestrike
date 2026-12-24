@@ -60,6 +60,7 @@ struct Run {
 /// Six hosts; shard 1 has owner H2 and named standby H3.
 fn fixture() -> Fixture {
     let mut fixture = Fixture::new(6, 1);
+    fixture.waiting = true;
     warm(&mut fixture, 12);
     designate_all(&fixture);
     let record = record(&fixture);
