@@ -732,13 +732,18 @@ What the read does not see:
   and it holds its owner lock, its device locks and its record that long.
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
   The tool's exit status names the kind of its end, as its help states. Status `0`: the bind or the release
-  completed, or a release found no mappings record and printed
-  `nothing to release: the state directory "<directory>" holds no mappings record`, which shows that the
-  directory records no binding and shows no device's driver. Status `75`: the same command can pass later with
-  no change to the host, as behind `Lock(Kind(WouldBlock))` and behind an `instance metadata:` line of a service
-  out of reach; follow the line's item below, and start the command again only as that item states. Status `1`:
-  a person has to act, by the line's item below. Status `2`: the request was refused with the usage line, and
-  the tool read nothing. A unit or a script that starts the tool again does so on status `75` alone.
+  completed. Status `75`: a bind was refused ahead of every record and driver write, by
+  `Lock(Kind(WouldBlock))` or by an `instance metadata:` line of a service out of reach, and the same command
+  may pass later. Status `75` is necessary for a new start and does not permit one by itself: follow the line's
+  item below, and start the command again only as that item states. Status `1`: no caller starts the command
+  again on the status, and the line's item below names the check or the repair. Status `2`: the request was
+  refused with the usage line, and the tool read nothing. A unit or a script starts the tool again on no status
+  alone.
+  - `kestrike-bind: instance metadata: <error>`: the tool's token request to the instance metadata service
+    failed. The tool took no lock and wrote no record and no driver attribute; a bind may have made
+    `{bind_state_dir}`. With status `75` the connection timed out, was refused or found the host or the network
+    unreachable: run step 2 and this step again once `{bind_wait}` has passed, and where the line returns,
+    escalate to `{escalation_owner}` with the output. With status `1`, escalate with the output.
   - `kestrike-bind: the state directory "<directory>" does not stand, and a release makes none`, or
     `kestrike-bind: the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`:
     the tool made no directory and took no lock. The line prints the name between quotes with each byte outside

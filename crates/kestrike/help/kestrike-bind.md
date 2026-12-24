@@ -565,10 +565,10 @@ apart:
 
 | Status | Kind | Ends |
 | --- | --- | --- |
-| 0 | go | A bind or a release that completes, and a release whose state directory holds no mappings record: it prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. |
-| 1 | stop | Every refusal and failure the other rows leave. A person has to act before the same command can pass. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike: the tool reads no record for that refusal. |
+| 0 | go | A bind or a release that completes. |
+| 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
-| 75 | again | `Lock(Kind(WouldBlock))`, where another holder has a lock the tool takes, and `instance metadata: <error>` where the token request timed out, was refused or found the host or the network unreachable. The same command can pass once the holder lets go or the service answers, with no change to the host. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused or found the host or the network unreachable. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
 A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
