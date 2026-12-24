@@ -1,11 +1,26 @@
 # Stop: the follow of the chaos carrier's review rows changes frozen files and three ledger texts, and the fifteen runs of record go stale
 
 Receipts of record on `main`, read at `af7b4df165763786bbd7984b4aa8011c8bb70280` on
-2026-12-24. Request: name the run and receipt pairs a session may retire, fifteen pairs
-with 34 receipts, for one make of those runs under new run ids behind the sitting that
-approves the change's diff. The session that implements the change wrote this note ahead
-of the commits that hold the change, as step 1 of "When the receipts of record are made
-again" of `docs/agents/chaos.md` asks.
+2026-12-24. Three requests, each its own answer:
+
+1. Name the run and receipt pairs a session may retire, fifteen pairs with 34 receipts,
+   for one make of those runs under new run ids.
+2. Approve or refuse each of the three ledger texts below, which is the choice between
+   options 1 and 2. The edit of the invariant row's `oracle` is asked on its own, since
+   `chaos/approval-policy.md` keeps a change to an invariant row for the owner.
+3. Say how the make treats the fence `ks-no-workflow-file-push`, whose `stale-probe`
+   finding stands on `main`: a ruling that accepts the finding for this make, or the
+   approval of a probe that clears it. The ruling Q415 covered the make of 17 December
+   2026 and no later one.
+
+The order of step 1 of "When the receipts of record are made again" of
+`docs/agents/chaos.md` is not met. That step asks for the note pushed and answered ahead
+of the commit that makes receipts stale, from a tip that passes the contract check. The
+session that implements the change wrote this note after the change's commits and placed
+it first on the branch, and the tip that holds the note alone prints the one line of
+`main`, `stale-probe` of `ks-no-workflow-file-push`. Whether the late note is accepted is
+the owner's to say, or the named delegate's. No tip that holds a stale receipt is pushed
+ahead of that answer and of the remake.
 
 ## The change
 
@@ -77,8 +92,12 @@ change every run receipt reads `stale-receipt`: the 34 receipts of the fifteen r
 `closed-owner-live-1-1217b`, `closed-owner-live-2-1217b` and
 `closed-owner-open-fill-1217b`. The ledger texts change the digest of each scenario row,
 so each of the fifteen runs also reads `row-changed-after-run`. The five fence receipts
-under `chaos/receipts/fences/` bind no build digest and no scenario row and stay as they
-read.
+under `chaos/receipts/fences/` bind no build digest and no scenario row, so the validator
+reports none of them as stale from this change. That is no leave to run: the change
+edits files that the probe's launcher builds and runs (`scripts/tool.sh` and files under
+`crates/kestrike-tools/`), so the session fence check of "Run a scenario" of
+`docs/agents/chaos.md` probes the four other fences again at the reviewed commit and
+commits their receipts ahead of the first run.
 
 Read once on an aarch64 Linux host. On `af7b4df16576` the contract check exits 1 with one
 line, `stale-probe` of `ks-no-workflow-file-push`. On a tree that holds the change it
@@ -90,17 +109,33 @@ exits 1 with 60 lines, that one and 59 more: 34 `stale-receipt`, 15
 
 ## The route
 
-An edit under `frozen_paths` waits for a sitting of three judges, of two model families
-or more, that approves its exact diff by name under the vote rule of the entry of
-2026-12-10 under "Guidance" in `docs/DECISIONS.md`. The lead of the ticket then marks
-the pull request ready and the driver merges it by hand, behind the driver's gate on
-`main`'s tip and a passing secret scan of the pull request's exact head
-(`chaos/approval-policy.md`, "Stops for the owner"). The full commit id of that merge is
-the next freeze. No run starts from the changed tree before the sitting has approved.
+Two gates stand apart, and neither stands in for the other: the answers this note asks
+for, and the approval of the exact frozen diff. An edit under `frozen_paths` waits for a
+sitting of three judges, of two model families or more, that approves its exact diff by
+name under the vote rule of the entry of 2026-12-10 under "Guidance" in
+`docs/DECISIONS.md`. The order, for option 1 and for option 2 alike:
+
+1. the answer that names the pairs a session may retire, the answer on the three ledger
+   texts and the answer on the workflow fence;
+2. the sitting's approval of the exact frozen diff;
+3. the session fence check at the reviewed commit, with the four other fences' receipts
+   committed ahead of the first run;
+4. the fifteen runs, made again at the branch's head with `main` merged in, on the builds
+   their rows state;
+5. one commit that adds the replacements and removes the named pairs;
+6. the contract check and the receipt replay on that tip. While `stale-probe` of
+   `ks-no-workflow-file-push` stands, the contract check exits 1 and renders no claim;
+7. the push of that tip, the ready mark by the ticket's lead and the merge by the driver,
+   by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the
+   pull request's exact head (`chaos/approval-policy.md`, "Stops for the owner"). The
+   full commit id of that merge is the next freeze.
+
+No run starts from the changed tree before the sitting has approved, and the old pairs
+stay in the tree until the commit of step 5.
 
 ## Options
 
-1. **The change lands behind its sitting, and the fifteen runs are made again once.**
+1. **The change lands by the route above, and the fifteen runs are made again once.**
    The fifteen runs are made again under new run ids on the builds that "When the
    receipts of record are made again" states, behind the session's fence check, and the
    fifteen pairs above leave the tree in the commit that adds their replacements. The
@@ -121,7 +156,7 @@ the next freeze. No run starts from the changed tree before the sitting has appr
 
 ## Recommendation
 
-Option 1, since one make then serves every change. The diff is the sitting's to approve,
-and the fifteen pairs are the owner's to name for retirement, or the named delegate's.
-Filing this note retires no pair, starts no run and lets no session edit a frozen path
-on a pushed tip.
+Option 1, since one make then serves every change. The diff is the sitting's to approve.
+The fifteen pairs, the three ledger texts and the workflow fence are the owner's to
+answer, or the named delegate's, apart from the sitting. Filing this note retires no
+pair, starts no run and lets no session edit a frozen path on a pushed tip.
