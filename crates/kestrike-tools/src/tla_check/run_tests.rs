@@ -273,14 +273,14 @@ pub(in crate::tla_check) enum Reader {
 
 impl HeldClock {
     fn read(&self, reader: Reader) -> Instant {
-        let real = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let real = Instant::now();
         let origin = *state.origin.get_or_insert(real);
         if state.seen.is_none() && state.expired.is_none() {
-            if (self.gate)() {
-                state.seen = Some(real);
-            } else if real >= self.budget {
+            if real >= self.budget {
                 state.expired = Some(real);
+            } else if (self.gate)() {
+                state.seen = Some(real);
             }
         }
         let reading = match (state.seen, state.expired) {
@@ -291,6 +291,20 @@ impl HeldClock {
         state.readings.push((reader, reading));
         reading
     }
+}
+
+#[test]
+fn the_held_clock_takes_no_gate_behind_its_budget() {
+    let clock = HeldClock {
+        gate: Box::new(|| true),
+        shifts: [Duration::ZERO; 2],
+        budget: Instant::now(),
+        state: Mutex::default(),
+    };
+    clock.read(Reader::Supervisor);
+    let state = clock.state.lock().unwrap();
+    assert!(state.seen.is_none(), "the gate opened behind the budget");
+    assert!(state.expired.is_some());
 }
 
 thread_local! {
@@ -412,26 +426,36 @@ fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
         ("foreign", scratch.0.join("other")),
         ("owned", token.clone()),
     ] {
-        let mut holder = Command::new("/usr/bin/sleep")
+        sole_waiter();
+        let holder = Command::new("/usr/bin/sleep")
             .arg("30")
             .env_clear()
             .env("PATH", &carried)
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
+        let holder = Started::of(holder);
+        let id = holder.held().id();
         let stamp = scratch.0.join(format!("{arm}.pid"));
-        new_file(&stamp, format!("{}\n", holder.id()).as_bytes()).unwrap();
+        new_file(&stamp, format!("{id}\n").as_bytes()).unwrap();
         let began = Instant::now();
         let ended = std::panic::catch_unwind(|| end_holder(&stamp, &token));
         assert!(began.elapsed() < Duration::from_secs(4), "{arm}");
         assert_eq!(ended.is_ok(), arm == "owned", "{arm}");
-        let running = holder.try_wait().unwrap().is_none();
-        if arm == "foreign" {
-            assert!(running, "the foreign holder takes no signal");
-            holder.kill().unwrap();
-        }
-        let status = holder.wait().unwrap();
-        assert_eq!(status.signal(), Some(libc::SIGKILL), "{arm}");
+        let taken = if arm == "foreign" {
+            let pin = Pinned::unreaped(id);
+            let sent = pin.signal(libc::SIGTERM);
+            pin.released();
+            assert!(
+                matches!(sent, Ok(true)),
+                "the foreign holder stands: {sent:?}"
+            );
+            libc::SIGTERM
+        } else {
+            libc::SIGKILL
+        };
+        let status = holder.kept().wait().unwrap();
+        assert_eq!(status.signal(), Some(taken), "{arm}");
     }
 }
 
