@@ -556,11 +556,12 @@ mod init {
 
     /// `/proc/self/root` names the process's root, so the path reaches the configuration file through links of
     /// procfs. `init` and `run` load by the walk, which refuses such a link by name, ahead of the state
-    /// directory's creation.
+    /// directory's creation. `verdict` loads as the kernel resolves the path, so it reads the file and refuses
+    /// the zero tick the file holds, ahead of any listing.
     #[test]
-    fn init_and_run_refuse_a_configuration_path_through_a_link_of_procfs_with_exit_2() {
+    fn init_and_run_refuse_a_configuration_path_through_a_link_of_procfs_that_verdict_loads() {
         let scratch = Scratch::new("procfs");
-        let config = scratch.config(|_| {});
+        let config = scratch.config(|config| config["tick_us"] = json!(0));
         let through = Path::new("/proc/self/root").join(config.strip_prefix("/").unwrap());
         assert_eq!(fs::read(&through).unwrap(), fs::read(&config).unwrap());
         let line = format!(
@@ -576,6 +577,13 @@ mod init {
             let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
             assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
         }
+        let output = command("verdict", &through);
+        assert_eq!(output.status.code(), Some(2));
+        let line = format!(
+            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs)\n",
+            through.display()
+        );
+        assert_eq!(stderr(&output), line);
     }
 
     #[test]
@@ -589,8 +597,8 @@ mod init {
         fs::rename(scratch.path().join("directory.json"), &inside).unwrap();
         let before = fs::read(&inside).unwrap();
         let line = format!(
-            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {}, \
-             which the service writes\n",
+            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {} \
+             or is reached through it, which the service writes\n",
             state.display()
         );
         for name in ["init", "run"] {
@@ -621,8 +629,8 @@ mod init {
         scratch.config(|config| config["directory"] = json!(inside));
         fs::rename(scratch.path().join("directory.json"), &inside).unwrap();
         let line = format!(
-            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {}, \
-             which the service writes\n",
+            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {} \
+             or is reached through it, which the service writes\n",
             state.display()
         );
         for name in ["init", "run"] {

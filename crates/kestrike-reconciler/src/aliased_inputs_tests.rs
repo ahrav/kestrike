@@ -19,7 +19,8 @@ fn configured(scratch: &Scratch, edit: impl FnOnce(&mut serde_json::Value, &Path
 
 fn refusal(field: &str, state: &Path) -> String {
     format!(
-        "configuration field {field:?}: its file stands in the state directory {}, which the service writes",
+        "configuration field {field:?}: its file stands in the state directory {} or is reached through it, which \
+         the service writes",
         state.display()
     )
 }
@@ -44,6 +45,77 @@ fn a_directory_file_and_a_key_file_under_the_names_a_publish_replaces_are_refuse
     fs::rename(&outside, state.join(JSON)).unwrap();
     fs::remove_file(&link).unwrap();
     symlink(state.join(JSON), &link).unwrap();
+    let service = load(&path).expect("each input passes its own checks");
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("directory", &state));
+}
+
+/// One load passes the guard once. A link that named a key file in the state directory at the load names one
+/// outside it at the first comparison, which refuses it by the load's walk. A second comparison of the same
+/// service has no walk of the load left, and a service that `verdict`'s loader made never had one: each is
+/// refused, where a comparison of the paths as they stand would pass. A new load of the same paths passes.
+#[test]
+fn a_service_with_no_walk_of_its_load_left_does_not_pass_the_guard() {
+    const SPENT: &str =
+        "the service holds no walk of its inputs from its load: load the configuration again";
+    let scratch = Scratch::new("aliased-spent");
+    let link = scratch.path().join("key.link");
+    let path = configured(&scratch, |config, _| config["status_key"] = json!(link));
+    let state = scratch.path().join("state");
+    let outside = scratch.path().join("status.key");
+    fs::copy(&outside, state.join(SEALED)).unwrap();
+    symlink(state.join(SEALED), &link).unwrap();
+    let service = load(&path).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&outside, &link).unwrap();
+    let locked = LockedState::open(&state).unwrap();
+    let first = service.outside(&locked).unwrap_err();
+    assert_eq!(first.to_string(), refusal("status_key", &state));
+    assert_eq!(service.outside(&locked).unwrap_err().to_string(), SPENT);
+    let unguarded = load_unguarded(&path).unwrap();
+    assert_eq!(unguarded.outside(&locked).unwrap_err().to_string(), SPENT);
+    load(&path).unwrap().outside(&locked).unwrap();
+}
+
+/// A bind mount of a name the service writes puts that entry's file at the input's path, and a hard link does
+/// the same with no mount: the walk of the path passes no state directory, and the first publish replaces the
+/// entry. The guard compares each input's file with the entry at each written name. The key file's other name
+/// is replaced by a file of its own behind the load, so only the load's file is the entry there.
+#[test]
+fn an_input_that_is_the_file_at_a_name_the_service_writes_is_refused() {
+    let scratch = Scratch::new("aliased-file");
+    let path = configured(&scratch, |_, _| {});
+    let state = scratch.path().join("state");
+    let locked = LockedState::open(&state).unwrap();
+    load(&path).unwrap().outside(&locked).unwrap();
+
+    fs::hard_link(scratch.path().join("directory.json"), state.join(JSON)).unwrap();
+    let refused = load(&path).unwrap().outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("directory", &state));
+    fs::remove_file(state.join(JSON)).unwrap();
+
+    let key = scratch.path().join("status.key");
+    fs::hard_link(&key, state.join(".status.sealed.staged")).unwrap();
+    let service = load(&path).unwrap();
+    let bytes = fs::read(&key).unwrap();
+    fs::remove_file(&key).unwrap();
+    fs::write(&key, bytes).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("status_key", &state));
+}
+
+/// The path reaches the directory file by `..` from the state directory, so the only lookup the walk makes in
+/// that directory is of `..`. The load reads the file, and the guard refuses the path.
+#[test]
+fn an_input_whose_path_takes_the_parent_of_the_state_directory_from_inside_it_is_refused() {
+    let scratch = Scratch::new("aliased-parent");
+    let path = configured(&scratch, |config, state| {
+        config["directory"] = json!(state.join("..").join("directory.json"));
+    });
+    let state = scratch.path().join("state");
+    let service = load(&path).expect("the path resolves to the directory file");
+    let locked = LockedState::open(&state).unwrap();
     let refused = service.outside(&locked).unwrap_err();
     assert_eq!(refused.to_string(), refusal("directory", &state));
 }
@@ -123,7 +195,8 @@ fn a_link_that_named_a_file_in_the_state_directory_at_the_load_is_refused_behind
         let line = match field {
             Some(field) => refusal(field, &state),
             None => format!(
-                "configuration file: it stands in the state directory {}, which the service writes",
+                "configuration file: it stands in the state directory {} or is reached through it, which the \
+                 service writes",
                 state.display()
             ),
         };

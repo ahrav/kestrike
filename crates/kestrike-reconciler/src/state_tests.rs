@@ -58,10 +58,22 @@ fn a_thread_with_its_own_descriptor_table_creates_and_initializes_a_state_direct
     let path = scratch.path().join("state");
     let named = path.clone();
     let opener = std::thread::spawn(move || {
-        let unshare = libc::CLOSE_RANGE_UNSHARE;
-        // SAFETY: `close_range` takes integers alone. On success, `CLOSE_RANGE_UNSHARE` gives the calling
-        // thread a private descriptor table that retains only the descriptors open below 3.
-        let own = unsafe { libc::syscall(libc::SYS_close_range, 3_u32, u32::MAX, unshare) };
+        type Word = libc::c_long;
+        let (last, unshare) = (libc::c_uint::MAX as Word, libc::CLOSE_RANGE_UNSHARE as Word);
+        // SAFETY: the C library's `syscall` reads six long words behind the call's number, and the kernel reads
+        // the first three as integers. On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private
+        // descriptor table that retains only the descriptors open below 3.
+        let own = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as Word,
+                last,
+                unshare,
+                0 as Word,
+                0 as Word,
+                0 as Word,
+            )
+        };
         assert_eq!(own, 0, "{}", std::io::Error::last_os_error());
         State::create(&named).and_then(|state| state.init())
     });

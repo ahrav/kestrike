@@ -217,34 +217,10 @@ struct KeyFile {
     key: String,
 }
 
-/// serde's message prefix for each data error that quotes the file, with the words that stand for the error.
-const QUOTING: [(&str, &str); 3] = [
-    ("unknown field `", "an unknown field"),
-    ("unknown variant `", "an unknown variant"),
-    ("invalid type: ", "a value of the wrong type"),
-];
-
-/// The [`DirectoryError::Syntax`] of `error`. serde's text for a missing or repeated field names a field of the
-/// schema, and its text for a syntax error quotes nothing. Every other data error can quote the file, so it is
-/// reported by its kind, its line and its column: the kind of [`QUOTING`] whose prefix opens serde's text, and
-/// for any other, such as a number outside its field's range, a value its field does not take.
+/// The [`DirectoryError::Syntax`] of `error`: `file::shape`'s text, which quotes nothing of the file, an unknown
+/// field's name included.
 fn syntax(error: &serde_json::Error) -> DirectoryError {
-    let text = error.to_string();
-    let schema = ["missing field `", "duplicate field `"]
-        .iter()
-        .any(|prefix| text.starts_with(prefix));
-    if !error.is_data() || schema {
-        return DirectoryError::Syntax(text);
-    }
-    let kind = QUOTING
-        .iter()
-        .find(|(prefix, _)| text.starts_with(prefix))
-        .map_or("a value its field does not take", |(_, kind)| kind);
-    DirectoryError::Syntax(format!(
-        "{kind} at line {} column {}",
-        error.line(),
-        error.column()
-    ))
+    DirectoryError::Syntax(file::shape(error, false))
 }
 
 fn host(value: u64) -> Result<Host, DirectoryError> {

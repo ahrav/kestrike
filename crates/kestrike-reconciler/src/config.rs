@@ -56,9 +56,10 @@ pub(crate) struct Input {
     path: PathBuf,
     /// `unread` maps a path-walk failure to the `ConfigError` for this input.
     unread: fn(FileError) -> ConfigError,
-    /// The directories the loader's read of `path` returned, each held open so that its numbers name it until
-    /// [`Service::outside`] takes them.
-    loaded: Mutex<Vec<file::Passed>>,
+    /// The walk by which [`load`] opened `path`, its directories and its file held open so that their numbers
+    /// name them until [`Service::outside`] takes it; `None` behind that call and for a service of
+    /// [`load_unguarded`].
+    loaded: Mutex<Option<file::Walked>>,
 }
 
 impl Service {
@@ -72,33 +73,41 @@ impl Service {
         &self.bounds
     }
 
-    /// `outside` rejects an input whose path passed an entry of the directory held by `state` in `load`, or
-    /// passes one in this call. It compares the walks of `load` ahead of its own, so an input that `load` found
-    /// in the state directory is refused as such where a walk of this call fails. It takes the directories that
-    /// `load` held open and closes them behind their comparison, so the service keeps none of them open, and a
-    /// later call compares its own walks alone, as every call does for a service of [`load_unguarded`].
+    /// `outside` rejects an input that `state`'s directory holds: one whose path passed that directory in
+    /// `load` or passes it in this call, by a lookup of any name there, and one whose file is the entry at a
+    /// name the service writes there, as a bind mount of that entry or a hard link to it is. It takes the walks
+    /// of `load` out of the service, compares all of them ahead of its own, so an input that `load` found there
+    /// is refused as such where a walk of this call fails, and closes them on every return.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::InState`] for such an input, and [`ConfigError::Lookup`] where this call's walk of an
-    /// input's path fails.
+    /// [`ConfigError::Unguarded`] where the service holds no walk of `load`: an earlier call took them, or
+    /// [`load_unguarded`] made the service. [`ConfigError::InState`] for such an input, and
+    /// [`ConfigError::Lookup`] where this call's walk of an input's path, or a lookup of a written name, fails.
     pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
-        let outside = |input: &Input, passed: &[file::Passed]| match passed
-            .iter()
-            .any(|directory| state.holds(directory.place()))
-        {
-            true => Err(ConfigError::InState(input.field, self.state.clone())),
-            false => Ok(()),
-        };
-        for input in &self.inputs {
-            let mut held = input.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-            outside(input, &std::mem::take(&mut *held))?;
-        }
         let [config, ..] = &self.inputs;
+        let unread = |input: &Input, error| {
+            ConfigError::Lookup(config.path.clone(), Box::new((input.unread)(error)))
+        };
+        let outside = |input: &Input, walk: &file::Walked| {
+            let written = (state.writes(walk.file.place()))
+                .map_err(|error| unread(input, FileError::Io(error)))?;
+            let passed = walk.passed.iter().any(|held| state.holds(held.place()));
+            match written || passed {
+                true => Err(ConfigError::InState(input.field, self.state.clone())),
+                false => Ok(()),
+            }
+        };
+        let taken = self.inputs.each_ref().map(|input| {
+            let mut loaded = input.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+            loaded.take()
+        });
+        for (input, walk) in self.inputs.iter().zip(&taken) {
+            outside(input, walk.as_ref().ok_or(ConfigError::Unguarded)?)?;
+        }
         for input in &self.inputs {
-            let unread =
-                |error| ConfigError::Lookup(config.path.clone(), Box::new((input.unread)(error)));
-            outside(input, &file::passed(&input.path).map_err(unread)?)?;
+            let walk = file::passed(&input.path).map_err(|error| unread(input, error))?;
+            outside(input, &walk)?;
         }
         Ok(())
     }
@@ -186,8 +195,8 @@ fn seconds(us: u64) -> String {
 #[derive(Debug)]
 pub enum ConfigError {
     File(FileError),
-    /// A JSON parse or shape error; the message names the line, the column and, for an unknown or missing field,
-    /// its name.
+    /// A JSON parse or shape error in `file::shape`'s text: the line, the column and, for an unknown, missing or
+    /// repeated field, its name, and no value of the file.
     Syntax(String),
     Format(u32),
     /// The named field's value is outside its type.
@@ -203,6 +212,8 @@ pub enum ConfigError {
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
     StatusKeyDigits,
     InState(Option<&'static str>, PathBuf),
+    /// [`Service::outside`] was given a service that holds no walk of its load.
+    Unguarded,
     /// The walk of an input's path failed behind the state directory's lock. It displays as the binary prints
     /// a refusal of the load: the configuration file's path, then the error the load gives for that input.
     Lookup(PathBuf, Box<ConfigError>),
@@ -236,9 +247,13 @@ impl fmt::Display for ConfigError {
                 let state = state.display();
                 write!(
                     f,
-                    " stands in the state directory {state}, which the service writes"
+                    " stands in the state directory {state} or is reached through it, which the service \
+                     writes"
                 )
             }
+            Self::Unguarded => f.write_str(
+                "the service holds no walk of its inputs from its load: load the configuration again",
+            ),
             Self::Lookup(config, error) => write!(f, "{}: {error}", config.display()),
         }
     }
@@ -362,12 +377,12 @@ fn table_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
-/// How a loader reads an input file: the bytes, and the directories the read's walk passed.
-type Reader = fn(&Path, u64, Access) -> Result<(Vec<u8>, Vec<file::Passed>), FileError>;
+/// How a loader reads an input file: the bytes, and the read's walk where it made one.
+type Reader = fn(&Path, u64, Access) -> Result<(Vec<u8>, Option<file::Walked>), FileError>;
 
-/// `status_key` returns the key derived from the reconciler key the file at `path` spells, with the
-/// directories `read` returned for that read.
-fn status_key(path: &Path, read: Reader) -> Result<(StatusKey, Vec<file::Passed>), ConfigError> {
+/// `status_key` returns the key derived from the reconciler key the file at `path` spells, with the walk
+/// `read` returned for that read.
+fn status_key(path: &Path, read: Reader) -> Result<(StatusKey, Option<file::Walked>), ConfigError> {
     let (bytes, passed) = read(path, 65, Access::Private).map_err(ConfigError::StatusKey)?;
     let digits = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     let key = std::str::from_utf8(digits)
@@ -378,11 +393,12 @@ fn status_key(path: &Path, read: Reader) -> Result<(StatusKey, Vec<file::Passed>
 }
 
 fn parse(bytes: &[u8]) -> Result<ConfigFile, ConfigError> {
-    let format = file::format(bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+    let syntax = |error| ConfigError::Syntax(file::shape(&error, true));
+    let format = file::format(bytes).map_err(syntax)?;
     if format != FORMAT {
         return Err(ConfigError::Format(format));
     }
-    serde_json::from_slice(bytes).map_err(|error| ConfigError::Syntax(error.to_string()))
+    serde_json::from_slice(bytes).map_err(syntax)
 }
 
 /// `target` can return the configured `directory` path even when that path is unreadable.
@@ -398,7 +414,7 @@ pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
 }
 
 /// The service the configuration file at `path` describes, for `init` and `run`: each input is opened by one
-/// walk of its path (`file::read_passed`), whose directories the service holds for [`Service::outside`].
+/// walk of its path (`file::read_passed`), which the service holds for [`Service::outside`].
 ///
 /// # Errors
 ///
@@ -410,18 +426,20 @@ pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
 pub fn load(path: &Path) -> Result<Service, ConfigError> {
-    loaded(path, file::read_passed)
+    loaded(path, |path, limit, access| {
+        file::read_passed(path, limit, access).map(|(bytes, walk)| (bytes, Some(walk)))
+    })
 }
 
 /// [`load`] for a command that opens no state directory, as `verdict` is: each input is opened as the kernel
-/// resolves its path (`file::read`), and the service holds no directory.
+/// resolves its path (`file::read`), and the service holds no walk, so [`Service::outside`] refuses it.
 ///
 /// # Errors
 ///
 /// [`load`]'s errors.
 pub fn load_unguarded(path: &Path) -> Result<Service, ConfigError> {
     loaded(path, |path, limit, access| {
-        file::read(path, limit, access).map(|bytes| (bytes, Vec::new()))
+        file::read(path, limit, access).map(|bytes| (bytes, None))
     })
 }
 

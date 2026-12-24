@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +16,9 @@ fn mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-const UNSHARE: libc::c_uint = libc::CLOSE_RANGE_UNSHARE;
+type Word = libc::c_long;
+const UNSHARE: Word = libc::CLOSE_RANGE_UNSHARE as Word;
+const LAST: Word = libc::c_uint::MAX as Word;
 
 #[test]
 fn a_file_of_the_limit_reads_and_one_byte_more_is_too_large() {
@@ -36,6 +38,10 @@ fn a_relative_path_and_a_directory_are_refused() {
         read(Path::new("input"), 4, Access::Readable),
         Err(FileError::Relative)
     ));
+    let walk = read_passed(Path::new("input"), 4, Access::Readable).map(drop);
+    assert!(matches!(walk, Err(FileError::Relative)), "{walk:?}");
+    let walk = passed(Path::new("input")).map(drop);
+    assert!(matches!(walk, Err(FileError::Relative)), "{walk:?}");
     assert!(matches!(
         read(scratch.path(), 4, Access::Readable),
         Err(FileError::NotRegular)
@@ -116,9 +122,20 @@ fn a_thread_with_its_own_descriptor_table_reads_the_file_its_path_names() {
     let (number, numbered) = mpsc::channel();
     let (placed, place) = mpsc::channel();
     let reader = std::thread::spawn(move || {
-        // SAFETY: `close_range` takes integers alone. On success, `CLOSE_RANGE_UNSHARE` gives the calling
-        // thread a private descriptor table that retains only the descriptors open below 3.
-        let own = unsafe { libc::syscall(libc::SYS_close_range, 3_u32, u32::MAX, UNSHARE) };
+        // SAFETY: the C library's `syscall` reads six long words behind the call's number, and the kernel reads
+        // the first three as integers. On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private
+        // descriptor table that retains only the descriptors open below 3.
+        let own = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as Word,
+                LAST,
+                UNSHARE,
+                0 as Word,
+                0 as Word,
+                0 as Word,
+            )
+        };
         assert_eq!(own, 0, "{}", io::Error::last_os_error());
         let lowest_free = || fs::File::open("/dev/null").unwrap().as_raw_fd();
         number.send(lowest_free()).unwrap();
@@ -221,6 +238,56 @@ fn a_walk_follows_forty_links_and_fails_at_the_next_as_the_kernel_does() {
         matches!(&walk, Err(FileError::Io(error)) if error.raw_os_error() == Some(libc::ELOOP)),
         "{walk:?}"
     );
+}
+
+/// The kernel takes a path of at most 4,095 bytes: `fs::metadata` reads the file by a spelling of that length,
+/// padded with separators at its start, and answers `ENAMETOOLONG` for one byte more. Each tick rereads the
+/// directory file by its configured path, so the walk refuses the same spelling the kernel refuses.
+#[test]
+fn a_walk_takes_a_path_of_4095_bytes_and_refuses_one_of_4096_as_the_kernel_does() {
+    let scratch = Scratch::new("spelled");
+    let input = scratch.write("input", "abcd");
+    let spelled = |length: usize| {
+        let name = input.as_os_str().as_bytes();
+        let mut bytes = vec![b'/'; length - name.len()];
+        bytes.extend_from_slice(name);
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    };
+    let (fits, long) = (spelled(4095), spelled(4096));
+    assert!(fs::metadata(&fits).is_ok());
+    assert!(passed(&fits).is_ok());
+    let (bytes, _) = read_passed(&fits, 4, Access::Readable).unwrap();
+    assert_eq!(bytes, b"abcd");
+    let kernel = fs::metadata(&long).unwrap_err();
+    assert_eq!(kernel.raw_os_error(), Some(libc::ENAMETOOLONG));
+    for walk in [
+        passed(&long).map(drop),
+        read_passed(&long, 4, Access::Readable).map(drop),
+    ] {
+        assert!(
+            matches!(&walk, Err(FileError::Io(error)) if error.raw_os_error() == Some(libc::ENAMETOOLONG)),
+            "{walk:?}"
+        );
+    }
+}
+
+/// `..` behind a link to a directory names that directory's parent, where the kernel stands, and not the
+/// directory that holds the link. The link's target is relative, and a file of the same name with other bytes
+/// stands beside the link. The walk reads the file the kernel reads.
+#[test]
+fn a_walk_takes_the_parent_of_a_link_s_target_as_the_kernel_does() {
+    let scratch = Scratch::new("parent");
+    let beside = scratch.write("input", "near");
+    fs::create_dir_all(scratch.path().join("far/inner")).unwrap();
+    let far = scratch.path().join("far/input");
+    fs::write(&far, "away").unwrap();
+    mode(&far, 0o600);
+    symlink("far/inner", scratch.path().join("link")).unwrap();
+    let path = scratch.path().join("link/../input");
+    assert_eq!(fs::read(&path).unwrap(), b"away");
+    let (bytes, _) = read_passed(&path, 4, Access::Readable).unwrap();
+    assert_eq!(bytes, b"away");
+    assert_eq!(fs::read(beside).unwrap(), b"near");
 }
 
 /// Five relative links, each over four directories whose names are 240 bytes long: the path names the five
