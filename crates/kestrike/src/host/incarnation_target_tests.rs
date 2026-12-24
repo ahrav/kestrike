@@ -5,6 +5,9 @@
 
 use super::*;
 use crate::failover::report::VolumeEntry;
+use crate::failover::rollout::grade::graded;
+use crate::failover::rollout::tests as gate;
+use crate::failover::rollout::{Action, ActionKind, Grade, Reason};
 
 struct Reached {
     waited: Exit,
@@ -169,6 +172,33 @@ fn handed_to_c(world: &World, link: &'static Link) -> Exit {
     waited
 }
 
+struct Held {
+    held: Restarted,
+    held_record: ShardRecord,
+    issued: String,
+    served: Restarted,
+    record: ShardRecord,
+}
+
+fn held_then_served(budget: usize) -> Held {
+    let world = World::standby();
+    let link: &'static Link = Box::leak(Box::default());
+    let waited = handed_to_c(&world, link);
+    world.registry.borrow_mut().budget = Some(budget);
+    let held = restarts(&world, link, (7, &waited), false);
+    world.registry.borrow_mut().budget = None;
+    let held_record = shard_now(&world.store);
+    let issued = format!("{:?}", commands(&world.registry));
+    let served = restarts(&world, link, (8, &held.exit), true);
+    Held {
+        held,
+        held_record,
+        issued,
+        served,
+        record: shard_now(&world.store),
+    }
+}
+
 #[test]
 fn a_target_held_ahead_of_its_bump_serves_at_that_bump_and_one_held_behind_it_serves_one_above() {
     use RecoveryKind::{Lineage, Restart};
@@ -178,30 +208,24 @@ fn a_target_held_ahead_of_its_bump_serves_at_that_bump_and_one_held_behind_it_se
         ("third-command", 2, 6, 14, Restart),
     ];
     for (name, budget, held_at, epoch, kind) in rows {
-        let world = World::standby();
-        let link: &'static Link = Box::leak(Box::default());
-        let waited = handed_to_c(&world, link);
-        world.registry.borrow_mut().budget = Some(budget);
-        let held = restarts(&world, link, (7, &waited), false);
-        world.registry.borrow_mut().budget = None;
-        let record = shard_now(&world.store);
+        let ran = held_then_served(budget);
+        let held = ran.held;
         let handed = held
             .last
             .map(|status| (status.phase, status.entry.is_some()));
         println!(
-            "{name}\theld\t{:?}\t{}\t{:?}\t{:?}\t{:?}\t{handed:?}\t{:?}",
+            "{name}\theld\t{:?}\t{}\t{:?}\t{:?}\t{:?}\t{handed:?}\t{}",
             held.exit,
-            record.attempts,
+            ran.held_record.attempts,
             held.part.kind,
             held.part.outcome,
             held.part.check,
-            commands(&world.registry)
+            ran.issued
         );
         assert!(matches!(held.exit, Exit::Held { .. }), "{name}");
-        assert_eq!(record.attempts, held_at, "{name}");
+        assert_eq!(ran.held_record.attempts, held_at, "{name}");
         assert!(handed.is_none_or(|(_, entry)| !entry), "{name}");
-        let served = restarts(&world, link, (8, &held.exit), true);
-        let last = served.last.expect("the tenure's last status");
+        let last = ran.served.last.expect("the tenure's last status");
         let entry = last.entry.expect("the tenure's entry");
         let recovery = entry.recovery;
         println!(
@@ -213,7 +237,7 @@ fn a_target_held_ahead_of_its_bump_serves_at_that_bump_and_one_held_behind_it_se
             recovery.outcome,
             recovery.attempts
         );
-        assert_eq!(served.exit, Exit::Stopped, "{name}");
+        assert_eq!(ran.served.exit, Exit::Stopped, "{name}");
         assert_eq!(entry.tenure.map(|(_, at)| at.get()), Some(epoch), "{name}");
         assert_eq!(
             (recovery.kind, recovery.outcome),
@@ -223,8 +247,7 @@ fn a_target_held_ahead_of_its_bump_serves_at_that_bump_and_one_held_behind_it_se
     }
 }
 
-#[test]
-fn a_target_held_on_a_lost_bump_reply_hands_over_the_held_entry_at_the_tenure_it_read() {
+fn held_on_a_lost_bump_reply() -> (Restarted, ShardRecord, usize) {
     let dry = World::standby();
     let dry_link: &'static Link = Box::leak(Box::default());
     let waited = handed_to_c(&dry, dry_link);
@@ -243,7 +266,12 @@ fn a_target_held_on_a_lost_bump_reply_hands_over_the_held_entry_at_the_tenure_it
     }
     world.store.schedule(Arm::Timeout { commit: false });
     let held = restarts(&world, link, (7, &waited), false);
-    let record = shard_now(&world.store);
+    (held, shard_now(&world.store), reads)
+}
+
+#[test]
+fn a_target_held_on_a_lost_bump_reply_hands_over_the_held_entry_at_the_tenure_it_read() {
+    let (held, record, reads) = held_on_a_lost_bump_reply();
     println!(
         "bump\theld\t{:?}\t{}\t{:?}\t{:?}\t{:?}\t{:?}\t{reads}",
         held.exit,
@@ -267,4 +295,116 @@ fn a_target_held_on_a_lost_bump_reply_hands_over_the_held_entry_at_the_tenure_it
     assert!(entry.held_restart());
     assert_eq!(entry.tenure.map(|(_, at)| at.get()), Some(10));
     assert_eq!((last.phase, last.ended), (Phase::Held, Some(Label::Held)));
+}
+
+fn sealed(status: &Status) -> VolumeEntry {
+    let entry = status.entry.expect("a status with an entry");
+    VolumeEntry {
+        phase: Some(status.phase),
+        ended: status.ended,
+        ..entry
+    }
+}
+
+fn graded_at_the_gate(
+    entry: VolumeEntry,
+    record: ShardRecord,
+    (former, admitted): (crate::failover::records::Host, u32),
+    enrolled: bool,
+) -> (Grade, bool) {
+    let mut world = gate::World::new();
+    world.records.clear();
+    world.entries.clear();
+    world.states.clear();
+    let hosted = world.hosts[&host(1)].clone();
+    world.hosts.insert(record.owner, hosted);
+    let record = ShardRecord {
+        standby: enrolled.then(|| host(2)),
+        ..record
+    };
+    world.put(record);
+    world.entries.insert(record.shard, entry);
+    let report = world.report(record.owner);
+    let action = Action {
+        id: gate::operation(7),
+        host: former,
+        shard: (record.shard, record.generation, admitted),
+        volume: record.active,
+        kind: ActionKind::Transfer {
+            target: record.owner,
+        },
+        seen: Some((report.writer.boot, report.sequence)),
+        admitted_us: world.now_us,
+        retry: 0,
+    };
+    world.later(20);
+    graded(&action, &world.observation(), &gate::bounds())
+}
+
+#[test]
+fn the_gate_grades_the_entries_these_runs_handed_over_as_the_key_states() {
+    use Grade::{Healthy, Inconclusive, Unhealthy};
+    let before = shard_now(&World::standby().store);
+    let admitted = (before.owner, before.attempts);
+    let mut rows = Vec::new();
+    for (name, takeover) in [("transfer", false), ("takeover", true)] {
+        let history = reached(takeover);
+        let last = history.last.expect("the tenure's last status");
+        rows.push((name, sealed(&last), history.bumped));
+    }
+    let budgets = [
+        ("first-command", 0),
+        ("second-command", 1),
+        ("third-command", 2),
+    ];
+    for (name, budget) in budgets {
+        let ran = held_then_served(budget);
+        let last = ran.served.last.expect("the tenure's last status");
+        rows.push((name, sealed(&last), ran.record));
+    }
+    let (held, record, _) = held_on_a_lost_bump_reply();
+    let last = held.last.expect("the held restart's final status");
+    rows.push(("bump", sealed(&last), record));
+    let read: Vec<_> = (rows.into_iter())
+        .map(|(name, entry, record)| {
+            let as_run = graded_at_the_gate(entry, record, admitted, false);
+            let served = VolumeEntry {
+                served: Some(1),
+                ..entry
+            };
+            let enrolled = graded_at_the_gate(served, record, admitted, true);
+            println!("{name}\tgrade\t{as_run:?}\t{enrolled:?}");
+            (name, as_run, enrolled)
+        })
+        .collect();
+    let healthy = Healthy { full: false };
+    let refused = Unhealthy(Reason::RestartRefused);
+    let expected = [
+        ("transfer", (Inconclusive, true), (healthy, true)),
+        ("takeover", (Inconclusive, true), (healthy, true)),
+        ("first-command", (Inconclusive, true), (healthy, true)),
+        ("second-command", (Inconclusive, false), (healthy, false)),
+        ("third-command", (Inconclusive, false), (healthy, false)),
+        ("bump", (refused, false), (refused, false)),
+    ];
+    assert_eq!(read, expected);
+}
+
+#[test]
+fn the_gate_grades_a_target_behind_its_own_unfinished_takeover_apart_from_one_behind_a_transfer() {
+    let before = shard_now(&World::standby().store);
+    let admitted = (before.owner, before.attempts);
+    let grades = [false, true].map(|takeover| {
+        let history = reached(takeover);
+        let last = history.last.expect("the tenure's last status");
+        let served = VolumeEntry {
+            served: Some(1),
+            ..sealed(&last)
+        };
+        graded_at_the_gate(served, history.bumped, admitted, true)
+    });
+    assert_ne!(
+        grades[0], grades[1],
+        "a healthy grade with the lineage reading kept releases both beside the former owner's exit"
+    );
 }

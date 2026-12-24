@@ -14,3 +14,9 @@ takeover	wait	Standby	None	Some(Standby)
 takeover	starting	Starting	Some(Rerun)	false
 takeover	last	Serving	Some(Rerun)	Some((ShardGeneration(3), ActivatedEpoch(12)))	Some(Lineage)	Some(Completed)	Some(1)	Some(0)
 differing	0	[]
+transfer	grade	(Inconclusive, true)	(Healthy { full: false }, true)
+takeover	grade	(Inconclusive, true)	(Healthy { full: false }, true)
+first-command	grade	(Inconclusive, true)	(Healthy { full: false }, true)
+second-command	grade	(Inconclusive, false)	(Healthy { full: false }, false)
+third-command	grade	(Inconclusive, false)	(Healthy { full: false }, false)
+bump	grade	(Unhealthy(RestartRefused), false)	(Unhealthy(RestartRefused), false)

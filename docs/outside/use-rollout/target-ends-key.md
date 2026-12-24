@@ -28,7 +28,7 @@ status. A row has five answers of the code:
   `a_target_held_on_a_lost_bump_reply_hands_over_the_held_entry_at_the_tenure_it_read` one of R4. Their
   readings stand under "Four holds of the target's restart". Every other row is read. Where a case of the
   tree runs the end, the row or the list under "The tree's own runs" names it. I ran 22 of those cases at the
-  base and they pass.
+  base and they pass. Two more cases of that module belong to part 2 and stand in `target-ends-sequence.md`.
 - **Answer 5 is by a case over an entry the case builds.** The gate, its grade (`graded`) and its tick are the
   shipped ones. The entry and the record of each row are built as answers 2 and 3 state them. The two held
   entries and the cold fallback's entry are checked against the shipped predicates of their shapes
@@ -276,10 +276,12 @@ releases as a handoff an action whose transfer write did not commit. The gate's 
 - A target on another reach than `Shared`, and the fresh role.
 - Condition 5, the new standby's enrollment, which is the loop's and another host's.
 - Every time: the view period, the restart, the load.
-- A sealed report and an agent. Step 4's sentences against the key. Both are part 2.
+- A sealed report and an agent: part 2 puts each entry to the grade as its run handed it over, and no agent sealed it.
 
 ## The rows as the cases printed them
 
-`target-ends-gate-rows.tsv` holds the 21 rows of the gate's case, and `target-ends-host-rows.tsv` the 16 lines
-of the three cases of the host's side, the count of differing fields among them. Both are from the run at
-06:46Z, behind the formatting and the second clippy pass.
+`target-ends-gate-rows.tsv` holds the 21 rows of the gate's case, `target-ends-host-rows.tsv` the 22 lines of
+the cases of the host's side, the count of differing fields and the six grades among them, and
+`target-ends-fleet-rows.tsv` the 48 lines of the fleet's case. Part 2 stands in `target-ends-sequence.md`: the
+gate's grade of the entries the runs handed over, four handoffs of the fleet by round, the walk of step 4 and
+of the section on an ended target, and the rows.
