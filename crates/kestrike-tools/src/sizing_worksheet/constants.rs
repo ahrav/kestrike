@@ -104,12 +104,12 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// propagates
 /// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem
 /// `resolve` returns, the sentence of a refused read among them, and propagates the faults of
-/// `resolve`. `unlisted` holds, by the path text of a lookup of a file's constants, the problem of
-/// a path that resolves outside the root or whose resolved name is `.rs` alone or ends in anything
-/// other than `.rs`,
-/// from the first lookup of that
-/// path, where no table of `files` stood for it; an anchor on that path text for which `anchors`
-/// holds no answer gets the same problem. The first call binds the root and blob limit
+/// `resolve`. `unlisted` holds, by a path's text, the first problem found for a path that resolves
+/// outside the root, by a lookup of the file's constants, or whose resolved name is `.rs` alone or
+/// ends in anything other than `.rs`, by such a lookup where no table of `files` stood for the
+/// path or by an anchor's check; a later lookup of that path text, and an anchor on it for which
+/// `anchors`
+/// holds no answer, get the same problem. The first call binds the root and blob limit
 /// of its `Sources`. A call with a different root or blob limit returns a fault. Every `Sources`
 /// with the bound root and blob limit shares the cached answers, and each crate-wide lookup finds
 /// the crate's directory again before it reads the table. A cache hit reuses the stored answer
@@ -180,9 +180,11 @@ pub(super) fn anchored(
 }
 
 /// `kept` classifies (`path`, `symbol`) as a producer anchor and caches the resulting [`Anchor`]
-/// in `constants`. Where `constants` holds no answer for the pair and holds the refusal that
-/// [`unlisted`] kept for a lookup of the constants of `path`, the anchor is refused
-/// with that problem, whatever `path` then resolves to.
+/// in `constants`. Where `constants` holds no answer for the pair and holds a problem that
+/// [`unlisted`] or an earlier anchor's check kept for the text of `path`, the anchor is refused
+/// with that problem, whatever `path` then resolves to. `kept` keeps the problem [`unrusted`]
+/// gives under the path's text as well as under the pair, so a second symbol of the path and a
+/// lookup of its constants get the first answer.
 fn kept(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -200,7 +202,10 @@ fn kept(
     let class = match spelled_path(sources.root(), path) {
         Err(problem) => Anchor::Refused(problem),
         Ok((_, target)) => match unrusted(path, &target) {
-            Some(problem) => Anchor::Refused(problem),
+            Some(problem) => {
+                constants.unlisted.insert(path.clone(), problem.clone());
+                Anchor::Refused(problem)
+            }
             None => {
                 let mut anchor = Object::new();
                 anchor.insert("path", Value::String(path.clone()));

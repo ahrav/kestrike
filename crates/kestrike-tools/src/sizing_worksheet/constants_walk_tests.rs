@@ -1344,6 +1344,49 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
     assert_eq!(placed, Ok(None));
 }
 
+/// An anchor's refusal of a target that is no Rust file by its name is kept for the path as well as
+/// for the pair of path and symbol. The anchor on `p/src/extra.rs` and `pub const A` is refused
+/// while the link leads to `q/src/a.txt`. Behind the link's retarget to `q/src/a.rs`, which
+/// declares `A` and `B`, one `Constants` gives a second symbol of the same path text the first
+/// problem and refuses a lookup of the path with it, and neither starts the lister; a fresh
+/// `Constants` resolves both. A `kept` that files its refusal under the pair alone resolves the
+/// new target for the second symbol and passes it, and the lookup reads the new file.
+#[test]
+fn an_anchor_s_name_refusal_is_kept_for_its_path_behind_a_retargeted_link() {
+    let held: Edit = ("q/src/a.txt", LINKED[5].1, None);
+    let two: Edit = ("q/src/a.rs", SECOND.1, SECOND.2);
+    let links = [("p/src/extra.rs", "q/src/a.txt")];
+    let planted = checkout(&with(&LINKED, &[held, two]), &links);
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (asked, name) = (planted.path("p/src/extra.rs"), Text::from("B"));
+    let [first, second] = ["pub const A", "pub const B"].map(Text::from);
+    let problem =
+        "source <root>/p/src/extra.rs resolves to <root>/q/src/a.txt, which is no Rust file";
+    let own = anchored(&mut sources, &mut constants, &asked, &first)
+        .expect("a target that is no Rust file is a problem")
+        .expect("the anchor has a problem");
+    assert_eq!(word(&planted.shown(&own)), problem);
+    let link = planted.root.join("p/src/extra.rs");
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &link).expect("the link is made again");
+    let again = anchored(&mut sources, &mut constants, &asked, &second);
+    assert_eq!(planted.starts(), 0, "the kept refusal starts no lister");
+    let again = again
+        .expect("a kept refusal is a problem")
+        .expect("a `kept` that files its refusal under the pair alone passes the second symbol");
+    assert_eq!(word(&planted.shown(&again)), problem);
+    let looked = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(
+        refused_source(&planted, looked),
+        format!("{LINKED_EXTRA}{problem}")
+    );
+    assert_eq!(planted.starts(), 0, "the refused lookup starts no lister");
+    let anew = anchored(&mut sources, &mut Constants::new(), &asked, &second);
+    assert_eq!(anew, Ok(None));
+    let fresh = constant(&mut sources, &mut Constants::new(), &asked, &name);
+    assert_eq!(fresh, Ok(Some(7)));
+}
+
 /// A direct lookup in a file whose name ends in anything other than `.rs` is refused by that name
 /// ahead of the file's read and of the lister, with the sentence a structural input's anchor on
 /// the file gets. `q/src/a.txt` holds a declaration of `B`, and the stand-in holds a reply for its
