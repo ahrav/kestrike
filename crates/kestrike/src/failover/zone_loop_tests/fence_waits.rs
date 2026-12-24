@@ -640,7 +640,9 @@ fn an_owner_s_entry_that_takes_no_mark_alarms_fence_by_the_owner_with_no_nominat
             entry.instance = None;
             match kind {
                 EventKind::Ended => entry.kind = kind,
-                _ => drop(held.push(kind, owner, ERA)),
+                _ => {
+                    held.push(kind, owner, ERA).unwrap();
+                }
             }
         });
         let before = case.cell.volume(1);

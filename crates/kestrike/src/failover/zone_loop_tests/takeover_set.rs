@@ -361,9 +361,11 @@ fn an_entry_that_takes_no_mark_alarms_fence_by_its_host_while_the_fence_runs() {
             match row {
                 "an ended entry with no instance" => entry.kind = EventKind::Ended,
                 "a detach after a pinned attach" => {
-                    drop(held.push(EventKind::Detach, third, ERA));
+                    held.push(EventKind::Detach, third, ERA).unwrap();
                 }
-                _ => drop(held.push(EventKind::Force, third, ERA)),
+                _ => {
+                    held.push(EventKind::Force, third, ERA).unwrap();
+                }
             }
         });
         let before = cell.volume(1);
