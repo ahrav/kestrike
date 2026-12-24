@@ -226,6 +226,7 @@ where
         volumes,
         failures,
         marks,
+        late_us: (READ_US.saturating_mul(2)).saturating_add(service.bounds.config().tick_us),
     };
     run(service, &directory, log, exchange, &mut sources)
 }
@@ -382,11 +383,11 @@ where
             Ok(done_us) => done_us,
             Err(exit) => return exit,
         };
-        let (still_us, bound_us) = (marks.take(), READ_US.saturating_add(tick_us));
+        let (still_us, bound_us) = (marks.take(), sources.late_us);
         previous = Some(now_us);
         if still_us > bound_us {
             cli::report(format_args!(
-                "tick {number} made no progress for {still_us} us, longer than one read's deadline and one tick \
+                "tick {number} made no progress for {still_us} us, longer than two reads' deadlines and one tick \
                  period ({bound_us} us), so its listings count from its start"
             ));
         } else {

@@ -629,8 +629,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   the row stayed so (`journalctl -u kestrike-reconciler --since '{since}'`, a read of the journal alone) for its
   lines on a tick's timing ([RB-control-plane](RB-control-plane.md#a-late-status)). `tick <n> took <d> us, longer than tick_us (<t> us)`
   is an overrun: the tick ran long, its observation counts and the run goes on across it.
-  `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)` is a slow publish, and the run goes on across it as well.
-  `tick <n> made no progress for <s> us` is a standstill inside that tick: its listing counts from the tick's start, and the run starts again where the next tick prints a gap line.
+  `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)` is a slow publish, and the run goes on across it as well, unless the same tick prints the line on no progress.
+  `tick <n> made no progress for <s> us` is a standstill inside that tick: its listing counts from the tick's start, the run starts again at that listing where it answered behind the standstill, and it starts again where the next tick prints a gap line.
   `tick started <n> us after the previous one, more than 2 tick periods (<g> us)` is a gap: the loop stood still
   and the run started again at that tick, so a gap line on every tick keeps the volume impaired; escalate to
   `{escalation_owner}` with the lines. Neither is the `status_schema=<n>` line, which a run prints once ahead of

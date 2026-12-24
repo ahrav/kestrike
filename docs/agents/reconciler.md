@@ -314,7 +314,7 @@ standard output, ahead of its first status line.
   the publish of the tick's status files and the print of its lines, which
   follow the reading `ended_us`, took `<p>`. That time counts as the tick's
   own as well.
-- `tick <n> made no progress for <s> us, longer than one read's deadline and one tick period (<b> us), so its listings count from its start`:
+- `tick <n> made no progress for <s> us, longer than two reads' deadlines and one tick period (<b> us), so its listings count from its start`:
   two of the tick's marks of progress stood `<s>` apart, and the run
   reports no end for the tick.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`,
@@ -349,16 +349,22 @@ The run tells a tick that worked from one that stood still by the tick's
 marks of progress. It reads the loop's clock behind each store read and
 each listing, answered or failed, behind the publish and behind the print
 of the tick's lines, and keeps the longest time between two readings of
-the tick. A tick whose longest time is at most one listing's deadline
-(10 s) and one tick period reports its end: 3,001 reads of 7 ms do, and a
-read that fails at its deadline does. A tick whose longest time is above
+the tick. A tick whose longest time is at most two listings' deadlines
+(20 s) and one tick period reports its end: 3,001 reads of 7 ms do, a
+read that fails at its deadline does, and at a `tick_us` of 1 ms so does
+a listing that ends 10 ms or 20 ms behind its deadline. A tick whose longest time is above
 that bound prints the fourth line and reports no end, as a host that
 suspends or a process that is stopped for an hour between two reads
 gives. Its listing then keeps the bound of two tick periods from the
-tick's start: at a `tick_us` of 10 s or less the next listing restarts the
+tick's start: at a `tick_us` of 20 s or less the next listing restarts the
 dwells and runs and the next tick prints the gap line, and at a longer
 `tick_us` it does where it is read more than two tick periods behind that
-start. A standstill at or under the bound reads as the tick's own time: a
+start. A listing that answers behind such a standstill is late
+(`InstanceSource::late`, `VolumeSource::late`): the run holds the longest
+time up to the listing's answer ahead of the loop's judgment, and the
+dwells or runs of that listing start anew at it, so it joins no listing
+before the standstill. A listing that answers 9.9 s behind its request
+continues them. A standstill at or under the bound reads as the tick's own time: a
 dwell gains at most two tick periods across such a tick and a count one
 listing.
 
@@ -377,7 +383,7 @@ takes one listing a tick, so it takes its number of ticks at any length.
 A listing's time on the loop's clock is its tick's start, whenever inside
 the tick the listing answered. A dwell can therefore read longer than the
 state stood, by at most the time the listing that began it took to answer,
-10 s at the most.
+two listings' deadlines and one tick period at the most.
 
 The loop seals one status a tick, so ticks that run over stretch every
 alarm window that counts statuses: a window of six reports

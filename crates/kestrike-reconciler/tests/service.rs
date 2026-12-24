@@ -2128,6 +2128,8 @@ mod long_ticks {
         publish_us: u64,
         line_us: u64,
         pause_us: u64,
+        listing_us: u64,
+        wait_us: u64,
         fail: bool,
     }
 
@@ -2188,6 +2190,8 @@ mod long_ticks {
     struct Erring {
         scratch: PathBuf,
         listings: usize,
+        extra: Rc<Cell<u64>>,
+        shape: Shape,
     }
 
     impl Refused for Erring {
@@ -2199,6 +2203,12 @@ mod long_ticks {
     impl VolumeSource for Erring {
         fn volumes(&mut self, _: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
             self.listings += 1;
+            let wait_us = if self.listings == 2 {
+                self.shape.wait_us
+            } else {
+                0
+            };
+            (self.extra).set(self.extra.get() + self.shape.listing_us + wait_us);
             if self.listings > 1 {
                 let published = self.scratch.join("state").join("status.json");
                 let kept = format!("status-{}.json", self.listings - 1);
@@ -2264,6 +2274,8 @@ mod long_ticks {
         let volumes = Erring {
             scratch: scratch.clone(),
             listings: 0,
+            extra: extra.clone(),
+            shape,
         };
         let instances = FakeInstances(Log::default(), false);
         let published = || {
@@ -2287,9 +2299,14 @@ mod long_ticks {
 
     /// Runs the child over `shards` shards under `shape` and returns its exit code, its standard error and
     /// shard 1's state in each tick's `status.json`.
-    fn run(name: &str, shards: u32, shape: Shape) -> (Option<i32>, String, Vec<Value>) {
+    fn run(
+        name: &str,
+        shards: u32,
+        tick_us: u64,
+        shape: Shape,
+    ) -> (Option<i32>, String, Vec<Value>) {
         let scratch = Scratch::new(name);
-        let config = scratch.config(|config| config["tick_us"] = json!(TICK_US));
+        let config = scratch.config(|config| config["tick_us"] = json!(tick_us));
         let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
         scratch.directory(|directory| {
             let listed = (1..=shards).map(|shard| json!({ "shard": shard, "layout": layout }));
@@ -2334,7 +2351,7 @@ mod long_ticks {
         ["VolumeImpaired", "VolumeImpaired", "Replacing", "Replacing"];
     /// The state of a shard whose volume reads lost on a tick that leaves the loss undecided.
     const UNDECIDED: &str = "LossUnconfirmed";
-    const STILL: &str = "us, longer than one read's deadline and one tick period (11000000 us), so its \
+    const STILL: &str = "us, longer than two reads' deadlines and one tick period (21000000 us), so its \
                          listings count from its start";
 
     #[test]
@@ -2357,7 +2374,7 @@ mod long_ticks {
             ),
         ];
         for (name, shape) in shapes {
-            let (code, log, states) = run(name, 2, shape);
+            let (code, log, states) = run(name, 2, TICK_US, shape);
             assert_eq!(code, Some(0), "{name}: {log}");
             assert_eq!(states, CONTINUED, "{name}: {log}");
             for tick in 1..=LAST_TICK {
@@ -2381,7 +2398,7 @@ mod long_ticks {
             read_us: 7_000,
             ..Shape::default()
         };
-        let (code, log, states) = run("long-ticks-thousand", 1_000, shape);
+        let (code, log, states) = run("long-ticks-thousand", 1_000, TICK_US, shape);
         assert_eq!(code, Some(0), "{log}");
         let lost = ["VolumeImpaired", UNDECIDED, UNDECIDED, UNDECIDED];
         assert_eq!(states, lost, "{log}");
@@ -2399,17 +2416,17 @@ mod long_ticks {
             read_us: READ_US,
             ..Shape::default()
         };
-        let bound_us = DEADLINE_US + TICK_US - READ_US;
+        let bound_us = 2 * DEADLINE_US + TICK_US - READ_US;
         let stood = |pause_us| Shape { pause_us, ..base };
         let failed = ["VolumeImpaired", UNDECIDED, "Replacing", "Replacing"];
         let shapes = [
             ("still-hour", stood(3_600_000_000), Err(3_600_400_000_u64)),
-            ("still-past", stood(bound_us + 1), Err(11_000_001)),
+            ("still-past", stood(bound_us + 1), Err(21_000_001)),
             ("still-bound", stood(bound_us), Ok(CONTINUED)),
             ("still-deadline", Shape { fail: true, ..base }, Ok(failed)),
         ];
         for (name, shape, read) in shapes {
-            let (code, log, states) = run(name, 2, shape);
+            let (code, log, states) = run(name, 2, TICK_US, shape);
             assert_eq!(code, Some(0), "{name}: {log}");
             let still_us = match read {
                 Err(still_us) => still_us,
@@ -2428,6 +2445,66 @@ mod long_ticks {
             let gap = format!("tick started {started_us} us after the previous one");
             assert_eq!(log.matches("tick started").count(), 1, "{name}: {log}");
             assert!(log.contains(&gap), "{name}: {log}");
+        }
+    }
+
+    #[test]
+    fn a_volume_listing_that_answers_behind_a_pause_past_the_bound_starts_the_error_run_anew() {
+        let base = Shape {
+            read_us: READ_US,
+            ..Shape::default()
+        };
+        let bound_us = 2 * DEADLINE_US + TICK_US;
+        let waited = |wait_us| Shape { wait_us, ..base };
+        let late = [
+            "VolumeImpaired",
+            "VolumeImpaired",
+            "VolumeImpaired",
+            "Replacing",
+        ];
+        let shapes = [
+            ("wait-hour", waited(3_600_000_000), Some(late)),
+            ("wait-past", waited(bound_us + 1), Some(late)),
+            ("wait-bound", waited(bound_us), None),
+            ("wait-9900-ms", waited(9_900_000), None),
+        ];
+        for (name, shape, restarted) in shapes {
+            let (code, log, states) = run(name, 2, TICK_US, shape);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            let Some(restarted) = restarted else {
+                assert_eq!(states, CONTINUED, "{name}: {log}");
+                assert!(!log.contains("made no progress"), "{name}: {log}");
+                assert!(!log.contains("tick started"), "{name}: {log}");
+                continue;
+            };
+            assert_eq!(states, restarted, "{name}: {log}");
+            let line = format!("tick 2 made no progress for {} {STILL}", shape.wait_us);
+            assert_eq!(log.matches("made no progress").count(), 1, "{name}: {log}");
+            assert!(log.contains(&line), "{name}: {log}");
+            let started_us = 7 * READ_US + shape.wait_us;
+            let gap = format!("tick started {started_us} us after the previous one");
+            assert_eq!(log.matches("tick started").count(), 1, "{name}: {log}");
+            assert!(log.contains(&gap), "{name}: {log}");
+        }
+    }
+
+    #[test]
+    fn at_a_tick_period_of_1_ms_a_listing_that_ends_just_past_its_deadline_continues_the_error_run()
+    {
+        for (name, listing_us) in [
+            ("deadline-10010-ms", 10_010_000),
+            ("deadline-10020-ms", 10_020_000),
+        ] {
+            let shape = Shape {
+                read_us: READ_US,
+                listing_us,
+                ..Shape::default()
+            };
+            let (code, log, states) = run(name, 2, 1_000, shape);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            assert_eq!(states, CONTINUED, "{name}: {log}");
+            assert!(!log.contains("made no progress"), "{name}: {log}");
+            assert!(!log.contains("tick started"), "{name}: {log}");
         }
     }
 }

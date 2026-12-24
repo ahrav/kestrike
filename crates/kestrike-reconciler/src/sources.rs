@@ -130,6 +130,11 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     pub fn take(&self) -> u64 {
         std::mem::take(&mut self.0.borrow_mut().2)
     }
+
+    /// The longest time between two readings since the last [`Marks::take`].
+    pub fn still_us(&self) -> u64 {
+        self.0.borrow().2
+    }
 }
 
 /// The store exchange a run reads through. It hands each call to the exchange it holds and returns that
@@ -196,6 +201,9 @@ pub struct Sources<R, I, V, C> {
     pub volumes: V,
     pub failures: Failures,
     pub marks: Rc<Marks<C>>,
+    /// A zone listing is late when the longest gap between `marks` readings since the last [`Marks::take`] exceeds
+    /// `late_us` microseconds.
+    pub late_us: u64,
 }
 
 impl<R: ReportSource, I, V, C> ReportSource for Sources<R, I, V, C> {
@@ -217,6 +225,10 @@ where
         }
         listed
     }
+
+    fn late(&mut self) -> bool {
+        self.marks.still_us() > self.late_us
+    }
 }
 
 impl<R, I, V, C> VolumeSource for Sources<R, I, V, C>
@@ -235,5 +247,9 @@ where
 
     fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
         self.volumes.sighted()
+    }
+
+    fn late(&mut self) -> bool {
+        self.marks.still_us() > self.late_us
     }
 }

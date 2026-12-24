@@ -1011,12 +1011,13 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`: a slow publish. The
   publish of the tick's status files and the print of its lines took `<p>` behind the tick's reads, and the
   status came late by that time, whatever the reads took. The tick's evidence stands, and the dwells and error
-  runs go on across it. The line gives the sum of the publish and the print.
-- `tick <n> made no progress for <s> us, longer than one read's deadline and one tick period (<b> us), so its listings count from its start`:
+  runs go on across it, unless the tick also prints the line on no progress: a publish or a print that blocked
+  past that line's bound is a standstill. The line gives the sum of the publish and the print.
+- `tick <n> made no progress for <s> us, longer than two reads' deadlines and one tick period (<b> us), so its listings count from its start`:
   a standstill inside a tick. The host suspended, the process was stopped, or one read, publish or print
   blocked, for `<s>` between two of the tick's marks of progress. The run counts that tick's listings from the
   tick's start, and the next tick prints the gap line where it starts more than two tick periods behind that
-  start.
+  start. A listing that answered behind the standstill started its dwells or error runs again at that tick.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
   tick that ran over and on the restart: a gap. The tick started past the bound behind the one before, whatever
   held the loop between the two, and the zone's dwells, absence counts and error runs started again at that tick.
