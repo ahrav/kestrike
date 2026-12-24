@@ -1186,7 +1186,7 @@ static LISTED: LazyLock<Vec<Case>> = LazyLock::new(|| DISPATCH.cases(&tree()).un
 
 /// `traced` copies into `scratch` the committed traces that the replay cases of family `name` bind, each at
 /// its declared directory, so a recording that holds such a case compares in a tree of models.
-fn traced(name: &str, scratch: &Path) {
+pub(super) fn traced(name: &str, scratch: &Path) {
     let own = LISTED.iter().filter(|case| case.fields().family == name);
     for declared in own.filter_map(|case| DISPATCH.replay_traces(case).unwrap()) {
         let from = top().join(declared.directory());
@@ -1623,13 +1623,23 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
-        let entry = DISPATCH.family_checks(&forms::safety(name).unwrap());
-        if !matches!(entry.unwrap().binds_traces, Traces::None) {
-            continue;
-        }
         let tree = super::sweep_tests::source_text(&dir.0, &model_path);
         fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
-        let drifted = compare(document, name, &dir.0).unwrap();
+        let drifted = compare(document, name, &dir.0);
+        let own = LISTED.iter().filter(|case| case.fields().family == name);
+        let mut bound = own.filter_map(|case| DISPATCH.replay_traces(case).unwrap());
+        if let Some(declared) = bound.next() {
+            // A bound trace records the digest of the model it was written from.
+            let file = format!("{name}.qnt");
+            let stale = declared.traces().iter().find(|trace| trace.model() == file);
+            let stale = format!(
+                "{}: fixture model, recipe or bounds drifted",
+                stale.unwrap().name()
+            );
+            assert_eq!(drifted.unwrap_err(), stale, "{name}");
+            continue;
+        }
+        let drifted = drifted.unwrap();
         assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
     }
 }
