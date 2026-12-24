@@ -154,13 +154,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   of the volume, or the volume itself once `kestrike-bind` has released it. A bound volume has no block device.
   The handover says what keeps the image unwritten while this step runs. With no image or no such word, record
   that and stop: this step makes none.
-- **Target proof:** the handover names the image and its source volume, and the source is the volume the
-  alarm's series names. The handover states the value the scan holds the image to: for an EBS-backed volume,
-  the volume's id without its hyphen; for an instance-storage device, the stated serial of its bind's record;
-  for a file, the SHA-256 of its bytes. With a value missing, stop.
-- **Action:** for a volume, `kestrike-inspect --image <image> --serial <serial>`; for a file,
-  `kestrike-inspect --image <image> --sha256 <digest>`; run alone, with each stream sent to a new file; keep
-  both files, the status the shell reports behind the scan and the inspector's SHA-256.
+- **Target proof:** the handover names the image, its source volume, which the alarm's series names, and the
+  value the scan compares: the handed-over EBS volume's id without its hyphen, an instance-storage device's
+  stated serial in its bind's record, or a file's SHA-256. With one missing, stop.
+- **Action:** `kestrike-inspect --image <image>` with `--serial <serial>` for a device or `--sha256 <digest>`
+  for a file, run alone, with each stream sent to a new file outside the image; keep both files, the status
+  the shell reports behind the scan and the inspector's SHA-256.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
@@ -169,13 +168,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   cannot tell from a damaged record in service. Exit 1 with `0 records found`, or with no `whole block` on the
   `roots:` line: check the target proof again. Exit 0: every record found is valid, and the `roots:` line says
   what the root slots read; the rise stands, and the `unseen:` line names what the scan does not find. Exit 2:
-  no report stands; keep what was written as incomplete. An exit 2 whose line names a serial, a digest or a
-  length is an image the scan did not show to be the stated one: stop and give the line to the escalation.
-  On any complete report, a slot of the `roots:` line that names a version of another encoding, without
-  `another role`, goes to the escalation with that version. Give what the step kept to the escalation.
+  no report stands; keep what was written as incomplete. On any complete report, a slot of the `roots:` line
+  that names a version of another encoding, without `another role`, goes to the escalation with that version.
+  Give what the step kept to the escalation.
 - **Retry or reconcile:** the scan may repeat behind the target proof. Two complete reports of one image under
   one inspector that differ outside the `image` line go to the escalation together; equal reports clear
   nothing.
 - **Rollback or roll-forward:** none.
-- **Evidence:** both stream files, the exit status, the inspector's SHA-256 and the handover with its stated
-  value.
+- **Evidence:** both stream files, the exit status, the inspector's SHA-256 and the handover's value.
