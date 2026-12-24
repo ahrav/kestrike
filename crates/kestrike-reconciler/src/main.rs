@@ -10,18 +10,15 @@
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
-//!
-//! `schema` prints the line `status_schema=<n>` that a run prints ahead of its first sealed status
-//! (`status::schema_line`) and exits. It loads no configuration, opens neither the state directory nor the store
-//! table and sends no request, so the schema an executable seals is read from that executable ahead of its
-//! start.
 
-use std::fs::File;
+use std::ffi::OsString;
 use std::io::Write;
-use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::ExitCode;
 
+use kestrike::failover::report::status::SCHEMA;
+use kestrike::failover::rollout::Family;
+use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused};
 use kestrike_reconciler::cli::{self, Command};
@@ -30,16 +27,29 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::{LockedState, StateError};
+use kestrike_reconciler::{directory, status};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 10] = [
+    Format::Family(Family::ShardRecord, Access::Reads),
+    Format::Family(Family::VolumeRecord, Access::Reads),
+    Format::Family(Family::Census, Access::Reads),
+    Format::Family(Family::Receipt, Access::Reads),
+    Format::Family(Family::Watermark, Access::Both),
+    Format::Family(Family::AttachmentEra, Access::Reads),
+    Format::Own("configuration", config::FORMAT, Access::Reads),
+    Format::Own("directory", directory::FORMAT, Access::Reads),
+    Format::Own(status::JSON, status::FORMAT, Access::Writes),
+    Format::Own(status::SEALED, SCHEMA as u32, Access::Writes),
+];
 
 fn main() -> ExitCode {
-    if let Err(error) = kestrike::soak::limits_as_errors() {
-        cli::report(format_args!("signal handlers: {error}"));
-        return ExitCode::from(cli::EXIT_OPEN);
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
+        return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
     }
-    let args: Result<Vec<String>, _> = std::env::args_os()
-        .skip(1)
-        .map(std::ffi::OsString::into_string)
-        .collect();
+    let args: Result<Vec<String>, _> = words.into_iter().map(OsString::into_string).collect();
     let parsed = args
         .map_err(|arg| format!("argument {arg:?} is not valid UTF-8"))
         .and_then(|args| cli::parse(&args));
@@ -56,7 +66,6 @@ fn main() -> ExitCode {
             candidate,
             prior,
         } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
-        Command::Schema => return ExitCode::from(schema()),
         Command::Init { config } => (config, init),
         Command::Run { config } => (config, run),
         Command::Verdict { config } => (config, verdict),
@@ -92,24 +101,11 @@ fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> u8 {
     }
 }
 
-/// Writes the schema line to standard output. A refused write is named on standard error and exits
-/// [`cli::EXIT_OPEN`], since the line is the command's whole result.
-fn schema() -> u8 {
-    let line = format!("{}\n", kestrike_reconciler::status::schema_line());
-    let wrote = std::io::stdout()
-        .as_fd()
-        .try_clone_to_owned()
-        .and_then(|descriptor| File::from(descriptor).write_all(line.as_bytes()));
-    match wrote {
-        Ok(()) => cli::EXIT_OK,
-        Err(error) => {
-            cli::report(format_args!("standard output: {error}"));
-            cli::EXIT_OPEN
-        }
-    }
-}
-
 fn init(service: &Service) -> u8 {
+    if let Err(error) = kestrike::soak::limits_as_errors() {
+        cli::report(format_args!("signal handlers: {error}"));
+        return cli::EXIT_OPEN;
+    }
     let locked = LockedState::create(service.state());
     if let Err(error) = locked
         .as_ref()

@@ -1280,11 +1280,11 @@ the deployment runs on AArch64.
   cold, and no warm stage runs for it; a record that names suffixes and no checkpoint is refused at the restart's
   first step ([RB-blocker](RB-blocker.md#a-suffix-only-record)). What a refused load leaves, and the clock step of
   its route: [the recovery route's section](RB-route-recovery.md#a-warm-load-refused-unrestorable). While an
-  owner's reader reads the clock untrusted, the owner acknowledges and serves each FILL, the publication holds
-  no portable expiry pair (`Absent::Untrusted` of `portable` in `storage/portable/expiry.rs`), no object written
-  in that span is installed at the next load, and no report row shows it: hold activation until the clock
-  provider reads trusted on each host, and read a load behind an untrusted span as a cold start for the
-  objects written in it.
+  owner's reader reads the clock untrusted, a FILL that is admitted and published takes an absent portable
+  expiry pair (`Absent::Untrusted` of `portable` in `storage/portable/expiry.rs`) and is counted in the volume's
+  own clock report (`ClockReport::absent`), no object written in that span is installed at the next
+  load, and no report row shows it: hold activation until the clock provider reads trusted
+  on each host, and read a load behind an untrusted span as a cold start for the objects written in it.
 
   - 12.1 The order of starts: the daemon starts before the cache's process constructs its reader
     (`SegmentV2::open`). The daemon is ClockBound's daemon, `clockbound`. The reader takes its protocol v2

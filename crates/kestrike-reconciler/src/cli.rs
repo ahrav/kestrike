@@ -1,17 +1,15 @@
-//! The command line, `kestrike-reconciler <command> --config <file>` or `kestrike-reconciler schema`, and the
-//! process's exit codes.
+//! The command line, `kestrike-reconciler <command> --config <file>`, and the process's exit codes.
 
 use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read
-/// the zone's volumes complete, whatever the verdicts it printed, or `schema` wrote its line.
+/// the zone's volumes complete, whatever the verdicts it printed.
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
-/// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`]. For `schema`,
-/// standard output refused the command's one line.
+/// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
 pub const EXIT_OPEN: u8 = 1;
 /// The command line, the configuration or a file it names failed a check.
 pub const EXIT_CONFIG: u8 = 2;
@@ -27,7 +25,7 @@ pub const EXIT_STATE: u8 = 4;
 /// `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms.
 pub const EXIT_INCOMPLETE: u8 = 5;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       kestrike-reconciler schema\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n";
 
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
@@ -50,10 +48,6 @@ pub enum Command {
         candidate: PathBuf,
         prior: Option<PathBuf>,
     },
-    /// Prints the status schema this executable seals, as the line a run prints (`status::schema_line`). It takes
-    /// no argument, loads no configuration, opens neither the state directory nor the store table and sends no
-    /// request.
-    Schema,
 }
 
 fn check(args: &[String]) -> Result<Command, String> {
@@ -84,8 +78,7 @@ fn check(args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// A message naming an unknown command, stating that `schema` takes no argument, or stating the expected
-/// `--config <file>` for any other refused shape.
+/// A message naming an unknown command, or stating the expected `--config <file>` for any other refused shape.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());
@@ -95,8 +88,6 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "run" => |config| Command::Run { config },
         "verdict" => |config| Command::Verdict { config },
         "check" => return check(&args[1..]),
-        "schema" if args.len() == 1 => return Ok(Command::Schema),
-        "schema" => return Err("`schema` takes no argument".to_owned()),
         other => return Err(format!("unknown command {other:?}")),
     };
     match &args[1..] {

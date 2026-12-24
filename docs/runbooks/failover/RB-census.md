@@ -310,9 +310,14 @@
   names and `{config}` has not changed since the unit's start, by the comparison that
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   makes: each tick rereads the directory file at the path that the unit loaded at its start
-  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Where
-  `{config}` changed since
-  the start, or the change cannot be read, stop.
+  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Take the
+  unit's state, `InvocationID` and start in one reply first, as that step takes them, read the `directory` of
+  `{config}` behind it, the two change times of `{config}` behind the value, and the same reply again last,
+  behind the read of the document that gives the proof's other parts, and take no earlier reading of the
+  value or of the times: a change of `{config}` between a reading of the times and the read of the value
+  passes the comparison, and so does a change with a restart between the read of the value and the first
+  reading of the start. Where `{config}` changed since
+  the start, or the change or the resolution of its path cannot be shown as that step asks, stop.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
@@ -393,10 +398,14 @@
   of its read of the file. Where such a document reads `directory_version` null, or a shard
   `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
   the cause, since the document reads the same for a file that the loop could not read: where the line names
-  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`, and follow
-  the rule of
-  [editing the directory file](README.md#editing-the-directory-file) for a refused file only where it names a
-  check that this file failed. The wait for a later document ends behind two ticks: then release
+  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`. The line
+  counts for that document only where the four things that
+  [editing the directory file](README.md#editing-the-directory-file) asks are shown: the unit reads `active`
+  under one `InvocationID` ahead of the journal's read and ahead of the restore, the line's path is
+  `{directory_file}`, the line stands at the place of the document's tick in the journal read by that ID,
+  and a step of the wall clock between the counts is ruled out. Where one of them is not shown, change
+  nothing and escalate to `{escalation_owner}`, with the line where one was read. Follow that rule for a
+  refused file only where a line that meets the four names a check that this file failed. The wait for a later document ends behind two ticks: then release
   `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the counts and the last
   document. Where a document
   later than the reading and both counts reads another `directory_version` than the file's `version`, the

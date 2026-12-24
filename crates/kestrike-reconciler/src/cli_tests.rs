@@ -103,36 +103,3 @@ fn the_unit_restarts_every_exit_but_the_three_that_wait_for_an_operator() {
         .collect();
     assert_eq!(kept, [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE)]);
 }
-
-fn parsed(words: &[&str]) -> Result<Command, String> {
-    let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-    parse(&words)
-}
-
-/// `schema` stands alone: any word behind it is refused by a message that names the command, and the
-/// message for a command that takes a configuration stays the one that states `--config <file>`.
-#[test]
-fn schema_is_a_command_that_takes_no_argument() {
-    assert_eq!(parsed(&["schema"]), Ok(Command::Schema));
-    for behind in [
-        &["--config", "/etc/c.json"][..],
-        &["--config"],
-        &["schema"],
-        &[""],
-    ] {
-        let words: Vec<&str> = ["schema"].iter().chain(behind).copied().collect();
-        assert_eq!(
-            parsed(&words),
-            Err("`schema` takes no argument".to_owned()),
-            "{words:?}"
-        );
-    }
-    assert_eq!(
-        parsed(&["run"]),
-        Err("expected `--config <file>` after the command".to_owned())
-    );
-    assert_eq!(
-        parsed(&["Schema"]),
-        Err("unknown command \"Schema\"".to_owned())
-    );
-}

@@ -372,7 +372,16 @@
   escalated as above without that wait. Whether `{config}` changed after the unit's start is read behind the
   run, from three readings: `sudo stat -c '%F %Z' -- {config}` and `sudo stat -L -c '%Z' -- {config}`, the
   last change of the name and of the file it resolves to (its content, owner or mode), of which the later
-  counts, and the start of the unit's process, which loads `{config}` once, at that start. Take the start
+  counts, and the start of the unit's process, which loads `{config}` once, at that start. The two changes
+  show nothing of the path above the name: a symbolic link in a parent component, a middle link of a chain
+  at the name, or a parent directory that a rename or a mount replaced leads the same path to another file
+  whose two changes read ahead of the start. So the comparison counts only where the resolution of the
+  whole path is shown unchanged since the start: `sudo namei -l -- {config}` lists no symbolic link in a
+  component, the name included, and `sudo stat -c '%Z' --` on each parent directory of the path prints a
+  change below the start's seconds. A parent's change moves with every entry made or removed in it, so this
+  rule stops on an unrelated change as well. Neither reading shows a mount made over a component since the
+  start: where the host's records do not rule one out, or a reading fails, `{config}` is not shown
+  unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
   each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
   has it:
@@ -815,7 +824,16 @@
     either: the refusal gives the `Unobserved` rows that proof excludes, and the last admitted status can be
     older than the bad file. In its place `{approver}` checks the change against the journal's error and the last
     content the loop admitted, which is the previous file where an edit broke it (the rules' words: restore
-    the previous content at a version above both, by their repair with `--prior` and the kept copy). With no copy of an admitted content the repair has no
+    the previous content at a version above both, by their repair with `--prior` and the kept copy). The journal's error counts only as those rules hold it,
+    read afresh under the lock: with `{directory_lock}` held, read `date -u +%s` on `{reconciler_host}`, wait
+    for a document whose whole seconds read above that reading and above both counts of `stat` and that
+    still shows the refusal, and take the journal's line at the place of that document's tick, with the path
+    `{directory_file}`, in the journal of the invocation that reads `active` under one `InvocationID` ahead of
+    that read and ahead of the restore. Where that later document admits the file, repair nothing. Where no
+    such document comes within two ticks, or one of the four things the rules ask is not shown, repair
+    nothing, release `{directory_lock}`, leave the unit running and escalate to `{escalation_owner}`, with
+    the line where one was read. The lock is held through the restore.
+    With no copy of an admitted content the repair has no
     target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
     document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
     `complete.store` read true again where no listing or store read fails. `complete.reports` stays false

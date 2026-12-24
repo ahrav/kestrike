@@ -25,6 +25,13 @@ mod scratch;
 #[path = "../../kestrike/src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "../../kestrike/tests/support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -599,146 +606,59 @@ mod init {
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
              kestrike-reconciler verdict --config <file>\n       \
-             kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       \
-             kestrike-reconciler schema\n"
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n"
         );
     }
 
     #[test]
-    fn schema_prints_the_schema_the_executable_seals_and_makes_no_entry() {
-        let scratch = Scratch::new("schema-word");
-        let empty = scratch.path().join("empty");
-        fs::create_dir(&empty).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
-            .arg("schema")
-            .current_dir(&empty)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(0));
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            format!("status_schema={SCHEMA}\n")
-        );
-        assert_eq!(stderr(&output), "");
-        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
-    }
+    fn version_answers_with_the_build_s_revision_and_the_reconciler_s_formats_ahead_of_every_command()
+     {
+        use std::os::unix::ffi::OsStrExt;
 
-    /// The CLI rejects arguments to `schema` before loading the configuration.
-    #[test]
-    fn schema_with_a_word_behind_it_exits_2_and_prints_no_schema() {
-        let scratch = Scratch::new("schema-argument");
-        let config = scratch.config(|_| {});
-        let output = command("schema", &config);
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty(), "{output:?}");
-        let refusal = stderr(&output);
-        assert_eq!(
-            refusal.lines().next(),
-            Some("kestrike-reconciler: `schema` takes no argument"),
-            "{refusal}"
-        );
-        let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
-        assert_eq!(absent.kind(), std::io::ErrorKind::NotFound);
-    }
-
-    /// The schema line is the entire result, so `schema` exits 1 when the write fails.
-    #[test]
-    fn schema_exits_1_when_standard_output_refuses_its_line() {
-        let full = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
-            .arg("schema")
-            .stdout(full)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert_eq!(
-            stderr(&output),
-            "kestrike-reconciler: standard output: No space left on device (os error 28)\n"
-        );
-    }
-
-    /// Starts `command` with a soft file size limit of 0 and `SIGXFSZ` at its default disposition and unblocked,
-    /// so a write that extends a regular file ends a child that keeps that disposition.
-    fn at_limit_zero(command: &mut Command) -> Output {
-        use std::os::unix::process::CommandExt;
-
-        // SAFETY: between `fork` and `exec` the closure calls `signal`, `sigprocmask`, `getrlimit` and
-        // `setrlimit`, which change the child's SIGXFSZ disposition and mask and its soft file size limit. The
-        // signal set is zeroed storage that `sigemptyset` and `sigaddset` fill before `sigprocmask` reads it.
-        unsafe {
-            command.pre_exec(|| {
-                let mut limit = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                let mut signal: libc::sigset_t = std::mem::zeroed();
-                if libc::sigemptyset(&raw mut signal) != 0
-                    || libc::sigaddset(&raw mut signal, libc::SIGXFSZ) != 0
-                    || libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
-                    || libc::sigprocmask(libc::SIG_UNBLOCK, &raw const signal, std::ptr::null_mut())
-                        != 0
-                    || libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
-                limit.rlim_cur = 0;
-                match libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) {
-                    0 => Ok(()),
-                    _ => Err(std::io::Error::last_os_error()),
-                }
-            })
+        use kestrike::failover::rollout::Family;
+        use kestrike_reconciler::{directory, status};
+        let formats = [
+            version::reads(Family::ShardRecord),
+            version::reads(Family::VolumeRecord),
+            version::reads(Family::Census),
+            version::reads(Family::Receipt),
+            version::both(Family::Watermark),
+            version::reads(Family::AttachmentEra),
+            format!("family=configuration reads={0}-{0}", config::FORMAT),
+            format!("family=directory reads={0}-{0}", directory::FORMAT),
+            format!("family=status.json writes={0}-{0}", status::FORMAT),
+            format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
+        ];
+        let answered = |args: &[&std::ffi::OsStr]| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            command.env_clear().args(args).output().unwrap()
         };
-        command.output().unwrap()
-    }
-
-    #[test]
-    fn schema_exits_1_when_the_file_size_limit_refuses_its_line() {
-        let scratch = Scratch::new("schema-limited");
-        let path = scratch.path().join("out");
-        let out = fs::File::create(&path).unwrap();
-        let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
-        limited.arg("schema").stdout(out);
-        let output = at_limit_zero(&mut limited);
-        assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
-        assert_eq!(
-            stderr(&output),
-            "kestrike-reconciler: standard output: File too large (os error 27)\n"
-        );
-        assert_eq!(fs::read(&path).unwrap(), b"");
-    }
-
-    #[test]
-    fn a_refused_command_line_exits_2_where_the_file_size_limit_refuses_its_text() {
-        let scratch = Scratch::new("usage-limited");
-        let path = scratch.path().join("err");
-        let err = fs::File::create(&path).unwrap();
-        let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
-        limited.arg("absent-command").stderr(err);
-        let output = at_limit_zero(&mut limited);
-        assert_eq!(output.status.code(), Some(2), "{:?}", output.status);
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert_eq!(fs::read(&path).unwrap(), b"");
-    }
-
-    #[test]
-    fn schema_exits_1_when_standard_output_is_open_for_reading_alone() {
-        let scratch = Scratch::new("schema-read-only");
-        let path = scratch.path().join("out");
-        fs::write(&path, b"kept\n").unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
-            .arg("schema")
-            .stdout(fs::File::open(&path).unwrap())
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
-        assert_eq!(
-            stderr(&output),
-            "kestrike-reconciler: standard output: Bad file descriptor (os error 9)\n"
-        );
-        assert_eq!(fs::read(&path).unwrap(), b"kept\n");
+        let unreadable = std::ffi::OsStr::from_bytes(b"\xff");
+        for words in [
+            &["--version"][..],
+            &["-V"],
+            &["version"],
+            &["version", "--bogus"],
+            &["run", "--config", "--version"],
+            &["init", "-V", "--config", "/nonexistent"],
+            &["actuate", "--version"],
+        ] {
+            let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
+            args.push(unreadable);
+            version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
+        }
+        for words in [&["run", "version"][..], &["--Version"], &["-v"]] {
+            let args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            let refused = answered(&args);
+            assert_eq!(refused.status.code(), Some(2), "{words:?}");
+            assert!(refused.stdout.is_empty(), "{words:?}");
+            assert!(
+                stderr(&refused).contains("usage: kestrike-reconciler init --config <file>"),
+                "{words:?}: {}",
+                stderr(&refused)
+            );
+        }
     }
 }
 
@@ -834,8 +754,7 @@ mod check {
                      usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
-                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       \
-                     kestrike-reconciler schema\n";
+                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -1206,6 +1125,17 @@ mod runs {
                 calls.iter().all(|call| !call.starts_with("PutItem")),
                 "{calls:?}"
             );
+            let listed = ["standbys", "shard", "volume", "replacement"];
+            for key in calls
+                .iter()
+                .filter_map(|call| call.strip_prefix("GetItem "))
+            {
+                let kind = key.split('#').next().unwrap();
+                assert!(
+                    listed.contains(&kind),
+                    "{name}: the run read {key}, a record kind with no line in the binary's --version answer"
+                );
+            }
             let listings = |action: &str| calls.iter().filter(|call| *call == action).count();
             assert_eq!(listings("DescribeVolumes"), PAUSED_TICK, "{calls:?}");
             assert_eq!(listings("DescribeInstanceStatus"), PAUSED_TICK, "{calls:?}");
