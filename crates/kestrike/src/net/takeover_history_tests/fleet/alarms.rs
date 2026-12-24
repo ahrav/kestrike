@@ -578,6 +578,13 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
         ],
         UnknownBump => &["unknown-recovery-write"],
+        HeldRing => &[
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-silent",
+            CAUSED,
+            "unknown-recovery-write",
+        ],
         Forged => &["report-forged"],
         ReconcilerNamespace => &["store-instance-change-reconciler"],
         ReconcilerRegressed => &["store-regression-reconciler"],

@@ -1012,6 +1012,10 @@ impl Config {
         Self::repair(root, Scenario::StandbySilent)
     }
 
+    pub(crate) fn held_ring(root: u64) -> Self {
+        Self::repair(root, Scenario::HeldRing)
+    }
+
     pub(crate) fn double_loss(root: u64) -> Self {
         Self::repair(root, Scenario::DoubleLoss)
     }

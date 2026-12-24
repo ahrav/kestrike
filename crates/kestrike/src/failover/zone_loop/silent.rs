@@ -57,6 +57,8 @@ pub(crate) struct Run {
 thread_local! {
     /// When `OWNER_UNREAD` is true, SILENT-STANDBY treats the owner as live for every verdict.
     pub(crate) static OWNER_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `UNCOUNTED` is true, `refuses(stated, &records.record)` alone determines `yields` in SILENT-STANDBY.
+    pub(crate) static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -71,6 +73,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let owner_unread = OWNER_UNREAD.get();
         #[cfg(not(test))]
         let owner_unread = false;
+        #[cfg(test)]
+        let counted = !UNCOUNTED.get();
+        #[cfg(not(test))]
+        let counted = true;
         let fresh_us = self.bounds.fresh_us();
         let reports = &self.reports;
         let unlisted = !observation.complete.instances;
@@ -134,7 +140,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let run = run.filter(|run| (run.owner, run.standby, run.volume, run.enrolled) == named);
             let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
             let stated = seen(standby).and_then(|seen| seen.report.as_deref());
-            let yields = self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS
+            let yields = (counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS)
                 || refuses(stated, &records.record);
             if yields && live(holder) && live(standby) {
                 silent.insert(held.shard);
