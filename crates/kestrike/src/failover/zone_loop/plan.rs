@@ -320,7 +320,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, Binding, ReconcileError, bind_misstated, bind_stated, bindings_hold, bound, detach_ready,
-    end_binds, end_misstated, end_ready, end_refused, foreign, misstated, relist_ready, reservable,
+    end_binds, end_misstated, end_ready, end_refused, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -554,6 +554,56 @@ thread_local! {
     /// When `FRESH_FIRST` is false on a thread, the planner on that thread treats a census refusal of a `Need::Fresh`
     /// start as final for the tick and leaves every re-reservation eligible.
     pub(crate) static FRESH_FIRST: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+    /// [`Stated::of`] adds one visit for each host view it reads, and [`keyed`] adds one for each statement it
+    /// compares with the wanted host or instance.
+    pub(crate) static STATEMENT_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// BIND-STATED for one plan: the statements of a survey's host views (`HostView::stated`), read once and held
+/// in host and instance order so `misstates` can locate both matching runs by key.
+struct Stated {
+    by_host: Vec<Peer>,
+    by_instance: Vec<Peer>,
+}
+
+impl Stated {
+    fn of(hosts: &[HostView]) -> Self {
+        #[cfg(test)]
+        STATEMENT_VISITS.set(STATEMENT_VISITS.get() + hosts.len() as u64);
+        let mut by_host = stated(hosts);
+        by_host.sort_unstable_by_key(|peer| peer.host);
+        let mut by_instance = by_host.clone();
+        by_instance.sort_unstable_by_key(|peer| peer.instance);
+        Self {
+            by_host,
+            by_instance,
+        }
+    }
+
+    fn rows(&self) -> &[Peer] {
+        &self.by_host
+    }
+
+    /// [`misstated`](reconcile::misstated) over the plan's statements: a statement gives `host` another instance
+    /// than `instance`, or gives `instance` to another host.
+    fn misstates(&self, host: Host, instance: InstanceId) -> bool {
+        let own = keyed(&self.by_host, |peer| peer.host, host);
+        let named = keyed(&self.by_instance, |peer| peer.instance, instance);
+        own.iter().any(|peer| peer.instance != instance)
+            || named.iter().any(|peer| peer.host != host)
+    }
+}
+
+/// The run of `rows`, which `key` orders, whose key is `wanted`.
+fn keyed<K: Ord + Copy>(rows: &[Peer], key: impl Fn(&Peer) -> K, wanted: K) -> &[Peer] {
+    let key = |peer: &Peer| {
+        #[cfg(test)]
+        STATEMENT_VISITS.set(STATEMENT_VISITS.get() + 1);
+        key(peer)
+    };
+    let from = rows.partition_point(|peer| key(peer) < wanted);
+    let run = rows[from..].iter().take_while(|peer| key(peer) == wanted);
+    &rows[from..from + run.count()]
 }
 
 #[derive(Clone, Copy)]
@@ -901,6 +951,7 @@ struct Zone<'a> {
     displaced: BTreeSet<(Shard, Host)>,
     unread: usize,
     peers: Vec<Peer>,
+    stated: Stated,
     owing: BTreeMap<Host, u64>,
     debts: &'a Debts,
     now_us: u64,
@@ -980,6 +1031,7 @@ impl<'a> Zone<'a> {
             displaced,
             unread,
             peers: view.directory.peers(),
+            stated: Stated::of(&view.hosts),
             owing: (context.debts).by_host(context.now_us, context.bounds.config().debt_max_us),
             debts: context.debts,
             now_us: context.now_us,
@@ -1152,19 +1204,18 @@ impl<'a> Zone<'a> {
         if listing.iter().any(|id| id == row.instance.as_str()) {
             return false;
         }
-        let stated = self.stated();
         let unbound = |(seq, _): (u32, Host)| {
             (volume.event(seq)).is_some_and(|event| event.instance.is_none())
         };
         if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
-            return bound(volume, row.instance) || misstated(&stated, host, row.instance);
+            return bound(volume, row.instance) || self.stated.misstates(host, row.instance);
         }
         let rows = peers(self.view.directory.hosts().iter());
         let binding = Binding {
             instance: row.instance,
             unbound: &rows,
             listing: Some(listing),
-            stated: &stated,
+            stated: self.stated.rows(),
         };
         match bind_stated(volume, host, &binding) {
             Ok(filled) => bound(&filled, row.instance),
@@ -1176,16 +1227,12 @@ impl<'a> Zone<'a> {
         }
     }
 
-    fn stated(&self) -> Vec<Peer> {
-        stated(&self.view.hosts)
-    }
-
     fn end_misstated(&self, volume: &VolumeRecord, host: Host) -> bool {
         let rows = || peers(self.view.directory.hosts().iter());
         let listing = self.view.listing(volume.volume);
-        let stated = || self.stated();
+        let stated = self.stated.rows();
         end_ready(volume, host).is_none()
-            && listing.is_some_and(|ids| end_misstated(volume, &rows(), ids, &stated(), host))
+            && listing.is_some_and(|ids| end_misstated(volume, &rows(), ids, stated, host))
     }
 
     /// BIND-LISTED for the `End` of `host`, over every directory row, which `ZoneLoop::end` hands
@@ -1220,7 +1267,7 @@ impl<'a> Zone<'a> {
             .zip(instance)
             .is_some_and(|(ids, instance)| ids.iter().all(|id| id != instance.as_str()));
         let host = view.entry.host;
-        let disowned = || instance.is_some_and(|row| misstated(&self.stated(), host, row));
+        let disowned = || instance.is_some_and(|row| self.stated.misstates(host, row));
         era.is_none_or(|era| era >= MIN_ERA) && unlisted && !disowned()
     }
 
@@ -1233,7 +1280,7 @@ impl<'a> Zone<'a> {
             instance: row.instance,
             unbound: &rows,
             listing: self.view.listing(volume.volume),
-            stated: &self.stated(),
+            stated: self.stated.rows(),
         };
         let recorded = || bind_stated(volume, host, &binding);
         bind_misstated(volume, host, &binding)
@@ -2137,7 +2184,7 @@ impl<'a> Zone<'a> {
             return None;
         }
         let (seq, event) = volume.latest(owner)?;
-        let (view, peers) = (self.view, &self.peers);
+        let (view, peers, stated) = (self.view, &self.peers, &self.stated);
         let shared = || reconcile::owner_shares_instance(volume, owner, peers);
         if let Some((_, instance)) = volume.deposed(owner) {
             let detach = Step::Detach { shard, host: owner };
@@ -2164,7 +2211,7 @@ impl<'a> Zone<'a> {
         let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
         let disowned = || {
             let row = listed().filter(|_| event.instance.is_none());
-            row.is_some_and(|row| misstated(&stated(&view.hosts), owner, row.instance))
+            row.is_some_and(|row| stated.misstates(owner, row.instance))
         };
         match event.kind {
             EventKind::Attach if deposes && shared() => {

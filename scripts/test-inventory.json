@@ -1950,6 +1950,7 @@
             "failover::zone_loop::tests::first_binding::a_parked_slot_takes_no_unit_while_the_survey_holds_no_listing_of_its_volume",
             "failover::zone_loop::tests::first_binding::a_parked_slot_takes_no_unit_once_the_listing_shows_its_host_s_instance",
             "failover::zone_loop::tests::survey::a_plan_copies_the_record_for_a_first_record_s_check_only_where_it_holds_an_entry_to_bind",
+            "failover::zone_loop::tests::survey::a_plan_reads_each_statement_once_a_survey_and_a_search_for_each_candidate_of_each_shard",
             "failover::zone_loop::tests::fresh_first::a_crash_at_every_fresh_first_effect_with_a_second_loop_ends_in_one_state",
             "failover::zone_loop::tests::fresh_first::a_fresh_need_after_an_admitted_re_reservation_stays_refused",
             "failover::zone_loop::tests::fresh_first::a_fresh_need_no_place_frees_for_leaves_a_lost_standbys_replacement_its_unit",
