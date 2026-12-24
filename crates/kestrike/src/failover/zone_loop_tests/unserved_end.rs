@@ -9,17 +9,21 @@ use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRec
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{Refused, Restarted};
 use crate::failover::takeover::tests::shard_record;
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::evidence::HostEvidence;
+use crate::failover::zone_loop::plan::Step;
 use crate::host::duties::tests::rewrite;
 use crate::storage::Session;
 use crate::storage::store::sim::MemLog;
-use crate::storage::store::{Client, Key, Outgoing};
+use crate::storage::store::{Client, Key, Outgoing, Refusal, StoreError};
 
 use super::actuate::{Cell, owner, shard};
 use super::takeover_detach::{Table, lists, local_of, plane, restart_of, seeded, take_over};
 use super::takeover_fence::{
     FRESH_US, TICKS, advanced_end, detach_calls, marked, nominated_tick, requested, verdict_of,
 };
+
+type Transfer = Box<dyn FnOnce() -> Result<(), StoreError>>;
 
 struct Handed {
     cell: Cell,
@@ -35,20 +39,32 @@ impl Handed {
         let (mut cell, ..) = seeded();
         let former = cell.shard(1).owner;
         ahead(&mut cell, former);
-        Self::transferred(cell, |_, _| {})
+        Self::transferred(cell, |_, transfer| {
+            transfer().unwrap();
+        })
+        .owned()
     }
 
     fn fenced_inside(cell: Cell) -> Self {
-        let former = cell.shard(1).owner;
-        Self::transferred(cell, |cell, standby| {
+        let (former, standby) = (cell.shard(1).owner, cell.shard(1).standby.unwrap());
+        Self::transferred(cell, |cell, transfer| {
+            let volume = Key::Volume(cell.shard(1).active);
+            let behind = move || {
+                transfer().unwrap();
+            };
+            *cell.after.borrow_mut() = Some((volume, Box::new(behind)));
             let (_, outcomes) = nominated_tick(cell, standby, FRESH_US);
-            assert!(outcomes.iter().any(advanced_end(former)), "{outcomes:?}");
+            let end = |outcome: &&Outcome| matches!(outcome.step, Step::End { .. });
+            let moved = Verdict::Wait(Reason::Moved);
+            let verdict = outcomes.iter().find(end).map(|outcome| outcome.verdict);
+            assert_eq!(verdict, Some(moved), "the End's write-back");
             let held = cell.volume(1);
             assert!(held.ended(former) && held.deposed(former).is_none());
         })
+        .owned()
     }
 
-    fn transferred(mut cell: Cell, inside: impl FnOnce(&mut Cell, Host)) -> Self {
+    fn transferred(mut cell: Cell, inside: impl FnOnce(&mut Cell, Transfer)) -> Self {
         cell.drops = false;
         let record = cell.shard(1);
         let (former, target) = (record.owner, record.standby.unwrap());
@@ -81,11 +97,13 @@ impl Handed {
             judged.value(),
             target.0
         ));
-        inside(&mut cell, target.0);
-        let gate = StandbyGate::qualified();
-        let outgoing = Outgoing::of(&session);
-        client.transfer(&gate, &read, &outgoing, target.0).unwrap();
-        assert_eq!(cell.shard(1).owner, target.0);
+        let to = target.0;
+        let transfer = move || {
+            let gate = StandbyGate::qualified();
+            let outgoing = Outgoing::of(&session);
+            client.transfer(&gate, &read, &outgoing, to).map(drop)
+        };
+        inside(&mut cell, Box::new(transfer));
         cell.fixture.owners_serve = false;
         Self {
             cell,
@@ -95,6 +113,11 @@ impl Handed {
             former,
             target,
         }
+    }
+
+    fn owned(self) -> Self {
+        assert_eq!(self.cell.shard(1).owner, self.target.0);
+        self
     }
 
     fn restart(&self) -> Result<Restarted, Refused> {
@@ -240,6 +263,31 @@ fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_under_ti
 }
 
 #[test]
+fn a_fence_end_whole_ahead_of_the_transfer_s_write_refuses_it_and_the_standby_takes_over() {
+    let (cell, roles, ..) = seeded();
+    let (former, standby) = (roles.owner, roles.standby);
+    let mut handed = Handed::transferred(cell, |cell, transfer| {
+        let (_, outcomes) = nominated_tick(cell, standby, FRESH_US);
+        assert!(outcomes.iter().any(advanced_end(former)), "{outcomes:?}");
+        let moved = StoreError::Refused(Refusal::Condition);
+        assert_eq!(transfer(), Err(moved));
+    });
+    let record = handed.cell.shard(1);
+    assert_eq!((record.owner, record.standby), (former, Some(standby)));
+    for _ in 0..TICKS {
+        if marked(&handed.cell.volume(1), former) {
+            break;
+        }
+        nominated_tick(&mut handed.cell, standby, FRESH_US);
+    }
+    let taken = take_over(&handed.cell, &handed.table, handed.target, &handed.local);
+    let taken = taken.expect("the standby's takeover behind the mark");
+    assert_eq!(taken.session().target().owner, standby);
+    assert_eq!(handed.holder(), handed.target.1);
+    handed.cell.clean();
+}
+
+#[test]
 fn a_fence_end_inside_the_transfer_is_ended_by_a_third_host_s_takeover_behind_the_target_s_fence() {
     use crate::failover::restart::Check;
     let (cell, ..) = seeded();
@@ -301,7 +349,6 @@ fn a_fence_end_inside_the_transfer_is_ended_by_a_third_host_s_takeover_behind_th
 fn a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_leaves_the_shard_under_tickets()
 {
     use crate::failover::records::ERA;
-    use crate::failover::zone_loop::plan::Step;
     use crate::failover::zone_loop::status::{Blocker, ShardState};
     let run = |serves: bool| {
         let mut bounds = super::config::config_of(8);

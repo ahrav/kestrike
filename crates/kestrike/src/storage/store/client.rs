@@ -54,6 +54,7 @@ use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::FormatId;
+use crate::storage::checkpoint::suffix_spent;
 
 mod volume_memo;
 
@@ -98,6 +99,26 @@ pub enum StoreError {
     /// The log failed to record the raised watermark, and the client is withdrawn. On a write the store may hold
     /// the written value, and the call returns no value or witness.
     Log,
+}
+
+impl StoreError {
+    /// A `true` result means the write may already have committed or may still commit after the call returns.
+    /// Callers must establish that the error came from a write before interpreting `may_commit`.
+    pub(crate) fn may_commit(&self) -> bool {
+        match self {
+            Self::Unknown | Self::Log | Self::Regression(_) => true,
+            Self::Unavailable
+            | Self::Refused(_)
+            | Self::Absent
+            | Self::Codec(_)
+            | Self::Successor(_)
+            | Self::Flip(_)
+            | Self::Stale(_)
+            | Self::AttemptsExhausted
+            | Self::Withdrawn
+            | Self::Namespace => false,
+        }
+    }
 }
 
 impl From<TenureRefusal> for StoreError {
@@ -528,6 +549,11 @@ pub trait Tracked: Record + sealed::Sealed {
         self.encoded(key)
     }
 
+    /// Record kinds can return `Err` to reject `self` as a successor to `prior`.
+    fn admits(&self, _prior: &Self) -> Result<(), SuccessorRule> {
+        Ok(())
+    }
+
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
     fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
@@ -705,6 +731,21 @@ impl Tracked for Census {
 impl Tracked for Receipt {
     fn names(&self, key: &Key) -> bool {
         *key == Key::Replacement(self.request.shard)
+    }
+
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        if self.fence.is_some() && !crate::failover::loss::marks_written() {
+            return Err(CodecError::Version);
+        }
+        self.encoded(key)
+    }
+
+    fn admits(&self, prior: &Self) -> Result<(), SuccessorRule> {
+        let introduced = prior.fence.is_none() && self.fence.is_some();
+        match introduced && !crate::failover::loss::marks_written() {
+            true => Err(SuccessorRule::State),
+            false => Ok(()),
+        }
     }
 
     fn namespace(&self) -> Option<Namespace> {
@@ -1126,6 +1167,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
         next.succeeds(&read.value).map_err(StoreError::Successor)?;
+        next.admits(&read.value).map_err(StoreError::Successor)?;
         self.exact_one(read, next)
     }
 
@@ -1406,7 +1448,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
-    /// Some(refused)` or the replacement fails `cleared`.
+    /// Some(refused)` or the replacement fails `cleared`. It returns the same error before any request when
+    /// [`suffix_spent`] holds for `read.value` and `session`.
     pub(crate) fn drop_checkpoint(
         &mut self,
         read: &Read<ShardRecord>,
@@ -1414,7 +1457,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         refused: NamedCheckpoint,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
-        if !identity(&read.value, session) {
+        if !identity(&read.value, session) || suffix_spent(&read.value, session.get()) {
             return Err(StoreError::Stale(Stale::Target));
         }
         let next = dropped(&read.value, session.target(), refused)?;

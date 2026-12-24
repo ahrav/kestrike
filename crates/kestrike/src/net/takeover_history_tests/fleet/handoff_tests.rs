@@ -1811,7 +1811,10 @@ fn a_fence_end_inside_the_transfer_holds_the_target_and_a_third_host_takes_the_s
 fn a_handoff_over_a_record_the_lane_refuses_issues_no_transfer() {
     at_the_handoff(&Config::handoff(1), |fleet, live, _| {
         let record = fleet.record_now(HANDOFF_CELL);
-        fleet.end_former(&record, record.standby.expect("the target"));
+        let target = record.standby.expect("the target");
+        let ended = fleet.end_former(fleet.store.clone(), &record, target);
+        assert_eq!(ended, Ok(()));
+        let record = fleet.record_now(HANDOFF_CELL);
         let handed = fleet.hand_off(live, HANDOFF_CELL, false);
         handed.expect("an episode inside the limits");
         let handed = unissued(fleet);

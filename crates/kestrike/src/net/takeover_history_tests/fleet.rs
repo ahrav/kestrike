@@ -137,6 +137,7 @@ pub(crate) mod catalog;
 pub(crate) mod cycles;
 pub(crate) mod degraded;
 pub(crate) mod draws;
+pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
@@ -160,6 +161,8 @@ mod alarm_tests;
 mod degraded_tests;
 #[cfg(test)]
 mod driven;
+#[cfg(test)]
+mod ended_tests;
 #[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
@@ -3032,6 +3035,7 @@ struct Cell {
     /// `host::recover` and `host::stand_by` marked it for the sequences the process ran ([`Cell::marked`]). A host
     /// whose process ran no sequence holds none.
     recovery: std::cell::RefCell<Vec<(Host, crate::failover::report::RecoveryStatus)>>,
+    unheld: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
 }
 
 /// How a scenario seeds one shard: with or without its named standby, and with a third attached host.
@@ -3262,6 +3266,7 @@ impl Cell {
             held: Vec::new(),
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
+            unheld: std::cell::RefCell::default(),
         }
     }
 
@@ -3338,6 +3343,18 @@ impl Cell {
         let mut recovery = self.recovery.borrow_mut();
         recovery.retain(|(of, _)| *of != host);
         recovery.push((host, status));
+    }
+
+    fn keep_unheld(&self, host: Host, status: Option<crate::host::link::Status>) {
+        let mut unheld = self.unheld.borrow_mut();
+        unheld.retain(|(of, _)| *of != host);
+        unheld.extend(status.map(|status| (host, status)));
+    }
+
+    fn take_unheld(&self, host: Host) -> Option<crate::host::link::Status> {
+        let mut unheld = self.unheld.borrow_mut();
+        let at = unheld.iter().position(|(of, _)| *of == host)?;
+        Some(unheld.swap_remove(at).1)
     }
 
     /// Accounts a refused restart, takeover or fresh activation that holds the shard: the check joins the cell's
@@ -5028,6 +5045,7 @@ impl<'c> Fleet<'c> {
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving

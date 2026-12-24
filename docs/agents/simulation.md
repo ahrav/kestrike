@@ -972,13 +972,16 @@ under a `libfuzzer:` or `worker:` key of
 [the key table](../../crates/campaign-supervisor/README.md#findings), is
 a process end that the driver did not judge; read its `stderr.tail`.
 A key `libfuzzer: crash in <place>: <error type>`, or the same form
-under `libfuzzer: timeout`, names the first function of the worker's
-last report outside the runtimes and that report's error type, as the
+under `libfuzzer: timeout`, names the first function outside the
+runtimes of the report that names the finding's input file, and that
+report's error type, as the
 key table states: the place is the innermost function of the failing
 stack outside the runtimes, and the defect can lie in one of its
 callers. Two keys with one place
 and two error types are two findings. The report stands in
-`stderr.tail`; step 2's rerun starts the worker with no `PATH`, so its
+`stderr.tail`, or, for an input of a merge whose report lies ahead of
+the output's last 64 KiB, in `runs/N/merge.stderr` of the run that
+`record.json` names, while that run is one of the 16 the root keeps; step 2's rerun starts the worker with no `PATH`, so its
 own report names no frame.
 The key `worker: input without a claim` is the exception: the worker
 kept the input as a failure and its claim file is missing, and
@@ -1359,7 +1362,9 @@ clean checkout at `HEAD` and checks the archive's commit and flags.
 
 The register's limits: "reached" means the named run constructed the
 variant at a construction site of the crate's non-test build, and branches
-that end in one outcome count as one. A `reached` row's count sums the
+that end in one outcome count as one. The tool reads that build with the
+feature `measure` off as well, so an item that only `test` or that feature
+compiles, the measurement cell among them, holds no listed site. A `reached` row's count sums the
 sites the tool can count, so it is a lower bound when another of the row's
 sites is a function value or a closure that no counted `?` ends, as for
 `net::namespace::Refusal::Pressure`, whose tail `map_err` in

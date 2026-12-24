@@ -118,6 +118,7 @@ impl<'a> Sim<'a> {
     pub(crate) fn shaped(arena: &'a BufferArena<TestPlatform>, shape: &Shape) -> Self {
         Self {
             depth: shape.values().table_depth,
+            budget: shape.attach_budget(),
             ..Self::new(arena, shape.bytes)
         }
     }
