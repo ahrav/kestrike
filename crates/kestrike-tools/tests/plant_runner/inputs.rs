@@ -892,10 +892,9 @@ fn a_run_hands_on_the_record_and_environment_as_given() {
     assert_eq!(inputs.env(), &expected);
 }
 
-#[test]
-fn a_checkout_whose_name_ends_in_a_space_is_read_and_no_directory_beside_it() {
+fn read_beside_the_directory_named_without_the_last_byte(name: &str) {
     let repository = Repository::new();
-    let spaced = repository.scratch.join("checkout ");
+    let spaced = repository.scratch.join(name);
     fs::rename(&repository.top, &spaced).expect("renamed");
     let env = repository.env();
     let head = git_in(&spaced, &env, &["rev-parse", "HEAD"]);
@@ -903,7 +902,7 @@ fn a_checkout_whose_name_ends_in_a_space_is_read_and_no_directory_beside_it() {
     git_in(
         &repository.scratch,
         &env,
-        &["clone", "-q", "checkout ", "checkout"],
+        &["clone", "-q", name, "checkout"],
     );
     let identity = [
         "-c",
@@ -928,8 +927,18 @@ fn a_checkout_whose_name_ends_in_a_space_is_read_and_no_directory_beside_it() {
     fs::rename(&spaced, &repository.top).expect("renamed back");
     for outcome in outcomes {
         let Outcome::Run(inputs) = outcome else {
-            panic!("the spaced checkout is read, not {outcome:?}");
+            panic!("the checkout {name:?} is read, not {outcome:?}");
         };
         assert_eq!((inputs.top(), inputs.head()), (spaced.as_path(), head));
     }
+}
+
+#[test]
+fn a_checkout_whose_name_ends_in_a_space_is_read_and_no_directory_beside_it() {
+    read_beside_the_directory_named_without_the_last_byte("checkout ");
+}
+
+#[test]
+fn a_checkout_whose_name_ends_in_a_carriage_return_is_read_and_no_directory_beside_it() {
+    read_beside_the_directory_named_without_the_last_byte("checkout\r");
 }

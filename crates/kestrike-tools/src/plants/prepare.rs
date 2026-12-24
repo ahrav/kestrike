@@ -232,20 +232,23 @@ pub(super) fn checkout(
         Launch::at(launcher, &here, env).map_err(|sentence| Stop::rejected(escaped(&sentence)))?;
     let level = [OsStr::new("rev-parse"), OsStr::new("--show-toplevel")];
     let above = launch.refused(|given| {
-        let done = git::text(given, &here, &level).ok()?;
-        (done.code == 0).then(|| done.stdout.into_bytes())
+        let done = git::bytes(given, &here, &level, b"").ok()?;
+        (done.code == 0).then_some(done.stdout)
     });
     if let Some(refusal) = above {
         return Err(Stop::rejected(escaped(&refusal)));
     }
     let env = launch.environ().clone();
-    let done = git::text(&env, &here, &level).map_err(Stop::git)?;
+    let done = git::bytes(&env, &here, &level, b"").map_err(Stop::git)?;
     if done.code != 0 {
         return Err(Stop::rejected(
             "the invoking directory is outside a Git checkout",
         ));
     }
-    let found = named(done.stdout.as_bytes());
+    if std::str::from_utf8(&done.stdout).is_err() {
+        return Err(Stop::git(git::CallError::NotUtf8 { step: done.step }));
+    }
+    let found = named(&done.stdout);
     if let Some(refusal) = launch.strayed(found) {
         return Err(Stop::rejected(escaped(&refusal)));
     }

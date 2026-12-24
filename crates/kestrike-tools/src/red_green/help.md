@@ -204,9 +204,9 @@ run; a start with SIGCHLD ignored, under which no child's exit can be read; a
 build directory, or an ancestor of it, that such a user owns or that its group
 or all users can write, where the files the legs build and run could be
 replaced; an invoking directory outside a Git checkout; an invoking directory
-at or below the checkout's top where that top stands below another
-repository's top level, as in a copy of the tree that holds no `.git` entry
-inside another checkout, or where Git prints a top level outside that top; an
+at or below the checkout's top where no directory from it up to that top
+holds a `.git` entry and a repository stands above that top, as in a copy of
+the tree inside another checkout, or where Git prints a top level outside that top; an
 unknown revision; a
 head or a named base for which Git prints anything but one full lowercase
 object ID and one line feed, the base's of the head's length, as Git does for
