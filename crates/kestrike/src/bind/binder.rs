@@ -31,8 +31,8 @@ use std::time::Duration;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
-    ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, NetState,
-    Sighting, held_as, link_index, parse_mac, replay_order,
+    ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
+    NetState, Sighting, held_as, link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -805,16 +805,15 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         seen: Option<&Sighting>,
         ip: Option<IpShows<'_>>,
-        read: &Cell<EniClasses>,
+        read: &Cell<Listings>,
     ) -> Result<(Eni, NetState, Sighting), BindError> {
         read.take();
         let ip = Cell::new(ip);
         let (found, net, seen) = self
             .host
             .resolve_eni_while(&self.kernel, request.metadata, request.id, seen, |netdev| {
-                let (state, classes) =
-                    (self.host).net_state_listed(&self.kernel, ip.take(), netdev);
-                read.set(classes);
+                let (state, kept) = (self.host).net_state_listed(&self.kernel, ip.take(), netdev);
+                read.set(kept);
                 state
             })
             .map_err(BindError::Eni)?;
@@ -844,7 +843,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         eni: &EniRequest<'_>,
         posture: VfioPosture,
-        read: &Cell<EniClasses>,
+        read: &Cell<Listings>,
     ) -> Result<EniChecked, BindError> {
         let ip = self.start_ip();
         let (found, net, seen) = self.eni_preflight(eni, posture, None, ip, read)?;
@@ -874,7 +873,7 @@ impl<K: Kernel> Binder<K> {
         eni: &EniRequest<'_>,
         posture: VfioPosture,
         checked: EniChecked,
-        read: &Cell<EniClasses>,
+        read: &Cell<Listings>,
     ) -> Result<(), BindError> {
         // The `ip` programs start here, beside this check's metadata round,
         // so their 30-second run deadlines from spawn exclude the bind's
@@ -959,7 +958,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         request: &BindRequest<'_>,
     ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
-        let (bound, kept, _) = self.bind_listed(request);
+        let (bound, kept, _) = self.bind_captured(request);
         (bound, kept)
     }
 
@@ -970,6 +969,18 @@ impl<K: Kernel> Binder<K> {
         Result<Mappings, BindError>,
         Vec<super::KeptStaging>,
         EniClasses,
+    ) {
+        let (bound, kept, read) = self.bind_captured(request);
+        (bound, kept, read.classes())
+    }
+
+    fn bind_captured(
+        &self,
+        request: &BindRequest<'_>,
+    ) -> (
+        Result<Mappings, BindError>,
+        Vec<super::KeptStaging>,
+        Listings,
     ) {
         let read = Cell::default();
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
@@ -985,7 +996,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         request: &BindRequest<'_>,
         lock: OwnerLock,
-        read: &Cell<EniClasses>,
+        read: &Cell<Listings>,
     ) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
@@ -1160,7 +1171,7 @@ impl<K: Kernel> Binder<K> {
         controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
         moved: &mut Vec<String>,
-        read: &Cell<EniClasses>,
+        read: &Cell<Listings>,
     ) -> Result<(), BindError> {
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);

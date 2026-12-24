@@ -374,124 +374,182 @@ pub struct EniClasses {
     pub rules: EniClass,
 }
 
-impl EniClasses {
-    fn read(
-        output: Option<&str>,
-        output6: Option<&str>,
-        netdev: &str,
-        link_local: Option<Ipv6Addr>,
-    ) -> Self {
-        let mut classes = Self::default();
-        let Some(output) = output else {
-            return classes;
-        };
-        let plain = output.is_ascii() && !output.as_bytes().contains(&0x0b);
-        let all: Vec<&str> = lines(output).collect();
-        let routes_end = (all.iter())
-            .position(|line| first_word(line, plain).is_some_and(priority))
-            .unwrap_or(all.len());
-        let (route_lines, led_lines) = all.split_at(routes_end);
+#[derive(Debug, Default)]
+pub(crate) struct Listings {
+    output: Option<String>,
+    output6: Option<String>,
+    netdev: String,
+    link_local: Option<Ipv6Addr>,
+    addressed6: bool,
+}
+
+impl Listings {
+    pub(crate) fn classes(&self) -> EniClasses {
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("classesRead");
+        let netdev = self.netdev.as_str();
+        let mut classes = EniClasses::default();
         let (mut assigned, mut selected, mut rules) = (Vec::new(), Vec::new(), Vec::new());
-        for line in led_lines.iter().copied() {
-            let Some(first) = first_word(line, plain) else {
-                continue;
-            };
-            match address(line, netdev) {
-                Ok(Some(address)) if priority(first) && (plain || !spaced(line)) => {
-                    assigned.extend(Assigned::read(&address));
-                    selected.extend(address.split('/').next().map(str::to_owned));
-                }
-                Ok(None) if priority(first) => rules.push(line),
-                _ => return classes,
-            }
-        }
-        let (mut whole, mut complete) = (true, false);
-        let mut place = |listed: &[&str], complete: &mut bool, inet6: bool| {
-            let route = RouteWords::read(listed, false).filter(|route| !route.annotated);
-            let Some(route) = route else {
-                return false;
-            };
-            *complete |= route.device.is_some();
-            if *complete || route.nexthops > 0 {
-                return !route.hops.contains(&netdev)
-                    && (route.device.is_some() || !route.hops.is_empty());
-            }
-            let derived = || {
-                RouteWords::read(listed, true)
-                    .is_some_and(|strict| derived_entry(&assigned, &strict.words))
-            };
-            match (route.table, route.destination) {
-                (Some(_), _) if inet6 || !derived() => {
-                    classes.tables.listed.push(listed.join(" "));
-                }
-                (None, "default") => classes.defaults.listed.push(listed.join(" ")),
-                _ => {}
-            }
-            true
-        };
-        for line in route_lines.iter().copied() {
-            if first_word(line, plain).is_none() {
-                continue;
-            }
-            let listed: Vec<&str> = line.split_ascii_whitespace().collect();
-            if (!plain && spaced(line)) || line.starts_with(char::is_whitespace) {
-                whole = false;
-            } else if !DEVICE_LESS.contains(&listed[0]) {
-                whole &= place(&listed, &mut complete, false);
-            }
-        }
-        let (mut names, mut rules6, mut shown) = (vec![netdev], Vec::new(), output6.is_some());
-        let plain6 =
-            output6.is_some_and(|text| text.is_ascii() && !text.as_bytes().contains(&0x0b));
-        let (mut ended, mut complete, mut link) = (false, false, None);
-        whole &= output6.is_some();
-        let lines6 = output6.unwrap_or_default().lines();
-        for line in lines6.filter(|line| !line.trim().is_empty()) {
-            let listed: Vec<&str> = line.split_whitespace().collect();
-            if priority(listed[0]) {
-                ended = true;
-                if !link_line(line, netdev) {
-                    rules6.push(line);
-                } else if link.replace(listed).is_some() {
-                    shown = false;
-                }
-            } else if ended {
-                shown = false;
-            } else if !plain6 && spaced(line) {
-                whole = false;
-            } else if complete || !derived_entry6(&listed, link_local) {
-                whole &= place(&listed, &mut complete, true);
-            }
-        }
-        match link {
-            Some(link) => names.extend(
-                (link.windows(2).enumerate())
-                    .filter(|(_, pair)| pair[0] == "altname")
-                    .map(|(at, pair)| altname(pair[1], at + 2 < link.len())),
-            ),
-            None => shown = false,
-        }
-        let head = |word: &str| word.split('/').next().unwrap_or(word).to_owned();
-        let names_it = |rule: &str, inet6: bool| {
-            rule.split_whitespace().skip(1).any(|word| {
-                let address = head(word);
-                names.contains(&word)
-                    || match inet6 {
-                        false => selected.contains(&address),
-                        true => (address.parse().ok())
-                            .is_some_and(|address: Ipv6Addr| link_local == Some(address)),
+        let (mut led, mut whole) = (false, false);
+        if let Some((plain, all, routes_end)) = self.output.as_deref().map(cut) {
+            let (route_lines, led_lines) = all.split_at(routes_end);
+            led = true;
+            for line in led_lines.iter().copied() {
+                let Some(first) = first_word(line, plain) else {
+                    continue;
+                };
+                match address(line, netdev) {
+                    Ok(Some(address)) if priority(first) && (plain || !spaced(line)) => {
+                        assigned.extend(Assigned::read(&address));
+                        selected.extend(address.split('/').next().map(str::to_owned));
                     }
-            })
+                    Ok(None) if priority(first) => rules.push(line),
+                    _ => led = false,
+                }
+            }
+            match led {
+                true => {
+                    let lines = (route_lines.iter().copied())
+                        .filter(|line| first_word(line, plain).is_some());
+                    whole = self.routes(&mut classes, lines, plain, Some(&assigned), true);
+                }
+                false => rules.clear(),
+            }
+        }
+        let (mut link, mut rules6, mut routes6) = (None, Vec::new(), Vec::new());
+        let mut shown = self.output6.is_some();
+        let text6 = self.output6.as_deref().unwrap_or_default();
+        let plain6 = text6.is_ascii() && !text6.as_bytes().contains(&0x0b);
+        for line in text6.lines().filter(|line| !line.trim().is_empty()) {
+            let led = line.split_whitespace().next().is_some_and(priority);
+            match (led, link_line(line, netdev)) {
+                (true, true) => shown &= link.replace(line).is_none(),
+                (true, false) => rules6.push(line),
+                (false, _) if link.is_some() || !rules6.is_empty() => shown = false,
+                (false, _) => routes6.push(line),
+            }
+        }
+        let routes6 = routes6.into_iter();
+        whole &= self.routes(&mut classes, routes6, plain6, None, self.addressed6);
+        whole &= self.output6.is_some();
+        let link: Vec<&str> = link.unwrap_or_default().split_whitespace().collect();
+        shown &= !link.is_empty();
+        let mut names = vec![netdev];
+        names.extend(altnames(&link));
+        selected.sort_unstable();
+        let own = |address: &str| {
+            selected
+                .binary_search_by(|held| (**held).cmp(address))
+                .is_ok()
         };
-        let naming = (rules.iter().filter(|rule| names_it(rule, false)))
-            .chain(rules6.iter().filter(|rule| names_it(rule, true)));
+        let local = |address: &str| {
+            (address.parse().ok()).is_some_and(|address: Ipv6Addr| self.link_local == Some(address))
+        };
+        let naming = (rules.iter().filter(|rule| names_device(rule, &names, own))).chain(
+            rules6
+                .iter()
+                .filter(|rule| names_device(rule, &names, local)),
+        );
         classes.rules.listed = naming
             .map(|rule| rule.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
-        classes.rules.whole = shown;
+        classes.rules.whole = led && shown;
         (classes.defaults.whole, classes.tables.whole) = (whole, whole);
         classes
     }
+
+    fn routes<'o>(
+        &self,
+        classes: &mut EniClasses,
+        lines: impl Iterator<Item = &'o str>,
+        plain: bool,
+        assigned: Option<&[Assigned]>,
+        witness: bool,
+    ) -> bool {
+        let netdev = self.netdev.as_str();
+        let before = (classes.defaults.listed.len(), classes.tables.listed.len());
+        let (mut whole, mut witnessed, mut complete) = (true, false, false);
+        let (mut own, mut named) = ([0usize; 2], [0usize; 2]);
+        let mut listed: Vec<&str> = Vec::new();
+        for line in lines {
+            listed.clear();
+            listed.extend(line.split_ascii_whitespace());
+            let unread = (!plain && spaced(line)) || line.starts_with(char::is_whitespace);
+            let route = (!unread)
+                .then(|| RouteWords::read(&listed, false))
+                .flatten();
+            let Some(route) = route.filter(|route| !route.annotated) else {
+                whole = false;
+                continue;
+            };
+            witnessed |= route.witnesses();
+            if assigned.is_some() && DEVICE_LESS.contains(&listed[0]) {
+                whole &= !(route.object && route.device.is_none_or(|device| device == netdev));
+                continue;
+            }
+            complete |= route.device.is_some();
+            let copy = complete && route.nexthops == 0 && route.device == Some(netdev);
+            if (complete || route.nexthops > 0) && !copy {
+                whole &= !route.hops.contains(&netdev)
+                    && (route.device.is_some() || !route.hops.is_empty());
+                continue;
+            }
+            if let Some(at) = listed.windows(2).position(|pair| pair == ["dev", netdev]) {
+                listed.drain(at..at + 2);
+            }
+            let derived = match assigned {
+                Some(assigned) => RouteWords::read(&listed, true)
+                    .is_some_and(|strict| derived_entry(assigned, &strict.words)),
+                None => derived_entry6(&listed, self.link_local),
+            };
+            let class = match (route.table, route.destination) {
+                _ if route.object || (route.encap && route.table.is_some()) => {
+                    whole = false;
+                    continue;
+                }
+                (Some(_), _) if !derived => 1,
+                (None, "default") => 0,
+                _ => continue,
+            };
+            match copy {
+                true => named[class] += 1,
+                false => {
+                    own[class] += 1;
+                    let entries = match class {
+                        0 => &mut classes.defaults,
+                        _ => &mut classes.tables,
+                    };
+                    entries.listed.push(listed.join(" "));
+                }
+            }
+        }
+        if witness && !witnessed {
+            classes.defaults.listed.truncate(before.0);
+            classes.tables.listed.truncate(before.1);
+            return false;
+        }
+        whole && named[0] <= own[0] && named[1] <= own[1]
+    }
+}
+
+fn cut(output: &str) -> (bool, Vec<&str>, usize) {
+    let plain = output.is_ascii() && !output.as_bytes().contains(&0x0b);
+    let all: Vec<&str> = lines(output).collect();
+    let routes_end = (all.iter())
+        .position(|line| first_word(line, plain).is_some_and(priority))
+        .unwrap_or(all.len());
+    (plain, all, routes_end)
+}
+
+fn altnames<'l>(link: &[&'l str]) -> impl Iterator<Item = &'l str> {
+    (link.windows(2).enumerate())
+        .filter(|(_, pair)| pair[0] == "altname")
+        .map(|(at, pair)| altname(pair[1], at + 2 < link.len()))
+}
+
+fn names_device(rule: &str, names: &[&str], holds: impl Fn(&str) -> bool) -> bool {
+    (rule.split_whitespace().skip(1))
+        .any(|word| names.contains(&word) || word.split('/').next().is_some_and(&holds))
 }
 
 /// Why ENI resolution refused.
@@ -1142,14 +1200,14 @@ impl Host {
         kernel: &'k dyn Kernel,
         shows: Option<IpShows<'k>>,
         netdev: &str,
-    ) -> (Result<NetState, EniError>, EniClasses) {
-        let mut classes = EniClasses::default();
+    ) -> (Result<NetState, EniError>, Listings) {
+        let mut kept = Listings::default();
         let shows = match shows {
             Some(shows) => Ok(shows),
             None => IpShows::start(kernel).map_err(|_| EniError::Unverifiable("ip")),
         };
-        let state = shows.and_then(|shows| self.net_state_from(shows, netdev, &mut classes));
-        (state, classes)
+        let state = shows.and_then(|shows| self.net_state_from(shows, netdev, &mut kept));
+        (state, kept)
     }
 
     /// The device's network state, as [`net_state`](Self::net_state)
@@ -1172,7 +1230,7 @@ impl Host {
         &self,
         shows: IpShows<'_>,
         netdev: &str,
-        classes: &mut EniClasses,
+        kept: &mut Listings,
     ) -> Result<NetState, EniError> {
         let counter = self.sys.join("kernel/uevent_seqnum");
         let sequence = || {
@@ -1182,8 +1240,13 @@ impl Host {
         };
         let before = sequence()?;
         self.leader_network("addresses")?;
-        let state = self.net_state_pass(shows, netdev, classes)?;
-        if sequence()? != before {
+        let state = self.net_state_pass(shows, netdev, kept);
+        let after = sequence();
+        if after.as_ref().ok() != Some(&before) {
+            *kept = Listings::default();
+        }
+        let state = state?;
+        if after? != before {
             return Err(EniError::Unverifiable("name"));
         }
         Ok(state)
@@ -1196,7 +1259,7 @@ impl Host {
         &self,
         shows: IpShows<'_>,
         netdev: &str,
-        classes: &mut EniClasses,
+        kept: &mut Listings,
     ) -> Result<NetState, EniError> {
         let IpShows { ip, ip6 } = shows;
         // A listing by device holds the device's routes without their `dev` word, and before `ip` 6.10 leaves
@@ -1316,9 +1379,15 @@ impl Host {
         // that refusal where the IPv6 program runs past it.
         let (ip, ip6) = (ip.feed(&input), ip6.feed(&input6));
         let (output, output6) = (ip.finish(), ip6.finish());
-        let texts = (output.as_deref().ok(), output6.as_deref().ok());
-        *classes = EniClasses::read(texts.0, texts.1, netdev, link_local);
-        let output = output.map_err(|_| EniError::Unverifiable("ip"))?;
+        let addressed6 = v6_addresses.lines().any(|line| !line.trim().is_empty());
+        *kept = Listings {
+            output: output.ok(),
+            output6: output6.ok(),
+            netdev: netdev.to_owned(),
+            link_local,
+            addressed6,
+        };
+        let output = (kept.output.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
         let (mut addresses, mut rules) = (Vec::new(), Vec::new());
         // What the kernel derives each address's local-table entries from.
         let mut assigned = Vec::new();
@@ -1335,14 +1404,10 @@ impl Host {
         // `ip` ends a word at ASCII whitespace alone, and this read ends one at any whitespace. The vertical
         // tab is the one ASCII character that is whitespace to this read alone, so in a listing of other
         // ASCII characters both end every word at the same place.
-        let plain = output.is_ascii() && !output.as_bytes().contains(&0x0b);
+        let (plain, all, routes_end) = cut(output);
         // An address and a rule print led by an index or a priority, `3:` or `32765:`, and a route by its
         // type or destination. The route listings stand first, so they end at the first line an index
         // leads, and each line from there on is an address's or a rule's.
-        let all: Vec<&str> = lines(&output).collect();
-        let routes_end = (all.iter())
-            .position(|line| first_word(line, plain).is_some_and(priority))
-            .unwrap_or(all.len());
         let (route_lines, led_lines) = all.split_at(routes_end);
         // The addresses are read first: a local-table entry of the device's own listing is judged against
         // them.
@@ -1506,8 +1571,8 @@ impl Host {
             return Err(EniError::Unverifiable("routes"));
         }
         let routes: Vec<String> = admitted.iter().map(|route| route.words.join(" ")).collect();
-        let output6 = output6.map_err(|_| EniError::Unverifiable("ip"))?;
-        let (names, witnessed6) = ipv6_state(&output6, netdev, link_local)?;
+        let output6 = (kept.output6.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
+        let (names, witnessed6) = ipv6_state(output6, netdev, link_local)?;
         // Release replays the main table alone, so a rule naming the device
         // by any of its names, or one of its addresses, refuses.
         let mut selected: Vec<&str> = addresses
@@ -1515,17 +1580,8 @@ impl Host {
             .filter_map(|address| address.split('/').next())
             .collect();
         selected.sort_unstable();
-        let named = |word: &str| {
-            names.contains(&word)
-                || word
-                    .split('/')
-                    .next()
-                    .is_some_and(|word| selected.binary_search(&word).is_ok())
-        };
-        if rules
-            .iter()
-            .any(|rule| rule.split_whitespace().skip(1).any(named))
-        {
+        let own = |address: &str| selected.binary_search(&address).is_ok();
+        if rules.iter().any(|rule| names_device(rule, &names, own)) {
             return Err(EniError::Unverifiable("rules"));
         }
         // Release replays each address and route through `ip -batch`. A recorded route is its words
@@ -1544,7 +1600,7 @@ impl Host {
         // each address of the namespace has an entry in the local table, so where the namespace holds an
         // IPv6 address a listing of every table holds a route that lists its table. A namespace with no
         // IPv6 address may hold no IPv6 route, and its listings refuse nothing.
-        let addressed6 = v6_addresses.lines().any(|line| !line.trim().is_empty());
+        let addressed6 = kept.addressed6;
         if !witnessed || (addressed6 && !witnessed6) {
             return Err(EniError::Unverifiable("tables"));
         }
@@ -2033,23 +2089,11 @@ fn ipv6_state<'o>(
     let link = link.ok_or(EniError::Unverifiable("ip"))?;
     let link: Vec<&str> = link.split_whitespace().collect();
     let mut names = vec![netdev];
-    names.extend(
-        (link.windows(2).enumerate())
-            .filter(|(_, pair)| pair[0] == "altname")
-            .map(|(at, pair)| altname(pair[1], at + 2 < link.len())),
-    );
-    let named = |word: &str| {
-        names.contains(&word)
-            || word
-                .split('/')
-                .next()
-                .and_then(|word| word.parse().ok())
-                .is_some_and(|address: Ipv6Addr| link_local == Some(address))
+    names.extend(altnames(&link));
+    let local = |address: &str| {
+        (address.parse().ok()).is_some_and(|address: Ipv6Addr| link_local == Some(address))
     };
-    if rules
-        .iter()
-        .any(|rule| rule.split_whitespace().skip(1).any(named))
-    {
+    if rules.iter().any(|rule| names_device(rule, &names, local)) {
         return Err(EniError::Unverifiable("rules"));
     }
     Ok((names, witnessed))
