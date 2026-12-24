@@ -271,7 +271,8 @@ enum Arm {
 
 /// `admitted` returns the arm that admits `level`. It returns `None` where
 /// `read_type` fails or reads a type that `local_fs::local` refuses, where
-/// `level` is no directory, and where neither arm admits it.
+/// `level`'s metadata is unread or names no directory, and where neither arm
+/// admits it.
 fn admitted(level: &File, owner: u32, read_type: ReadType<'_>) -> Option<Arm> {
     if !read_type(level.as_fd()).is_ok_and(local_fs::local) {
         return None;

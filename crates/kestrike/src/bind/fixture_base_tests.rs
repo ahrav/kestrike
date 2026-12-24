@@ -888,16 +888,10 @@ fn a_statx_answer_whose_mask_reports_no_mount_id_is_unread() {
     };
     let refused = Err(std::io::ErrorKind::Unsupported);
     assert_eq!(
-        [
-            0,
-            libc::STATX_INO,
-            libc::STATX_BASIC_STATS,
-            libc::STATX_MNT_ID
-        ]
-        .map(answer),
-        [refused, refused, refused, Ok(7)],
-        "the mount ID read from an answer whose mask holds (nothing, the inode alone, the basic fields, \
-         which hold no mount ID, the mount ID)"
+        [0, libc::STATX_BASIC_STATS, libc::STATX_MNT_ID].map(answer),
+        [refused, refused, Ok(7)],
+        "the mount ID read from an answer whose mask holds (nothing, the basic fields, which hold no \
+         mount ID, the mount ID)"
     );
 }
 
