@@ -6265,7 +6265,8 @@
       "tests": [
         "tools::measure_pair::schedule::tests::each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it",
         "tools::measure_pair::schedule::tests::a_row_off_its_intended_send_prints_no_line",
-        "tools::measure_pair::gate::tests::each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it"
+        "tools::measure_pair::gate::tests::each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it",
+        "tools::measure_pair::command::tests::a_driver_s_file_ended_by_a_failed_line_prints_no_line_and_names_it"
       ],
       "controls": [
         {
@@ -6273,7 +6274,7 @@
           "violation": "a row off its intended send printed lines"
         }
       ],
-      "reference": "the tape that measure::tape::write gives for the workload file and the seed, read by the cases' own fixture builder apart from the tool's tape reader"
+      "reference": "for the driver's form, the tape that measure::tape::write gives for the workload file and the seed, read by the cases' own fixture builder apart from the tool's tape reader; for the hit gate's form, the records that hit_gate::draw gives for the workload file and the seed; LIMITS: the hit gate's fixture and the tool's judgment draw their records with that one function, so the hit gate's case holds a file to the schedule and holds the draw to no reference of its own"
     },
     {
       "id": "d-quantile-is-nearest-rank",
@@ -7556,8 +7557,8 @@
     {
       "id": "each-fuzz-lane-ends-ahead-of-its-frame-run-where-the-doctest-run-fails",
       "property": "each-fuzz-lane-ends-ahead-of-its-frame-run-where-the-doctest-run-fails",
-      "transition": "scripts/rust-lane.sh fuzz and fuzz-smoke under a stand-in Cargo whose doctest run exits 101, in a fresh evidence directory and in one that an earlier attempt filled",
-      "invariant": "each fuzz lane hands the doctests of the crates that hold compile_fail blocks to the Cargo of its NIGHTLY pin, one argument a word, under the step's 6-minute deadline and in the fuzz lanes' target directory; a failing doctest run ends the lane at exit 1 ahead of the frame run, behind the pins' record and the seeds-only fuzz.json, with the failure line doctests failed; see doctests.txt in the evidence, and leaves neither the runs nor the exit status of an earlier attempt in the evidence; a lane script that lacks the step starts no doctest run, prints no line of the step's seconds and goes on to its frame run behind a doctest run that would fail",
+      "transition": "scripts/rust-lane.sh fuzz and fuzz-smoke under a stand-in Cargo whose doctest run exits 101, in a fresh evidence directory, and fuzz in an evidence directory that an earlier attempt filled",
+      "invariant": "each fuzz lane hands the doctests of the crates that hold compile_fail blocks to the Cargo of its NIGHTLY pin, one argument a word, under the step's 6-minute deadline and in the fuzz lanes' target directory; a failing doctest run ends the lane at exit 1 ahead of the frame run, behind the pins' record and the seeds-only fuzz.json, with the failure line doctests failed; see doctests.txt in the evidence, and the lane fuzz leaves neither the runs nor the exit status of an earlier attempt in the evidence; the lane fuzz, run from a script whose step starts no command, records no doctest call, prints no line of the step's seconds and starts its frame run behind a doctest run that would fail",
       "job": "workspace",
       "tests": [
         "rust_lane_fuzz::a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run",
@@ -7566,10 +7567,10 @@
       "controls": [
         {
           "test": "rust_lane_fuzz::negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_failing_doctest_run",
-          "violation": "the step states no seconds"
+          "violation": "the step states no seconds, with a doctest call recorded: false and the frame run started: true"
         }
       ],
-      "reference": "the stand-in Cargo's record of the words and of the target directory of its doctest call, the lane's exit status and the files of its evidence directory; the control runs each lane from a copy of the lane script with the one line of the step doctests taken out; LIMITS: the diagnostic half of the change on the compile_fail blocks, that a former error code fails under the pinned nightly, has no test function to cite, so the record holds the lane's half alone; the cases run the lane script against stand-ins for Cargo, the worker and nm, and start no rustdoc"
+      "reference": "the stand-in Cargo's record of the words and of the target directory of its doctest call, the lane's exit status and the files of its evidence directory; the control runs the lane fuzz from a copy of the lane script in which a command that does nothing stands in the place of the step doctests; LIMITS: the diagnostic half of the change on the compile_fail blocks, that a former error code fails under the pinned nightly, has no test function to cite, so the record holds the lane's half alone; the cases run the lane script against stand-ins for Cargo, the worker and nm, and start no rustdoc"
     },
     {
       "id": "each-get-refusal-counts-once-by-status-and-cause",
@@ -25530,11 +25531,10 @@
       "id": "the-pointer-rule-admits-a-link-that-resolves-and-refuses-the-others-by-name",
       "property": "the-pointer-rule-admits-a-link-that-resolves-and-refuses-the-others-by-name",
       "transition": "bash scripts/tool.sh verify-receipts admit over the verification ledgers and formal ledgers it is given, named with --ledger, with a base and without one: a row whose judge names its ledger, its own id, a lane and a record of the catalog, a lane-backed property whose intent.ref names a record of the catalog, and an entry that reads credited or held at the base",
-      "invariant": "the admission passes a ledger whose every link resolves and refuses the others by the entry's name: a row whose judge names a record the catalog lacks, or another lane than its record's, is refused as ledger-link; and against a base, an entry under a standing credit whose obligation record or whose case's expected outcome differs from the base's, or whose row the head no longer holds, is refused as ledger-change; a judge and an intent.ref are read as a link in their one form alone, and two lists of compared items differ at the first place that holds another item; a run that names no ledger reads none and so refuses no entry of one",
+      "invariant": "the admission passes a ledger whose every link resolves and refuses the others by the entry's name: a row whose judge names a record the catalog lacks, or another lane than its record's, is refused as ledger-link; and against a base, an entry under a standing credit whose obligation record or whose case's expected outcome differs from the base's, or whose row the head no longer holds, is refused as ledger-change; a property links a record by the one form of its intent.ref, and two lists of compared items differ at the first place that holds another item; a run that names no ledger reads none and so refuses no entry of one",
       "job": "workspace",
       "tests": [
         "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name",
-        "verify_receipts::pointer_tests::a_judge_is_read_in_its_forms_alone",
         "verify_receipts::pointer_tests::a_property_links_a_record_by_the_one_form_of_its_intent_ref",
         "verify_receipts::pointer_tests::a_row_is_compared_whole_without_its_status_member_by_member",
         "verify_receipts::pointer_tests::two_lists_of_items_differ_at_the_first_place_that_holds_another_item"
@@ -25545,7 +25545,7 @@
           "violation": "a row names a record the catalog lacks: exit 0"
         }
       ],
-      "reference": "the table of the replay case, which states for each history the run's refusals by code, entry and reason, held against the built tool's exit status, report and notices over a repository that the case makes; the literal judges, intent references and rows of the library cases; the control runs the built tool over the history of the row that names a record the catalog lacks with no ledger named, so that the admission reads no ledger and the rule checks no link, and holds that run to the row's own statement; LIMITS: the control leaves the rule out by the run's arguments and changes no line of the rule, and it stands on one row of the table"
+      "reference": "the table of the replay case, which states for each history the run's refusals by code, entry and reason, held against the built tool's exit status, report and notices over a repository that the case makes; the literal intent references, rows and lists of items of the library cases; the control runs the built tool over the history of the row that names a record the catalog lacks with no ledger named, so that the admission reads no ledger and the rule checks no link, and holds that run to the row's statement of its refusal, with no ledger read; LIMITS: the control leaves the rule out by the run's arguments and changes no line of the rule, and it stands on one row of the table"
     },
     {
       "id": "thp-fallback-requires-absent-control",
