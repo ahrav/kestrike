@@ -1864,6 +1864,17 @@ fn the_stand_s_input_check_refuses_a_workload_with_a_composition_that_the_cell_s
     }
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
+    let unplanned = r#"{"retired_units":1,"invalidate_share":0,"replace_share":0,"attach_budget_bytes":268435456}"#;
+    std::fs::write(&whole["KESTRIKE_CELL_WORKLOAD"], composed(unplanned)).unwrap();
+    let var = |name: &str| whole.get(name).cloned().map(Into::into);
+    let planned = on_low_cpus(|| cell_checked(&var).map(drop)).expect_err("a plan refused");
+    assert!(planned.contains("RetiredUnitsBelowLargest"), "{planned}");
+    let refused = on_low_cpus(|| super::measure::checked(&var).map(drop));
+    let stand = "KESTRIKE_CELL_WORKLOAD: composition: the stand's run holds no composition";
+    assert_eq!(refused, Err(stand.to_owned()), "ahead of the composed plan");
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
     let var = |name: &str| whole.get(name).cloned().map(Into::into);
     let admitted = on_low_cpus(|| super::measure::checked(&var).map(drop));
     assert_eq!(admitted, Ok(()), "a workload with no composition");
