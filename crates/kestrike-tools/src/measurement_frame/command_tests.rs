@@ -718,17 +718,28 @@ fn a_negative_request_count_is_refused_as_itself() {
 /// left behind, is an earlier log whose entry the records rewrite: the check refuses it, where the
 /// row records exit 0. The case of the three bases commits the inputs' log for this row and reads
 /// the member of the rewritten row alone, so it passes such a member.
+///
+/// The byte comparison with the inputs' log rejects a member that dropped its last frame entry.
+/// The `a base with a rewritten log` fixture isolates changes to `statistics`.
 #[test]
 fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
     let name = "a base with the log";
-    let committed = match row(name).get("committed") {
+    let member = |name: &str| match row(name).get("committed") {
         Some(Value::String(committed)) => committed.to_string(),
         other => panic!("the row holds its committed log, not {other:?}"),
     };
+    let committed = member(name);
+    assert_eq!(committed, input("log"));
     let tree = tree(&[(LOG, committed.as_bytes())]);
     let base = commit(tree.root(), name);
     let mut sources = tree.sources();
     replayed(name, &mut sources, &base);
+    let parsed = |text: &str| json::parse_unique(text).expect("a log is JSON");
+    let rewritten = parsed(&member("a base with a rewritten log"));
+    let log = parsed(&input("log"));
+    let (rewritten, log) = (members(&rewritten), members(&log));
+    assert_eq!(rewritten.without("statistics"), log.without("statistics"));
+    assert_ne!(rewritten.get("statistics"), log.get("statistics"));
 }
 
 #[test]
