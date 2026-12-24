@@ -1012,23 +1012,28 @@ whose two reads returned other bytes; each other unread unit or block had a read
 - **Effect:** READ-ONLY
 - **Precondition:** the owner entry reads `entries.metadata` `unloadable` and `entries.load_refusal`
   `unreadable`.
-- **Target proof:** the shard record of the entry's shard and the entry's `entries.retention`.
+- **Target proof:** the shard record of the entry's shard, the volume record of the volume that record names
+  active, and the entry's `entries.retention`.
 - **Action:** read the shard record with the commands of
   [reading a store record](README.md#reading-a-store-record) under the key `shard#<shard>` and note the
   named checkpoint, the cut and each suffix's `start`, `certified` and `end`, which `kestrike-record` prints on
   its `checkpoint`, `cut` and `suffix` lines. Read `entries.retention`: `unread_units` counts the slot's unread
   units and `suffix_unread` the unread suffix blocks and the replay's unread markers. The account names neither the unit nor the LSN; the open
-  line of the held incarnation names the lowest of each and tells a failed read from two reads that differ, and
+  line of the held incarnation names the lowest of each and tells a failed read from two reads that differ,
+  though where one unit or block failed its read and another differs it does not say which of the two the lowest
+  is, and
   the command that shows an incarnation's open line reads `TBD - BLOCKS EXECUTION`, so until it exists those
   facts are unread. The read of the device's error for a
   warm load's read reads `TBD - BLOCKS EXECUTION`: no report field carries it, and `RB-route-device` reads the
   volume's state and the served reads' defects alone. Where a suffix's
   `end - start` is above the delta region's `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`), the
   suffix past its region gives the refusal, and a unit or block can be unread beside it, so the length does not
-  show that no device read failed: follow the Deviation. Otherwise read the
+  show that no device read failed. `M`, `K` and `S` stand on the `layout` line of the volume record, as its
+  `units`, `slots` and `slot_units`; `kestrike-record` prints the line under the key `volume#<volume id>` of the
+  shard record's `active` volume. With such a suffix or without, read the
   owner's next entry within the Timeout: one failed read, or one wrong read that fails a check, ends one start
   alone, and the next start reads
-  anew. A held entry rises by one `E` each incarnation and reads the same refusal while a read fails or differs. Escalate to `{escalation_owner}` with the entries, the record item as
+  anew. A held entry rises by one `E` each incarnation and reads the same refusal while a read fails or differs. Escalate to `{escalation_owner}` with the entries, the record items as
   read and the words that name each fact above that is unread.
 - **Expected invariant:** the shard record names the same checkpoint, cut and ancestry before and after. No step
   of this section clears the checkpoint, rewrites the record, formats the volume or releases a hold.
@@ -1036,15 +1041,16 @@ whose two reads returned other bytes; each other unread unit or block had a read
 - **Deviation:** a later entry of the owner reads `serving`: a start's reads completed and the hold ended;
   record the entry and stop. A held entry with no later incarnation or report of its owner within the timeout:
   the rerun is the supervisor's ([RB-activation](RB-activation.md)), and one incarnation shows no recurrence;
-  escalate with the one entry and say so. The record names no checkpoint: the fallback of another refusal cleared it
+  escalate with the one entry and say so. The record names no checkpoint: the fallback cleared it
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); return to step 2. The record names a
-  suffix past the delta region and still names the checkpoint: the fallback held on another condition; read
-  [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) for the condition and go to
-  [step M1](#step-m1-recognise-the-refusal) with the entry.
+  suffix past the delta region, and the owner's next entry within the timeout still reads `unreadable` with the
+  checkpoint named: a unit or block stayed unread, or the fallback held on another condition
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) names each); escalate from this step
+  with the entries and the record items as read.
 - **Retry or reconcile:** none. Each restart reads every unit and block again.
 - **Rollback or roll-forward:** none. The retirement of a volume is
   [RB-retirement](RB-retirement.md#step-6-exit-b-declare-the-loss)'s, under its approvals.
-- **Evidence:** the entries, the record item as read and the escalation record.
+- **Evidence:** the entries, the record items as read and the escalation record.
 
 ## A volume whose stored format this build refuses
 
