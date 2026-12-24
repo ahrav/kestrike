@@ -399,8 +399,11 @@
   whose two changes read ahead of the start. So the comparison counts only where the resolution of the
   whole path is shown unchanged since the start: `sudo namei -l -- {config}` lists no symbolic link in a
   component, the name included, and `sudo stat -c '%Z' --` on each parent directory of the path prints a
-  change below the start's seconds. A parent's change moves with every entry made or removed in it, so this
-  rule stops on an unrelated change as well. Neither reading shows a mount made over a component since the
+  change below the start's seconds less 1. A parent's change moves with every entry made or removed in it, so this
+  rule stops on an unrelated change as well. The second of room is the one that the check behind a run takes
+  below, for its reason: the kernel stamps a change from a coarser clock than the start prints. So a start
+  that follows a change of `{config}` or of a parent directory inside two whole seconds leaves the comparison
+  unmet until the unit's next start. Neither reading shows a mount made over a component since the
   start: where the host's records do not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
@@ -412,9 +415,9 @@
   `ExecMainStartTimestamp=@<seconds>`. The
   run can have read another configuration than
   the unit's, or the documents can be of two runs of the unit, in each of seven cases: the later change is at
-  or after the start, which prints in whole seconds, so that a change inside the start's second counts as
+  or after the start, which prints in whole seconds, so that a change inside the start's second or the second before it counts as
   after it, and on counts that is a later change that reads at or above the start's
-  seconds; the two readings of the start differ; a reading fails; a step of the wall clock between the
+  seconds less 1; the two readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
   is older than the start; at either reading the unit does not read `active`, or its `InvocationID` at the
   second differs from the first reading's; or the resolution of the path of `{config}` is not shown

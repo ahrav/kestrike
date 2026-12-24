@@ -319,7 +319,12 @@
   reading of the start. Where `{config}` changed since
   the start, or the change or the resolution of its path cannot be shown as that step asks, stop.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
-  the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
+  the directory's shard count at its start; then, once `date -u +%s` on `{reconciler_host}` reads 2 or more above
+  the changes of `{config}` and of the directory that holds it (`sudo stat -c '%Z' --` on each),
+  `sudo systemctl restart kestrike-reconciler`. The wait keeps the edit two whole seconds below the new run's
+  start, which the comparison of
+  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+  asks of a change that it counts as ahead of the start. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
   The restart starts the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader
   check: the status reader entry of
