@@ -73,6 +73,8 @@ pub(super) struct Router {
     peers: Box<[Peer]>,
     /// The shard routes every endpoint's client shares, which the router reads and never changes.
     routes: Arc<ShardRoutes>,
+    /// THE ROWS' WORD: whether a member of an endpoint's row, as [`row`](Self::row) gives it beside its client's observer, could have been written since the word was last taken. It is true from the build and is set where the driver writes a member or calls the engine where the call can write one: the READY check's verdict, the session policy's action, a poll that accepted a datagram, dropped one or left its client's state other than it found it, and an INVALIDATE the engine left unsent. Nothing but its take clears it.
+    rows_changed: bool,
 }
 
 impl Router {
@@ -107,7 +109,20 @@ impl Router {
             slots,
             peers,
             routes,
+            rows_changed: true,
         }
+    }
+
+    /// Sets THE ROWS' WORD: a call that can write a member of an endpoint's row was made.
+    #[inline]
+    pub(super) fn mark_rows(&mut self) {
+        self.rows_changed = true;
+    }
+
+    /// Takes THE ROWS' WORD: returns it and leaves it false.
+    #[inline]
+    pub(super) fn take_rows_changed(&mut self) -> bool {
+        std::mem::take(&mut self.rows_changed)
     }
 
     pub(super) fn slots(&self) -> u32 {
@@ -149,6 +164,8 @@ impl Router {
     #[cold]
     #[inline(never)]
     fn counted(&mut self, endpoint: usize, seen: SessionObserved, now_us: u64) {
+        // THE ROWS' WORD: the verdict's two members are written below.
+        self.rows_changed = true;
         let peer = &mut self.peers[endpoint];
         peer.activations = seen.activations;
         let slot = peer.slot as usize;
@@ -262,6 +279,8 @@ impl Router {
             Some(Action::Abandon) => clients[endpoint].abandon_opening(),
             None => {}
         }
+        // THE ROWS' WORD: each action is a call that writes its client's session. A signal that decides none changes the policy's record alone, which is no member of a row.
+        self.rows_changed |= action.is_some();
         #[cfg(test)]
         let left = left && !planted(Plant::NoReset);
         if left {

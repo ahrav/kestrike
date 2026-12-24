@@ -565,7 +565,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         last_failure: None,
         strangers: 0,
     };
-    shell.report(engine, [], 0);
+    shell.report(engine, None, 0);
     assert_eq!(shell.refused_reports(), 0);
     late_result(&shell, &handle);
     let counters = handle.counters();
@@ -616,7 +616,7 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         last_failure: None,
         strangers: 0,
     };
-    shell.report(largest, [], 0);
+    shell.report(largest, None, 0);
     assert_eq!(
         handle.counters().late_results,
         u64::MAX,
@@ -729,7 +729,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         last_failure: None,
         strangers: pressure + 3,
     };
-    shell.report(finished(4), [], 0);
+    shell.report(finished(4), None, 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
@@ -753,7 +753,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         ),
         "no turn finished between the two reads"
     );
-    shell.report(finished(9), [], 0);
+    shell.report(finished(9), None, 0);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!(third.strangers, 12, "the last turn's count, no sum");
@@ -814,7 +814,7 @@ fn a_read_of_the_rows_copies_the_last_report_s_rows_in_endpoint_order_or_none() 
     let mut read = [stood; 4];
     assert_eq!(handle.peers(&mut read), 0, "no turn has finished");
     assert_eq!(read, [stood; 4]);
-    shell.report(quiet(), [row(1), row(2), row(3)], 0);
+    shell.report(quiet(), Some(&mut [row(1), row(2), row(3)].into_iter()), 0);
     assert_eq!(handle.peers(&mut read[..3]), 3);
     assert_eq!(read, [row(1), row(2), row(3), stood]);
     let mut longer = [stood; 4];
@@ -828,7 +828,7 @@ fn a_read_of_the_rows_copies_the_last_report_s_rows_in_endpoint_order_or_none() 
     );
     assert_eq!(short, [stood; 2]);
     assert_eq!(handle.peers(&mut []), 3);
-    shell.report(quiet(), [row(4), row(5), row(6)], 0);
+    shell.report(quiet(), Some(&mut [row(4), row(5), row(6)].into_iter()), 0);
     assert_eq!(handle.peers(&mut read[..3]), 3);
     assert_eq!(read, [row(4), row(5), row(6), stood]);
 }
@@ -850,8 +850,8 @@ fn a_report_and_a_read_of_the_rows_allocate_nothing() {
         "the counter counts this thread's allocations"
     );
     let before = crate::instrument::allocations();
-    shell.report(quiet(), rows, 0);
-    shell.report(quiet(), rows, 0);
+    shell.report(quiet(), Some(&mut rows.into_iter()), 0);
+    shell.report(quiet(), Some(&mut rows.into_iter()), 0);
     let count = handle.peers(&mut read);
     assert_eq!(
         crate::instrument::allocations(),
@@ -859,6 +859,25 @@ fn a_report_and_a_read_of_the_rows_allocate_nothing() {
         "two reports and a read allocated"
     );
     assert_eq!((count, read), (3, [row(1), row(2), row(3)]));
+}
+
+/// A report with no rows keeps the rows the shell holds and takes the report's counters: behind a report of three rows beside seven strangers, a report of no rows beside twelve strangers reads the three rows and twelve strangers.
+///
+/// The case rejects a report with no rows that clears the rows, and one that keeps the earlier report's counters beside its rows.
+#[test]
+fn a_report_with_no_rows_keeps_the_rows_it_holds_and_takes_the_counters() {
+    let shell = three_endpoints();
+    let handle = shell.handle();
+    let beside = |strangers| driver::Counters {
+        strangers,
+        ..quiet()
+    };
+    let rows = [row(1), row(2), row(3)];
+    shell.report(beside(7), Some(&mut rows.into_iter()), 0);
+    shell.report(beside(12), None, 0);
+    let mut read = [row(90); 3];
+    assert_eq!((handle.peers(&mut read), read), (3, rows));
+    assert_eq!(handle.counters().strangers, 12);
 }
 
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.

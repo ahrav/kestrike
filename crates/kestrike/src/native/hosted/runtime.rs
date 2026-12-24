@@ -1664,9 +1664,13 @@ impl Polling {
         #[cfg(test)]
         shell.visited(visited);
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters and each endpoint's row as this turn left them are recorded first, in one report, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters and rows that hold the turn.
+        // THE ROWS ARE READ WHERE A TURN COULD HAVE CHANGED ONE: the driver's word is asked once a turn, and a turn under a false word hands the report no rows, so the report keeps the rows it holds, which are the driver's.
+        let changed = driver.peers_changed();
         let rows = driver.peers();
         #[cfg(test)]
         let rows = rows.map(observed);
+        let mut rows = changed.then_some(rows);
+        let rows = (rows.as_mut()).map(|rows| rows as &mut dyn Iterator<Item = driver::PeerRow>);
         shell.report(driver.counters(), rows, unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);

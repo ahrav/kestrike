@@ -90,20 +90,25 @@ impl Shell {
         })
     }
 
-    /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
+    /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
     ///
-    /// The rows of the turn before are replaced whole under the one take of the lock that writes the counters, so a read finds the rows and the counters of one turn. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
+    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. So a read finds the rows and the counters of one turn. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
+    ///
+    /// THE REPORT STANDS INLINE IN THE TURN: the counters are some hundreds of bytes that the turn sums in registers. Inline, the turn stores them once, under the lock; out of line it stores them to its stack and this function copies them again, which an idle turn pays in every pass. The compiler keeps a function with a trait object's parameter out of line by itself, so the attribute forces it.
+    #[inline(always)]
     pub(crate) fn report(
         &self,
         counters: driver::Counters,
-        rows: impl IntoIterator<Item = PeerRow>,
+        rows: Option<&mut dyn Iterator<Item = PeerRow>>,
         refused: usize,
     ) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.engine = Some(counters);
-        let reserved = turns.peers.capacity();
-        turns.peers.clear();
-        turns.peers.extend(rows.into_iter().take(reserved));
+        if let Some(rows) = rows {
+            let reserved = turns.peers.capacity();
+            turns.peers.clear();
+            turns.peers.extend(rows.take(reserved));
+        }
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
     }
 
@@ -377,7 +382,7 @@ impl Handle {
         }
     }
 
-    /// Copies the row of each configured endpoint, in configuration order, into `rows` and returns the count of rows: the rows are the request driver's own, as the last finished turn left them, written with that turn's counters ahead of its terminals. Until a turn has finished the call returns 0 and writes nothing; from then on the count is the count of configured endpoints.
+    /// Copies the row of each configured endpoint, in configuration order, into `rows` and returns the count of rows: the rows are the request driver's own, as the last finished turn left them: a turn that could have changed a row writes them with its counters, ahead of its terminals, and every other turn keeps them. Until a turn has finished the call returns 0 and writes nothing; from then on the count is the count of configured endpoints.
     ///
     /// A slice that holds fewer rows than the count is written none: the call returns the count, and the caller calls again with a slice that holds it. A longer slice keeps what stood behind the rows. The call waits for the lock of the turn's report alone, which is held for the copy, and allocates nothing. A NOTE WAKES NO THREAD: it leaves no note for the polling thread, so it causes no read of the client's port. The rows stay readable behind a stop, as the last turn left them.
     pub fn peers(&self, rows: &mut [PeerRow]) -> usize {

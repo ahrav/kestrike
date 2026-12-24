@@ -358,6 +358,14 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= router.signal(clients, at, Signal::Heard, now_us);
             }
             let state = clients[at].state();
+            // THE ROWS' WORD: a poll writes a member of its endpoint's row with a datagram it accepted, with a frame it left unsent because its session's send sequence was spent, which it counts among the dropped, or by leaving the session's state other than it found it, and by nothing else.
+            let wrote = report.accepted > 0 || report.dropped > 0 || state != began;
+            // A negative control's planted defect: the poll sets no word.
+            #[cfg(test)]
+            let wrote = wrote && !planted(Plant::PollUnmarked);
+            if wrote {
+                router.mark_rows();
+            }
             let activated = began != SessionState::Active && state == SessionState::Active;
             router.peer_mut(at).activated = activated;
             any_activated |= activated;
@@ -500,6 +508,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         );
         // An INVALIDATE the engine did not send may have spent its session's send sequence, which ends that session's gets and puts inside the engine behind this turn's step: each operation is read once more, and what its ending shows the session policy with it.
         if unsent {
+            // THE ROWS' WORD: the engine ends a session whose send sequence an INVALIDATE spent, and leaves the frame unsent.
+            self.router.mark_rows();
             let mut walk = Walk::default();
             while let Some(at) = self.read(&mut walk) {
                 let Some((_, operation)) = self.operations.slot_mut(at) else {
@@ -605,6 +615,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     /// One row for each endpoint, in endpoint order: its slot, whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and its client's session as the observer reads it at this call.
     pub fn peers(&self) -> impl ExactSizeIterator<Item = PeerRow> + '_ {
         (self.clients.iter().enumerate()).map(|(at, client)| self.router.row(at, client.observe()))
+    }
+
+    /// THE ROWS' WORD: whether a row of [`peers`](Self::peers) could differ from what it gave when this was last asked; true at the first asking. The call takes the word, so a caller that asks behind each turn reads whether that turn could have changed a row, and one that asks more seldom reads true where any call between could have. A false word says that every row is as it was; a true one says only that a call ran that can write a row's member.
+    pub fn peers_changed(&mut self) -> bool {
+        self.router.take_rows_changed()
     }
 
     /// The records the turns' deferral tests read so far.
