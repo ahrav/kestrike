@@ -21,7 +21,7 @@ use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
 use super::records::{MALFORMED, keyed, malformed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
-use super::shapes::receipt_shape_gap;
+use super::shapes::{ID_CHARS, receipt_shape_gap};
 use super::shared::{Crash, dict_of, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
@@ -37,8 +37,6 @@ use crate::{hit_gate, python};
 const UNHELD: &str = "unheld.txt";
 
 const MALFORMED_LISTED: usize = 100;
-
-const ID_SHOWN: usize = 256;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
@@ -618,8 +616,8 @@ fn listed_refusal(refusal: Refusal) -> Refused {
             Value::String(id) => Cow::Borrowed(id),
             other => Cow::Owned(Text::from(json::line(other))),
         };
-        let more = id.len().saturating_sub(ID_SHOWN);
-        (more > 0).then(|| (id.try_prefix(ID_SHOWN).unwrap_or_else(no_memory), more))
+        let more = id.len().saturating_sub(ID_CHARS);
+        (more > 0).then(|| (id.try_prefix(ID_CHARS).unwrap_or_else(no_memory), more))
     };
     let Some((shown, more)) = cut else {
         return lane_refusal(refusal);
@@ -627,7 +625,7 @@ fn listed_refusal(refusal: Refusal) -> Refused {
     let reason = text!(
         refusal.reason,
         "; the record is named by the first ",
-        ID_SHOWN,
+        ID_CHARS,
         " characters of its id, which holds ",
         more,
         " more"

@@ -184,3 +184,36 @@ fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
     }
     read(&[&["admit", "--job", "loom"], &twice[..]].concat());
 }
+
+/// A record whose `id` passes 256 characters fails the shape rule, so the second judgment names
+/// it once, by its first 256 characters, and no refusal of credit carries the `id`. A record at
+/// the bound is credited, and credit's refusal names it whole.
+#[test]
+fn the_second_judgment_refuses_a_record_whose_id_passes_256_characters_ahead_of_credit() {
+    let cited = |id: &str| format!("[{}]", record(id, "fuzz", r#"["a::one"]"#));
+    let at = "\u{e9}".repeat(256);
+    let credited = second(&cited(&at));
+    let missing = format!(
+        "missing-result {}",
+        json::line(&Value::String(at.as_str().into()))
+    );
+    assert!(credited.contains(&missing), "{credited:?}");
+
+    let refusals = again(&cited(&"\u{e9}".repeat(12_000_000)));
+    let reply: usize = refusals
+        .iter()
+        .map(|refused| json::line(&refused.row()).len())
+        .sum();
+    assert!(reply < 4096, "a reply of {reply} bytes");
+    let named: Vec<(&str, &Value, &Value)> = refusals
+        .iter()
+        .map(|refused| (refused.code, &refused.record, &refused.reason))
+        .collect();
+    let text = |words: String| Value::String(Text::from(words));
+    let reason = "id must hold at most 256 characters; the record is named by the first 256 \
+                  characters of its id, which holds 11999744 more";
+    assert_eq!(
+        named,
+        [("malformed-record", &text(at), &text(reason.to_owned()))]
+    );
+}
