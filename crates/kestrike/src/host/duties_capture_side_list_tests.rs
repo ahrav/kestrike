@@ -11,6 +11,7 @@ use crate::host::duties::step_tests::NEVER;
 use crate::host::duties::tests::{Filling, fill_bytes_until};
 use crate::host::serve::loop_tests::{Stage, staged_fresh};
 use crate::host::serve::tests::content;
+use crate::storage::checkpoint::Cut;
 use crate::storage::owner_fixture::{residents, set_clock, try_reserve_at};
 use crate::storage::warm_sim::object_key;
 use crate::storage::{CaptureError, EngineBudget, FillPublishError, WorkBudget};
@@ -21,10 +22,12 @@ const BURST: u8 = 18;
 /// this value.
 const DEADLINE_NS: u64 = 3_000_000_000;
 
-/// `judged_under` returns after the pass ends.
-/// `marked` is the storage's side-list mark of the pass on its start turn, behind the removals. `published` counts
-/// the Publishes from the pass's start on. `saved` is the most entries the side list held on a turn of the walk,
-/// and `left` the residents at the end. `named` tells whether the shard record names the pass's checkpoint.
+/// [`tenure_under`] records results through the end of the tenure's last pass.
+/// `removed` counts the INVALIDATEs that succeeded on the judged pass's start turn, and `marked` is the storage's
+/// side-list mark of that pass on the same turn, behind the removals. `abandoned` and `side_list` are the tenure's
+/// count and flag at the end. `published` counts the Publishes from the judged pass's start on. `saved` is the most
+/// entries the side list held on a turn of a walk, and `left` the residents at the end. `named` tells whether the
+/// shard record names the judged pass's checkpoint.
 #[derive(Debug, PartialEq, Eq)]
 struct Judged {
     removed: usize,
@@ -45,8 +48,11 @@ enum Removals {
     Sweep,
     /// The case sets the capture budget to zero on the pass's start turn and preserves every resident.
     Budget,
-    /// The tenure starts with [`Removals::Burst`] and runs its second pass with a zero capture budget.
+    /// The tenure starts with [`Removals::Burst`] and runs a second pass over an empty spare cut and a zero capture
+    /// budget.
     BurstThenBudget,
+    /// The second pass publishes after the [`Removals::Burst`] pass.
+    BurstThenPublish,
     /// A unit submit that panics abandons the storage's pass on the turn the pass starts.
     Unwound,
     /// [`Removals::Burst`], then a holder unwinds with the capture mutex held on the same turn.
@@ -79,6 +85,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
         let mut entry = None;
         let (mut was_idle, mut sweeping) = (true, false);
         let mut second = false;
+        let mut second_ran = false;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -109,6 +116,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                     saved = saved.max(held);
                 }
                 let settled = idle && capture.published == asked;
+                second_ran |= second && !idle;
                 if duties.open != Open::Opened {
                 } else if asked == 0 {
                     capture.policy.changed_bytes(u64::MAX);
@@ -141,7 +149,10 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                 } else if let (None, true, Some(counter)) = (judged, was_idle, walking) {
                     judged = Some((counter, capture.published, capture.abandoned));
                     match removals {
-                        Removals::Burst | Removals::BurstThenBudget | Removals::BurstThenPoison => {
+                        Removals::Burst
+                        | Removals::BurstThenBudget
+                        | Removals::BurstThenPublish
+                        | Removals::BurstThenPoison => {
                             let mut budget = WorkBudget::new(1 << 20);
                             for n in 1..=BURST {
                                 let invalidated = owner.invalidate(&object_key(n), 4, &mut budget);
@@ -176,12 +187,17 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                         assert!(unwound.is_err(), "the holder unwinds");
                     }
                 } else if judged.is_some() && idle {
-                    let owed = removals == Removals::BurstThenBudget && capture.abandoned < 2;
-                    if owed && !second {
-                        capture.budget = EngineBudget::new(0);
+                    let twice = matches!(
+                        removals,
+                        Removals::BurstThenBudget | Removals::BurstThenPublish
+                    );
+                    if twice && !second {
+                        if removals == Removals::BurstThenBudget {
+                            (capture.budget, capture.spare) = (EngineBudget::new(0), Cut::new());
+                        }
                         capture.policy.changed_bytes(u64::MAX);
                         second = true;
-                    } else if !owed {
+                    } else if !twice || second_ran {
                         entry = owner.report_entry(now, &duties.observed());
                         ended.set(true);
                     }
@@ -214,8 +230,9 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
     })
 }
 
-/// Eighteen INVALIDATEs ahead of the walk overflow a side list of two at the third.
-/// The pass ends abandoned with the tenure's flag set; `named` is false.
+/// Eighteen INVALIDATEs arrive on the pass's start turn. At a side list of two the third overflows and the pass
+/// ends abandoned with the tenure's flag set. At a side list of 4,096 the walk saves all eighteen, and the pass
+/// publishes with the flag clear.
 #[test]
 fn eighteen_invalidates_abandon_a_pass_at_a_side_list_of_two_and_publish_at_4096() {
     assert_eq!(
@@ -327,6 +344,32 @@ fn a_later_abandoned_pass_keeps_the_side_list_flag_of_its_tenure() {
         .expect("the owner's entry behind the second pass")
         .captures;
     assert_eq!((captures.abandoned, captures.side_list), (Some(2), true));
+}
+
+#[test]
+fn a_later_published_pass_keeps_the_side_list_flag_of_its_tenure() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let (judged, entry) = tenure_under(2, Removals::BurstThenPublish);
+    assert_eq!(
+        judged,
+        Judged {
+            removed: 18,
+            marked: Ok(true),
+            abandoned: 1,
+            published: 1,
+            side_list: true,
+            saved: 0,
+            left: 37,
+            named: false,
+        }
+    );
+    let entry = entry.expect("the owner's entry behind the second pass");
+    assert_eq!(
+        (entry.captures.abandoned, entry.captures.side_list),
+        (Some(1), true)
+    );
+    assert!(entry.checkpoint.is_some(), "the second pass's checkpoint");
+    assert_eq!(fired_on_entries("capture-side-list", &[entry; 3]), 1);
 }
 
 /// After `submit_capture_unit` panics, `capture_side_len` returns `Err(CaptureError::Abandoned)`. With the pass's
