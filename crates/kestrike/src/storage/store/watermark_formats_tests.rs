@@ -1674,20 +1674,38 @@ fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sy
 /// files stand there in turn. One holds marks in the format this build writes and one holds none: the same
 /// bytes under `mark.tmp` are removed by that sweep. The third is a file of format 3, the file a converting
 /// reload displaces, which a crash between the reload's exchange and its cleanup leaves under this name.
-/// Nothing stands under `mark.tmp` beside it, since the sweep keeps a staged file of that format.
+/// Nothing stands under `mark.tmp` beside it, though the sweep removes a whole staged file of that format
+/// beside a log that loads. In each row the sweep reaches the steps of the staged file's removal and no other,
+/// and beside the third file none: no write, sync or unlink answers an entry at the displaced name. A sweep
+/// that held that entry to a staged file's proof would write the log back and sync it for the entry.
 #[test]
 fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and_reports_nothing() {
     use std::os::fd::AsFd;
+
+    use crate::bind::record_step::{RecordStep, scripted_run};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-displaced", 0o700);
     let [path, staged, displaced] =
         ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let empty = Watermark::default().encode().unwrap();
-    // Each row: the bytes under the displaced name, and whether the same bytes stand under the staging name.
-    for (what, bytes, stage) in [
-        ("a file that holds marks", V2, true),
-        ("a file that holds none", &empty[..], true),
-        ("a file of the older format", V3, false),
+    let unlinked = [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    let written_back = [
+        RecordStep::Write,
+        RecordStep::FileSync,
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    // Each row: the bytes under the displaced name, whether the same bytes stand under the staging name, and
+    // the steps of that staged file's removal, behind the log's write-back and sync where it holds marks.
+    for (what, bytes, stage, steps) in [
+        ("a file that holds marks", V2, true, &written_back[..]),
+        ("a file that holds none", &empty[..], true, &unlinked[..]),
+        ("a file of the older format", V3, false, &[][..]),
     ] {
         put(&path, V2);
         if stage {
@@ -1697,12 +1715,11 @@ fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and
         let stood = inode(&displaced);
         let held = std::fs::File::open(&directory).unwrap();
         let log = FileLog::new(path.clone()).unwrap();
-        let kept: Vec<String> = log
-            .swept(held.as_fd())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()));
+        let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+        let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
         assert_eq!(kept, Vec::<String>::new(), "{what}: the sweep's report");
+        assert_eq!(reached, steps, "{what}: the steps the sweep reached");
         assert!(!staged.exists(), "{what}: the staging name links nothing");
         let left = (
             std::fs::read(&displaced).unwrap() == bytes,
