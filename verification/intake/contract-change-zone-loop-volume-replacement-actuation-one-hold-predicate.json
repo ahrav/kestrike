@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-one-hold-predicate",
+  "kind": "contract-change",
+  "changed": "The correlated hold is due over the kept loss evidence beside another impaired volume wherever it is due over a confirmed loss: under an operator's or a zone host's hold, and on a tick whose write and call budgets are spent. The step alone had read the kept evidence, so the plan gave it no step under those holds and a spent tick waited Budget, and the hold stayed unlatched while the impairment stood. The invariant also states that a listing taken while a fence's origin is pending is dropped.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in \"makes that hold due as a confirmed loss does\". failover::zone_loop::tests::replace::fence::kept_loss_evidence_beside_an_impaired_volume_latches_under_an_operator_hold_and_on_a_spent_tick latches the hold in both scenes; without the change the plan holds no step of the shard under the operator's hold."
+  }
+}
