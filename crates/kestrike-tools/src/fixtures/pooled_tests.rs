@@ -845,15 +845,15 @@ fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, 
     };
     let pinned = Pinned::carrying(record.pid, MEMBER, OsStr::new(token))
         .map_err(|error| format!("setup: the marker names no member of this case: {error}"))?;
-    let own = pinned
-        .wrote(record)
-        .map_err(|error| format!("setup: {error}"))?;
-    if !own || record.group != record.parent {
-        return Err(format!(
-            "setup: the member {record:?} left its record or the group its parent leads"
-        ));
-    }
-    Ok(pinned)
+    let refusal = match pinned.wrote(record) {
+        Ok(own) if own && record.group == record.parent => return Ok(pinned),
+        Ok(_) => {
+            format!("setup: the member {record:?} left its record or the group its parent leads")
+        }
+        Err(error) => format!("setup: {error}"),
+    };
+    pinned.released();
+    Err(refusal)
 }
 
 /// `ends_within` polls the pin of a member until the member has ended or `limit` passes.
@@ -1127,6 +1127,7 @@ fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
         let token = format!("refused-{row}-{}", std::process::id());
         super::super::tests::script(&quint, &grouped(&token, "wait"));
         let mut child = leader(&quint, &scratch.0);
+        let held = crate::process_support::Pinned::child(&child);
         let pinned = member(&scratch.0.join("member"), &token);
         let mut opens = 0;
         let mut refuse = |_: u32| {
@@ -1134,14 +1135,22 @@ fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
             Err(io::Error::from_raw_os_error(libc::EPERM))
         };
         let outcome = led(&mut child, limit, &|| signal, &mut refuse);
+        let probed = held.signal(0);
         let left = child.try_wait();
+        let ended = pinned
+            .as_ref()
+            .is_ok_and(|member| ends_within(member, Duration::from_secs(10)));
         let _ = child.kill();
         let _ = child.wait();
         let pinned = pinned.unwrap_or_else(|error| panic!("{row}: {error}"));
         assert!(
-            ends_within(&pinned, Duration::from_secs(10)),
+            ended,
             "{row}: the member {} outlived the refused stop: {outcome:?}",
             pinned.pid
+        );
+        assert!(
+            matches!(probed, Ok(false)),
+            "{row}: the refused stop left its leader unreaped: {probed:?}"
         );
         assert_eq!(opens, 1, "{row}: the stop opens its descriptor once");
         let Err(Failure::Group {
@@ -1180,6 +1189,7 @@ fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
     let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
     super::super::tests::script(&quint, &grouped(&token, rest));
     let mut child = leader(&quint, &scratch.0);
+    let held = crate::process_support::Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
     fs::write(scratch.0.join("go"), "").expect("the case releases the leader");
     let begun = std::time::Instant::now();
@@ -1191,7 +1201,11 @@ fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
     let ended = process::held(child.id()).ok();
     let mut refuse = |_: u32| Err(io::Error::from_raw_os_error(libc::EPERM));
     let outcome = stopped(&mut child, &mut refuse);
+    let probed = held.signal(0);
     let left = child.try_wait();
+    let stopped = pinned
+        .as_ref()
+        .is_ok_and(|member| ends_within(member, Duration::from_secs(10)));
     let _ = child.kill();
     let _ = child.wait();
     let pinned = pinned.expect("the member is pinned while the leader runs");
@@ -1201,9 +1215,13 @@ fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
         "the leader ended ahead of the stop"
     );
     assert!(
-        ends_within(&pinned, Duration::from_secs(10)),
+        stopped,
         "the member {} outlived the refused stop: {outcome:?}",
         pinned.pid
+    );
+    assert!(
+        matches!(probed, Ok(false)),
+        "the refused stop left its leader unreaped: {probed:?}"
     );
     let error = outcome.expect_err("the refused stop is the result");
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
@@ -1780,7 +1798,10 @@ fn pooled_children_close_inheritable_descriptors() {
     let script = format!("#!/bin/sh\n[ ! -e /proc/self/fd/{fd} ]\n");
     super::super::tests::script(&exe, &script);
     assert!(!std::process::Command::new(&exe).status().unwrap().success());
-    super::started(exe.as_os_str(), &[], &scratch.0, Stdio::null, None).unwrap();
+    for limit in [None, Some(Duration::from_secs(60))] {
+        let ran = super::started(exe.as_os_str(), &[], &scratch.0, Stdio::null, limit);
+        assert!(ran.is_ok(), "under the limit {limit:?}: {ran:?}");
+    }
     drop(held);
 }
 
@@ -2426,4 +2447,42 @@ fn a_stage_count_other_than_the_declared_count_publishes_nothing() {
             assert!(!path.exists(), "{} outlived the run", path.display());
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_member_pin_refuses_a_token_carrier_outside_its_parents_group_and_leaves_it_running() {
+    use std::os::unix::process::CommandExt;
+
+    let scratch = Scratch::new("pool-member-group");
+    let marker = scratch.0.join("member");
+    let token = format!("group-{}", std::process::id());
+    let mut other = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "read -r s < /proc/$$/stat; printf '%s\\n' \"$s\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; \
+             exec sleep 60",
+            "sh",
+        ])
+        .arg(&marker)
+        .env(MEMBER, &token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("the process starts");
+    let refused = member(&marker, &token);
+    thread::sleep(Duration::from_millis(500));
+    let running = other.try_wait();
+    other.kill().expect("the case ends its own child");
+    other.wait().expect("the case reaps its own child");
+    let refused = refused.expect_err("a process outside its parent's group is no member");
+    assert!(
+        refused.ends_with("left its record or the group its parent leads"),
+        "{refused}"
+    );
+    assert!(
+        matches!(running, Ok(None)),
+        "the refused process ended: {running:?}"
+    );
 }
