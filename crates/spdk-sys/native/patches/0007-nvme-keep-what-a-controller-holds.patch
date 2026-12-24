@@ -1,5 +1,7 @@
 nvme: keep what a controller holds until its registers read disabled
 
+The line numbers below are those of the pinned commit, ahead of every patch.
+
 nvme_pcie_ctrlr_enable (nvme_pcie.c line 1001) writes the admin queue
 addresses into ASQ and ACQ, and nvme_ctrlr_enable (nvme_ctrlr.c line 1312)
 then sets CC.EN. Where a later step of the initialization fails, by an error
@@ -19,9 +21,13 @@ that the process has given to another use.
 The patch adds init_gave_adminq to the controller. nvme_pcie_ctrlr_enable
 sets it ahead of its first write, and nvme_ctrlr_process_init clears it
 where the initialization reaches the ready state. While it is set, the
-shutdown writes CC.EN = 0 in place of CC.SHN and waits for CSTS.RDY to read
-clear inside the shutdown's bound, the largest of RTD3E, ten seconds and the
-controller's CAP.TO.
+shutdown reads CSTS ahead of its write. Where CC.EN reads set and CSTS.RDY
+reads clear, or CSTS cannot be read, the enable has not completed: a
+CSTS.RDY of 0 behind a clear of CC.EN proves a disable only where CSTS.RDY
+read 1 first, so the shutdown ends there with CC.EN set. In every other case
+the shutdown writes CC.EN = 0 in place of CC.SHN and waits for CSTS.RDY to
+read clear inside the shutdown's bound, the largest of RTD3E, ten seconds and
+the controller's CAP.TO.
 At the shutdown's end nvme_ctrlr_destruct_poll_async reads CC and CSTS.
 Where CC.EN or CSTS.RDY reads set, it returns -EBUSY ahead of every free:
 the controller, its admin queue pair, its mapped BAR and its claimed device
@@ -88,19 +94,30 @@ diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
  	NVME_CTRLR_DEBUGLOG(ctrlr, "shutdown timeout = %" PRIu32 " ms\n", ctx->shutdown_timeout_ms);
  
  	ctx->shutdown_start_tsc = spdk_get_ticks();
-@@ -1174,7 +1179,10 @@ nvme_ctrlr_shutdown_get_cc_done(void *_ctx, uint64_t value, const struct spdk_nv
+@@ -1174,7 +1179,21 @@ nvme_ctrlr_shutdown_get_cc_done(void *_ctx, uint64_t value, const struct spdk_nv
  	assert(value <= UINT32_MAX);
  	cc.raw = (uint32_t)value;
  
 -	if (ctrlr->opts.no_shn_notification) {
 +	if (ctrlr->init_gave_adminq) {
++		union spdk_nvme_csts_register csts = spdk_nvme_ctrlr_get_regs_csts(ctrlr);
++
++		if (cc.bits.en && (csts.raw == SPDK_NVME_INVALID_REGISTER_VALUE || !csts.bits.rdy)) {
++			/*
++			 * The enable has not completed, or the status is unreadable. A CSTS.RDY of 0
++			 * behind a clear of CC.EN proves a disable only where CSTS.RDY read 1 first,
++			 * so CC.EN stays set and the destruction keeps the controller.
++			 */
++			ctx->shutdown_complete = true;
++			return;
++		}
 +		/* A failed initialization ends in a disable, and the poll waits for CSTS.RDY to clear. */
 +		cc.bits.en = 0;
 +	} else if (ctrlr->opts.no_shn_notification) {
  		NVME_CTRLR_INFOLOG(ctrlr, "Disable SSD without shutdown notification\n");
  		if (cc.bits.en == 0) {
  			ctx->shutdown_complete = true;
-@@ -1269,7 +1277,7 @@ nvme_ctrlr_shutdown_poll_async(struct spdk_nvme_ctrlr *ctrlr,
+@@ -1269,7 +1288,7 @@ nvme_ctrlr_shutdown_poll_async(struct spdk_nvme_ctrlr *ctrlr,
  	ms_waited = (spdk_get_ticks() - ctx->shutdown_start_tsc) * 1000 / spdk_get_ticks_hz();
  	csts.raw = ctx->csts.raw;
  
@@ -109,7 +126,7 @@ diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
  		NVME_CTRLR_DEBUGLOG(ctrlr, "shutdown complete in %u milliseconds\n", ms_waited);
  		return 0;
  	}
-@@ -4134,6 +4142,7 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
+@@ -4134,6 +4153,7 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
  			NVME_CTRLR_ERRLOG(ctrlr, "Transport controller ready step failed: rc %d\n", rc);
  			nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_ERROR, NVME_TIMEOUT_INFINITE);
  		} else {
@@ -117,7 +134,7 @@ diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
  			nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_READY, NVME_TIMEOUT_INFINITE);
  		}
  		break;
-@@ -4330,6 +4339,15 @@ nvme_ctrlr_destruct_finish(struct spdk_nvme_ctrlr *ctrlr)
+@@ -4330,6 +4350,15 @@ nvme_ctrlr_destruct_finish(struct spdk_nvme_ctrlr *ctrlr)
  	nvme_ctrlr_free_processes(ctrlr);
  }
  
@@ -133,7 +150,7 @@ diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
  void
  nvme_ctrlr_destruct_async(struct spdk_nvme_ctrlr *ctrlr,
  			  struct nvme_ctrlr_detach_ctx *ctx)
-@@ -4371,6 +4389,17 @@ nvme_ctrlr_destruct_poll_async(struct spdk_nvme_ctrlr *ctrlr,
+@@ -4371,6 +4400,17 @@ nvme_ctrlr_destruct_poll_async(struct spdk_nvme_ctrlr *ctrlr,
  		/* Destruct ctrlr forcefully for any other error. */
  	}
  

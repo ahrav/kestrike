@@ -13,7 +13,7 @@ const WRAPPED: [&str; 4] = [
 ];
 
 const PROBE: &str = r#"
-enum script { SILENT, UNSTOPPED, DISABLED, LATE, AHEAD, QUEUE };
+enum script { SILENT, UNSTOPPED, DISABLED, LATE, UNREADY, AHEAD, QUEUE };
 
 #define EARLIER 0x5a5a5000
 
@@ -124,19 +124,19 @@ static void step(void)
 		regs->csts.raw = 0;
 		return;
 	}
+	if (script != AHEAD && given[0] == NULL) {
+		given[0] = (void *)(uintptr_t)regs->asq;
+		given[1] = (void *)(uintptr_t)regs->acq;
+	}
+	if (script == UNREADY) {
+		return;
+	}
 	csts.bits.rdy = 1;
 	if (cc.bits.shn != 0 && script != UNSTOPPED) {
 		csts.bits.shst = SPDK_NVME_SHST_COMPLETE;
 	}
 	regs->csts.raw = csts.raw;
-	if (script == AHEAD) {
-		return;
-	}
-	if (given[0] == NULL) {
-		given[0] = (void *)(uintptr_t)regs->asq;
-		given[1] = (void *)(uintptr_t)regs->acq;
-	}
-	if (script == SILENT) {
+	if (script == AHEAD || script == SILENT) {
 		return;
 	}
 	while (sq_head != regs->doorbell[0].sq_tdbl) {
@@ -211,7 +211,8 @@ static void queue(void)
 
 int main(int argc, char **argv)
 {
-	static const char *const NAMES[] = {"silent", "unstopped", "disabled", "late", "ahead", "queue"};
+	static const char *const NAMES[] = {"silent", "unstopped", "disabled", "late",
+					    "unready", "ahead", "queue"};
 	struct spdk_env_opts env = {.opts_size = sizeof(env)};
 	struct spdk_nvme_transport_id trid = {};
 	struct spdk_nvme_ctrlr_opts opts;
@@ -222,9 +223,9 @@ int main(int argc, char **argv)
 	union spdk_nvme_vs_register vs = {.raw = 0};
 	int rc = -EAGAIN, round;
 
-	for (round = 0; round < 6 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
+	for (round = 0; round < 7 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
 	}
-	if (round == 6) {
+	if (round == 7) {
 		stop("its argument");
 	}
 	script = round;
@@ -285,10 +286,13 @@ int main(int argc, char **argv)
 	if (attached != NULL) {
 		stop("an attach");
 	}
+	cc.raw = regs->cc.raw;
+	csts.raw = regs->csts.raw;
 	printf("connect refused: kept %ld, %d ring frees, %d while enabled or ready, %d unmaps, %d "
-	       "detaches, ASQ %s\n",
+	       "detaches, ASQ %s, CC.EN %d, CSTS.RDY %d\n",
 	       spdk_nvme_kept_ctrlr_count ? (long)spdk_nvme_kept_ctrlr_count() : -1L, ring_frees,
-	       frees_enabled, unmaps, detaches, regs->asq == EARLIER ? "unwritten" : "written");
+	       frees_enabled, unmaps, detaches, regs->asq == EARLIER ? "unwritten" : "written",
+	       (int)cc.bits.en, (int)csts.bits.rdy);
 	return 0;
 }
 "#;
@@ -321,7 +325,7 @@ fn ran(script: &str) -> String {
 }
 
 const KEPT: &str = "connect refused: kept 1, 0 ring frees, 0 while enabled or ready, 0 unmaps, 0 \
-                    detaches, ASQ written\n";
+                    detaches, ASQ written, CC.EN 0, CSTS.RDY 1\n";
 
 #[test]
 fn a_controller_that_answers_no_command_is_kept_with_its_admin_queue_rings_and_its_device() {
@@ -333,8 +337,17 @@ fn a_controller_that_stays_ready_behind_a_failed_identify_is_kept_with_its_rings
     assert_eq!(ran("unstopped"), KEPT);
 }
 
+#[test]
+fn a_controller_that_never_reads_ready_keeps_cc_en_set_and_is_kept_with_its_rings_and_its_device() {
+    assert_eq!(
+        ran("unready"),
+        "connect refused: kept 1, 0 ring frees, 0 while enabled or ready, 0 unmaps, 0 detaches, \
+         ASQ written, CC.EN 1, CSTS.RDY 0\n"
+    );
+}
+
 const FREED: &str = "connect refused: kept 0, 2 ring frees, 0 while enabled or ready, 1 unmaps, 1 \
-                     detaches, ASQ written\n";
+                     detaches, ASQ written, CC.EN 0, CSTS.RDY 0\n";
 
 #[test]
 fn a_controller_that_reads_disabled_behind_a_failed_identify_is_freed_with_its_device() {
@@ -351,7 +364,7 @@ fn a_failure_ahead_of_the_write_of_the_admin_queue_addresses_frees_as_the_pinned
     assert_eq!(
         ran("ahead"),
         "connect refused: kept 0, 0 ring frees, 0 while enabled or ready, 1 unmaps, 1 detaches, \
-         ASQ unwritten\n"
+         ASQ unwritten, CC.EN 0, CSTS.RDY 1\n"
     );
 }
 
