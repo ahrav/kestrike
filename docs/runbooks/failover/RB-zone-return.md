@@ -98,10 +98,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   Take step 2's directory refusal route even with no shard rows; after repair read a fresh admitted tick.
   Repeat step 2 once the hold reads true on a sample that does not send the run back to this step's read under
   the lock.
-  Each read of `holds.operator` in a status document is a sample unless it confirms this run's own clear in
-  step 5 or at this step's rollback by reading the new `directory_version` and `holds.operator` false as step 1
-  of RB-zone-hold requires: it shows the hold as that document read it
-  and does not keep it set. Where an
+  While the return relies on the hold, whoever set it, each read of `holds.operator` in a status document is a
+  sample: it shows the hold as that document read it and does not keep it set. A read made only to confirm this
+  run's own clear in step 5 or at this step's rollback, to confirm a rollback or restore after which the run
+  goes no further, or to check what step 5 recorded at completion, whatever that document shows, is no sample
+  and orders no repeat of this step and no set: judge the confirming read by the Expected invariant, Timeout and
+  Deviation of step 1 of RB-zone-hold. Where an
   admitted sample reads false, start no host and run this step again: where its read under the lock still shows
   false, it sets the hold as this run's own; where it reads true, it writes nothing, and the hold is inherited
   unless this run is still the run that set it.
