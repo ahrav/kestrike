@@ -457,6 +457,11 @@ fn with_no_suffix_of_the_successor_recorded_a_later_start_applies_the_blocks_tha
              omit: {name}"
         );
         assert_eq!(
+            shown.opens,
+            [Ok(true), Ok(true)],
+            "each later tenure certifies the ends of its load and records its suffix: {name}"
+        );
+        assert_eq!(
             shown.judged,
             Err("a recovery restored an entry its cut never captured".to_string()),
             "the history joins C's fill to no captured cut, so its rules read the restore of that fill as one \
