@@ -46,9 +46,10 @@
 //! of an archive that holds its members: a thin archive, a directory and an
 //! entry whose lookup fails other than as not found give no digest, and so
 //! does an entry `lib<name>.so` of such a library in that directory. Where
-//! the build hands the digest on, it stages a copy of each such archive
-//! beside the plan's copies, names the copy's link name, which carries
-//! the SHA-256 of the copy's bytes, on the library's
+//! the build hands the digest on, it makes a copy of each such archive in
+//! a directory of that run's own, beside a link to each of the plan's
+//! copies, and links that directory's files: it names the copy's link name,
+//! which carries the SHA-256 of the copy's bytes, on the library's
 //! link line and in the link plan,
 //! and names two link search paths, the copies'
 //! directory and its output directory: the link then takes from the library
@@ -57,8 +58,9 @@
 //! script does not name reaches the directory: one of the linker's own, a
 //! directory of `LIBRARY_PATH`, or a path of the Rust flags or of another
 //! build script. Where it hands on none, the library
-//! directory is a third path behind those two, and the build removes its
-//! copies of such archives from the copies' directory. Where the record holds
+//! directory is a third path behind those two, and the copies' directory
+//! holds the plan's copies alone: the directory of the bare names' copies
+//! is then named by no line and not linked. Where the record holds
 //! `Archive: ` lines, under a stated measure and with none, the
 //! digest is handed on only where besides the SHA-256 of each copy, the
 //! plan's and the bare names', stands in the record's one line of
@@ -153,6 +155,8 @@ const PATCHES: &str = "native/patches";
 /// The linker searches `OUT_DIR/archives` for the plan's checked archives.
 const COPIES: &str = "archives";
 const STAGED: &str = "archives.staged";
+/// A run makes the bare names' copies in `OUT_DIR/archives.attempt`, beside links to the plan's.
+const ATTEMPT: &str = "archives.attempt";
 /// The compiler reads the selected output from `OUT_DIR/generated`, the copy [`captured`] takes.
 const CAPTURED: &str = "generated";
 const CAPTURING: &str = "generated.staged";
@@ -358,24 +362,28 @@ fn main() {
         let patches = select::agreed(recorded.patches, lines.as_deref(), measured.as_deref())?;
         Some((patches, recorded.archives, bare))
     });
-    // Where the record so describes the archives, each archive of a bare name is staged beside the
-    // plan's, and its copy is held to the archive's magic as the
+    // Where the record so describes the archives, each archive of a bare name is copied into a
+    // directory of this run's own, beside a link to each of the plan's copies, and its copy is
+    // held to the archive's magic as the
     // plan's copies are. The copy's link name carries the SHA-256 of the copy's bytes, so a file
-    // of another build under that name holds the same bytes. Where the record holds `Archive: ` lines, each copy, the plan's and the
+    // of another build under that name holds the same bytes. Where the record holds `Archive: ` lines, each copy in that directory, the plan's and the
     // bare names', is held to the record's one row of its archive by the SHA-256 of the copy, whatever
     // the lane states, and a bare name whose archive the record states a row for has a copy. A
     // bare name's copy that fails, a copy that the record states no such row for or that is not
     // read, such a row with no copy, and two rows of one name, whatever archive the name is, give
-    // no digest and fail no build, and the copies of the
-    // bare names' archives are then removed, each that the file system removes: no link line
-    // names them. The digest comes with
+    // no digest and fail no build: the link then takes the plan's own directory, which holds no
+    // file of that attempt. The digest comes with
     // the bare names whose copies the link then takes, each with its copy's SHA-256.
     let (staged, copies) = staged_archives(&libdir, &plan, sources, &out);
+    let attempt = out.join(ATTEMPT);
     let installed = agreed.and_then(|(patches, rows, bare)| {
-        let batch = staged_bare(&staged, bare)?;
+        let batch = staged_bare(&attempt, &copies, bare)?;
+        // Each of the plan's copies is read where it stands in the attempt's directory.
         let described = |(copy, name): &(PathBuf, String)| {
-            let digest = fs::read(copy).map(|archive| sha256::hex(&archive));
-            digest.is_ok_and(|digest| select::states(&rows, name, &digest))
+            let copy = copy.file_name().map(|file| attempt.join(file));
+            let digest = copy.and_then(|copy| fs::read(copy).ok());
+            let digest = digest.map(|archive| sha256::hex(&archive));
+            digest.is_some_and(|digest| select::states(&rows, name, &digest))
         };
         let stated = |(name, digest): &(String, String)| {
             select::states(&rows, &format!("lib{name}.a"), digest)
@@ -386,14 +394,18 @@ fn main() {
         let once = !select::repeats(&rows);
         let held = once && copies.iter().all(described) && batch.iter().all(stated) && !gone;
         let held = rows.is_empty() || held;
-        if !held {
-            let made = |(name, digest): &(String, String)| staged.join(bare_file(name, digest));
-            removed(&batch.iter().map(made).collect::<Vec<_>>());
-        }
         held.then_some((patches, batch))
     });
     // The digest is handed on behind the staging: a run that fails at a step ahead hands on none.
     let withheld = installed.is_none();
+    // The checks below and the link take the attempt's directory where its whole batch passed,
+    // and the plan's own otherwise. The other is cleared as far as the file system lets it, and
+    // no line names it.
+    let (staged, other) = match withheld {
+        true => (staged, attempt),
+        false => (attempt, staged),
+    };
+    let _ = fs::remove_dir_all(other);
     let (patches, copied) = installed.unwrap_or_default();
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={patches}");
     let archive = |name: &str| Archive {
@@ -622,91 +634,77 @@ fn bare_file(name: &str, digest: &str) -> String {
     format!("lib{}.a", bare_name(name, digest))
 }
 
-/// Copies each open archive of `bare`, a library the link takes by a bare name, into the staging
-/// directory `staged`, and gives each library's name with the SHA-256 of its copy's bytes, under
-/// which [`bare_file`] names the copy. `None` where a copy is not
+/// Makes the directory `attempt` anew and fills it with a link to each of `planned`, the plan's
+/// checked copies, under the copy's own file name, and with a copy of each open
+/// archive of `bare`, a library the link takes by a bare name. A copy of the plan that the file
+/// system links by no second name is copied there from the checked copy, with its time and its
+/// bits. Gives each library's name with the
+/// SHA-256 of its copy's bytes, under which [`bare_file`] names the copy. `None` where a
+/// directory of an earlier run stands at `attempt` and is not cleared, where the directory or a
+/// plan's copy in it is not made, and where a bare name's copy is not
 /// made, does not open with the magic of an archive that holds its members, as a thin archive's
-/// does not, or takes no name: each file this call made is
-/// removed, the install gives no digest, and the build goes on with the library directory
-/// among its link search paths, where the link searches for the library by its own name. A
-/// removal that the file system refuses is passed over, and a file that so stays is named by
-/// no link line.
-fn staged_bare(staged: &Path, bare: Vec<(String, fs::File)>) -> Option<Vec<(String, String)>> {
-    let (mut made, mut copies) = (Vec::new(), Vec::new());
-    for (name, source) in bare {
-        let Some(digest) = bare_copy(staged, &name, source, &mut made) else {
-            removed(&made);
-            return None;
-        };
-        copies.push((name, digest));
+/// does not, or takes no name: the install gives no digest, and the build goes on by the plan's
+/// own directory, with the library directory
+/// among its link search paths, where the link searches for the library by its own name. No
+/// outcome rests on a removal: the files of an attempt that is given up stand in `attempt`
+/// alone, which no line names.
+fn staged_bare(
+    attempt: &Path,
+    planned: &[(PathBuf, String)],
+    bare: Vec<(String, fs::File)>,
+) -> Option<Vec<(String, String)>> {
+    match fs::remove_dir_all(attempt) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return None,
+        _ => {}
     }
-    Some(copies)
+    fs::create_dir(attempt).ok()?;
+    for (checked, _) in planned {
+        let copy = attempt.join(checked.file_name()?);
+        if fs::hard_link(checked, &copy).is_err() {
+            copied(fs::File::open(checked).ok()?, &copy).ok()?;
+        }
+    }
+    let mut batch = Vec::new();
+    for (name, source) in bare {
+        let digest = bare_copy(attempt, &name, source)?;
+        batch.push((name, digest));
+    }
+    Some(batch)
 }
 
-/// Makes the copy of the open archive `source` of the bare name `name` in `staged` and gives the
+/// Makes the copy of the open archive `source` of the bare name `name` in `attempt` and gives the
 /// SHA-256 of the copy's bytes. The copy is created exclusively under a name of its own in that
 /// directory, filled, read once for its digest, and then renamed in that directory to the name that
 /// carries the digest, so the name states the bytes of the file that stands under it. Only a
 /// file of that name and of the same bytes, made by this call, can stand at that name ahead of
 /// the rename: the directory is new, and no copy of the plan takes a name of that prefix. `None`
-/// where an entry stands in `staged` at the library's checked name, as the plan's copy of an
+/// where an entry stands in `attempt` at the library's checked name, as the plan's copy of an
 /// archive that the metadata names by its path and bare, or where that lookup fails other than
-/// as not found: such a library gives no digest. A path
-/// joins `made`, the files to remove where the batch is given up, at its creation by this call
-/// and no sooner.
-fn bare_copy(
-    staged: &Path,
-    name: &str,
-    source: fs::File,
-    made: &mut Vec<PathBuf>,
-) -> Option<String> {
+/// as not found: such a library gives no digest.
+fn bare_copy(attempt: &Path, name: &str, source: fs::File) -> Option<String> {
     let file = format!("lib{name}.a");
-    let planned = fs::symlink_metadata(staged.join(copy_file(name)));
+    let planned = fs::symlink_metadata(attempt.join(copy_file(name)));
     if !planned.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
         return None;
     }
-    let created = staged.join(format!("{}.created", copy_file(name)));
-    let archive = source.metadata().ok()?;
-    let written = select::created(&created, &archive).ok()?;
-    made.push(created.clone());
-    let opening = filled(source, written, &archive).ok()?;
+    let created = attempt.join(format!("{}.created", copy_file(name)));
+    let opening = copied(source, &created).ok()?;
     metadata::check_archive_members(Path::new(&file), &opening).ok()?;
     let digest = sha256::hex(&fs::read(&created).ok()?);
-    let copy = staged.join(bare_file(name, &digest));
-    fs::rename(&created, &copy).ok()?;
-    made.push(copy);
+    fs::rename(&created, attempt.join(bare_file(name, &digest))).ok()?;
     Some(digest)
 }
 
-/// Removes each file of `batch`, copies of the bare names' archives that one run made. A file
-/// that does not stand, or whose removal the file system refuses, is passed over: no link line
-/// names a file that stays.
-fn removed(batch: &[PathBuf]) {
-    for copy in batch {
-        let _ = fs::remove_file(copy);
-    }
-}
-
 /// Copies the open archive `source` to the new file `copy`, which [`select::created`] makes
-/// exclusively, under a mode at its creation that is no wider than its final bits, and returns
-/// the copy's first eight bytes, as [`filled`] gives them. The final bits are the permission
+/// exclusively, under a mode at its creation that is no wider than its final bits, gives the
+/// copy the archive's modification time behind its last byte, and returns
+/// the copy's first eight bytes. The final bits are the permission
 /// bits that the archive's metadata held when this call read it, with the owner's read bit.
-fn copied(source: fs::File, copy: &Path) -> io::Result<[u8; 8]> {
-    let archive = source.metadata()?;
-    let written = select::created(copy, &archive)?;
-    filled(source, written, &archive)
-}
-
-/// Writes the open archive `source`, whose metadata is `archive`, into its new copy `written`,
-/// gives the copy the archive's modification time behind its last byte, and
-/// returns the copy's first eight bytes. Cargo reruns the build script when a path listed by
+/// Cargo reruns the build script when a path listed by
 /// `rerun-if-changed` has a modification time later than the script's last start.
-fn filled(
-    mut source: fs::File,
-    mut written: fs::File,
-    archive: &fs::Metadata,
-) -> io::Result<[u8; 8]> {
-    let mut opening = [0; 8];
+fn copied(mut source: fs::File, copy: &Path) -> io::Result<[u8; 8]> {
+    let archive = source.metadata()?;
+    let (mut written, mut opening) = (select::created(copy, &archive)?, [0; 8]);
     source.rewind()?;
     io::copy(&mut source, &mut written)?;
     written.rewind()?;

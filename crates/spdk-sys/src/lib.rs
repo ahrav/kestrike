@@ -238,7 +238,8 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// is not made or opens
 /// with another magic than `!<arch>`, as a thin archive's does, or whose
 /// lookup fails other than as not found; an entry `lib<name>.so` of such a
-/// library in that directory; a record that holds `Archive: ` lines and
+/// library in that directory; a library that the install's metadata names
+/// both by its archive's path and bare; a record that holds `Archive: ` lines and
 /// states, for a linked archive or such an archive, no line of the
 /// archive's name with the SHA-256 of the build's copy, whatever the lane
 /// states, or whose copy the build could not read, or that holds such a
