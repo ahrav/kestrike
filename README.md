@@ -127,7 +127,7 @@ bind do, and each taking removes whole or empty staging files of the
 directory's records: ahead of a first `check` of a directory that an earlier
 build wrote, read the part of the entry conditions on a record of an earlier
 build in
-[the runbook of the bind](docs/runbooks/failover/RB-bind-volume.md#a-record-of-an-earlier-build-ahead-of-an-upgrade).
+[the runbook of the bind](docs/runbooks/failover/RB-bind-volume.md#a-record-of-an-earlier-build-in-the-state-directory-ahead-of-an-upgrade).
 
 ## What needs a device
 
