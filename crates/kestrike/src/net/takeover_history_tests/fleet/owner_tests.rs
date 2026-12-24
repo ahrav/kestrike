@@ -347,7 +347,7 @@ fn a_served_get_counts_beside_its_holders_takeover_load_only_while_the_load_is_i
         queue(&mut fleet, 0, (0, 3, then));
         fleet.cells[1].holder = 3;
         alter(&mut fleet);
-        fleet.settle(at, (Purpose::Neighbour, None), (served, false));
+        fleet.settle(at, (Purpose::Neighbour, None), (served, false, served));
         fleet.log.served_beside_load
     };
     let unaltered = |_: &mut Fleet<'_>| {};

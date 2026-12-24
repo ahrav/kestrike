@@ -815,3 +815,59 @@ fn requested_cancellation_keeps_deadline_live_until_observed_terminal() {
 fn refused_control_cannot_authorize_a_cancelled_terminal() {
     run_case("cancel/refused-after-decision");
 }
+
+#[test]
+fn a_registrant_line_prints_the_host_id_s_bytes_in_order_and_the_key_and_stands_beside_two_refusals_alone()
+ {
+    use crate::failover::evidence::Pair;
+    use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+    use crate::storage::{GateRefusal, GateStep};
+    let pair = |host, epoch| Pair {
+        exhid: Exhid::new(host).unwrap(),
+        key: Key::new(Epoch::new(epoch).unwrap(), Incarnation::new(9).unwrap()),
+    };
+    let first = pair(
+        *b"\x01\x23\x45\x67\x89\xab\xcd\xef\xfe\xdc\xba\x98\x76\x54\x32\x10",
+        3,
+    );
+    let second = pair([0x5a; 16], 4);
+    let line = |refusal: &str, host: &str, key: &str| {
+        format!(
+            "kestrike-soak: the serving authority's last Report beside {refusal} lists another registrant: host ID {host}, key {key}"
+        )
+    };
+    let lines = |outcome, seen: &[Pair]| super::registrant_lines(outcome, seen.iter().copied());
+    for (refusal, name) in [
+        (GateRefusal::ForeignRegistrant, "ForeignRegistrant"),
+        (
+            GateRefusal::CommandFailed(GateStep::Acquire),
+            "CommandFailed(Acquire)",
+        ),
+    ] {
+        let outcome = MetadataOutcome::Unfenced(refusal);
+        assert_eq!(
+            lines(outcome, &[first, second]),
+            Some(format!(
+                "{}\n{}",
+                line(
+                    name,
+                    "0123456789abcdeffedcba9876543210",
+                    "0x0000000300000009"
+                ),
+                line(
+                    name,
+                    "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                    "0x0000000400000009"
+                )
+            ))
+        );
+        assert_eq!(lines(outcome, &[]), None, "{name}");
+    }
+    for outcome in [
+        MetadataOutcome::Unfenced(GateRefusal::ForeignHolder),
+        MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Register)),
+        MetadataOutcome::FormatMismatch,
+    ] {
+        assert_eq!(lines(outcome, &[first]), None, "{outcome:?}");
+    }
+}
