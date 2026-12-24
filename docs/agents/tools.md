@@ -3048,7 +3048,8 @@ failed inventory read print the lines of no `pins.txt`.
 | --- | --- | --- |
 | 0 | The summary is printed, a red one included | The lines on standard output |
 | 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
-| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. An evidence file the tool refuses or an `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. An `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 1 | A file the tool refuses by a rule the program did not have, as the differences below state: a symbolic link at an evidence file, a FIFO, a socket or a device, a file of more than 1,073,741,824 bytes, or a read buffer that finds no room | An empty standard output, the lines printed ahead of the read included, and `lane-summary: <reason>` on standard error |
 | 2 | A command line of another form | The usage on standard error |
 | 101 | On a host that starts a command through `fork`, a start whose forked child reports an error where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored: the standard library's wait for that child panics | No summary on standard output, and the panic's message on standard error with no `lane-summary:` line |
 | 120 | A write to standard output or standard error fails | What the stream took |
@@ -3067,17 +3068,22 @@ name, and an `EVIDENCE` that names no directory ends the summary with exit 1, wh
 the summary of a lane with no failure. The tool reads each other file of the evidence that the
 lane's summary reads through that open as well, up to 1,073,741,824 bytes, the receipt verifier's
 `READ_LIMIT`; a file the lane's lines do not read is not opened. A `pins.txt`, a
-`controls.txt` or a `run.txt` that is a symbolic link, a FIFO, a device or a directory, or that holds
-more bytes, ends the summary with exit 1 behind the lines it printed, where the program printed a
-link's target, read a dangling link as no file, waited on a FIFO and read a file of any length. A
+`controls.txt` or a `run.txt` that is a symbolic link, a FIFO or a device, or that holds
+more bytes, ends the summary with exit 1 and an empty standard output, where the program printed a
+link's target, read a dangling link as no file, waited on a FIFO and read a file of any length; one
+that is a directory ends it with exit 1 behind the lines it printed, as the program ended. A
 `report.json`, `selection.json`, `fuzz.json`, `qualified.json` or `guest.json` that is a symbolic
-link, a FIFO, a device or a socket, or that holds more bytes, ends the summary with exit 1, where the
+link, a FIFO, a device or a socket, or that holds more bytes, ends the summary with exit 1 and an
+empty standard output, where the
 program read a link's target, waited on a FIFO and read a dangling link or an empty device as no
 document; a document that is absent, a directory, a regular file whose open or read fails, bytes
 outside UTF-8 or no JSON reads as no document, as under the program. The Loom sources and
 `verification/genmc/expected.json` are files of the checkout: the tool reads each through the same
 open with a link followed, up to the same limit, so a FIFO or a device at such a name ends the
-summary with exit 1, where the program waited on the FIFO. A witness or bound pattern is read by the test selection's
+summary with exit 1 and an empty standard output, where the program waited on the FIFO. A summary
+that one of these refusals ends prints no heading: the lane script appends the tool's standard output
+to the step summary, and a heading printed ahead of the refused read would stand there with no
+refusal beside it. A witness or bound pattern is read by the test selection's
 matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
 `select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
 `re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most

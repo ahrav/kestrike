@@ -215,10 +215,15 @@ fn a_fifo_at_a_source_s_name_ends_the_summary_with_no_wait_for_a_writer() {
         });
         panic!("the summary did not end in 20 seconds; the FIFO's writer: {writer:?}");
     };
-    let reason = refused(ended);
+    let stop = ended.expect_err("the summary ends with a refusal");
+    assert_eq!(
+        (stop.code, stop.stdout.as_str(), stop.named),
+        (1, "", true),
+        "{stop:?}"
+    );
     assert!(
-        reason.ends_with("/pipe.rs: it is no regular file"),
-        "{reason}"
+        stop.stderr.ends_with("/pipe.rs: it is no regular file"),
+        "{stop:?}"
     );
 }
 
