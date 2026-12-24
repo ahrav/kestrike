@@ -596,11 +596,11 @@ impl From<StateDirRefusal> for io::Error {
 #[cfg(test)]
 thread_local! {
     /// Each test thread can override file-system detection independently.
-    pub(super) static STAND_IN_TYPE: Cell<Option<TypeReader>> = const { Cell::new(None) };
+    pub(crate) static STAND_IN_TYPE: Cell<Option<TypeReader>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]
-pub(super) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
+pub(crate) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
 
 /// `file_system_type` reads the type of the file system that holds `held`'s object with `fstatfs`; on a test
 /// thread with [`STAND_IN_TYPE`] set, the stand-in answers in its place.
