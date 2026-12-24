@@ -15,6 +15,10 @@ mod scratch;
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
+use file_size_limit::capped;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::{Exhid, Incarnation, Key};
@@ -341,6 +345,44 @@ fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
          binding: i-0123456789abcdef0 execution 0102030405060708\n",
     );
     assert_prints("shard#7", &single_reach_value(), &four);
+}
+
+#[test]
+fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_6_and_the_whole_end() {
+    let session = (3 << 32) | 6;
+    let record = ShardRecord {
+        ancestry: Ancestry::new(&[Suffix {
+            session,
+            start: 100,
+            certified: 150,
+            end: 1 << 32,
+        }])
+        .unwrap(),
+        ..standby_record()
+    };
+    let value = record.encode();
+    let lines = |format: u16| {
+        shard_lines(
+            format,
+            "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
+            "ancestry: 1\nsuffix: session 12884901894 start 100 certified 150 end 4294967296\nstandby: 13\n\
+             reach: shared\nlabel: none\nbinding: none\n",
+        )
+    };
+    assert_eq!(value.len(), 267);
+    assert_prints("shard#7", &value, &lines(6));
+    for (other, kind) in [(3u16, "Field"), (5, "Version"), (7, "Version")] {
+        let mut refused = value.clone();
+        refused[4..6].copy_from_slice(&other.to_be_bytes());
+        let cause = match kind {
+            "Version" => carried("a shard record", &refused),
+            _ => String::new(),
+        };
+        let expected = format!(
+            "kestrike-record: the 267 bytes do not decode as the record of shard#7: {kind}\n{cause}"
+        );
+        assert_refused("shard#7", &decode(&["shard#7"], &refused), &expected);
+    }
 }
 
 #[test]
@@ -854,8 +896,6 @@ fn a_read_only_standard_output_exits_2_with_the_usage() {
     }
 }
 
-/// A test's own directory under the scratch base. `Scratch` attempts to remove it on normal return and during
-/// panic unwinding.
 /// [`scratch`] creates the test directory; `Scratch` removes it on drop. This `Scratch` stays apart from the tools
 /// crate's checked helper: the tools crate builds that helper for its own tests alone, so this crate's test target
 /// defines its own guard.
@@ -884,38 +924,6 @@ fn scratch(name: &str) -> Scratch {
         &format!("kestrike-record-cli-{name}"),
         0o700,
     ))
-}
-
-/// Between the fork and the exec, the child sets `SIGXFSZ` to its default action, unblocks it and lowers its soft
-/// file size limit to `limit` bytes. A write that crosses `limit` can succeed partially. A write that must extend
-/// the file when its size equals `limit` generates `SIGXFSZ` and fails with `EFBIG` if the binary ignores the
-/// signal.
-fn capped(command: &mut Command, limit: u64) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    let cap = move || {
-        let done = |done: bool| match done {
-            true => Ok(()),
-            false => Err(std::io::Error::last_os_error()),
-        };
-        // SAFETY: `SIG_DFL` selects the default signal action. `signal` is a zeroed set that `sigemptyset` and
-        // `sigaddset` fill before `sigprocmask` reads it, and a null old mask is valid. `held` is writable storage
-        // for one `rlimit`, which `getrlimit` fills before `setrlimit` reads the lowered copy.
-        unsafe {
-            let mut signal: libc::sigset_t = std::mem::zeroed();
-            done(libc::sigemptyset(&mut signal) == 0)?;
-            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
-            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
-            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
-            let mut held: libc::rlimit = std::mem::zeroed();
-            done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut held) == 0)?;
-            held.rlim_cur = limit;
-            done(libc::setrlimit(libc::RLIMIT_FSIZE, &held) == 0)
-        }
-    };
-    // SAFETY: Between fork and exec, `cap` makes system calls on its own stack, takes no lock and allocates
-    // nothing: glibc documents `getrlimit` and `setrlimit` as AS-Safe, the signal calls are async-signal-safe, and
-    // `last_os_error` reads `errno` alone.
-    unsafe { command.pre_exec(cap) }
 }
 
 #[test]
@@ -967,17 +975,35 @@ fn a_write_past_the_file_size_limit_exits_2_and_a_capped_standard_error_keeps_ea
     }
 }
 
-/// The first line of the help's example, which opens its subshell.
-const OPENING: &str = "  (";
-
-fn example() -> String {
-    let lines: Vec<&str> = HELP.lines().skip_while(|line| *line != OPENING).collect();
-    let end = lines.iter().position(|line| *line == "  )").unwrap();
-    lines[..=end]
+/// The help's example with its indent of two spaces removed: the whole indented block that holds the line closing
+/// the example's subshell, from the first line below the paragraph above the block to the last line above the
+/// paragraph below it. A command that the help places ahead of the subshell or behind it is part of the text the
+/// cases run and of the text README's block is compared with.
+fn example_text() -> String {
+    let lines: Vec<&str> = HELP.lines().collect();
+    let indented = |line: &&str| line.is_empty() || line.starts_with("  ");
+    let close = lines.iter().position(|line| *line == "  )").unwrap();
+    let first = lines[..close]
         .iter()
-        .map(|line| line.strip_prefix("  ").unwrap())
+        .rposition(|line| !indented(line))
+        .unwrap()
+        + 1;
+    let last = lines[close..]
+        .iter()
+        .position(|line| !indented(line))
+        .unwrap()
+        + close;
+    lines[first..last]
+        .iter()
+        .map(|line| line.strip_prefix("  ").unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n")
+        .trim_matches('\n')
+        .to_owned()
+}
+
+fn example() -> String {
+    example_text()
         .replace("<profile>", "read")
         .replace("<region>", "r")
         .replace("<table>", "t")
@@ -1012,35 +1038,43 @@ const WID: &str = "\\tAAAAAAAAAAAAAAAAAAAAAA==";
 const VALID: &str =
     "printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
 
+/// The shell text that the stand-in `aws` evaluates to print an item whose version is `ver`: that version, the
+/// base64 of the record that [`example_dir`] wrote and a write ID of 16 bytes.
+fn versioned(ver: &str) -> String {
+    format!("printf '{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'")
+}
+
 const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
-     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\neval \"$REPLY_TEXT\"\n";
+     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
+     [ \"$LC_ALL\" = C ] || exit 96\neval \"$REPLY_TEXT\"\n";
+
+fn stand_in(dir: &Path, name: &str, script: &str) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(dir.join("bin").join(name))
+        .unwrap();
+    file.write_all(script.as_bytes()).unwrap();
+}
 
 fn example_dir(name: &str) -> Scratch {
     let dir = scratch(name);
     fs::write(dir.join("record"), shard_record().encode()).unwrap();
     fs::create_dir(dir.join("tmp")).unwrap();
     fs::create_dir(dir.join("bin")).unwrap();
-    let mut stand_in = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(dir.join("bin").join("aws"))
-        .unwrap();
-    stand_in.write_all(STAND_IN.as_bytes()).unwrap();
+    stand_in(&dir, "aws", STAND_IN);
     dir
 }
 
-/// Runs the help's example under bash with `entered` as the bytes of its standard input, behind `prefix` and
-/// shell definitions that shadow `aws`. The stand-in `aws` of `dir` writes each argument it is given to standard
-/// error and prints what `reply` evaluates to. A write of `entered` that fails with `BrokenPipe` is a block that
-/// exited ahead of its read and closed its standard input, and the output returned tells that outcome.
-fn run_entered(dir: &Path, prefix: &str, entered: &[u8], reply: &str) -> Output {
+/// Runs `body` under bash with `entered` as the bytes of its standard input, behind `prefix` and shell definitions
+/// that shadow `aws`. The stand-in `aws` of `dir` writes each argument it is given to standard error and prints
+/// what `reply` evaluates to. A write of `entered` that fails with `BrokenPipe` is a block that exited ahead of
+/// its read and closed its standard input, and the output returned tells that outcome.
+fn run_script(dir: &Path, prefix: &str, body: &str, entered: &[u8], reply: &str) -> Output {
     let shadows = "aws() { echo shadowed >&2; exit 98; }\nalias aws='echo aliased >&2; false'";
     let decoder = "kestrike-record() { echo decode >> \"$TRACE\"; \"$DECODER\" \"$@\"; }";
-    let script = format!(
-        "set -C\nshopt -s expand_aliases\n{prefix}\n{shadows}\n{decoder}\n{}",
-        example()
-    );
+    let script = format!("set -C\nshopt -s expand_aliases\n{prefix}\n{shadows}\n{decoder}\n{body}");
     let mut child = Command::new("bash")
         .arg("-c")
         .arg(script)
@@ -1071,6 +1105,11 @@ fn run_entered(dir: &Path, prefix: &str, entered: &[u8], reply: &str) -> Output 
     child.wait_with_output().unwrap()
 }
 
+/// Runs the help's example by [`run_script`].
+fn run_entered(dir: &Path, prefix: &str, entered: &[u8], reply: &str) -> Output {
+    run_script(dir, prefix, &example(), entered, reply)
+}
+
 fn run_example(dir: &Path, prefix: &str, pk: &str, reply: &str) -> Output {
     run_entered(dir, prefix, format!("{pk}\n").as_bytes(), reply)
 }
@@ -1097,7 +1136,6 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     let record = shard_record().encode();
     let fields = text(&decode(&["shard#7"], &record).stdout);
     let decoded = |ver: &str| format!("ver: {ver}\n{fields}");
-    let row = |ver: &str| format!("printf '{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'");
     let wid = |wid: &str| format!("printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '{wid}\\n'");
     let unreadable = |reply: &str| {
         (
@@ -1118,13 +1156,19 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     );
     let late = "base64() { command base64 \"$@\" || return; \
                 [ ! -e \"$TRACE.b64\" ] || return 1; : > \"$TRACE.b64\"; }";
+    // `bin/ended` forwards the `x` probe to `$REAL`. For payloads, it kills itself with `SIGKILL` when `$END` is
+    // `signal`; otherwise it exits with status 2.
+    let ended = "#!/bin/bash\nvalue=$(base64 -w0)\n\
+                 [ \"$value\" != eA== ] || { printf x | \"$REAL\" \"$@\"; exit; }\n\
+                 echo 'shard: 7'\n[ \"$END\" != signal ] || kill -KILL $$\nexit 2\n";
+    stand_in(&dir, "ended", ended);
     let top = "18446744073709551615";
     let nineteen = "1000000000000000000";
     let mut cases = vec![
         ("", "shard#7", VALID.to_owned(), 0, decoded("5")),
         ("set -e", "shard#7", VALID.to_owned(), 0, decoded("5")),
-        ("", "shard#7", row(top), 0, decoded(top)),
-        ("", "shard#7", row(nineteen), 0, decoded(nineteen)),
+        ("", "shard#7", versioned(top), 0, decoded(top)),
+        ("", "shard#7", versioned(nineteen), 0, decoded(nineteen)),
         (
             "",
             "shard#7",
@@ -1186,6 +1230,20 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "shard#7",
             VALID.to_owned(),
             1,
+            format!("ver: 5\nval: {b64}\n"),
+        ),
+        (
+            "export REAL=$DECODER END=exit; DECODER=$PWD/bin/ended",
+            "shard#7",
+            VALID.to_owned(),
+            2,
+            format!("ver: 5\nval: {b64}\n"),
+        ),
+        (
+            "export REAL=$DECODER END=signal; DECODER=$PWD/bin/ended",
+            "shard#7",
+            VALID.to_owned(),
+            137,
             format!("ver: 5\nval: {b64}\n"),
         ),
         (
@@ -1260,12 +1318,25 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         2,
         "item unreadable\n".to_owned(),
     ));
+    // The version of this reply stands in Arabic-Indic digits, which the example's pattern reads as a version
+    // under the locale that `run_script` sets and refuses under C. Behind a name reference or an attribute that
+    // the shell holds under `LC_ALL`, the example's checks of the reply still run under C.
+    for prefix in ["declare -n LC_ALL=other", "declare -l LC_ALL"] {
+        cases.push((
+            prefix,
+            "shard#7",
+            format!("printf '\u{661}\u{662}\\tAAAA{WID}\\n'"),
+            2,
+            "item unreadable\n".to_owned(),
+        ));
+    }
     for (prefix, pk, reply, status, outcome) in cases {
         let output = run_example(&dir, prefix, pk, &reply);
         let case = format!("{prefix} {pk} {reply}");
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
         let unasked = matches!(outcome.as_str(), "key refused\n" | "no decoder\n");
+        let payload_runs = usize::from(outcome.starts_with("ver: "));
         let (printed, read) = match unasked {
             true => (outcome, String::new()),
             false => (format!("pk: {pk}\n{outcome}"), request(pk)),
@@ -1275,7 +1346,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         assert_eq!(asked(&stderr), read, "{case}");
         let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
-        assert_eq!(decodes(&dir), probes + usize::from(status < 2), "{case}");
+        assert_eq!(decodes(&dir), probes + payload_runs, "{case}");
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
         assert_eq!(left, 0, "{case}");
     }
@@ -1285,18 +1356,21 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
 /// reference the shell holds under the example's names. No request is made where the key line did not read whole,
 /// where a name of the example is read-only, or where the decoder refuses the key as entered. Each case names the
 /// count of decoder runs: 2 for a decoded reply, 1 for a key the decoder's check refused and 0 for a key that was
-/// not read.
+/// not read. Each reply carries the version `u64::MAX`, which bash holds as -1 in a variable with the integer
+/// attribute, so a decoded reply shows that the example's `ver` carries none.
 #[test]
 fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not_read() {
     let dir = example_dir("entered");
     let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
-    let decoded = format!("pk: shard#7\nver: 5\n{fields}");
+    let ver = "18446744073709551615";
+    let decoded = format!("pk: shard#7\nver: {ver}\n{fields}");
     let aliased = "declare -n pk=other; readonly other='shard#9'";
     for (prefix, entered, runs) in [
         ("readonly pk='shard#9'", "shard#7\n", 0),
         ("pk='shard#9'", "shard#7", 0),
         ("pk='shard#9'", "", 0),
         ("readonly val=AAAA", "shard#7\n", 0),
+        ("readonly LC_ALL=en_US.UTF-8", "shard#7\n", 0),
         ("declare -rn pk=other", "shard#7\n", 0),
         ("declare -l pk", "volume#vol-0A\n", 1),
         ("pk='shard#9'", "shard#7\n", 2),
@@ -1310,7 +1384,7 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         ("declare -u val; declare -i ver=9", "shard#7\n", 2),
         ("", "shard#7\nshard#9\n", 2),
     ] {
-        let output = run_entered(&dir, prefix, entered.as_bytes(), VALID);
+        let output = run_entered(&dir, prefix, entered.as_bytes(), &versioned(ver));
         let case = format!("{prefix} {entered:?}");
         let stderr = text(&output.stderr);
         let (status, printed, read) = match runs {
@@ -1322,4 +1396,524 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         assert_eq!(asked(&stderr), read, "{case}");
         assert_eq!(decodes(&dir), runs, "{case}");
     }
+}
+
+#[test]
+fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    let readme = fs::read_to_string(path).unwrap();
+    let expected = example_text()
+        .replace("<profile>", "{store_read_profile}")
+        .replace("<region>", "{region}")
+        .replace("<table>", "{store_table}");
+    let fence = "```bash\n";
+    let first = expected.lines().next().unwrap();
+    let opened = readme.find(&format!("{fence}{first}\n")).unwrap() + fence.len();
+    let block = &readme[opened..];
+    let block = &block[..block.find("\n```\n").unwrap()];
+    assert_eq!(block, expected);
+}
+
+const LISTINGS: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
+     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
+     case $2 in describe-volumes) eval \"$VOLUMES\";; describe-volume-status) eval \"$STATUSES\";; \
+     *) exit 98;; esac\n";
+
+fn listing_request(action: &str, query: &str) -> String {
+    [
+        "ec2",
+        action,
+        "--profile",
+        "read",
+        "--region",
+        "r",
+        "--filters",
+        "Name=availability-zone,Values=z",
+        "--query",
+        query,
+        "--output",
+        "text",
+    ]
+    .iter()
+    .map(|arg| format!("arg {arg}\n"))
+    .collect()
+}
+
+#[test]
+fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cannot_judge() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    let readme = fs::read_to_string(path).unwrap();
+    let mut sections = readme.split("\n### Joining the zone's two volume listings\n");
+    let section = sections.nth(1).unwrap();
+    assert!(sections.next().is_none());
+    let section = section.split("\n## ").next().unwrap();
+    let section = section.split("\n### ").next().unwrap();
+    let mut blocks = section.split("```bash\n").skip(1);
+    let form = blocks.next().unwrap().split("\n```\n").next().unwrap();
+    assert!(blocks.next().is_none());
+    let form = form
+        .replace("{ec2_read_profile}", "read")
+        .replace("{region}", "r")
+        .replace("{zone_name}", "z");
+    let dir = scratch("listing-join");
+    fs::create_dir(dir.join("tmp")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    stand_in(&dir, "aws", LISTINGS);
+    let asked_both = format!(
+        "{}{}",
+        listing_request("describe-volumes", "Volumes[].[VolumeId, State]"),
+        listing_request(
+            "describe-volume-status",
+            "VolumeStatuses[].[VolumeId, VolumeStatus.Status]"
+        )
+    );
+    let volumes = "vol-0d\\tcreating\\nvol-0b\\terror\\nvol-0c\\tavailable\\nvol-0a\\tin-use\\n";
+    let statuses = "vol-0e\\tok\\nvol-0c\\tinsufficient-data\\nvol-0a\\tok\\nvol-0b\\timpaired\\n";
+    let joined = "vol-0a\tin-use\tok\nvol-0b\terror\timpaired\n\
+                  vol-0c\tavailable\tinsufficient-data\nvol-0d\tcreating\tnone\n";
+    let listed = |rows: &str| format!("printf '{rows}'");
+    let failed = (2, "listing failed\n");
+    let cases = [
+        ("", listed(volumes), listed(statuses), (0, joined)),
+        (
+            "",
+            listed(&format!("{volumes}vol-0a\\tin-use\\n")),
+            listed(&format!("{statuses}vol-0a\\tok\\n")),
+            (0, joined),
+        ),
+        ("", "true".to_owned(), "true".to_owned(), (0, "")),
+        (
+            "",
+            listed(&format!("{volumes}vol-0a\\terror\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0a\\timpaired\\n")),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\tgone\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0d\\tunknown\\n")),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}None\\tin-use\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\tin-use\\tin-use\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            format!("{}; exit 254", listed(volumes)),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            format!("{}; exit 254", listed(statuses)),
+            failed,
+        ),
+        (
+            "join() { echo vol-0a; return 1; }",
+            listed(volumes),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "declare -u rows",
+            listed(&format!("{volumes}vol-0f\\tgone\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "declare -l rows",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0d\\tunknown\\n")),
+            failed,
+        ),
+        (
+            "declare -u rows",
+            listed(volumes),
+            listed(statuses),
+            (0, joined),
+        ),
+        (
+            "declare -n dir=HOME rows=PATH",
+            listed(volumes),
+            listed(statuses),
+            (0, joined),
+        ),
+        ("readonly rows", listed(volumes), listed(statuses), failed),
+        ("readonly dir", listed(volumes), listed(statuses), failed),
+    ];
+    for (shadow, volumes, statuses, (status, printed)) in cases {
+        let prefix = format!(
+            "export VOLUMES=\"$1\" STATUSES=\"$2\" AWS_ENDPOINT_URL_EC2=http://127.0.0.1:9\n{shadow}"
+        );
+        let case = format!("{shadow} {volumes} {statuses}");
+        let script = format!("set -- {volumes:?} {statuses:?}\n{prefix}");
+        let output = run_script(&dir, &script, &form, b"", "exit 97");
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
+        assert_eq!(text(&output.stdout), printed, "{case}: {stderr}");
+        let both = !volumes.ends_with("exit 254");
+        let wanted = match both {
+            _ if shadow.starts_with("readonly ") => "",
+            true => asked_both.as_str(),
+            false => {
+                &asked_both[..asked_both
+                    .find("arg ec2\narg describe-volume-status")
+                    .unwrap()]
+            }
+        };
+        assert_eq!(asked(&stderr), wanted, "{case}");
+    }
+}
+
+/// The two bash forms of RB-unknown-write's section on capturing a shard-record read, the capture and the check,
+/// under the names the cases give the operator file's parameters.
+fn capture_forms() -> (String, String) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/runbooks/failover/RB-unknown-write.md");
+    let runbook = fs::read_to_string(path).unwrap();
+    let mut sections = runbook.split("\n### Capturing a shard-record read\n");
+    let section = sections.nth(1).unwrap();
+    assert!(sections.next().is_none());
+    let section = section.split("\n### ").next().unwrap();
+    let forms: Vec<String> = section
+        .split("```bash\n")
+        .skip(1)
+        .map(|form| {
+            form.split("\n```\n")
+                .next()
+                .unwrap()
+                .replace("{store_read_profile}", "read")
+                .replace("{region}", "r")
+                .replace("{store_table}", "t")
+        })
+        .collect();
+    let [capture, check] = <[String; 2]>::try_from(forms).unwrap();
+    (capture, check)
+}
+
+fn capture_request(pk: &str) -> String {
+    let key = format!("{{\"pk\":{{\"S\":\"{pk}\"}}}}");
+    [
+        "dynamodb",
+        "get-item",
+        "--profile",
+        "read",
+        "--region",
+        "r",
+        "--table-name",
+        "t",
+        "--consistent-read",
+        "--key",
+        &key,
+        "--return-consumed-capacity",
+        "TOTAL",
+        "--output",
+        "json",
+    ]
+    .iter()
+    .map(|arg| format!("arg {arg}\n"))
+    .collect()
+}
+
+/// The names of the files in `dir` that a capture saved, in order.
+fn captures(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".reply") || name.ends_with(".read"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The value of the line of `printed` that opens with `name`.
+fn line_of(printed: &str, name: &str) -> String {
+    let mut lines = printed.lines().filter_map(|line| line.strip_prefix(name));
+    let value = lines.next().unwrap().to_owned();
+    assert!(lines.next().is_none(), "{printed}");
+    value
+}
+
+const CAPACITY: &str = "\"ConsumedCapacity\":{\"TableName\":\"t\",\"CapacityUnits\":1.0}";
+
+const WIDE: &str = "wide() { local e=$'\\xc3\\xa9'; [ ${#e} -eq 2 ] || echo wide >> \"$TRACE.wide\"; \
+     [ \"$(command printenv LC_ALL)\" = C ] || echo child >> \"$TRACE.wide\"; }\n\
+     date() { wide; command date \"$@\"; }\nsed() { wide; command sed \"$@\"; }";
+
+fn zeros(bytes: usize) -> String {
+    let tail = ["", "AA==", "AAA="][bytes % 3];
+    format!("{}{tail}", "AAAA".repeat(bytes / 3))
+}
+
+/// A capture makes one request and keeps the whole reply once with its key and times; the check reads the saved
+/// reply alone, makes no request, and decodes the saved value only behind the envelope check.
+#[test]
+fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads_the_saved_reply() {
+    let dir = example_dir("capture");
+    let (capture, check) = capture_forms();
+    let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
+    let encoded = Command::new("base64")
+        .arg("-w0")
+        .arg(dir.join("record"))
+        .output()
+        .unwrap();
+    let b64 = text(&encoded.stdout);
+    let wid = "{\"B\":\"AAAAAAAAAAAAAAAAAAAAAA==\"}";
+    let item = |pk: &str, ver: &str, val: &str, wid: &str| {
+        format!(
+            "{{\"Item\":{{\"pk\":{pk},\"ver\":{ver},\"val\":{val},\"wid\":{wid}}},{CAPACITY}}}\n"
+        )
+    };
+    let pk = "{\"S\":\"shard#7\"}";
+    let ver = "{\"N\":\"5\"}";
+    let val = format!("{{\"B\":\"{b64}\"}}");
+    let good = item(pk, ver, &val, wid);
+    let decoded = |ver: &str| (0, format!("ver: {ver}\n{fields}"));
+    let unreadable = (2, "item unreadable\n".to_owned());
+    let top = "{\"N\":\"18446744073709551615\"}";
+    let mut cases = vec![
+        (good.clone(), decoded("5")),
+        (item(pk, top, &val, wid), decoded("18446744073709551615")),
+        (
+            item(pk, ver, "{\"B\":\"AAAA\"}", wid),
+            (1, "ver: 5\nval: AAAA\n".to_owned()),
+        ),
+        (
+            format!("{{{CAPACITY}}}\n"),
+            (2, "no item: shard#7\n".to_owned()),
+        ),
+    ];
+    // Each of these values is canonical base64 and decodes to 409,600 bytes or fewer, so it passes the envelope
+    // check. The decoder refuses the decoded bytes with status 1.
+    for held in ["AA==".to_owned(), "AAA=".to_owned(), zeros(409_600)] {
+        let refused = (1, format!("ver: 5\nval: {held}\n"));
+        let val = format!("{{\"B\":\"{held}\"}}");
+        cases.push((item(pk, ver, &val, wid), refused));
+    }
+    let lined = |value: &str| format!("{{\"B\":\"{value}\"}}");
+    let past = lined(&zeros(409_601));
+    for reply in [
+        String::new(),
+        "{}\n".to_owned(),
+        "[]\n".to_owned(),
+        "None\n".to_owned(),
+        format!("{good}{good}"),
+        good.replace(&format!(",{CAPACITY}"), ""),
+        format!("{{\"Item\":null,{CAPACITY}}}\n"),
+        item("{\"S\":\"shard#8\"}", ver, &val, wid),
+        item("{\"S\":\"shard#7\",\"N\":\"7\"}", ver, &val, wid),
+        item("\"shard#7\"", ver, &val, wid),
+        item(pk, "{\"N\":\"0\"}", &val, wid),
+        item(pk, "{\"N\":\"05\"}", &val, wid),
+        item(pk, "{\"N\":5}", &val, wid),
+        item(pk, "{\"S\":\"5\"}", &val, wid),
+        item(pk, "{\"N\":\"18446744073709551616\"}", &val, wid),
+        item(pk, "{\"N\":\"100000000000000000000\"}", &val, wid),
+        item(pk, ver, "{\"S\":\"AAAA\"}", wid),
+        item(pk, ver, "{\"B\":\"\"}", wid),
+        item(pk, ver, "{\"B\":\"!!!!\"}", wid),
+        item(pk, ver, "{\"B\":\"AAAAA\"}", wid),
+        item(pk, ver, &val, "{\"B\":\"AAAAAAAAAAAAAAAAAAAA\"}"),
+        item(pk, ver, &val, "{\"B\":\"AAAAAAAAAAAAAAAAAAAAAB==\"}"),
+        item(pk, ver, &val, "{\"S\":\"AAAAAAAAAAAAAAAAAAAAAA==\"}"),
+        item(pk, ver, &val, "null"),
+        item(pk, "{\"N\":\"5\\n\"}", &val, wid),
+        item(pk, "{\"N\":\"1\\nowner: 9\"}", &val, wid),
+        item(pk, ver, &lined(&format!("{b64}\\n")), wid),
+        item(pk, ver, &lined(&format!("garbage\\n{b64}")), wid),
+        item(pk, ver, &val, &lined("AAAAAAAAAAAAAAAAAAAAAA==\\n")),
+        item(pk, ver, &val, &lined("garbage\\nAAAAAAAAAAAAAAAAAAAAAA==")),
+        item(pk, ver, &lined("AB=="), wid),
+        item(pk, ver, &lined("AAB="), wid),
+        item(pk, ver, &past, wid),
+    ] {
+        cases.push((reply, unreadable.clone()));
+    }
+    let control = run_script(
+        &dir,
+        WIDE,
+        "date > /dev/null; sed -n p /dev/null",
+        b"",
+        "exit 97",
+    );
+    assert_eq!(control.status.code(), Some(0), "{}", text(&control.stderr));
+    let marked = match fs::read_to_string(dir.join("trace.wide")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        read => read.unwrap(),
+    };
+    fs::remove_file(dir.join("trace.wide"))
+        .or_else(|error| match error.kind() {
+            ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        })
+        .unwrap();
+    let under =
+        ["declare -n LC_ALL=other", "declare -l LC_ALL"].map(|state| format!("{WIDE}\n{state}"));
+    let mut stated = Vec::new();
+    if marked == "wide\nchild\nwide\nchild\n" {
+        stated.extend(
+            under
+                .iter()
+                .map(|prefix| (prefix.as_str(), cases[0].clone())),
+        );
+    } else {
+        assert_eq!(marked, "child\nchild\n");
+        let reason = "this host holds no en_US.UTF-8 locale for the cases that hold LC_ALL under a name \
+                      reference or the lowercase attribute";
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run: {reason}"
+        );
+        eprintln!("not run: {reason}");
+    }
+    // The last case reads the first reply in a shell that holds `pk` as a name reference to `base`, a name that
+    // both forms assign: each form removes the reference ahead of its read.
+    let aliased = ("declare -n pk=base", cases[0].clone());
+    let cases = cases
+        .into_iter()
+        .map(|case| (WIDE, case))
+        .chain(stated)
+        .chain([aliased]);
+    for (prefix, (reply, (status, outcome))) in cases {
+        fs::write(dir.join("record.reply"), &reply).unwrap();
+        let output = run_script(
+            &dir,
+            prefix,
+            &capture,
+            b"shard#7\n",
+            "cat \"$RECORD.reply\"",
+        );
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{reply}: {stderr}");
+        assert_eq!(asked(&stderr), capture_request("shard#7"), "{reply}");
+        assert_eq!(decodes(&dir), 1, "{reply}");
+        let printed = text(&output.stdout);
+        let name = line_of(&printed, "saved: ");
+        let times = [
+            line_of(&printed, "issued: "),
+            line_of(&printed, "replied: "),
+        ];
+        assert_eq!(name, format!("shard-7.{}", times[0]), "{reply}");
+        let read = format!("pk: shard#7\nissued: {}\nreplied: {}\n", times[0], times[1]);
+        assert_eq!(
+            printed,
+            format!(
+                "pk: shard#7\nissued: {}\nsaved: {name}\nreplied: {}\n",
+                times[0], times[1]
+            )
+        );
+        let saved = |end: &str| fs::read_to_string(dir.join(format!("{name}.{end}"))).unwrap();
+        assert_eq!(saved("reply"), reply);
+        assert_eq!(saved("read"), read, "{reply}");
+        let checked = run_script(
+            &dir,
+            prefix,
+            &check,
+            format!("{name}\n").as_bytes(),
+            "exit 97",
+        );
+        let stderr = text(&checked.stderr);
+        assert_eq!(checked.status.code(), Some(status), "{reply}: {stderr}");
+        let wanted = match status {
+            2 => outcome,
+            _ => format!("{read}{outcome}"),
+        };
+        assert_eq!(text(&checked.stdout), wanted, "{reply}");
+        assert_eq!(asked(&stderr), "", "{reply}");
+        assert_eq!(decodes(&dir), usize::from(status < 2), "{reply}");
+        assert_eq!(saved("reply"), reply);
+        assert_eq!(saved("read"), read, "{reply}");
+        assert!(
+            !dir.join("trace.wide").exists(),
+            "{prefix}: a form ran, or started a program, under another locale than C"
+        );
+    }
+    let kept = captures(&dir);
+    for (prefix, entered) in [
+        ("", "shard#07\n"),
+        ("", "volume#vol-0a\n"),
+        ("", "shard#7"),
+        ("readonly pk='shard#9'", "shard#7\n"),
+        ("readonly base=kept", "shard#7\n"),
+        ("readonly LC_ALL=en_US.UTF-8", "shard#7\n"),
+    ] {
+        let output = run_script(&dir, prefix, &capture, entered.as_bytes(), "exit 97");
+        let stderr = text(&output.stderr);
+        let case = format!("{prefix} {entered:?}");
+        assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
+        assert_eq!(text(&output.stdout), "key refused\n", "{case}");
+        assert_eq!(asked(&stderr), "", "{case}");
+        assert_eq!(captures(&dir), kept, "{case}");
+        let _ = decodes(&dir);
+    }
+    let failed = run_script(&dir, "", &capture, b"shard#7\n", "echo partial; exit 254");
+    let printed = text(&failed.stdout);
+    let name = line_of(&printed, "saved: ");
+    assert_eq!(failed.status.code(), Some(2), "{printed}");
+    assert!(
+        printed.ends_with(&format!("saved: {name}\nread failed\n")),
+        "{printed}"
+    );
+    assert_eq!(asked(&text(&failed.stderr)), capture_request("shard#7"));
+    let partial = fs::read_to_string(dir.join(format!("{name}.reply"))).unwrap();
+    assert_eq!(partial, "partial\n");
+    assert!(!dir.join(format!("{name}.read")).exists());
+    for name in [name.as_str(), "absent", ""] {
+        let checked = run_script(&dir, "", &check, format!("{name}\n").as_bytes(), "exit 97");
+        assert_eq!(checked.status.code(), Some(2), "{name}");
+        assert_eq!(text(&checked.stdout), "no capture\n", "{name}");
+        assert_eq!(asked(&text(&checked.stderr)), "", "{name}");
+    }
+    fs::write(dir.join("record.reply"), &good).unwrap();
+    // These two runs turn the harness's noclobber off, so the refusal of a taken name is the capture's own.
+    let fixed = "set +C\ndate() { echo 20260101T000000.000000000Z; }";
+    let first = run_script(&dir, fixed, &capture, b"shard#7\n", "cat \"$RECORD.reply\"");
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
+    fs::write(dir.join("record.reply"), format!("{{{CAPACITY}}}\n")).unwrap();
+    let kept = captures(&dir);
+    let second = run_script(&dir, fixed, &capture, b"shard#7\n", "cat \"$RECORD.reply\"");
+    assert_eq!(second.status.code(), Some(2));
+    assert_eq!(text(&second.stdout), "read failed\n");
+    assert_eq!(asked(&text(&second.stderr)), "");
+    assert_eq!(captures(&dir), kept);
+    let twice = dir.join("shard-7.20260101T000000.000000000Z.reply");
+    assert_eq!(fs::read_to_string(twice).unwrap(), good);
+    let name = b"shard-7.20260101T000000.000000000Z\n";
+    let _ = decodes(&dir);
+    let read = run_script(&dir, "", &check, name, "exit 97");
+    assert_eq!(read.status.code(), Some(0), "{}", text(&read.stderr));
+    assert_eq!(decodes(&dir), 1);
+    let held = run_script(&dir, "readonly LC_ALL=en_US.UTF-8", &check, name, "exit 97");
+    assert_eq!(held.status.code(), Some(2), "{}", text(&held.stderr));
+    assert_eq!(text(&held.stdout), "no capture\n");
+    assert_eq!(asked(&text(&held.stderr)), "");
+    assert_eq!(decodes(&dir), 0);
 }

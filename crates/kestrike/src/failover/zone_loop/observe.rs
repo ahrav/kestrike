@@ -14,6 +14,8 @@
 //!   records already read and the loop's `uncounted` set.
 //!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
+//! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, starting at index
+//!   `tick.saturating_sub(1) % count` and wrapping at the end. `count` is the shard count.
 //! - READ-ONLY: [`ZoneLoop::observe`] and `ZoneLoop::omitted`, the restart read of a survey, issue only read
 //!   requests to the store.
 //! - REPORT-AUTHENTICATED: `report::Reader::accept` verifies each host's report bytes under that host's own report
@@ -63,7 +65,7 @@ use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{
-    Directory, HostEntry, ReconcilerProjection, SuccessionRefusal,
+    Directory, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
@@ -114,6 +116,10 @@ pub struct HostView {
     pub answered: bool,
     /// The last report this loop holds for the host under the instance the directory names for it.
     pub report: Option<Arc<HostReport>>,
+    /// The loop time at which `report` stamped the host's last advance, `None` while the host has stamped none.
+    pub advanced_us: Option<u64>,
+    /// The loop time of the host's last answered report read before the advance recorded in `advanced_us`.
+    pub preceded_us: Option<u64>,
     /// This tick's evidence apart from the directory state shows that the host answers no new probe
     /// (`evidence::answers_no_probe`): its instance is down, or its checks are impaired past their dwell under a
     /// report silent past the silence window with no unanswered report read inside that window. QUORUM-PREMISE in
@@ -483,6 +489,13 @@ fn rows_read(
     }
 }
 
+fn first_read(tick: u64, shards: usize) -> usize {
+    match u64::try_from(shards) {
+        Ok(count) if count > 0 => usize::try_from(tick.saturating_sub(1) % count).unwrap_or(0),
+        _ => 0,
+    }
+}
+
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The caller supplies its fleet directory snapshot for the tick as `directory`.
     ///
@@ -517,7 +530,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
                 debug_assert!(cleared.is_err());
-                self.unlisted();
+                self.none_listed();
                 for run in self.runs.values_mut() {
                     *run = ViewRun::unjudged(tick);
                 }
@@ -578,7 +591,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         if volumes.is_err() {
-            self.unlisted();
+            self.none_listed();
         }
         let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
         let census = present(self.reconciler.read_census(zone))
@@ -591,16 +604,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|view| view.verdict == HostEvidence::Live)
             .map(|view| view.entry.host)
             .collect();
-        let mut shards: Vec<ShardView> = (directory.shards().iter())
-            .map(|entry| {
-                let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
-                ShardView {
-                    shard: entry.shard,
-                    records: (census.as_ref().map_err(|&source| source))
-                        .and_then(|_| self.shard_records(entry.shard, held, &live)),
-                }
-            })
-            .collect();
+        let listed = directory.shards();
+        let (ahead, from) = listed.split_at(first_read(tick, listed.len()));
+        let mut read = |entry: &ShardEntry| {
+            let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
+            ShardView {
+                shard: entry.shard,
+                records: (census.as_ref().map_err(|&source| source))
+                    .and_then(|_| self.shard_records(entry.shard, held, &live)),
+            }
+        };
+        let mut behind: Vec<ShardView> = from.iter().map(&mut read).collect();
+        let mut shards: Vec<ShardView> = ahead.iter().map(&mut read).collect();
+        shards.append(&mut behind);
         let store = census.is_ok() && shards.iter().all(|shard| shard.records.is_ok());
         let answered = |shard: &ShardView| {
             let records = &shard.records;
@@ -681,7 +697,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let standing = self.refused.remove(&host);
             let bytes = match sources.latest(host) {
                 Ok(Some(bytes)) => bytes,
-                Ok(None) => continue,
+                Ok(None) => {
+                    self.reports.answered(host, now_us);
+                    continue;
+                }
                 Err(Unreachable) => {
                     unanswered.insert(host);
                     continue;
@@ -699,6 +718,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {
                     self.telemetry.forget(host);
+                    self.reports.answered(host, now_us);
                 }
                 Err(ReportError::Duplicate) => {
                     dropped += 1;
@@ -739,6 +759,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 verdict: tick_evidence(&rule, entry.state, silence, answered_us, instance),
                 answered: !unanswered.contains(&host),
                 report: self.reports.latest(host).cloned(),
+                advanced_us: (silence.advanced).then(|| now_us.saturating_sub(silence.silent_us)),
+                preceded_us: self.reports.preceded_us(host),
                 down: answers_no_probe(&rule, silence, answered_us, instance),
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),

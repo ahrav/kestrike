@@ -1012,6 +1012,33 @@ fn an_end_whose_lookup_another_attach_entry_binds_ends_nothing() {
     assert_eq!((ended, live), (Err(ReconcileError::Conflict), true));
 }
 
+#[test]
+fn a_fence_whose_unbound_owner_and_another_unbound_attach_share_one_row_instance_ends_nothing() {
+    let owner = shard_record().owner;
+    let own = instance_of(owner);
+    let shared = [row(owner, own), row(d_host(), own)];
+    let apart = [row(owner, own), row(d_host(), instance_of(d_host()))];
+    for (rows, refused) in [(shared, Some(ReconcileError::Conflict)), (apart, None)] {
+        let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            volume.push(EventKind::Attach, d_host(), ERA).unwrap();
+        });
+        let before = volume_now(&store);
+        let unbound = |host| before.live(host).is_some() && before.bound_by_lookup(host);
+        assert!(unbound(owner) && unbound(d_host()));
+        let gate = StandbyGate::qualified();
+        let target = Target::of(&shard_now(&store));
+        let witness = steps.deposition(&gate, shard(), target, c_host(), owner, &rows);
+        assert_eq!(witness.err(), refused, "{rows:?}: the witness");
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &shown());
+        assert_eq!(
+            (ended.err(), volume_now(&store) == before),
+            (refused, refused.is_some()),
+            "{rows:?}: the end"
+        );
+    }
+}
+
 /// The end is of the witness's entry alone: the owner holds a later live entry than the one the witness read,
 /// and the end under that witness ends neither.
 #[test]

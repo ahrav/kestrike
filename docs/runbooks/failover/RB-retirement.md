@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
-| Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
+| Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
 | Entry conditions | Alarm `retirement-requested` (a serving owner's `entries.flip`), a restart or fresh acquisition whose entry reads `entries.recovery.next` `flip` and `entries.ended` `retire` (its `entries.flip` reads false), an owner entry that reads `entries.metadata` `foreign-format` on a shard of shared reach while `entries.serving` reads a state other than `withdrawn` or `closed`, whether or not its `entries.ended` `retire` is published yet, or a shard row whose state reads `RetirementRequested`; or alarm `fence-foreign` or `fence-overdue`, which opens step F1 of [a fence stopped with no flip committed](#a-fence-stopped-with-no-flip-committed) in place of step 1. |
 | Global abort | A step would create a volume, release a hold or declare a loss without its two approvals. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. |
@@ -188,11 +188,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     Step 3 takes exit B only
     after [RB-unsupported-volume step M1](RB-blocker.md#step-m1-recognise-the-refusal) and
     [step M2](RB-blocker.md#step-m2-list-the-reach) ran for the shard, under the bounds of
-    [step M3](RB-blocker.md#step-m3-retire-the-refused-volume). Step M1 holds the checks this procedure lacks. It
-    keeps from exit B, with a rollback open or without, a root of this build's sealed encoding (`0x8005`) on a
-    device whose attach now admits it as atomic, which an attach that admits the device as sealed reads again, and
-    a root whose version is unread; it keeps a newer build's volume from exit B while a rollback is open. Such an
-    entry stands with its request and the volume retained, and step M1 escalates it. A
+    [step M3](RB-blocker.md#step-m3-retire-the-refused-volume). Step M1 holds the checks this procedure lacks: an
+    entry its rule holds takes no exit B and stands with its request and the volume retained, and step M1
+    escalates it. A
     `foreign-format` entry whose `entries.serving` reads `withdrawn` or `closed` with `entries.flip` false held and
     is no request; step M1 routes it. On a shard of single reach (`Reach::Instance` or `Reach::Attached`), the same
     label is no request: a bring-up whose authority stands ended as a fault with no flip (`short_of_live` in `host/serve.rs`),
@@ -298,9 +296,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   The hold reads both root slots: a root of `0x8005` in slot B beside an admitted older root in slot A holds
   the request, and so does a slot B whose version is unread behind an outcome that names slot A
   ([RB-blocker step M3](RB-blocker.md#step-m3-retire-the-refused-volume), its precondition).
-  A `foreign-format` request whose root version step M1 read above this build's `VERSION` and not as `0x8005`,
+  A `foreign-format` request whose root version step M1 read above this build's `VERSION` and not as `0x8005`
+  in either slot,
   a newer build's root, takes no exit while a rollback is open, also where the loop reads its active volume
-  lost: the request stands, the volume is retained, and the operator escalates to `{escalation_owner}`. Once
+  lost: the request stands, the volume is retained, and the operator escalates to `{escalation_owner}`. An
+  earlier build's version in slot A beside a newer build's root in slot B is held so. Once
   no rollback is open such a request leaves the hold and takes its exit by the rules below.
   The zone's list of impaired and lost volumes, a provider's diagnosis and a receipt's release each leave a
   held request held. Every other request takes its exit by the rules below.
@@ -807,7 +807,12 @@ that is alive keeps its tenure and its own poll judges the same listing: it with
 which pages `enumeration-foreign` and `retirement-requested`, and steps 1 to 7 serve it. A lost or paused owner
 polls no listing, and its shard stays at the stopped fence, with no flip committed, until the stray instance
 leaves the listing. A fence whose detach does not settle within its bound, `FENCE_PERIODS` detach settle times
-past its start, alarms `Fence`. The loop counts each step alarm of either reason in the zone's status
+past its start, alarms `Fence`, and so does a fence whose volume listing stays unread past that bound. Ahead of the
+end the same bound runs from the first survey that held the standby's nomination over the owner's live entry: past
+it the loop alarms `Fence` for the end, whatever holds the end back (`ZoneLoop::held_ends`). Two other
+parts of the loop give the same two reasons: the fence of a loss flip, over the volume that the flip displaces, and
+the check of a replacement volume (`failover/zone_loop/replace.rs`). `ZoneLoop::count` in
+`failover/zone_loop/actuate.rs` reads no source: it counts each step alarm of either reason in the zone's status
 (`zones.events.alarms.foreign`, `zones.events.alarms.fence`), and `fence-foreign` and `fence-overdue` page on each
 status whose count rose.
 
@@ -816,24 +821,69 @@ status whose count rose.
 - **Effect:** READ-ONLY
 - **Precondition:** `fence-foreign` or `fence-overdue` fired.
 - **Target proof:** the zone of the alarm's status part, `{zone_name}`.
-- **Action:** the counts are the zone part's and name no shard. Read `status.json`
-  ([reading the reconciler status](README.md#reading-the-reconciler-status)), and for each shard row of the zone
-  whose record names a standby read the shard record and its active volume's record
-  ([reading a store record](README.md#reading-a-store-record)), and list the active volume's attachments:
+- **Action:** the counts are the zone part's and name no shard and no source. Read `status.json`
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). For each shard of the zone read the
+  shard record, its active volume's record and its replacement receipt
+  ([reading a store record](README.md#reading-a-store-record)). A receipt is pending where it names the generation
+  after the shard record's; the active volume is then the one a flip displaces, and at `Created` the receipt names
+  the replacement volume, whose record you read too. List the attachments of each active volume and of each such
+  replacement volume:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`. An entry
   binds the instance its own field names; a host whose newest attach, ended or gone entry binds none binds the
-  instance the directory lists for it. For `fence-foreign`, the shard is one whose listing shows an instance that
-  no attach or ended entry of its volume record binds, and that instance is the stray attachment. For
-  `fence-overdue`, it is one whose owner's latest entry reads ended while the listing still shows the instance
-  that entry binds.
-- **Expected invariant:** the shard record names the same owner, standby and active volume at every read of this
-  step.
+  instance the directory lists for it. A host holds a standing mark where its latest event on the active volume is a
+  `Detach` with no instance behind its ended entry. Then hold each shard to these sources:
+  - `fence-foreign`, a fence: the active volume lists an instance that no attach or ended entry of its record binds.
+    That instance is the stray attachment. With a standby named and no pending receipt it stops the owner's fence.
+    With a pending receipt it stops the flip's fence, whose rule also admits the instance of a gone entry.
+  - `fence-foreign`, a replacement: the replacement volume lists an instance other than its attaching host's, or that
+    one twice, or its record reads retired under a receipt at `Created`.
+  - `fence-overdue`, an end that is held back: the owner's latest entry reads live, and the named standby's last
+    report holds an entry for the shard whose recovery reads kind `takeover`, outcome `refused` and check
+    `unfenced`. One of six things holds the end: the listing shows the owner's instance and omits the standby's; the
+    volume record holds its most entries with no gone entry the fence can shed; the owner's entry binds no instance
+    and the directory lists none for it that is free; another entry of the record holds the owner's instance; the
+    listing stays unread; or the shard awaits a loss flip, where a receipt is pending at `Created` and the shard
+    record names its volume spare (`flip_awaits` in `failover/zone_loop/plan.rs`).
+  - `fence-overdue`, the owner's fence: the owner's latest entry reads ended with no mark behind it, and the listing
+    still shows the instance that entry binds, or the volume listing stayed unread. `complete.volumes` of
+    `status.json` reads false on a tick with no volume listing.
+  - `fence-overdue`, a flip's fence: a receipt is pending, and the active volume still lists an instance that an entry
+    of its record binds, or its listing stayed unread.
+  - `fence-overdue`, a flip short of its fence: a receipt is pending and unheld at `Created`, and the replacement has
+    waited past the same bound for its volume, its attaching host or its naming as spare (FENCE-STAGE in
+    `failover/zone_loop/replace.rs`).
+  - `fence-overdue`, a marked predecessor: a host with a standing mark whose ended entry's instance the listing shows
+    again. The loop counts it on each tick that lists it, with no bound.
+- **Expected invariant:** the shard record names the same owner, standby and active volume, and the receipt the same
+  attempt and phase, at every read of this step.
 - **Timeout:** none.
-- **Deviation:** a stray attachment found: step 7, behind its target proof. `fence-foreign` with no such instance
-  in any listing: the instance left the listing after the loop's read; read again after one tick of the zone loop,
-  and the count stops rising. `fence-overdue`: the loop has requested the detach of the owner's instance and the
-  listing keeps it; escalate to `{escalation_provider}` with the listing and the volume record, and leave the
-  owner's instance to the fence's own detach.
+- **Deviation:** a stray attachment on an active volume: step 7, behind its target proof. A replacement source: the
+  loop has retired the replacement in the records or repeats that retirement, and while the receipt stays at
+  `Created` the `Replace` step counts `fence-foreign` on every tick, whatever the listing then shows. So a count that
+  keeps rising beside clean listings is this source. No step of this procedure moves the receipt: go to
+  [RB-correlated-hold step 5](RB-correlated-hold.md#step-5-watch-the-replacement), the case at `Created` whose
+  volume's record reads retired, and escalate to `{escalation_owner}` with the receipt, the replacement volume's
+  record and its listing. No source of `fence-foreign` in any of the records and listings: the instance left the
+  listing after the loop's read. That holds only where every active volume and every replacement volume of the zone
+  read clean, the replacement records included; read them again after one tick of the zone loop, and the count stops
+  rising. `fence-overdue` with the end held back: the owner keeps its attachment, the standby's takeover waits, and the
+  loop sends the end on the first tick behind the cause. The standby's instance missing: its attachment is gone while
+  its entry reads live, and the loop attaches no enrolled standby again; attaching it is `TBD - BLOCKS EXECUTION` (no
+  production command sends `AttachVolume`), so escalate to `{escalation_owner}` with the listing and the volume
+  record. A full record: go to [RB-attach-slots](RB-attach-slots.md), the case `EntryCap`, whose entries turn gone
+  only behind the owner's drop of their pairs; where the owner is lost, escalate to `{escalation_owner}` with the
+  volume record. No instance to bind: escalate to `{escalation_owner}` with the owner's directory row and the entry
+  that binds its instance. A shared instance: the fence cannot part two hosts on one instance; escalate to
+  `{escalation_owner}` with the volume record, and detach nothing. The listing unread: as below. A loss flip
+  awaited, or a flip short of its fence: the flip decides the shard's next owner, and the end goes on once the
+  attempt is abandoned; watch the replacement by
+  [RB-correlated-hold step A1](RB-correlated-hold.md#step-a1-watch-the-replacement). `fence-overdue` with
+  an instance still listed: the loop has requested its detach and the listing keeps it;
+  escalate to `{escalation_provider}` with the listing and the volume record, and leave the instance to the loop's own
+  detach. `fence-overdue` with the listing unread: go to
+  [RB-route-control-plane](RB-route-control-plane.md) for `volumes-unread`; the fence goes on once the listing
+  reads. A marked predecessor that is listed again: escalate to `{escalation_owner}` with the shard record, the
+  volume record and the listing, since the mark said that this attachment had left.
 - **Retry or reconcile:** read the listing and the records again after one tick of the zone loop.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the alarm, the listing, the shard and volume records, in `{evidence_store}`.

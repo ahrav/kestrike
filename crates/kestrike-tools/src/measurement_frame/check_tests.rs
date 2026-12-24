@@ -30,10 +30,7 @@ const PLANTED: [(&str, &[u8]); 5] = [
         "crates/kestrike/src/net/world_tests/boundary.rs",
         b"fn profile() {}\n",
     ),
-    (
-        "scripts/test-hit-gate.py",
-        b"def filled(sample=None):\n    return sample\n",
-    ),
+    ("scripts/test-hit-gate.rs", b"pub fn filled() {}\n"),
     (
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
         b"pub struct TenureA;\n",
@@ -1022,7 +1019,7 @@ fn the_committed_records_pass_on_the_trees_declarations_alone() {
         sentence,
         format!(
             "malformed measurement records: held_capacity hardware source: {REPORT} declares no \
-             'pub struct UnplantedProbe' outside docstrings and test items"
+             'pub struct UnplantedProbe' outside test items"
         )
     );
 }

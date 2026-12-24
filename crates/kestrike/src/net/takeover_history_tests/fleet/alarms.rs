@@ -468,7 +468,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
             "wave-halted",
         ],
-        PlannedHandoff => &["shard-silent"],
+        PlannedHandoff => &["producer-missing", "shard-silent"],
         HandoffFault(fault) => handoff_fault_rows(fault),
         PlannedHandoffEnded => &[
             "owner-attach-ended",
@@ -582,6 +582,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "host-silent",
             "need-fresh",
             "owner-attach-ended",
+            "producer-missing",
             "shard-silent",
         ],
         ZoneImpaired => &[
@@ -640,9 +641,13 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
             "wave-halted",
         ],
         HandoffFault::TransferUnknown => &["shard-silent"],
+        HandoffFault::Crash(super::handoff_faults::Boundary::TransferSent) => {
+            &["producer-missing", "shard-silent", "wave-halted"]
+        }
         HandoffFault::UnreadTakeover => &[
             "host-silent",
             "owner-attach-ended",
+            "producer-missing",
             "shard-silent",
             "store-unread",
             "wave-halted",

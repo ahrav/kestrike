@@ -953,6 +953,33 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
 /// the release of the same call waits `Moved`, and the entry stays ended.
 #[test]
 fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_release() {
+    let (read, cell, first) = attach_and_release_in_one_call(|cell, first| {
+        cell.fixture.world.attach(volume(1), instance(first.get()));
+    });
+    let budget = Some(Verdict::Wait(Reason::Budget));
+    let moved = Some(Verdict::Wait(Reason::Moved));
+    assert_eq!(read, Some((budget, moved, false, 0)));
+    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Ended));
+}
+
+#[test]
+fn an_attach_step_whose_listing_fails_leaves_the_release_of_the_same_call_unlisted() {
+    let (read, cell, first) = attach_and_release_in_one_call(|cell, _| {
+        let unread = Err(crate::failover::attachments::Unlisted);
+        let answers = std::collections::VecDeque::from([unread]);
+        cell.fixture.world.faults.answers.insert(volume(1), answers);
+    });
+    assert!(cell.fixture.world.faults.answers[&volume(1)].is_empty());
+    let unlisted = Some(Verdict::Wait(Reason::Unlisted));
+    assert_eq!(read, Some((unlisted, unlisted, false, 0)));
+    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Ended));
+}
+
+type Read = (Option<Verdict>, Option<Verdict>, bool, usize);
+
+fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<Read>, Cell, Host) {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(10, 2, true, bounds);
     cell.run_until(400, Cell::designated);
@@ -971,7 +998,6 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
     cell.fixture.world.provider.refuses = Some(SettleError::Ambiguous);
     let token = cell.shard(2);
     issued_at(&mut cell, &token, wide, true);
-    let shown = instance(first.get());
     let (seq, _) = cell.volume(1).latest(first).unwrap();
     let attaches = |step: &Step| matches!(step, Step::Attach { shard: of, .. } if *of == shard(1));
     let releases = |step: &Step| matches!(step, Step::ReleaseAttach { host, .. } if *host == first);
@@ -983,7 +1009,7 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
         let requests = cell.attach_calls().len();
         if fresh {
             assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
-            cell.fixture.world.attach(volume(1), shown);
+            behind(&mut cell, first);
         }
         let outcomes = cell.actuate(&survey);
         if fresh {
@@ -998,11 +1024,7 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
         }
         cell.after_actuate();
     }
-    let budget = Some(Verdict::Wait(Reason::Budget));
-    let moved = Some(Verdict::Wait(Reason::Moved));
-    assert_eq!(read, Some((budget, moved, false, 0)));
-    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
-    assert_eq!(latest, Some(EventKind::Ended));
+    (read, cell, first)
 }
 
 /// The shards among 1 to 5 whose active volume a detach request named, and the count of attach requests, among

@@ -366,6 +366,84 @@ fn an_unnamed_file_takes_writes_and_holds_no_name_in_the_held_directory() {
     );
 }
 
+pub(crate) const DEFAULT_ACL: &std::ffi::CStr = c"system.posix_acl_default";
+
+/// `OWNER_ALONE` encodes a version 2 default ACL with owner, owning-group and other entries:
+/// `user::rw-,group::---,other::---`. Each entry holds a tag, permission bits and the undefined ID.
+pub(crate) const OWNER_ALONE: [u8; 28] = [
+    2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 0, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255,
+    255, 255, 255,
+];
+
+pub(crate) fn default_acl(directory: &Path, acl: &[u8]) -> std::io::Result<()> {
+    let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` and the attribute's name are NUL-terminated strings and `acl` is readable for its length;
+    // each outlives the call.
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            DEFAULT_ACL.as_ptr(),
+            acl.as_ptr().cast(),
+            acl.len(),
+            0,
+        )
+    };
+    if set != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn unread_acl(path: &Path) -> Option<i32> {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` and the attribute's name are NUL-terminated strings that outlive the call, and a null
+    // buffer of size 0 asks for the attribute's size alone.
+    let size =
+        unsafe { libc::getxattr(path.as_ptr(), DEFAULT_ACL.as_ptr(), std::ptr::null_mut(), 0) };
+    (size < 0).then(|| std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+}
+
+#[test]
+fn a_directory_inherits_an_acl_only_where_its_default_acl_holds_bytes() {
+    let dir = scratch("default-acl");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let inherits = |held: &HeldDirectory| held.inherits_acl().map_err(|error| error.kind());
+    let plain = (unread_acl(&dir), inherits(&held));
+    let procfs = Path::new("/proc");
+    let unsupported = (
+        unread_acl(procfs),
+        inherits(&HeldDirectory::open(procfs).unwrap()),
+    );
+    let set = default_acl(&dir, &OWNER_ALONE).map_err(|error| error.raw_os_error());
+    let carried = (unread_acl(&dir), inherits(&held));
+    let emptied = default_acl(&dir, &[]).map_err(|error| error.raw_os_error());
+    let removed = (unread_acl(&dir), inherits(&held));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        unsupported,
+        (Some(libc::EOPNOTSUPP), Ok(false)),
+        "(premise: procfs answers the attribute's read with `EOPNOTSUPP`, the answer)"
+    );
+    if set == Err(Some(libc::EOPNOTSUPP)) {
+        assert_eq!(plain, (Some(libc::EOPNOTSUPP), Ok(false)));
+        not_run("the scratch file system refuses a default ACL");
+        return;
+    }
+    assert_eq!(
+        (plain, set, carried, emptied, removed),
+        (
+            (Some(libc::ENODATA), Ok(false)),
+            Ok(()),
+            (None, Ok(true)),
+            Ok(()),
+            (Some(libc::ENODATA), Ok(false)),
+        ),
+        "((premise: a directory with no default ACL answers the read with `ENODATA`, the answer), the set of \
+         a default ACL, (the read's error behind it, the answer), the set of no bytes, which removes the ACL, \
+         (the read's error behind it, the answer))"
+    );
+}
+
 #[test]
 fn a_link_names_an_unnamed_file_in_the_held_directory_once_and_replaces_no_entry() {
     let dir = scratch("link");
@@ -649,7 +727,34 @@ fn a_link_names_an_unnamed_file_at_a_free_name_and_refuses_a_dangling_link_or_a_
 }
 
 #[test]
+fn a_record_read_by_path_returns_its_bytes_where_statx_omits_the_mount_id() {
+    let dir = scratch("no-mount-id");
+    let path = dir.join("record");
+    fs::write(&path, b"the record").unwrap();
+    super::held_directory::UNREPORTED.set(libc::STATX_MNT_ID);
+    let read = super::Mappings::read_bytes(&path, 64, |_| true);
+    super::held_directory::UNREPORTED.set(0);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        read.map_err(|error| error.to_string()),
+        Ok(b"the record".to_vec()),
+        "a read by path of a regular file whose mount ID the kernel omits"
+    );
+}
+
+type Open = fn(&HeldDirectory, &OsStr, bool) -> std::io::Result<fs::File>;
+
+#[test]
 fn a_name_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_alone() {
+    a_replaced_name_reads_as_the_pin(HeldDirectory::regular);
+}
+
+#[test]
+fn a_name_replaced_between_the_pin_and_the_placed_reopen_is_read_as_the_pinned_entry_alone() {
+    a_replaced_name_reads_as_the_pin(HeldDirectory::regular_placed);
+}
+
+fn a_replaced_name_reads_as_the_pin(open: Open) {
     use std::io::Read;
 
     use super::held_directory::PINNED;
@@ -667,7 +772,7 @@ fn a_name_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_al
         PINNED.set(Some(Box::new(move || fs::rename(&from, &to).unwrap())));
         let mut opened = None;
         let new_opened = super::fixture::data_opened(&other, || {
-            opened = Some(held.regular(OsStr::new("record"), false));
+            opened = Some(open(&held, OsStr::new("record"), false));
         });
         let read = opened
             .unwrap()

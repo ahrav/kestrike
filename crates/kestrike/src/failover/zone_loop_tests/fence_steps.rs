@@ -319,6 +319,40 @@ fn a_sighting_in_the_release_steps_own_listing_starts_the_owners_two_listings_ag
     );
 }
 
+/// The release step treats a listing failure or an invalid instance ID as an unread answer. The instance can still
+/// be attached, so the owner restarts both listings.
+#[test]
+fn an_unread_answer_of_the_release_steps_own_listing_starts_the_owners_two_listings_again() {
+    for fails in [true, false] {
+        let mut fence = Fence::kept();
+        let (volume, settle) = (fence.volume, fence.settle());
+        let tick = fence.cell.bounds.config().tick_us;
+        let unread_at = fence.cell.now_us;
+        let survey = fence.survey();
+        match fails {
+            true => drop(fence.cell.fixture.world.faults.unlisted.insert(volume)),
+            false => fence.rows().push(String::new()),
+        }
+        let outcomes = fence.cell.actuate(&survey);
+        fence.cell.after_actuate();
+        match fails {
+            true => drop(fence.cell.fixture.world.faults.unlisted.remove(&volume)),
+            false => drop(fence.rows().pop()),
+        }
+        assert_eq!(
+            fence.release(&outcomes),
+            Some(Verdict::Wait(Reason::Unlisted)),
+            "fails {fails}"
+        );
+        let marked_at = fence.marked_at();
+        assert!(
+            marked_at >= unread_at + tick + settle,
+            "fails {fails}: the mark at {marked_at}, the unread answer at {unread_at}"
+        );
+        fence.cell.clean();
+    }
+}
+
 /// SIGHTING-RESETS in a survey: one survey's listing shows the instance one round behind the kept listing, and
 /// the instance is gone again before the next. Planted defect `loop-forget-sighted-owner`: the kept listing
 /// stays and the mark comes one settle time behind it.

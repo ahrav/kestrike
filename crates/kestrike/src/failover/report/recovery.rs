@@ -34,7 +34,8 @@ pub struct RecoveryStatus {
     dropped: Option<Target>,
 }
 
-/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped.
+/// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
+/// drops behind ([`LoadCause::droppable`]), so a record names no clock class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FellBack {
     pub refusal: LoadRefusal,
@@ -160,8 +161,10 @@ impl RecoveryStatus {
     /// The cold-fallback record persists until the first start after [`RecoveryStatus::acknowledge`] takes an entry
     /// that reports the record.
     pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause, dropped: Target) {
-        self.fell_back = Some((FellBack { refusal, cause }, false));
-        self.dropped = Some(dropped);
+        if cause.droppable() {
+            self.fell_back = Some((FellBack { refusal, cause }, false));
+            self.dropped = Some(dropped);
+        }
     }
 
     pub fn fallen_back(&self) -> Option<FellBack> {
@@ -304,7 +307,7 @@ fn single_reach_check(
     match check {
         C::Records(error) => (R::Records, Some(error)),
         C::Deposed => (R::Deposed, None),
-        C::Reach(_) => (R::Records, None),
+        C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Fresh => (R::Fresh, None),
         C::Restart => (R::Restart, None),
         C::Volume(_) | C::AttachPending => (R::Volume, None),
@@ -378,7 +381,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::Unheld => (R::Unheld, None),
         C::Unfenced => (R::Unfenced, None),
         C::Fresh => (R::Fresh, None),
-        C::Reach(_) => (R::Records, None),
+        C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::SuffixOnly => (R::SuffixOnly, None),
@@ -405,6 +408,7 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Records(error) => (R::Records, Some(error)),
         C::Stale => (R::Stale, None),
         C::Restart => (R::Restart, None),
+        C::PastLimit(_) => (R::Records, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::Volume(_) => (R::Volume, None),
         C::Predecessor => (R::Predecessor, None),
@@ -437,7 +441,7 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Unobserved => (R::Unobserved, None),
         C::Deposed => (R::Deposed, None),
         C::Restart => (R::Restart, None),
-        C::Reach(_) => (R::Records, None),
+        C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
         C::Origin => (R::Origin, None),
         C::Exhausted(_) => (R::Exhausted, None),

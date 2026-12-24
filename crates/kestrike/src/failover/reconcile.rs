@@ -88,6 +88,8 @@
 //!   admits only its caller's peers. The owner's caller keeps, from its last volume read, the peers its own instance
 //!   lookup bound and, with its host, each instance an attach or ended entry bound, so that poll admits a standby
 //!   whose entry binds its instance.
+//!   BIND-LISTED: [`Reconciler::record_standby`] propagates [`ReconcileError::RowUnlisted`] from
+//!   `standby_successor` before writing.
 //!   A host takes a new entry only after its earlier one is gone (ATTACH-AFTER-GONE): a host that holds an ended entry,
 //!   or whose latest event is a format-2 detach or force-detach, takes none. A full record sheds its lowest-numbered
 //!   gone entry whose bound instance is absent from the same tick's complete listing and that `removable_gone`
@@ -349,6 +351,7 @@ use crate::storage::store::{
     WatermarkLog,
 };
 
+const CONFLICT: ReconcileError = ReconcileError::Conflict;
 const FLIP_ROUNDS: usize = 4;
 const REPLACEMENT_ROUNDS: usize = 4;
 
@@ -828,6 +831,8 @@ pub struct Settle {
 /// volume. The caller passes `Some` only for a complete listing: the rows of one successful attachment listing
 /// call for this volume made in this tick, as the control plane returned them. A listing that shows the host's
 /// instance refuses the new entry; with `None`, the caller establishes that absence.
+/// For a supplied listing, [`Reconciler::record_standby`] propagates [`ReconcileError::RowUnlisted`] from
+/// `standby_successor` before writing.
 #[derive(Debug, Clone, Copy)]
 pub struct Binding<'a> {
     pub instance: InstanceId,
@@ -1032,7 +1037,8 @@ pub enum ReconcileError {
     /// state or spare; a layout [`Layout::check_floor`] refuses; a creation source other than provisioning, a lineage,
     /// a modification record, a compacted attachment history, a recorded pair or a nonzero fence; a shard record of
     /// another namespace than the one [`Reconciler::create_shard`] creates; a shard record that names the volume
-    /// active or another spare; a standby attach that [`Reconciler::record_standby`] refuses; when [`Reconciler::create_shard`]
+    /// active or another spare; a standby attach whose tenure, serving volume, attach rule or binding
+    /// [`Reconciler::record_standby`] refuses; when [`Reconciler::create_shard`]
     /// finds the shard record absent, a coverage page past `Version::FIRST`, one that fails decoding, or one holding a
     /// nonzero fence, `saturated: true` or entries; a spare's removal requested for the active role; a designation
     /// whose census slot, standby tenure, serving volume or enrolled pair [`Reconciler::designate`] refuses; a
@@ -1090,11 +1096,29 @@ pub enum ReconcileError {
     /// If [`Provider::read_volume`] fails, [`Reconciler::create_replacement`] returns `Unlisted` and the receipt
     /// retains the recorded volume.
     Unlisted,
+    RowUnlisted,
 }
 
 impl From<StoreError> for ReconcileError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
+    }
+}
+
+impl From<Unsettled> for ReconcileError {
+    fn from(unsettled: Unsettled) -> Self {
+        unsettled.error
+    }
+}
+
+impl ReconcileError {
+    /// Whether the store's answer leaves a write's commit open: the write may have committed, or can still commit
+    /// after the call returns.
+    pub(crate) fn may_commit(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(StoreError::Unknown | StoreError::Log | StoreError::Regression(_))
+        )
     }
 }
 
@@ -1442,6 +1466,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `record_standby` also returns [`ReconcileError::Conflict`] before its write when the shard record names a
     /// spare that the replacement receipt records as created at the generation after the shard record's
     /// (SPARE-CLOSES-ATTACH).
+    /// `record_standby` propagates [`ReconcileError::RowUnlisted`] from `standby_successor` before writing
+    /// (BIND-LISTED).
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
@@ -1477,12 +1503,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if Attach::reserving(held, tenure.value().owner, host, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
         }
-        let next = standby_successor(held, host, era, binding).ok_or(ReconcileError::Conflict)?;
+        let next = standby_successor(held, host, era, binding)?;
         // BIND-AT-ATTACH: the successor rule judges each instance this write gives an entry, so the write that
         // commits walks the successor for it once. Behind the rule's refusal the step judges the whole successor
         // itself and refuses as it does for a record whose own entries share an instance.
-        let twice_bound =
-            || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
+        let twice_bound = || {
+            let again = standby_successor(held, host, era, binding).ok();
+            again.is_none_or(|next| !bindings_hold(&next))
+        };
         let written = (self.client.replace(&read, next))
             .map_err(|refused| binding_refusal(refused, twice_bound))?;
         self.confirm_standby(&tenure, written.value(), host)?;
@@ -1562,17 +1590,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// poll through the owner's own instance lookup alone (`VolumeRecord::bound_by_lookup`): a lookup that names
     /// no instance leaves it outside the owner's admitted set, and the poll retires the active volume.
     ///
-    /// Where the host's live entry binds no instance and `lookup`, the instance the caller's directory lists for
-    /// `host`, is one [`end_binds`] admits, the step's one exact-version replace moves the entry to ended and binds
-    /// `lookup` to it. The condition of that replace is the volume record this call read, so the binding and the
-    /// end commit together or not at all, and a record that moved since the read fails the write. An entry that
-    /// binds an instance ends as it stands whatever `lookup` holds, and with `None` the step is
-    /// [`Reconciler::end_attach`].
+    /// For an entry that binds no instance, the write that ends it binds the instance [`row_of`] gives `host`.
+    /// Ending a bound entry preserves its instance. Only the unbound path consults `rows` and `listing`.
     ///
     /// # Errors
     ///
-    /// Those of [`Reconciler::end_attach`], which refuses an entry that binds no instance only where `lookup` is
-    /// `None` or an attach or ended entry of the record binds it.
+    /// [`Reconciler::end_attach`] errors also apply. Ending an unbound entry can return:
+    /// - [`ReconcileError::Conflict`] when [`row_of`] gives `host` no instance;
+    /// - [`ReconcileError::Conflict`] when `listing` holds a row that is no instance ID;
+    /// - [`ReconcileError::RowUnlisted`] when [`end_refused`] is true;
+    /// - [`ReconcileError::Conflict`] when an attach or ended entry of the record binds the instance.
+    #[expect(clippy::too_many_arguments)]
     pub fn end_attach_bound(
         &mut self,
         _gate: &StandbyGate,
@@ -1580,9 +1608,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
         host: Host,
         seq: u32,
-        lookup: Option<InstanceId>,
+        rows: &[Peer],
+        listing: &[String],
     ) -> Result<AttachEnded, ReconcileError> {
-        self.end(shard, volume, host, seq, lookup, None)
+        self.end(shard, volume, host, seq, Some((rows, listing)), None)
     }
 
     /// `end_deposed` checks the witness before ending its host's latest entry (END-RECORDED-FIRST).
@@ -1610,10 +1639,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let (shard, volume, host) = (witness.shard, witness.volume, witness.host);
         let fenced = FencedEnd {
             witness,
+            lookup,
             peers,
             listing,
         };
-        (self.end(shard, volume, host, seq, lookup, Some(fenced))).map(drop)
+        (self.end(shard, volume, host, seq, None, Some(fenced))).map(drop)
     }
 
     /// The end step of [`Reconciler::end_attach`] and [`Reconciler::end_attach_bound`].
@@ -1626,7 +1656,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
         host: Host,
         seq: u32,
-        lookup: Option<InstanceId>,
+        unbound: Option<(&[Peer], &[String])>,
         fenced: Option<FencedEnd<'_>>,
     ) -> Result<AttachEnded, ReconcileError> {
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
@@ -1660,6 +1690,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 if let Some(fenced) = fenced {
                     // The fence witness remains valid only while `held` retains the standby's enrollment.
                     let standby = fenced.witness.standby;
+                    let lookup = fenced.lookup;
                     let own = event.instance.or(lookup);
                     if held.enrolled(standby).is_none()
                         || !standby_listed(held, standby, own, fenced.peers, fenced.listing)
@@ -1667,7 +1698,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         return Err(ReconcileError::Stale);
                     }
                     // A fenced write requires room in `held` for the fence's mark.
-                    if unrecorded(held, fenced.peers, fenced.listing.iter())
+                    if owner_shares_instance(held, host, fenced.peers)
+                        || unrecorded(held, fenced.peers, fenced.listing.iter())
                         || !mark_room(held, (standby, host), own, fenced.peers, fenced.listing)
                     {
                         return Err(ReconcileError::Conflict);
@@ -1677,8 +1709,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     (self.client.replace(&read, next))
                         .map_err(|refused| binding_refusal(refused, twice))?;
                 } else if end_ready(held, host).is_none() {
-                    let lookup = lookup.ok_or(ReconcileError::Conflict)?;
+                    let (rows, listing) = unbound.ok_or(ReconcileError::Conflict)?;
+                    let lookup = row_of(rows, host).ok_or(ReconcileError::Conflict)?;
                     let next = ended_bound(held, host, lookup).ok_or(ReconcileError::Conflict)?;
+                    if listing.iter().any(|id| InstanceId::new(id).is_none()) {
+                        return Err(ReconcileError::Conflict);
+                    }
+                    if end_refused(held, rows, listing, host) {
+                        return Err(ReconcileError::RowUnlisted);
+                    }
                     debug_assert!(
                         names_instance(&next),
                         "END-BINDS: an end binds its instance"
@@ -1917,17 +1956,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict.into());
         }
         belongs(made.value(), shard)?;
-        let lookup = |host: Host| {
-            let mut named =
-                (peers.iter().filter(|peer| peer.host == host)).map(|peer| peer.instance);
-            let first = named.next()?;
-            named.all(|other| other == first).then_some(first)
-        };
         let unbound = |event: &&AttachmentEvent| {
             event.instance.is_none() && matches!(event.kind, EventKind::Attach | EventKind::Ended)
         };
         let looked_up = (held.events.iter().filter(unbound))
-            .filter_map(|event| Some((event.host, event.seq, lookup(event.host)?)))
+            .filter_map(|event| Some((event.host, event.seq, row_of(peers, event.host)?)))
             .collect();
         Ok(Displacement {
             shard,
@@ -2223,7 +2256,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// read; it creates the census when the AZ has none, and writes the reservation by an
     /// exact-version write. A census that already lists the slot for this host takes no write, so a retry after an
     /// unknown outcome or a restart converges. The caller supplies a report it accepted and bounds its age, and
-    /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::of`] shares with
+    /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::reserving`] shares with
     /// [`Reconciler::record_standby`]. [`Population::admit`] counts `host` as lost when `lost(host)` returns true or
     /// when either [`standby_ended`] or `own_entry_closed` holds for `host`. `known` gives the generation and active
     /// volume of each other shard's record the caller read, and `None` for a shard whose record it did not read.
@@ -2282,7 +2315,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !reservable(held_volume) || foreign(held_volume, shard) {
             return Err(ReconcileError::Conflict);
         }
-        let attach = Attach::of(held_volume, candidate.writer.host, bounds);
+        let owner = record.value().owner;
+        let attach = Attach::reserving(held_volume, owner, candidate.writer.host, bounds);
         let empty = Census::empty(zone);
         let census = held.as_ref().map_or(&empty, |r| r.value());
         let lost = |host| {
@@ -3557,21 +3591,20 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             record,
             plan,
         } = judged;
-        let record = match plan {
+        let (record, writes) = match plan {
             SparePlan::Remove(receipt) => {
                 let fenced = self.fence(receipt.as_ref(), request.volume);
                 fenced.map_err(Unsettled::ahead)?;
                 let removed = self.client.retire(&record, request);
                 let removed = removed.map_err(|error| Unsettled::ahead(error.into()))?;
-                self.write_retired(&read).map_err(Unsettled::at)?;
-                removed
+                (removed, true)
             }
-            SparePlan::Retire => {
-                self.write_retired(&read).map_err(Unsettled::at)?;
-                record
-            }
-            SparePlan::Settle => record,
+            SparePlan::Retire => (record, true),
+            SparePlan::Settle => (record, false),
         };
+        if writes {
+            self.write_retired(&read).map_err(Unsettled::at)?;
+        }
         let settled = self.settle_on(&record, request.volume);
         settled.map_err(Unsettled::behind)
     }
@@ -3671,15 +3704,9 @@ impl Unsettled {
         Self { error, retires }
     }
 
-    /// `Unsettled::at` treats `StoreError::Unknown`, `StoreError::Log`, and `StoreError::Regression(_)` as
-    /// possible commits of the retired-state write.
+    /// The retired-state write failed. Its commit stays possible where [`ReconcileError::may_commit`] reads true.
     fn at(error: ReconcileError) -> Self {
-        let retires = matches!(
-            error,
-            ReconcileError::Store(
-                StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
-            )
-        );
+        let retires = error.may_commit();
         Self { error, retires }
     }
 
@@ -3687,12 +3714,6 @@ impl Unsettled {
     fn behind(error: ReconcileError) -> Self {
         let retires = true;
         Self { error, retires }
-    }
-}
-
-impl From<Unsettled> for ReconcileError {
-    fn from(unsettled: Unsettled) -> Self {
-        unsettled.error
     }
 }
 
@@ -3836,12 +3857,13 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// `binding.listing` leaves out.
 /// `preferred_shed` favors an entry of `host` or one clear of its host's takeover-fence mark, first in record order.
 ///
-/// The result is `None` in each of these cases:
+/// The result is [`ReconcileError::Conflict`] in each of these cases:
 /// - `binding.listing` holds a row that fails [`InstanceId::new`] or equals `binding.instance`;
-/// - `binding.unbound` names zero instances, or two different ones, for a live attach without an instance;
-/// - two attach or ended entries of `held` bind one instance, an instance `binding.unbound` gives among them;
+/// - [`bind_listed`] returns `Conflict`;
 /// - `held.next` is `u32::MAX`;
 /// - `held` has `MAX_EVENTS` entries and `binding.listing` is absent or leaves no gone entry to remove.
+///
+/// `standby_successor` propagates [`ReconcileError::RowUnlisted`] from [`bind_listed`].
 ///
 /// The pushed entry may bind an instance that another attach or ended entry of the successor binds: the successor
 /// rule refuses that write (`VolumeRecord::succeeds`), and [`Reconciler::record_standby`] reads the refusal as
@@ -3851,40 +3873,21 @@ fn standby_successor(
     host: Host,
     era: u32,
     binding: &Binding<'_>,
-) -> Option<VolumeRecord> {
+) -> Result<VolumeRecord, ReconcileError> {
     let listed = match binding.listing {
         Some(rows) => Some(
             rows.iter()
                 .map(|row| InstanceId::new(row))
-                .collect::<Option<Vec<_>>>()?,
+                .collect::<Option<Vec<_>>>()
+                .ok_or(CONFLICT)?,
         ),
         None => None,
     };
-    if listed
-        .as_ref()
-        .is_some_and(|rows| rows.contains(&binding.instance))
-    {
-        return None;
+    let shows = |rows: &Vec<InstanceId>| rows.contains(&binding.instance);
+    if listed.as_ref().is_some_and(shows) {
+        return Err(CONFLICT);
     }
-    let mut bound = held.clone();
-    for (seq, live) in held.live_attaches() {
-        let entry = bound.events.iter_mut().find(|event| event.seq == seq)?;
-        if entry.instance.is_none() {
-            let mut named = binding
-                .unbound
-                .iter()
-                .filter(|peer| peer.host == live)
-                .map(|peer| peer.instance);
-            let instance = named.next()?;
-            if named.any(|other| other != instance) {
-                return None;
-            }
-            entry.instance = Some(instance);
-        }
-    }
-    if !bindings_hold(&bound) {
-        return None;
-    }
+    let filled = bind_listed(held, binding.unbound, binding.listing)?;
     let successor = |mut next: VolumeRecord, shed: Option<usize>| {
         if let Some(at) = shed {
             next.events.remove(at);
@@ -3897,15 +3900,104 @@ fn standby_successor(
         Some(next)
     };
     if held.events.len() < MAX_EVENTS {
-        return successor(bound, None);
+        return successor(filled, None).ok_or(CONFLICT);
     }
-    let listed = listed?;
+    let listed = listed.ok_or(CONFLICT)?;
     let unlisted = (held.removable_gone(host)).filter(|&at| {
         held.events[at]
             .instance
             .is_some_and(|gone| !listed.contains(&gone))
     });
-    successor(bound, Some(held.preferred_shed(Some(host), unlisted)?))
+    let shed = held.preferred_shed(Some(host), unlisted).ok_or(CONFLICT)?;
+    successor(filled, Some(shed)).ok_or(CONFLICT)
+}
+
+/// `bind_listed` returns a copy of `held` whose unbound live attaches each bind the instance [`row_of`] gives.
+///
+/// `bind_listed` returns [`ReconcileError::RowUnlisted`] when:
+/// - [`bindings_hold`] passes for the copy, an unbound live attach lacks a listed instance, and `listing`
+///   contains either an invalid ID or a valid ID that neither the copy binds nor [`looked_up`] accepts;
+/// - `bindings_hold` fails for the copy and `listing` holds a row that no attach or ended entry of `held` binds.
+///
+/// `bind_listed` returns [`ReconcileError::Conflict`] when `bindings_hold` fails under any other `listing`.
+/// Two wrong rows pass when every ID in `listing` is one that those rows or the copy's other bindings name.
+pub(crate) fn bind_listed(
+    held: &VolumeRecord,
+    rows: &[Peer],
+    listing: Option<&[String]>,
+) -> Result<VolumeRecord, ReconcileError> {
+    let listed = listing.unwrap_or_default();
+    let mut filled = held.clone();
+    let (mut binds, mut collides) = (false, false);
+    for (seq, live) in held.live_attaches() {
+        let entry = filled.events.iter_mut().find(|event| event.seq == seq);
+        let entry = entry.ok_or(CONFLICT)?;
+        if entry.instance.is_none() {
+            let given = row_of(rows, live);
+            collides |= given.is_some_and(|given| lookup_of_another(held, rows, live, given));
+            entry.instance = given;
+            binds = true;
+        }
+    }
+    let fills = bindings_hold(&filled) && !collides;
+    let accounted = |row: InstanceId| match fills {
+        true => bound(&filled, row) || looked_up(held, rows, row),
+        false => bound(held, row),
+    };
+    let stranger = || {
+        let unaccounted = |id: &String| InstanceId::new(id).is_none_or(|row| !accounted(row));
+        listed.iter().any(unaccounted)
+    };
+    if (binds || !fills) && stranger() {
+        return Err(ReconcileError::RowUnlisted);
+    }
+    fills.then_some(filled).ok_or(CONFLICT)
+}
+
+/// `end_refused` returns `true` when the end of `host`'s unbound live attach returns
+/// [`ReconcileError::RowUnlisted`]:
+/// - `listing` holds an invalid ID, or a valid ID that no attach or ended entry of `held` binds and that
+///   [`looked_up`] rejects;
+/// - [`row_of`] gives `host` the instance it gives the host of another unbound live attach.
+///
+/// With an empty `listing`, `end_refused` returns `true` exactly when [`row_of`] gives `host` and another
+/// unbound live attach's host the same instance.
+pub(crate) fn end_refused(
+    held: &VolumeRecord,
+    rows: &[Peer],
+    listing: &[String],
+    host: Host,
+) -> bool {
+    let accounted = |row: InstanceId| bound(held, row) || looked_up(held, rows, row);
+    let stray = |id: &String| InstanceId::new(id).is_none_or(|row| !accounted(row));
+    let shared = || row_of(rows, host).is_some_and(|own| lookup_of_another(held, rows, host, own));
+    listing.iter().any(stray) || shared()
+}
+
+fn lookup_of_another(held: &VolumeRecord, rows: &[Peer], host: Host, instance: InstanceId) -> bool {
+    let names = |peer: &Peer| {
+        peer.host != host
+            && held.bound_by_lookup(peer.host)
+            && row_of(rows, peer.host) == Some(instance)
+    };
+    rows.iter().any(names)
+}
+
+/// Whether `rows` agree on `row` for a host [`VolumeRecord::bound_by_lookup`] admits.
+fn looked_up(held: &VolumeRecord, rows: &[Peer], row: InstanceId) -> bool {
+    let names =
+        |peer: &Peer| held.bound_by_lookup(peer.host) && row_of(rows, peer.host) == Some(row);
+    rows.iter().any(names)
+}
+
+/// `row_of` returns `Some(instance)` when at least one row names `host` and all such rows name the same instance.
+fn row_of(rows: &[Peer], host: Host) -> Option<InstanceId> {
+    let mut named = rows
+        .iter()
+        .filter(|peer| peer.host == host)
+        .map(|peer| peer.instance);
+    let instance = named.next()?;
+    named.all(|other| other == instance).then_some(instance)
 }
 
 /// BIND-AT-ATTACH over the whole of `held`: every live attach binds an instance, and instance bindings are unique
@@ -3934,10 +4026,10 @@ pub(crate) fn bindings_hold(held: &VolumeRecord) -> bool {
 }
 
 /// The error of a write that gives an entry an instance, for the step that made it. The successor rule refuses
-/// such a write where another attach or ended entry of the successor binds the instance, ahead of any request. The
-/// step returns [`ReconcileError::Conflict`] for that, as for each of its own refusals, so `twice_bound` is the step's
-/// own walk for the shared instance: it runs behind the rule's refusal alone, and a refusal it does not explain
-/// stays the store's error, as every other error does.
+/// such a write where another attach or ended entry of the successor binds the instance, ahead of any request.
+/// After a `SuccessorRule::Events` refusal, `twice_bound` checks whether two attach or ended entries of the
+/// step's successor bind one instance. Where they do, the step returns [`ReconcileError::Conflict`]. Every other
+/// refusal stays the store's error.
 pub(crate) fn binding_refusal(
     refused: StoreError,
     twice_bound: impl FnOnce() -> bool,
@@ -4091,6 +4183,7 @@ fn deposes(record: &ShardRecord, witness: &Deposition) -> bool {
 #[derive(Debug, Clone, Copy)]
 struct FencedEnd<'a> {
     witness: &'a Deposition,
+    lookup: Option<InstanceId>,
     peers: &'a [Peer],
     listing: &'a [String],
 }
@@ -4377,13 +4470,13 @@ fn shares_instance(held: &VolumeRecord, seq: u32, instance: InstanceId) -> bool 
     })
 }
 
-/// `owner_shares_instance` checks whether detaching `owner`'s recorded instance would also detach another host's
+/// `owner_shares_instance` checks whether detaching `owner`'s instance would also detach another host's
 /// attachment ([`held_elsewhere`]).
 pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[Peer]) -> bool {
     let Some((seq, entry)) = held.latest_entry(owner) else {
         return false;
     };
-    let Some(instance) = entry.instance else {
+    let Some(instance) = entry.instance.or_else(|| row_of(peers, owner)) else {
         return false;
     };
     held_elsewhere(held, peers, (owner, seq), instance)

@@ -209,10 +209,11 @@ impl Derived {
             .iter()
             .map(|group| {
                 format!(
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {}",
                     group.kind,
                     group.identity.as_deref().unwrap_or(""),
                     group.cause.as_deref().unwrap_or(""),
+                    group.reason.as_deref().unwrap_or(""),
                     group.profiles.join(" "),
                     group.findings.join(" ")
                 )

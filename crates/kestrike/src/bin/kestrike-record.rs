@@ -1,5 +1,5 @@
 //! `kestrike-record <key>` decodes the bytes of one store item's `val`, read from standard input, as the record its
-//! key names, and prints the record's fields, one a line. `--help` prints `crates/kestrike/help/kestrike-record.txt`.
+//! key names.
 //!
 //! It prints a value only after the record's own decoder accepts it (`Record::decode` of the shard record, the volume
 //! record, the coverage page, the census and the replacement receipt), and only where the record names the key's
@@ -282,7 +282,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         "standby",
         or_none(standby, |host| host.get().to_string()),
     );
-    line(out, "reach", format!("{reach:?}").to_lowercase());
+    line(out, "reach", reach.word());
     let label = or_none(label, |Label { state, id }| {
         let state = match state {
             LabelState::Pending => "pending",

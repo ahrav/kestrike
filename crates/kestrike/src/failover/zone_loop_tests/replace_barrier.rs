@@ -205,6 +205,35 @@ fn a_relisting_under_an_operator_hold_writes_the_barrier_ahead_of_a_parked_flip(
 }
 
 #[test]
+fn a_second_relisting_under_an_operator_hold_writes_the_barrier_again_ahead_of_a_parked_flip() {
+    let (mut cell, lost) = flip_tick();
+    let mut held = cell.fixture.listing.clone().unwrap();
+    held.version += 1;
+    held.zone_hold = true;
+    cell.fixture.listing = Some(held);
+    let owner = instance(lost.owner.get());
+    let before = shard_commits(&cell);
+    cell.fixture.world.attach(lost.active, owner);
+    let barred = turn(&mut cell);
+    assert_eq!(verdict(&barred), None, "the hold schedules no Replace step");
+    assert_eq!(shard_commits(&cell), before + 1, "the first relisting");
+    cell.fixture.world.detach(lost.active, owner);
+    turn(&mut cell);
+    assert_eq!(shard_commits(&cell), before + 1, "a tick with no sighting");
+    parked_shard_write(cell.store().clone());
+    cell.fixture.world.attach(lost.active, owner);
+    let again = turn(&mut cell);
+    assert_eq!(verdict(&again), None, "the hold schedules no Replace step");
+    assert_eq!(shard_commits(&cell), before + 2, "the second relisting");
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "a flip parked behind the first barrier commits behind the second relisting"
+    );
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
 fn a_parked_flip_commit_meets_the_relisting_s_barrier_and_the_shard_flips_behind_two_new_listings()
 {
     let (mut cell, lost) = flip_tick();
@@ -455,6 +484,39 @@ fn bar_returns_conflict_where_a_peer_moves_the_shard_or_the_receipt_version_behi
             .unwrap();
         let barred = peer.bar(&gate, &witness).map(drop);
         assert_eq!(barred, Err(ReconcileError::Conflict), "{key:?}");
+    }
+}
+
+#[test]
+fn bar_refuses_a_witness_whose_shard_or_receipt_version_moved_ahead_of_its_read() {
+    let keys = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+    for (moved, written) in [
+        (None, [1, 1]),
+        (Some(keys[0]), [0, 0]),
+        (Some(keys[1]), [1, 0]),
+    ] {
+        let (cell, _lost) = flip_tick();
+        let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+        let gate = StandbyGate::qualified();
+        let mut peer = Reconciler::new(reconciler_client(cell.store()));
+        let (target, named) = (Target::of(&record), record.spare.unwrap());
+        let witness = peer
+            .displacement(&gate, shard(1), target, named, &[])
+            .unwrap();
+        if let Some(key) = moved {
+            written_back(cell.store().clone(), key)();
+        }
+        let commits = |cell: &Cell| keys.map(|key| cell.store().0.borrow().commit_count(&key));
+        let before = commits(&cell);
+        let barred = peer.bar(&gate, &witness).map(drop);
+        let refused = moved.map_or(Ok(()), |_| Err(ReconcileError::Conflict));
+        assert_eq!(barred, refused, "{moved:?}");
+        let after = commits(&cell);
+        let counted = [after[0] - before[0], after[1] - before[1]];
+        assert_eq!(
+            counted, written,
+            "{moved:?}: the commits of the shard record and of the receipt"
+        );
     }
 }
 
@@ -1115,6 +1177,72 @@ fn a_barrier_write_back_that_refuses_or_reads_unknown_sends_no_detach_and_the_ne
         );
         turns_to_flip(&mut cell, &lost);
         flipped_once(&cell, &lost);
+    }
+}
+
+#[test]
+fn a_step_whose_own_write_back_reads_unknown_waits_unknown_behind_a_return_beside_a_foreign_instance_and_ahead_of_the_fence()
+ {
+    for unknown in [false, true] {
+        let fault = |cell: &Cell| {
+            if unknown {
+                let key = Key::Shard(shard(1));
+                cell.faults.borrow_mut().unwritten.push(key);
+            }
+        };
+        let read = |stands: Verdict| match unknown {
+            true => Some(Verdict::Wait(Reason::Unknown)),
+            false => Some(stands),
+        };
+
+        let (mut cell, lost) = flip_tick();
+        let owner = instance(lost.owner.get());
+        cell.fixture.world.attach(lost.active, owner);
+        let sent = turn(&mut cell);
+        assert_eq!(sent.detaches, [(lost.active, owner)], "{unknown}");
+        fault(&cell);
+        let returned = turn(&mut cell);
+        assert_eq!(
+            verdict(&returned),
+            read(Verdict::Wait(Reason::Settling)),
+            "{unknown}: the step behind the detach's return"
+        );
+        assert_eq!(returned.detaches, [], "{unknown}");
+
+        let (mut cell, lost) = flip_tick();
+        let world = &mut cell.fixture.world;
+        world.attach(lost.active, instance(lost.owner.get()));
+        world.attach(lost.active, instance(9));
+        fault(&cell);
+        let mixed = turn(&mut cell);
+        assert_eq!(
+            verdict(&mixed),
+            read(Verdict::Alarm(Reason::Foreign)),
+            "{unknown}: the step that lists a bound instance beside a foreign one"
+        );
+        assert_eq!(mixed.detaches, [], "{unknown}");
+
+        let (mut cell, lost) = flip_tick();
+        let spare = cell.shard(1).spare.unwrap();
+        Ahead::Unconfirmed.hold(&mut cell, &lost, spare);
+        for _ in 0..4 {
+            turn(&mut cell);
+        }
+        let waited = turn(&mut cell);
+        assert_eq!(waited.detaches, [], "{unknown}");
+        let stands = verdict(&waited).expect("the step waits ahead of the fence");
+        assert_ne!(stands, Verdict::Wait(Reason::Unknown), "{unknown}");
+        assert_ne!(stands, Verdict::Advance, "{unknown}");
+        (cell.fixture.world).attach(lost.active, instance(lost.owner.get()));
+        fault(&cell);
+        let ahead = turn(&mut cell);
+        assert_eq!(
+            verdict(&ahead),
+            read(stands),
+            "{unknown}: the step that waits ahead of the fence over a relisting"
+        );
+        assert_eq!(ahead.detaches, [], "{unknown}");
+        assert!(!flipped(&cell, &lost), "{unknown}");
     }
 }
 

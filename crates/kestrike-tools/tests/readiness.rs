@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use kestrike_tools::json::Text;
+use kestrike_tools::json::{self, Text, Value};
 use kestrike_tools::paths::DEPTH;
 use kestrike_tools::readiness::{PINS, RECORD};
 
@@ -213,5 +213,10 @@ fn the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error() {
         (Some(0), String::new()),
         "{report}"
     );
-    assert!(report.ends_with("\nNOT READY\n"), "{report}");
+    let parsed = json::parse(&report).expect("the standard output is one JSON document");
+    let Value::Object(members) = &parsed else {
+        panic!("the report is an object: {report}");
+    };
+    let verdict = Value::String(Text::from("NOT READY"));
+    assert_eq!(members.get("verdict"), Some(&verdict), "{report}");
 }

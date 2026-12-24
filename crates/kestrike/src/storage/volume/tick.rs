@@ -37,6 +37,7 @@ use super::read::{
     ChunkTables, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage, VerifiedReadInfo,
     Verifying,
 };
+use super::write::Ending;
 
 const ARRIVAL_HINTS: usize = 2;
 
@@ -73,6 +74,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// `now` also drains the recovery I/O share's bucket and opens its report windows, both of which `HostShare::interval` counts in its ticks, so every volume on a host polls with one nondecreasing clock of the same unit and rate.
     pub fn poll_storage(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         self.poll_storage_turn(now, out, true)
+    }
+
+    pub(crate) fn holds_terminals(&self) -> bool {
+        !self.scratch.is_empty()
     }
 
     /// Applies deadlines and certified terminals before network receives while
@@ -194,6 +199,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     pub(super) fn observe_unwound(&mut self) -> bool {
         let armed = self.armed.get();
         self.observe_loss(|_| armed)
+    }
+
+    /// If `call` unwinds inside `with_arm`, the volume reads lost from then on.
+    /// When `call` returns normally, `with_arm` disarms the withdrawal and restores the arm's prior value.
+    pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R
+    where
+        V: std::ops::Deref<Target = Self>,
+    {
+        let storage = volume.storage;
+        let earlier = volume.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&storage.readiness);
+        let result = call(&mut volume);
+        withdrawal.returned();
+        volume.armed.set(earlier);
+        result
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
@@ -676,13 +696,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         match mapped.owner {
             Owner::Read(slot) => self.apply_read(slot, terminal, now),
-            Owner::Write(slot) => {
-                let written = matches!(terminal, Terminal::Written { .. });
-                self.apply_write(slot, written, mapped.units);
-            }
-            Owner::Run(index) => {
-                self.apply_run(index, matches!(terminal, Terminal::Written { .. }));
-            }
+            Owner::Write { slot, span } => self.apply_write(slot, Ending::of(&terminal), span),
+            Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
         }
     }

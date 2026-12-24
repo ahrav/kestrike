@@ -193,6 +193,7 @@ pub(crate) struct Logged {
     pub(crate) steps: Vec<(Kind, u32)>,
     pub(crate) refused: Vec<(Kind, u32)>,
     pub(crate) fenced: Vec<(Kind, u32)>,
+    pub(crate) waits: Vec<Step>,
 }
 
 impl Logged {
@@ -211,10 +212,30 @@ impl Logged {
             }
             _ => false,
         };
+        let ends = (plan.nominated.iter()).map(|&(shard, host)| Step::End {
+            shard,
+            host,
+            fenced: true,
+        });
         Self {
             steps: plan.steps.iter().map(logged).collect(),
             refused: (plan.unrun()).map(|(step, _)| logged(&step)).collect(),
             fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
+            waits: (plan.unlisted.iter().copied()).chain(ends).collect(),
+        }
+    }
+
+    /// `overdue` appends held steps with an `Alarm(Fence)` outcome to `refused`.
+    pub(crate) fn overdue(&mut self, rows: &[super::reconcile::Stepped]) {
+        use crate::failover::zone_loop::actuate::{Reason, Verdict};
+        let planned = self.steps.len() + self.refused.len();
+        let mut waits = self.waits.iter();
+        for row in rows.iter().skip(planned) {
+            let alarmed = row.verdict == Verdict::Alarm(Reason::Fence);
+            if !alarmed || !waits.any(|step| *step == row.step) {
+                return;
+            }
+            self.refused.push(row.planned());
         }
     }
 }
@@ -1279,7 +1300,13 @@ impl Fleet<'_> {
         let fill = serving_fill(self.config.shape.objects);
         let submitted = self.page_counts(at);
         let serving = live[at].as_mut().expect("the serving tenure");
-        let published = serving.fill(&mut self.cells[at].world, fill);
+        let (world, flights) = (&mut self.cells[at].world, &mut self.flights);
+        let version = crate::storage::CacheVersion(0);
+        let published = serving.fill_stepped(world, fill, version, |serving, world| {
+            super::read_flights(flights, at, world, serving);
+            serving.step();
+            super::read_flights(flights, at, world, serving);
+        });
         let round = self.round - self.host_start;
         let entry = Fill {
             shard: shard.get(),
