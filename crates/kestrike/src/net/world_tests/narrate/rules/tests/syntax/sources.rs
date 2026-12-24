@@ -59,9 +59,14 @@
 //! loads by a `path` and another by its name, since the module map merges
 //! the two lookups of such a file's children and takes the one file it
 //! finds where a child's path names a file under one lookup alone; at a
-//! declaration outside every `test` gate whose key outside `src` the
-//! corpus filter omits, since a build without `test` compiles that file
-//! and the module map says nothing of a plain declaration; at a
+//! declaration whose key outside `src` the corpus filter omits and that
+//! stands outside every `test` gate on one route of loads, since a build
+//! without `test` compiles that file and the module map says nothing of
+//! a plain declaration: a `test` gate on a declaration holds for the file
+//! it loads and for each file loaded below that one, from the declaration
+//! under `src` that leaves it on, and a file that one declaration loads
+//! under such a gate and another outside every one is asked once more
+//! for its declarations, without the gate; at a
 //! declaration whose key stands outside `src` in a file under `src` that
 //! the corpus filter omits, gated on `test` or not: the scan passes such
 //! a file unread with what it declares, so the file that the key names
@@ -164,9 +169,10 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
     let mut pending = of_each(&parsed, |path, text| named(path, text, None));
     // Each key outside `src` that a declaration names, with the file's
     // text, or `None` for a key that names no file or that is not read;
-    // and each followed key with the mode that loads it.
+    // and each followed key with the mode that loads it and whether each
+    // load of it so far stands under a `test` gate.
     let mut texts: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut followed: BTreeMap<String, bool> = BTreeMap::new();
+    let mut followed: BTreeMap<String, (bool, bool)> = BTreeMap::new();
     while let Some(declaration) = pending.pop() {
         let mut read = false;
         for key in &declaration.keys {
@@ -177,8 +183,9 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
             read = true;
             if excluded(key) {
                 // The corpus omits the file by its name. A build without `test`
-                // compiles it where the declaration stands outside every `test`
-                // gate, and the scan would then pass it unread.
+                // compiles it where neither the declaration nor a load above it
+                // on this route stands under a `test` gate, and the scan would
+                // then pass it unread.
                 assert!(
                     declaration.test_gated,
                     "{}: module {} names {key}, which the corpus filter omits, outside a `test` gate",
@@ -186,12 +193,28 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
                 );
                 continue;
             }
-            match followed.insert(key.clone(), declaration.by_path) {
-                None => pending.extend(named(key, text, Some(declaration.by_path))),
-                Some(mode) => assert!(
-                    mode == declaration.by_path,
-                    "{key}: a file outside the source root is loaded both by a `path` and by its name"
-                ),
+            let gated = declaration.test_gated;
+            // The file's declarations are asked at its first load, and once
+            // more at its first load outside every `test` gate where each load
+            // before it stood under one: a gate holds for the files below it on
+            // its own route alone.
+            let asked = match followed.get(key) {
+                None => true,
+                Some(&(mode, all_gated)) => {
+                    assert!(
+                        mode == declaration.by_path,
+                        "{key}: a file outside the source root is loaded both by a `path` and by its name"
+                    );
+                    all_gated && !gated
+                }
+            };
+            if asked {
+                followed.insert(key.clone(), (declaration.by_path, gated));
+                let below = named(key, text, Some(declaration.by_path)).into_iter();
+                pending.extend(below.map(|below| Named {
+                    test_gated: below.test_gated || gated,
+                    ..below
+                }));
             }
         }
         // The module map passes by a plain declaration with no file.
@@ -220,8 +243,10 @@ struct Named {
     /// Whether the declaration carries a `path`: the lookup mode of the
     /// file it names, as the module map holds a file's modes.
     by_path: bool,
-    /// Whether the declaration's own attributes, an inline module around
-    /// it or its file leave it out of every build without `test`.
+    /// Whether each build without `test` leaves the declaration out: by
+    /// its own attributes, an inline module around it or its file, or, for
+    /// a declaration of a followed file, by a `test` gate on the load that
+    /// the file is asked under or on a load above that one.
     test_gated: bool,
     keys: Vec<String>,
 }

@@ -644,6 +644,124 @@ fn a_source_that_no_build_compiles_asks_nothing_of_the_reader() {
     assert_eq!(found, rows.map(|(_, judged)| judged));
 }
 
+/// A `test` gate on a declaration holds for the file it loads and for each
+/// file loaded below that one. A followed file declares a helper under
+/// `#[cfg(test)]`, and a plain `mod tests;`, in the helper or in a module
+/// that the helper declares, names a file that the corpus filter omits:
+/// builds with `test` alone compile it, and the reader returns a corpus
+/// that holds each file read, the omitted one under no label. Where a
+/// second declaration loads the helper outside every `test` gate, a build
+/// without `test` compiles that `mod tests;`, and the reader ends its read
+/// at it, whichever of the two declarations stands last in the file and
+/// so whichever load the reader meets first.
+///
+/// A reader that held a declaration's own gates alone ends its read at
+/// the first two trees, and one that carried a gate one load down ends at
+/// the second. One that took the gate of a file's first load for each
+/// later load returns a corpus where it meets the gated load first, and
+/// one that took a gate from one load where another stands outside every
+/// gate returns a corpus where it meets the ungated load first; the two
+/// orders of the declarations hold the case to no order of the reader's
+/// own. One that asked the helper again at its ungated load, and not the
+/// module below it, returns a corpus for the fifth tree.
+#[test]
+fn a_test_gate_on_a_load_holds_for_each_file_below_it() {
+    const HELPER: &str = "crates/app/benches/tool/helper.rs";
+    const CASES: &str = "crates/app/benches/tool/helper/tests.rs";
+    const INNER: &str = "crates/app/benches/tool/helper/inner.rs";
+    const DEEP: &str = "crates/app/benches/tool/helper/inner/tests.rs";
+    let gated = format!("{}#[cfg(test)]\nmod helper;\n", raises("entry"));
+    let both = |first: &str, second: &str| {
+        format!(
+            "{}#[cfg({first})]\nmod helper;\n#[cfg({second})]\nmod helper;\n",
+            raises("entry")
+        )
+    };
+    let (gated_first, gated_last) = (both("test", "not(test)"), both("not(test)", "test"));
+    let tested = format!("{}mod tests;\n", raises("helper"));
+    let parent = format!("{}mod inner;\n", raises("helper"));
+    let inner = format!("{}mod tests;\n", raises("inner"));
+    let cases = raises("tests");
+    let ungated = |file: &str, omitted: &str| -> Judged {
+        Err(format!(
+            "{file}:2:5: module tests names {omitted}, which the corpus filter omits, outside a `test` gate"
+        ))
+    };
+    let shallow = || {
+        ungated(
+            "../benches/tool/helper.rs",
+            "../benches/tool/helper/tests.rs",
+        )
+    };
+    let deep = || {
+        ungated(
+            "../benches/tool/helper/inner.rs",
+            "../benches/tool/helper/inner/tests.rs",
+        )
+    };
+    let rows: [(&[(&str, &str)], Judged); 6] = [
+        (
+            &[(ENTRY, &gated), (HELPER, &tested), (CASES, &cases)],
+            returned(
+                &[
+                    ("../benches/tool/entry.rs", "bin/tool/entry/"),
+                    ("../benches/tool/helper.rs", "bin/tool/entry/helper/"),
+                    ("../benches/tool/helper/tests.rs", ""),
+                ],
+                &["entry", "helper", "lib"],
+            ),
+        ),
+        (
+            &[
+                (ENTRY, &gated),
+                (HELPER, &parent),
+                (INNER, &inner),
+                (DEEP, &cases),
+            ],
+            returned(
+                &[
+                    ("../benches/tool/entry.rs", "bin/tool/entry/"),
+                    ("../benches/tool/helper.rs", "bin/tool/entry/helper/"),
+                    (
+                        "../benches/tool/helper/inner.rs",
+                        "bin/tool/entry/helper/inner/",
+                    ),
+                    ("../benches/tool/helper/inner/tests.rs", ""),
+                ],
+                &["entry", "helper", "inner", "lib"],
+            ),
+        ),
+        (
+            &[(ENTRY, &gated_last), (HELPER, &tested), (CASES, &cases)],
+            shallow(),
+        ),
+        (
+            &[(ENTRY, &gated_first), (HELPER, &tested), (CASES, &cases)],
+            shallow(),
+        ),
+        (
+            &[
+                (ENTRY, &gated_last),
+                (HELPER, &parent),
+                (INNER, &inner),
+                (DEEP, &cases),
+            ],
+            deep(),
+        ),
+        (
+            &[
+                (ENTRY, &gated_first),
+                (HELPER, &parent),
+                (INNER, &inner),
+                (DEEP, &cases),
+            ],
+            deep(),
+        ),
+    ];
+    let found = rows.each_ref().map(|(planted, _)| judged(planted));
+    assert_eq!(found, rows.map(|(_, judged)| judged));
+}
+
 /// The reader holds a file outside the root to the bound of one source,
 /// four mebibytes as the shared walk holds a source under the root, and to
 /// a regular file. A file of the bound's length is read whole, one a byte
