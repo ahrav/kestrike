@@ -349,7 +349,8 @@ pub struct Unbegun<'a, D: Disk> {
     pub foreign: bool,
     /// The parked status of a restart that refused a shard record that no host can complete on
     /// ([`uncompletable_status`]), which the park behind this end publishes from its start (ONE-EXIT). `None` for
-    /// every other end.
+    /// every other end, those whose park begins on the `Starting` status among them ([`Unbegun::foreign`], a
+    /// fresh acquisition's request to retire).
     pub parks_on: Option<Status>,
     /// The final status of this end where its hand-over failed on every try: the [`held_status`] of a restart
     /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
@@ -2139,8 +2140,9 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// park's first among them, that returns `role` over a shard record that passes both checks of
 /// [`restart::completable`]; it clears its parked status at that end, as the end on a name that left does. It
 /// keeps `named` for its first read, which is judged for another shard's name as the paragraph above states:
-/// where that read returns such a pair the park takes `named` in the place of the status it began with, which it
-/// withdraws from `cell`, so the result states whether the cell took `named`, and ends once the name is gone.
+/// where that read returns such a pair the park takes `named` in the place of the status it began with and
+/// counts the cell's acceptance anew, so the result states whether the cell took `named`, and ends once the
+/// name is gone.
 /// A read is never both: a pair that reads as `role` names no other shard
 /// (`recover::classify` reads another shard's name as a retired role).
 ///
@@ -2205,11 +2207,9 @@ fn parked<S: Store, L: WatermarkLog>(
             if let Ok((_, volume, record)) = read
                 && named_elsewhere(holder, record, volume)
             {
-                // A repairable park withdraws the status it began with, so `taken` counts for `named` alone.
-                // Every other park reaches this read with no status, and `taken` is false.
-                if taken.replace(false) {
-                    let _ = cell.take();
-                }
+                // A repairable park takes `named` in the place of the status it began with, so `taken` counts for
+                // `named` alone from here. Every other park reaches this read with no status, and `taken` is false.
+                taken.set(false);
                 status.set(Some(named));
                 took = true;
             }

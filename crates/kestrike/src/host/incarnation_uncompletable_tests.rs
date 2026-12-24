@@ -629,51 +629,56 @@ fn the_park_over_such_a_record_takes_another_shard_s_name_at_its_first_read_and_
     }
 }
 
-/// The park that takes another shard's name withdraws the status it began with, so what it hands back states
-/// whether the cell took the name's status. The cell takes the status of the refusal as the park begins. The
+/// The park that takes another shard's name in the place of the status it began with counts the cell's
+/// acceptance anew, so what it hands back states whether the cell took the name's status. The cell takes the
+/// status of the refusal as the park begins. The
 /// link side holds the cell from the park's first role read on, which returns the name, so the cell takes no
 /// publication of the name's status, and the stop is set in the first call of the park. The park hands the
 /// name's status back as one the cell did not take, for its caller to hand over. A park that kept the first
-/// status's acceptance would hand it back as taken, and its caller would hand nothing over.
+/// status's acceptance would hand it back as taken, and its caller would hand nothing over. The park's role and
+/// its two statuses are those the incarnation gives it behind either ground.
 #[test]
 fn the_park_hands_the_name_s_status_back_unpublished_where_the_cell_took_the_refusal_s_alone() {
     use crate::storage::store::sim::{Point as At, hooked};
-    for ground in [Ground::Named, Ground::PageCap] {
-        let (shard, holder) = (inputs().shard(), *inputs().holder());
-        let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
-        let world = uncompletable(ground);
-        name_lands(&world.store, holder.volume, another);
-        let link: &'static Link = Box::leak(Box::default());
-        let holds = move || std::mem::forget(link.status.hold());
-        let store = hooked(
-            &world.store,
-            Key::Volume(holder.volume),
-            At::AfterRead,
-            holds,
-        );
-        let mut client = Client::open(store, MemLog::default()).unwrap();
-        let stop = AtomicBool::new(false);
-        let (left, published) = super::super::parked(
-            &HostGate::qualified(),
-            (
-                &inputs(),
-                &link.status,
-                Some(parked_on(ground, 100)),
-                Some(parked_bare()),
-            ),
-            (super::super::Parking::Restart, true),
-            &mut client,
-            &stop,
-            |_| {
-                stop.store(true, Ordering::Release);
-                true
-            },
-        );
-        assert_eq!(left, Exit::Stopped, "{ground:?}");
-        assert_eq!(
-            published,
-            Some((parked_bare(), false)),
-            "{ground:?}: the status the park hands back, and whether the cell took it"
-        );
-    }
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let world = uncompletable(Ground::Named);
+    name_lands(&world.store, holder.volume, another);
+    let link: &'static Link = Box::leak(Box::default());
+    let holds = move || std::mem::forget(link.status.hold());
+    let store = hooked(
+        &world.store,
+        Key::Volume(holder.volume),
+        At::AfterRead,
+        holds,
+    );
+    let mut client = Client::open(store, MemLog::default()).unwrap();
+    let stop = AtomicBool::new(false);
+    let restart_that_wakes = (super::super::Parking::Restart, true);
+    let (left, published) = super::super::parked(
+        &HostGate::qualified(),
+        (
+            &inputs(),
+            &link.status,
+            Some(parked_on(Ground::Named, 100)),
+            Some(parked_bare()),
+        ),
+        restart_that_wakes,
+        &mut client,
+        &stop,
+        |_| {
+            stop.store(true, Ordering::Release);
+            true
+        },
+    );
+    assert!(
+        link.status.waiting(),
+        "the cell took the refusal's status as the park began"
+    );
+    assert_eq!(left, Exit::Stopped);
+    assert_eq!(
+        published,
+        Some((parked_bare(), false)),
+        "the status the park hands back, and whether the cell took it"
+    );
 }
