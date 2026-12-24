@@ -257,10 +257,16 @@ impl Repo {
 
     /// `commit` commits the index with no hook, also where it holds no change.
     fn commit(&self) {
-        let done =
-            run(self
-                .authored()
-                .args(["commit", "-q", "--allow-empty", "--no-verify", "-m", "x"]));
+        let done = run(
+            crate::git_support::unmaintained(&mut self.authored()).args([
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--no-verify",
+                "-m",
+                "x",
+            ]),
+        );
         assert_eq!(done.code, Some(0), "git commit: {done}");
     }
 }

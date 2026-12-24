@@ -72,21 +72,22 @@ impl State {
             &["commit", "-q", "-m", "init"],
         ] {
             let mut git = Command::new("git");
-            git.args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "init.defaultBranch=main",
-                "-C",
-            ])
-            .arg(dir.join("tree"))
-            .args(words)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .envs(GIT_ENV)
-            .stdin(Stdio::null());
+            crate::git_support::unmaintained(&mut git)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "init.defaultBranch=main",
+                    "-C",
+                ])
+                .arg(dir.join("tree"))
+                .args(words)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .envs(GIT_ENV)
+                .stdin(Stdio::null());
             let done = bounded(git, LIMIT);
             assert!(
                 done.status.success(),

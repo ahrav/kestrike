@@ -407,6 +407,10 @@ The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
+A case that commits, merges or fetches in a scratch tree starts that Git through `unmaintained` of
+`crates/kestrike-tools/tests/git_support.rs`, which turns Git's automatic maintenance off for the
+command. With maintenance on, the command starts a detached maintenance process; a test executable
+that a fixture has made a child subreaper adopts it, and no case waits for it.
 No tool of the crate sends Python text to an interpreter, and none starts one. The tool
 `measurement-frame` and the three tools that run its check read Rust sources alone: each refuses an
 anchor whose path ends in `.py` with

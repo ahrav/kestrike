@@ -156,7 +156,8 @@ fn reviewed(root: &Path, history: &History, head: &str) -> Review {
     directory(&checkout.join(".git/info"));
     repository.run(&checkout, &remote, &[&repository.top]);
     let fetch = ["fetch", "-q", "--depth=1", "origin", head];
-    repository.run(&checkout, &fetch, &[]);
+    let unmaintained = [&crate::git_support::UNMAINTAINED[..], &fetch[..]].concat();
+    repository.run(&checkout, &unmaintained, &[]);
     let detach = ["checkout", "-q", "--detach", "FETCH_HEAD"];
     repository.run(&checkout, &detach, &[]);
     write(&checkout.join(&history.landed), "");

@@ -268,7 +268,10 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
+        let output = crate::git_support::unmaintained(&mut self.command("git"))
+            .args(args)
+            .output()
+            .expect("git starts");
         assert!(
             output.status.success(),
             "git {args:?}: {}",
@@ -311,8 +314,7 @@ impl Repo {
     }
 
     fn dated(&self, date: &str, message: &str) -> String {
-        let output = self
-            .command("git")
+        let output = crate::git_support::unmaintained(&mut self.command("git"))
             .args(["commit", "-q", "--allow-empty", "-m", message])
             .env("GIT_AUTHOR_DATE", date)
             .env("GIT_COMMITTER_DATE", date)

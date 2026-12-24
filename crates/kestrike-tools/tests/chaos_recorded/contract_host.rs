@@ -138,7 +138,7 @@ impl Tree {
     }
 
     fn git(&self, words: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = crate::git_support::unmaintained(&mut Command::new("git"))
             .args(words)
             .current_dir(self.path())
             .env_clear()

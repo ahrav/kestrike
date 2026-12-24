@@ -141,7 +141,7 @@ pub fn chmod(path: &Path, mode: u32) {
 /// `git_in` runs the host's Git with `args` in `dir`, with exactly the environment `env`, and returns
 /// its standard output; a Git that fails or prints no UTF-8 fails the case.
 pub fn git_in(dir: &Path, env: &[(OsString, OsString)], args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = crate::git_support::unmaintained(&mut Command::new("git"))
         .arg("-C")
         .arg(dir)
         .args(args)

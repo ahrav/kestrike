@@ -134,7 +134,10 @@ fn the_index_is_read_from_below_the_top_under_a_relative_git_dir_and_work_tree()
     // that the relative variables name once Git's working directory is the work tree's top.
     let outer = |args: &[&str]| {
         let mut git = repo.command("git");
-        let done = git.current_dir(&repo.temp).args(args).output();
+        let done = crate::git_support::unmaintained(&mut git)
+            .current_dir(&repo.temp)
+            .args(args)
+            .output();
         let done = done.expect("git starts");
         assert!(done.status.success(), "{args:?}: {done:?}");
     };

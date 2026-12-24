@@ -110,7 +110,10 @@ impl Repo {
     }
 
     pub fn git<S: AsRef<OsStr>>(&self, args: &[S]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
+        let output = crate::git_support::unmaintained(&mut self.command("git"))
+            .args(args)
+            .output()
+            .expect("git starts");
         assert!(
             output.status.success(),
             "git {:?}: {}",

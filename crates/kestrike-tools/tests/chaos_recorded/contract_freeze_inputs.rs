@@ -78,7 +78,7 @@ fn a_changed_build_input_is_reported_as_the_frozen_script_reports_it() {
     write("chaos/ledger.json", b"{}\n");
     write("chaos/project.yaml", project.as_bytes());
     let git = |words: &[&str]| {
-        let output = std::process::Command::new("git")
+        let output = crate::git_support::unmaintained(&mut std::process::Command::new("git"))
             .args(words)
             .current_dir(root)
             .env_clear()

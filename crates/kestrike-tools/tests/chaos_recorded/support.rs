@@ -616,7 +616,7 @@ const GIT: [(&str, &str); 11] = [
 ];
 
 fn git(root: &Path, words: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = crate::git_support::unmaintained(&mut Command::new("git"))
         .arg("-C")
         .arg(root)
         .args(words)

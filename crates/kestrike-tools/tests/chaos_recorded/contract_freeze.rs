@@ -199,7 +199,7 @@ impl Tree {
     }
 
     fn git(&self, folder: &Path, words: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = crate::git_support::unmaintained(&mut Command::new("git"))
             .args(words)
             .current_dir(folder)
             .env_clear()
