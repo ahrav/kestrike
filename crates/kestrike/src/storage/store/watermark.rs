@@ -859,7 +859,8 @@ impl FileLog {
     /// the call. For a staged watermark containing a mark, the sweep requires format `FORMAT`, slot indices in key
     /// order and bytes equal to [`Watermark::encoded`] over the stage's slot count. Where that count differs from
     /// [`Watermark::doubled`], the log in `directory` must hold the same marks in the same slot count. Removal
-    /// requires `beside` to open and decode the log in `directory` before the unlink. Otherwise, the sweep retains
+    /// requires `beside` to open and decode the log in `directory` before the unlink, and the log's name to link
+    /// the written-back file on the directory's mount after the write-back. Otherwise, the sweep retains
     /// the staged watermark. The sweep drops the staged-file buffer before reading the log.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
@@ -869,7 +870,10 @@ impl FileLog {
             match self.judged(directory, Self::staged_bytes(file, |_| true)?)? {
                 None => Ok(false),
                 Some(None) => Ok(true),
-                Some(Some((live, held))) => self.written_back(&live, &held).map(|()| true),
+                Some(Some((live, held))) => {
+                    self.written_back(&live, &held)?;
+                    self.names(&live).map(|()| true)
+                }
             }
         };
         let family = crate::bind::Family {
@@ -938,6 +942,24 @@ impl FileLog {
             return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
         }
         Ok((file, bytes, mark, slots))
+    }
+
+    fn names(&self, live: &File) -> io::Result<()> {
+        let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
+            Some(_) => error,
+            None => io::Error::new(
+                error.kind(),
+                format!(
+                    "it holds marks and the log {:?} beside it names another file behind the write-back: {error}",
+                    self.name
+                ),
+            ),
+        };
+        match self.dir.links_placed(&self.name, live) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(refused(io::ErrorKind::NotFound.into())),
+            Err(error) => Err(refused(error)),
+        }
     }
 
     fn written_back(&self, file: &File, bytes: &[u8]) -> io::Result<()> {

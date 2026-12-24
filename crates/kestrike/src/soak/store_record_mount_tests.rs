@@ -695,6 +695,64 @@ fn a_raise_into_a_log_bound_over_its_replaced_name_is_refused() {
     );
 }
 
+fn stage_swept_under_a_mount_behind_the_log_s_open(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other] = ["store", "other"].map(|dir| root.join(dir));
+    let marks = fs::read(log_of(&other)).map_err(|_| NO_STORE)?;
+    let stage = store.join("watermark.tmp");
+    super::staged(&stage, &marks);
+    let landed = Rc::new(std::cell::Cell::new(Ok(())));
+    let (lands, source, target) = (Rc::clone(&landed), log_of(&other), log_of(&store));
+    crate::storage::store::DECODED.set(Some(Box::new(move || {
+        lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
+    })));
+    let held = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let swept = HeldLog::in_dir(&held).map(|_| "swept");
+    let ran = crate::storage::store::DECODED.take().is_none();
+    landed.get()?;
+    Ok(vec![
+        format!("premise: the mount landed at the sweep's write-back: {ran}"),
+        format!(
+            "the sweep of a marked stage whose log a mount covers behind its open: {:?}",
+            swept.map_err(|error| error.to_string())
+        ),
+        format!("the stage stands: {}", stage.exists()),
+    ])
+}
+
+#[test]
+fn a_marked_stage_stands_where_a_mount_covers_its_log_behind_the_sweep_s_write_back() {
+    run_body(
+        "soak::store::tests::record_mount::a_marked_stage_stands_where_a_mount_covers_its_log_behind_the_sweep_s_write_back",
+        DEADLINE,
+        || {
+            let root = logs("watermark-sweep-cover");
+            let store = fs::canonicalize(root.join("store")).unwrap();
+            let seen = rows_of(&root, stage_swept_under_a_mount_behind_the_log_s_open);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            assert_eq!(
+                seen,
+                [
+                    "premise: the mount landed at the sweep's write-back: true".to_owned(),
+                    format!(
+                        "the sweep of a marked stage whose log a mount covers behind its open: Err({:?})",
+                        format!(
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: the file \
+                             watermark {OTHER_MOUNT}",
+                            store.display()
+                        )
+                    ),
+                    "the stage stands: true".to_owned(),
+                ],
+                "the sweep reads the log's name again behind its write-back and keeps the stage"
+            );
+        },
+    );
+}
+
 type Look = Result<Result<(), String>, i32>;
 
 fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
