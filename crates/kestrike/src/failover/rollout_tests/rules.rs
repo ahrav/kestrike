@@ -3265,6 +3265,41 @@ fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
 }
 
 #[test]
+fn a_gate_that_holds_one_unreleased_action_a_zone_host_admits_no_further_action() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let restart = |n: usize| Action {
+        id: receipt_id(n),
+        kind: ActionKind::Restart {
+            release: n as u64 + 1,
+            digest: NEW,
+        },
+        ..logged(&world, 1, 1)
+    };
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let restored = gate.rebuild((0..MAX_HOSTS).map(restart), [], [], None, world.now_us);
+    assert_eq!(
+        (restored, gate.unreleased().count()),
+        (Ok(()), MAX_HOSTS),
+        "a rebuild restores one restart of shard 1 on host 1 for each of {MAX_HOSTS} releases, the most \
+         unreleased actions a rebuild takes"
+    );
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let asked = tick(&mut gate, &mut world, vec![command]);
+    let mut successor = Gate::new(bounds());
+    let log: Vec<Action> = gate.unreleased().copied().collect();
+    let handed = successor.rebuild(log, [], [], None, world.now_us);
+    assert_eq!(
+        (asked.decisions, gate.unreleased().count(), handed),
+        (vec![Decision::Refused(Reason::HostCap)], MAX_HOSTS, Ok(())),
+        "a handoff of shard 2 from host 2, with the flight at one host under a host cap of two: the gate \
+         admits no action beside {MAX_HOSTS} unreleased ones, so a successor's rebuild takes its log"
+    );
+}
+
+#[test]
 fn a_handoff_replay_answers_its_first_decision_and_another_shard_under_its_id_is_refused() {
     let mut world = World::new();
     let mut gate = gate();

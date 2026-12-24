@@ -486,7 +486,8 @@ pub enum Reason {
     /// move outside the gate. Beside [`State::Held`] it is the refusal of a retry whose host, or whose transfer's
     /// target, another unreleased action of the gate holds ([`Gate::retry`]).
     Busy,
-    /// The flight holds as many hosts as the host cap, or more.
+    /// The flight's host count meets or exceeds the host cap, or the gate holds at least [`MAX_HOSTS`]
+    /// unreleased actions whose IDs differ from `action.id`.
     HostCap,
     /// The flight holds as many transfers as the handoff cap, or more.
     HandoffCap,
@@ -4229,6 +4230,10 @@ impl Gate {
         if last.is_some_and(|last| observation.now_us < last.saturating_add(self.bounds.spacing_us))
         {
             return Err(Reason::Spacing);
+        }
+        let unreleased = (self.unreleased()).filter(|other| other.id != action.id);
+        if unreleased.count() >= MAX_HOSTS {
+            return Err(Reason::HostCap);
         }
         let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
         let transfer = target(action).is_some();
