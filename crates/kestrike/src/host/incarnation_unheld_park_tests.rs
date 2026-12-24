@@ -556,7 +556,11 @@ fn a_named_standby_takes_over_a_no_holder_park_once_it_stops_and_its_takeover_re
         "the takeover refuses for want of a holder"
     );
     let record = shard_now(&world.store);
-    assert_eq!((record.owner, record.attempts), (c_host(), 5));
+    assert_eq!(
+        (record.owner, record.standby, record.attempts),
+        (c_host(), None, 5),
+        "the takeover's write stands"
+    );
     assert_eq!(commands(&world.registry), ["report", "report"]);
 }
 

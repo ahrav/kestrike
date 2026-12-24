@@ -2807,6 +2807,8 @@
             "host::incarnation::tests::unheld_park::a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_period",
             "host::incarnation::tests::unheld_park::only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_its_refusal",
             "host::incarnation::tests::unheld_park::the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_and_pages",
+            "host::incarnation::tests::unheld_park::a_named_standby_takes_over_a_no_holder_park_once_it_stops_and_its_takeover_refuses",
+            "host::incarnation::tests::unheld_park::a_no_holder_park_whose_status_the_cell_never_takes_returns_it_unpublished",
             "host::agent::tests::an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_restart_grace",
             "host::agent::tests::the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_standby_s",
             "host::agent_composed_tests::a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominated",
