@@ -604,8 +604,37 @@ fn the_smoke_soak_s_watermark_is_the_structural_floor_of_one_promise() {
         .expect("the smoke configuration");
     let marks = validated.volume().maintenance.expect("watermarks");
     assert_eq!(validated.largest_geometry().total_units(), 49);
-    assert_eq!((marks.retired_units, marks.low_units), (49, 99));
-    assert_eq!(validated.structural_floor(1), Ok(99));
+    assert_eq!(
+        (marks.retired_units, marks.low_units),
+        (99, 149),
+        "the allowance is 2 * 49 + 1 = 99 units, and the floor is the reserve, one promise and the allowance: 1 + 49 + 99 = 149"
+    );
+    assert_eq!(validated.structural_floor(1), Ok(149));
+}
+
+#[test]
+fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_were_written_with() {
+    const PLANNED: &str = "a change of this value makes every cached object of every volume unreadable: it is a \
+                           planned cold open of each volume, and the row RECORD-FORMAT of \
+                           docs/storage-assumptions.md states what such a change takes";
+    assert_eq!(
+        crate::storage::RECORD_HEADER_VERSION,
+        3,
+        "the record header version that the build writes and reads: {PLANNED}"
+    );
+    let soak = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
+        .expect("the smoke configuration");
+    let fixture = crate::storage::test_volume_with(1 << 20, 64, 4);
+    let chunks = [
+        ("the soak's composition", soak.volume().record.chunk_len),
+        ("the fixture volume", fixture.record.chunk_len),
+    ];
+    for (composition, chunk_len) in chunks {
+        assert_eq!(
+            chunk_len, 8192,
+            "the chunk length of {composition}: {PLANNED}"
+        );
+    }
 }
 
 #[test]

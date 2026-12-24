@@ -65,10 +65,6 @@ impl LocalRecords for Locals {
     fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         Ok(())
     }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
-    }
 }
 
 impl LocalSource for Locals {
