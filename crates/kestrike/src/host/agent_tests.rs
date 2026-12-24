@@ -406,7 +406,7 @@ fn a_heartbeat_carries_one_entry_per_tenure_with_summed_counters_to_each_tracked
 
 #[test]
 fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
-    let records = [record(1, OWN, Some(11))];
+    let records = [record(1, OWN, Some(11)), record(2, 11, None)];
     let serving = status(1, Phase::Serving);
     let reported = |state| Status {
         entry: Some(VolumeEntry {
@@ -418,6 +418,14 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         }),
         ..serving
     };
+    let elsewhere = |state| Status {
+        entry: reported(state).entry.map(|entry| VolumeEntry {
+            volume: records[1].active,
+            shard: records[1].shard,
+            ..entry
+        }),
+        ..serving
+    };
     for (sent, wire) in [
         (serving, VolumeState::Active),
         (reported(None), VolumeState::Active),
@@ -426,12 +434,16 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         (reported(Some(Recorded::Active)), VolumeState::Active),
         (reported(Some(Recorded::Retired)), VolumeState::Retired),
         (reported(Some(Recorded::Deleted)), VolumeState::Retired),
+        (elsewhere(Some(Recorded::Retired)), VolumeState::Active),
+        (elsewhere(Some(Recorded::Deleted)), VolumeState::Active),
     ] {
         let mut agent = synced(&records, &[sent]);
         let (_, entries) = beat_to(&at(&mut agent, H, &[]), 11);
         let volumes: Vec<_> = entries.iter().map(|e| e.volume).collect();
-        let state = sent.entry.map(|entry| entry.volume_state);
-        assert_eq!(volumes, [wire], "volume record state {state:?}");
+        let state = sent
+            .entry
+            .map(|entry| (entry.shard.get(), entry.volume_state));
+        assert_eq!(volumes, [wire], "shard and volume record state {state:?}");
     }
 }
 
