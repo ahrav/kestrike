@@ -1372,43 +1372,34 @@ among them, until a later tick replaces or removes it.
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at
 every tick and writes a fresh and complete `status.json`. The evaluator
-accepts no status of the zone from that start on, so `status-absent` fires
-after its window and every other row that reads the status stays quiet,
-the pages among them, as each row's `missing` member states. Before the
-first start of a reconciler executable in a zone, read the schema that
-executable seals from that executable, with `--version` run from the file
-ahead of its install (its line `family=status.sealed writes=<n>-<n>` names
-the schema at both ends), and see
-that the evaluator holds a
-reader for it, built from the status contract of that executable's build,
-beside its reader for the schema the running service seals
-([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-makes this a check ahead of the install and holds the install until the
-reader is shown; it holds no start). The reader comes with the alarm catalog of the same
+accepts no status of the zone from that start on, so `status-late` and
+`status-absent` fire after their windows, each at severity `ticket`, and
+every other row that reads the status stays quiet, the pages among them,
+as each row's `missing` member states. The service keeps running.
+
+An executable names the schema it seals without a run: `--version`, run
+from the file, prints the line `family=status.sealed writes=<n>-<n>`,
+which names the schema at both ends ([Commands](#commands)). An executable
+that answers `--version` with `unknown command` and exit 2 is of a build
+earlier than that answer, and its schema is unread from the file. The
+`schema` of a checkout's `status_contract.json` is no read of the schema
+an executable seals.
+
+So an install puts no file at the unit's path whose sealed status no
+evaluator reads. The status reader entry of
+[RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+is the one statement of that rule: what it reads of the staged file, when
+the running invocation's line waives the reader check, what a stopped
+unit takes, the order of the install, and the record that reads the
+schema of a replaced file that has no `--version`. It gates an install
+and holds no start. The reader comes with the alarm catalog of the same
 build, which pins that build's status contract by path, schema and SHA-256
 (`contracts.status` of `crates/kestrike/src/failover/report/alarms.json`):
-a catalog's rows read the fields of the contract it pins. The check is the default of every such start: it covers
-a zone whose running schema is unread, a zone with no running service, a
-stopped unit among them, and a zone's first reconciler start. It is
-waived only where both schemas are read and equal: the schema read from
-that executable and the schema the running service seals, read from the
-running invocation's line as the paragraph above states. A waived check
+a catalog's rows read the fields of the contract it pins. A waived check
 covers the reader alone: it reads no alarm catalog at an equal schema, and
-two builds of one schema can carry two catalogs. A start behind a stop, a
-failure or a boot takes no reader check: it runs the file at the unit's
-path, and it is a first start only where the same change placed another
-file there. Where the evaluator holds no reader of the schema a run
-seals, `status-absent` fires and the service keeps running. An executable
-that answers `--version` with `unknown command` and exit 2 is of a build
-earlier than that answer, and its schema is unread from the file. The one
-other read of such a file's schema is made while it runs: the SHA-256 of
-the running executable beside the running invocation's line, which the
-status reader entry of RB-activation step 11 keeps as a running-file
-record. Without that record a retained file of such a build is no rollback
-target under the entry. The `schema` of
-a checkout's `status_contract.json` is no read of the schema an
-executable seals. The
-evaluator keeps the earlier reader until no reconciler process that runs
+two builds of one schema can carry two catalogs.
+
+The evaluator keeps the earlier reader until no reconciler process that runs
 seals its schema, a process started from a file that was since replaced or
 removed among them, no reconciler executable that a
 zone's deployment can start seals it, the installed executable of
@@ -1429,7 +1420,7 @@ evaluator of its build reads it (FLEET-READ in
 `crates/kestrike/src/failover/rollout/formats.rs`). So a wave and a
 rollback between host builds are admitted across a step of the status
 schema, and the step's migration is the evaluator's reader, as the
-paragraph above and the paragraph on the status schema in
+status reader entry and the paragraph on the status schema in
 `docs/runbooks/failover/RB-rollback.md` state.
 
 ## Failed reads
@@ -1742,11 +1733,10 @@ the service stopped until a copy is proved and two persons agree.
 
 Then install the executable as `/usr/local/bin/kestrike-reconciler`, the
 path the unit's `ExecStart=` names, and the unit file as
-`/etc/systemd/system/kestrike-reconciler.service`. Place the executable
-under a name of its own in `/usr/local/bin` first, read its SHA-256 and
-its `--version` there, and rename that name onto the path, as the status
-reader entry of that step states: a file whose digest differs from the
-recorded one stays out of the unit's path. For the first
+`/etc/systemd/system/kestrike-reconciler.service`. The status reader entry
+of that step states the install of the executable, from the staged copy
+that root makes beside the path to the digest read at the path ahead of
+any start: follow it there. For the first
 reconciler that the zone has had, create the state directory and run `init`
 once as the service's user; an upgrade or a rollback of the executable runs
 no `init`, and neither does a host that takes the zone over from another
