@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{
-    self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started, run_in_scratch,
+    self, Hooks, Plant, Process, Seen, Steps, hosted_guarded, hosted_started, run_in_scratch,
 };
 use super::dataplane_tests::mappings;
 use super::ena::PortError;
@@ -321,6 +321,7 @@ struct Scene {
     unheld: bool,
     late: bool,
     foreign: bool,
+    seen: Option<[Seen; 3]>,
     ready_panics: bool,
     /// Whether the start's ready step was entered: set there, ahead of what the step then does.
     readied: std::sync::atomic::AtomicBool,
@@ -474,6 +475,7 @@ fn run_scene(
             process.script.unheld.set(scene.unheld);
             process.script.late.set(scene.late);
             process.script.foreign.set(scene.foreign);
+            process.script.seen.set(scene.seen);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
             scene.keep(process);
@@ -1375,6 +1377,43 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
         );
         assert_eq!(shown.clears, 1, "{history}: one clear");
         let _ = std::fs::remove_dir_all(&state);
+        let returns = [
+            (
+                // The reading at the environment's stage shows the recorded port. The reading ahead of the attach fails, and the attach's own fails the same way and refuses with its native error. A reading that fails shows nothing either way, so the control the first reading showed stands.
+                "a port read at the environment's stage and at no later reading",
+                [Seen::Own, Seen::Failed, Seen::Failed],
+                PortError::Native("info", -libc::EIO),
+            ),
+            (
+                // Neither of the bring-up's readings finds a port. The attach's own reading finds the recorded one, and the attach refuses at a later step, its read of the queue placement: the attach's own match shows the start to control the function.
+                "a port that the attach's own reading alone finds",
+                [Seen::Gone, Seen::Gone, Seen::Own],
+                PortError::Llq,
+            ),
+        ];
+        for (history, seen, refusal) in returns {
+            let state = scratch("unstopped-read");
+            let scene = Scene {
+                seen: Some(seen),
+                ..Scene::default()
+            };
+            let script = (Some(Stage::PortAttach), Some(Plant::Attach(refusal)));
+            let counts = no_share(free(10), free(6), free(10)).to_vec();
+            let shown = run_given(scene, "start-fail", &state, UNROUTED, script, &counts, true);
+            assert!(!shown.ok && !shown.reported, "{history}");
+            assert_eq!(
+                failed_and_held(&state),
+                ["PortAttach", "none", "false"],
+                "{history}"
+            );
+            assert_eq!(
+                shown.function,
+                Some(QUIET),
+                "{history}: the clear is made and reads back"
+            );
+            assert_eq!(shown.clears, 1, "{history}: one clear");
+            let _ = std::fs::remove_dir_all(&state);
+        }
     });
 }
 

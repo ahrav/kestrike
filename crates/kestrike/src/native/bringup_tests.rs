@@ -182,6 +182,17 @@ const PORT_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 /// Another MAC than the cases' inventory records, for a port that is not the recorded one.
 const OTHER_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x56];
 
+/// What one reading of the port at the recorded address gives, where a case scripts the readings one by one.
+#[derive(Clone, Copy)]
+pub(super) enum Seen {
+    /// The recorded port: the ENA driver's name and the recorded MAC.
+    Own,
+    /// No port at the address.
+    Gone,
+    /// A reading that failed.
+    Failed,
+}
+
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
 
@@ -242,6 +253,8 @@ pub(super) struct Script {
     pub(super) late: Cell<bool>,
     /// Whether the port at the recorded address reports another MAC than the inventory records, where a case sets it: the driver's name is the ENA's, so only the MAC tells the port from the recorded one.
     pub(super) foreign: Cell<bool>,
+    /// What the readings of the port at the recorded address give, where a case sets them: the bring-up's reading at the environment's stage, its reading ahead of the attach, and the attach's own, in that order. Set, they stand in place of what `unheld`, `late` and `foreign` give.
+    pub(super) seen: Cell<Option<[Seen; 3]>>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
@@ -948,6 +961,13 @@ impl Stages<TestPlatform> for Scripted {
         // The script's port at the recorded address as a reading gives it: the ENA driver's name with the recorded MAC, or with another where the script says so; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the attach on. What the reading shows is the custody's own judgment.
         let first = self.readings == 0;
         self.readings += 1;
+        if let Some(seen) = self.script.seen.get() {
+            // A reading that failed and one that found no port both come to the bring-up as no port.
+            let own = matches!(seen[if first { 0 } else { 1 }], Seen::Own);
+            self.custody
+                .shown(|_| own.then(|| (c"net_ena".to_owned(), PORT_MAC)));
+            return;
+        }
         let absent = self.script.unheld.get() || (first && self.script.late.get());
         let mac = if self.script.foreign.get() {
             OTHER_MAC
