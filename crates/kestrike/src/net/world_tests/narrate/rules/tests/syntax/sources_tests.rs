@@ -188,7 +188,9 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// file outside the root that one declaration loads by a `path` and
 /// another, under the other side of a `cfg`, by its name; a path out of
 /// the root that writes a `..` behind a name, past a directory that no
-/// key names; a
+/// key names; a declaration `mod r#mod;` of a followed file, whose flat
+/// file has its child under `mod/` where the module map would take the
+/// file beside it; a
 /// link at a file or at a
 /// directory on the way, and at the package's directory, which a key that
 /// leaves the package does not name; and a file that is no text. A reader that passed
@@ -217,6 +219,9 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let held =
         "#[path = \"../../benches\"]\nmod held {\n    mod kept;\n    declare! { mod hidden; }\n}\n";
     let kept_below = raises("kept");
+    let raw = format!("{}mod r#mod;\n", raises("entry"));
+    let flat = format!("{}mod leaf;\n", raises("flat"));
+    let leaf = raises("leaf");
     let behind = format!(
         "{}#[path = \"nested/../sibling.rs\"]\nmod sibling;\n",
         raises("entry")
@@ -227,7 +232,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 12] = [
+    let rows: [(&[(&str, &str)], &str); 13] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -277,6 +282,15 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         (
             &[(ENTRY, &behind)],
             "../benches/tool/entry.rs:3:5: a module path out of the source root holds a `..` behind a name",
+        ),
+        (
+            &[
+                (ENTRY, &raw),
+                ("crates/app/benches/tool/mod.rs", &flat),
+                ("crates/app/benches/tool/leaf.rs", &leaf),
+                ("crates/app/benches/tool/mod/leaf.rs", &leaf),
+            ],
+            "../benches/tool/entry.rs: a file outside the source root declares `mod r#mod;`",
         ),
     ];
     let ended = rows.map(|(files, _)| {

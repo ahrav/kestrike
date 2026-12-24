@@ -45,7 +45,9 @@
 //! a FILE of another shape; a followed attribute whose FILE leaves the
 //! workspace's root, names no file the guard reads or names a file under
 //! a member's `src/bin`; a `mod` declaration
-//! that resolves to no file, or to two; an `include!` call; an
+//! that resolves to no file, or to two; a declaration `mod r#mod;`, whose
+//! flat file has its children under `mod/` where the walk reads a file
+//! named `mod.rs` as one that owns its directory; an `include!` call; an
 //! unterminated string literal; a first line that opens with `#!` and
 //! opens no inner attribute, which the compiler drops and behind which the
 //! tokens can open a comment over the file's code.
@@ -459,6 +461,9 @@ const UNFOLLOWED: &str = "a `path` attribute the guard does not follow";
 pub(crate) const DROPPED_LINE: &str =
     "a first line `#!` that opens no inner attribute, which the compiler drops";
 
+/// The finding for a declaration of the raw name `mod`.
+const RAW_MOD: &str = "`mod r#mod;`, whose file's children the guard does not resolve";
+
 /// Whether `source`, with `tokens` its tokens, opens with a line that the
 /// compiler drops and the tokens keep: `#!` at the file's start with no `[`
 /// as its next token, so no inner attribute. Behind such a line the tokens
@@ -567,7 +572,8 @@ pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
 /// # Errors
 ///
 /// A finding for a `path` attribute in any other form or place
-/// ([`UNFOLLOWED`]), an `include!` call or an unterminated string literal,
+/// ([`UNFOLLOWED`]), a declaration `mod r#mod;`, an `include!` call or an
+/// unterminated string literal,
 /// each of which can bring in source text that the module walk does not
 /// resolve.
 fn declared_modules(source: &str) -> Result<Vec<Declared<'_>>, String> {
@@ -597,6 +603,13 @@ fn declared_modules(source: &str) -> Result<Vec<Declared<'_>>, String> {
                 return Err("`include!`, which the guard does not follow".to_owned());
             }
             "mod" if after == ";" => {
+                // The tokens drop the `r#` of a raw name, so NAME reads `mod` for
+                // `mod r#mod;` alone. The compiler looks for the children of that
+                // module's flat file under `mod/`, and the walk would take a file
+                // named `mod.rs` as one that owns its directory.
+                if next == "mod" {
+                    return Err(RAW_MOD.to_owned());
+                }
                 let enclosing = inline.iter().map(|&(name, _)| name).collect();
                 let file = file.take_if(|(at, _)| *at == i).map(|(_, file)| file);
                 found.push((enclosing, next, file));
@@ -1141,7 +1154,7 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 /// followed attribute of one source, read as the first is; a `path`
 /// attribute in each form and place the walk does not follow, and with a
 /// FILE of each shape it does not, a line break inside it among them, though the file it names stands in the
-/// map; an `include!` call; an unterminated string literal; a first line
+/// map; a declaration `mod r#mod;`; an `include!` call; an unterminated string literal; a first line
 /// `#!` that opens no inner attribute; and a
 /// `[[bin]]` path outside the files the guard reads. A root manifest with
 /// another member list fails both rules.
@@ -1309,6 +1322,20 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
             unfollowed("its FILE holds a control character")
         )]
     );
+    // `mod r#mod;` loads a flat `mod.rs`, whose children the compiler reads
+    // under `mod/`. A walk that took that file as one that owns its
+    // directory would read the file beside it and pass the one the build
+    // compiles.
+    let raw = planted(
+        files.clone(),
+        &[
+            (MAIN, "mod r#mod;\nfn main() {}"),
+            ("crates/kestrike-aws/src/mod.rs", "mod leaf;"),
+            ("crates/kestrike-aws/src/leaf.rs", ""),
+            ("crates/kestrike-aws/src/mod/leaf.rs", ""),
+        ],
+    );
+    assert_eq!(adapter_findings(&raw, &[]), [format!("{MAIN}: {RAW_MOD}")]);
     let ambiguous = planted(
         files.clone(),
         &[

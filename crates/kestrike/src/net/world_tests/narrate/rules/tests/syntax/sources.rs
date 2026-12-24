@@ -30,7 +30,10 @@
 //! unreadable entry on the way to a file;
 //! at a plain declaration that names no file outside `src`, which the
 //! module map would pass by; at a macro of a followed file that can
-//! declare a module; at each `include!` of a followed file that the scan
+//! declare a module; at a declaration `mod r#mod;` of a followed file,
+//! whose flat file the module map reads as one that owns its directory
+//! where the compiler looks for its children under `mod/`; at each
+//! `include!` of a followed file that the scan
 //! records, since the reader follows no include and the module map does
 //! not fail on each; at an inline module of a file under `src` whose `path`
 //! takes its children from outside `src`, where a macro can declare a file
@@ -202,7 +205,8 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
 ///
 /// # Panics
 ///
-/// For a file outside `src`, where a macro of it can declare a module, and
+/// For a file outside `src`, where a macro of it can declare a module,
+/// where it declares `mod r#mod;`, and
 /// where the scan records an `include!` of it. The reader follows no
 /// include, and the module map does not fail on every include of such a
 /// file: one whose file a declaration in a dead file also names is taken
@@ -223,6 +227,16 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
         if let Some(key) = parsed.includes.first() {
             panic!("{source}: a file outside the source root holds an include, of {key}");
         }
+        // A module can be named `mod` by the raw name alone. The module map
+        // takes the flat file `mod.rs` of such a declaration as one that owns
+        // its directory, and the compiler looks for its children under `mod/`.
+        let raw = |declaration: &modules::Declaration| {
+            !declaration.is_inline && declaration.active && declaration.external.name == "mod"
+        };
+        assert!(
+            !parsed.modules.iter().any(raw),
+            "{source}: a file outside the source root declares `mod r#mod;`"
+        );
     } else if let Some(holder) = parsed.modules.iter().find(|declaration| {
         let outside = |mode| modules::children_outside(source, declaration, mode);
         declaration.is_inline && declaration.active && (outside(true) || outside(false))
