@@ -435,6 +435,39 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
 }
 
 #[test]
+fn the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then_stops() {
+    child(
+        "the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then_stops",
+        || {
+            let mut out = Watched::default();
+            let bdf = "0000:5c:1a.0";
+            let ran = hooked(0, Live::Recorded, bdf, &mut out, || {
+                crate::storage::device::grant_transfer(131_072);
+            });
+            assert_eq!(
+                crate::storage::device::granted_transfer(),
+                Some(131_072),
+                "premise: the scripted namespace granted 131,072 bytes"
+            );
+            assert_eq!(ran.printed, Ok(()));
+            let (text, _) = out.flushed.expect("the step flushed its output");
+            assert_eq!(text, accepted_ebs(bdf));
+            assert_eq!(
+                crate::storage::device::scripted_qpair_requests(),
+                Some(16),
+                "the step attached once, at the request of 16"
+            );
+            let attaches = |call: &&Call| matches!(call, Call::Connect);
+            assert_eq!(ran.calls.iter().filter(attaches).count(), 1);
+            assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
+            assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+            assert!(!ran.commanded, "{:?}", ran.calls);
+            assert_eq!(exit_status(ran.outcome), (0, None));
+        },
+    );
+}
+
+#[test]
 fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
     child(
         "the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse",
@@ -1293,6 +1326,10 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                     !opened,
                     "row {function}: the mode went on to the part that holds its native steps"
                 );
+                let line = match line {
+                    "mappings: Boot" => super::bound_tests::another_boot(&setup.state),
+                    line => line.to_owned(),
+                };
                 assert_eq!(
                     exit_status(outcome),
                     (2, Some(format!("kestrike-soak: {line}"))),
@@ -1721,7 +1758,7 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
-                Err("mappings: Boot".to_owned())
+                Err(super::bound_tests::another_boot(&setup.state))
             );
             assert_eq!(other(|_| {}), Ok(()));
             std::fs::remove_file(&path).unwrap();
@@ -4055,7 +4092,7 @@ fn a_capped_notice_child() {
 #[test]
 fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
     let dir = owner_lock_scratch("capped-notice");
-    let named = dir.to_str().expect("the scratch path is UTF-8");
+    let named = dir.as_os_str();
     let mut child =
         crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &[(CAPPED_DIR, named)]).unwrap();
     let until = Instant::now() + SETTLED;

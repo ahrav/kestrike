@@ -1,0 +1,1102 @@
+//! The tests exercise takeover-fence refusals directly through `Reconciler` steps.
+
+use crate::failover::attachments::{InstanceId, Peer};
+use crate::failover::reconcile::{
+    Deposition, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
+};
+use crate::failover::records::{
+    ERA, EventKind, Host, Namespace, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
+};
+use crate::failover::restart::tests::{self as restart_tests, shard_now};
+use crate::failover::retire::Target;
+use crate::failover::takeover::tests::{
+    b_host, c_host, d_host, instance_of, rewrite, shard_record, volume_now, with_c, with_c_and_b,
+};
+use crate::net::ownership::Shard;
+use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
+use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
+use crate::storage::store_tests::shard;
+
+type Steps = Reconciler<AsReconciler<Shared>, MemLog>;
+
+fn steps(store: &Shared) -> Steps {
+    Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
+}
+
+/// A, the owner, and C, the named standby, attached and enrolled. C's entry binds C's instance, as the attach
+/// write of a standby binds it (BIND-AT-ATTACH); A's entry binds none until its end binds one.
+fn world() -> Shared {
+    let mut volume = with_c();
+    let standby = volume
+        .events
+        .iter_mut()
+        .find(|event| event.host == c_host());
+    standby.unwrap().instance = Some(instance_of(c_host()));
+    restart_tests::store(shard_record(), volume)
+}
+
+/// One exact-version write of the active volume's record with `edit` applied, as a writer outside the
+/// reconciler under test makes it.
+fn rewrite_volume(store: &Shared, edit: impl FnOnce(&mut VolumeRecord)) {
+    let key = Key::Volume(shard_now(store).active);
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let mut record = VolumeRecord::decode(&item.value).unwrap();
+    edit(&mut record);
+    let write = Write::Exact {
+        expect: item.version,
+        value: record.encode(),
+    };
+    let committed = Store::write(&mut store.clone(), &key, &write);
+    assert!(matches!(committed, Outcome::Committed(_)));
+}
+
+fn witness(steps: &mut Steps, store: &Shared) -> Result<Deposition, ReconcileError> {
+    let record = shard_now(store);
+    let standby = record.standby.unwrap_or(c_host());
+    steps.deposition(
+        &StandbyGate::qualified(),
+        shard(),
+        Target::of(&record),
+        standby,
+        &[],
+    )
+}
+
+fn ended() -> (Shared, Steps, Deposition) {
+    let store = world();
+    let mut steps = steps(&store);
+    let first = witness(&mut steps, &store).unwrap();
+    let owner = shard_now(&store).owner;
+    steps
+        .end_deposed(
+            &StandbyGate::qualified(),
+            &first,
+            Some(instance_of(owner)),
+            &[],
+            &shown(),
+        )
+        .unwrap();
+    let behind = witness(&mut steps, &store).unwrap();
+    (store, steps, behind)
+}
+
+fn shown() -> [String; 1] {
+    [instance_of(c_host()).as_str().to_owned()]
+}
+
+fn owner_instance(store: &Shared) -> InstanceId {
+    instance_of(shard_now(store).owner)
+}
+
+const SETTLE: Settle = Settle {
+    requested: 10,
+    settle: 5,
+};
+
+fn mark(
+    steps: &mut Steps,
+    witness: &Deposition,
+    rows: [(u64, &[String]); 2],
+    timing: Settle,
+) -> Result<(), ReconcileError> {
+    mark_with(steps, witness, &[], rows, timing)
+}
+
+/// [`mark`] with `peers`, the instance the caller's directory lists for each host it names.
+fn mark_with(
+    steps: &mut Steps,
+    witness: &Deposition,
+    peers: &[Peer],
+    rows: [(u64, &[String]); 2],
+    timing: Settle,
+) -> Result<(), ReconcileError> {
+    let listings = rows.map(|(at, instances)| Listing { at, instances });
+    steps.mark_deposed(&StandbyGate::qualified(), witness, peers, &listings, timing)
+}
+
+fn marked(store: &Shared) -> bool {
+    let owner = shard_now(store).owner;
+    volume_now(store).deposed(owner).is_some()
+}
+
+#[test]
+fn two_settled_listings_that_omit_the_owners_instance_write_the_mark() {
+    let (store, mut steps, witness) = ended();
+    let other = [instance_of(c_host()).as_str().to_owned()];
+    let wrote = mark(&mut steps, &witness, [(15, &other), (20, &other)], SETTLE);
+    assert_eq!((wrote, marked(&store)), (Ok(()), true));
+}
+
+#[test]
+fn a_first_listing_that_shows_the_owners_instance_writes_no_mark() {
+    let (store, mut steps, witness) = ended();
+    let shown = [owner_instance(&store).as_str().to_owned()];
+    let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &[])], SETTLE);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+#[test]
+fn a_second_listing_that_shows_the_owners_instance_writes_no_mark() {
+    let (store, mut steps, witness) = ended();
+    let shown = [owner_instance(&store).as_str().to_owned()];
+    let wrote = mark(&mut steps, &witness, [(15, &[]), (20, &shown)], SETTLE);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+#[test]
+fn a_listing_with_a_row_that_is_no_instance_id_writes_no_mark() {
+    let (store, mut steps, witness) = ended();
+    let unread = [String::new()];
+    let wrote = mark(&mut steps, &witness, [(15, &unread), (20, &[])], SETTLE);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+/// ATTACH-OUTSIDE-DESIRED-STATE at the mark: D has no entry on the volume, so a listing that shows D's instance
+/// shows an attachment the record's events never recorded, in either of the two listings.
+#[test]
+fn a_listing_that_shows_an_instance_no_entry_binds_writes_no_mark() {
+    let unrecorded = [instance_of(d_host()).as_str().to_owned()];
+    for rows in [
+        [(15, &unrecorded[..]), (20, &[][..])],
+        [(15, &[][..]), (20, &unrecorded[..])],
+    ] {
+        let (store, mut steps, witness) = ended();
+        let wrote = mark(&mut steps, &witness, rows, SETTLE);
+        assert_eq!(
+            (wrote, marked(&store)),
+            (Err(ReconcileError::Conflict), false)
+        );
+    }
+}
+
+/// A gone entry binds no instance for the mark: two settled listings showed B's instance detached, so a listing
+/// that shows it again shows a late-landing attachment, and the mark waits for its detach.
+#[test]
+fn a_listing_that_shows_the_instance_of_a_gone_entry_writes_no_mark() {
+    let (store, mut steps, witness) = ended();
+    rewrite_volume(&store, |volume| {
+        let seq = volume.push(EventKind::Gone, b_host(), ERA).unwrap();
+        let gone = volume.events.iter_mut().find(|event| event.seq == seq);
+        gone.unwrap().instance = Some(instance_of(b_host()));
+    });
+    let relisted = [instance_of(b_host()).as_str().to_owned()];
+    let wrote = mark(&mut steps, &witness, [(15, &relisted), (20, &[])], SETTLE);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+/// C's attach entry binds no instance by its own field, and a listing shows C's instance. The entry binds the
+/// instance the caller's lookup names for C, as the owner's judges read it: the mark is written under a lookup
+/// that names the listed instance, and refused with no row for C or with a row that names another instance.
+#[test]
+fn an_entry_that_binds_no_instance_binds_the_listed_instance_its_hosts_lookup_names() {
+    let peer = |instance| Peer {
+        host: c_host(),
+        instance,
+    };
+    let listed = instance_of(c_host());
+    let lookups = [
+        (vec![peer(listed)], Ok(())),
+        (Vec::new(), Err(ReconcileError::Conflict)),
+        (
+            vec![peer(instance_of(d_host()))],
+            Err(ReconcileError::Conflict),
+        ),
+        (
+            vec![peer(listed), peer(instance_of(d_host()))],
+            Err(ReconcileError::Conflict),
+        ),
+    ];
+    for (peers, expected) in lookups {
+        let (store, mut steps, witness) = ended();
+        rewrite_volume(&store, |volume| {
+            let standby = volume
+                .events
+                .iter_mut()
+                .find(|event| event.host == c_host());
+            standby.unwrap().instance = None;
+        });
+        let rows = [listed.as_str().to_owned()];
+        let wrote = mark_with(
+            &mut steps,
+            &witness,
+            &peers,
+            [(15, &rows), (20, &rows)],
+            SETTLE,
+        );
+        assert_eq!(
+            (wrote, marked(&store)),
+            (expected, expected.is_ok()),
+            "{peers:?}"
+        );
+    }
+}
+
+/// A lookup binds an instance only through an entry of the record: D has no entry on the volume, so a row of the
+/// lookup for D admits no listed instance, and neither does a row for C, whose entry binds its own.
+#[test]
+fn a_lookup_for_a_host_with_no_unbound_entry_admits_no_listed_instance() {
+    let unrecorded = instance_of(d_host());
+    for host in [d_host(), c_host()] {
+        let (store, mut steps, witness) = ended();
+        let peers = [Peer {
+            host,
+            instance: unrecorded,
+        }];
+        let rows = [unrecorded.as_str().to_owned()];
+        let wrote = mark_with(
+            &mut steps,
+            &witness,
+            &peers,
+            [(15, &rows), (20, &[])],
+            SETTLE,
+        );
+        assert_eq!(
+            (wrote, marked(&store)),
+            (Err(ReconcileError::Conflict), false),
+            "{host:?}"
+        );
+    }
+}
+
+#[test]
+fn two_listings_closer_than_the_settle_time_write_no_mark() {
+    let (store, mut steps, witness) = ended();
+    let wrote = mark(&mut steps, &witness, [(15, &[]), (19, &[])], SETTLE);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+#[test]
+fn a_listing_inside_the_settle_time_of_the_last_request_writes_no_mark() {
+    let (store, mut steps, witness) = ended();
+    let wrote = mark(&mut steps, &witness, [(14, &[]), (20, &[])], SETTLE);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+#[test]
+fn a_settle_time_of_zero_writes_no_mark() {
+    let (store, mut steps, witness) = ended();
+    let timing = Settle {
+        requested: 10,
+        settle: 0,
+    };
+    let wrote = mark(&mut steps, &witness, [(15, &[]), (20, &[])], timing);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+fn clean_mark(steps: &mut Steps, witness: &Deposition) -> Result<(), ReconcileError> {
+    mark(steps, witness, [(15, &[]), (20, &[])], SETTLE)
+}
+
+fn moved_record_writes_no_mark(edit: impl FnOnce(ShardRecord) -> ShardRecord) {
+    let (store, mut steps, witness) = ended();
+    rewrite(&store, edit);
+    let wrote = clean_mark(&mut steps, &witness);
+    let owner = witness.owner();
+    let marked = volume_now(&store).deposed(owner).is_some();
+    assert_eq!((wrote, marked), (Err(ReconcileError::Stale), false));
+}
+
+#[test]
+fn a_shard_record_at_another_attempt_count_writes_no_mark() {
+    moved_record_writes_no_mark(|record| ShardRecord {
+        attempts: record.attempts + 1,
+        ..record
+    });
+}
+
+#[test]
+fn a_shard_record_that_names_another_standby_writes_no_mark() {
+    moved_record_writes_no_mark(|record| ShardRecord {
+        standby: Some(d_host()),
+        ..record
+    });
+}
+
+#[test]
+fn a_shard_record_on_another_active_volume_writes_no_mark() {
+    moved_record_writes_no_mark(|record| ShardRecord {
+        active: other_volume(),
+        ..record
+    });
+}
+
+fn changed_entry_takes_no_mark(edit: impl FnOnce(&mut VolumeRecord)) {
+    let (store, mut steps, witness) = ended();
+    rewrite_volume(&store, edit);
+    let wrote = clean_mark(&mut steps, &witness);
+    assert_eq!(wrote, Err(ReconcileError::Conflict));
+}
+
+#[test]
+fn an_owner_entry_whose_pair_is_dropped_takes_no_mark() {
+    let owner = shard_record().owner;
+    changed_entry_takes_no_mark(|volume| volume.pairs.retain(|pair| pair.host != owner));
+}
+
+#[test]
+fn an_owner_entry_that_binds_another_instance_takes_no_mark() {
+    let owner = shard_record().owner;
+    changed_entry_takes_no_mark(|volume| {
+        let own = volume.events.iter_mut().find(|event| event.host == owner);
+        own.unwrap().instance = Some(instance_of(d_host()));
+    });
+}
+
+#[test]
+fn an_owner_entry_that_reads_live_again_takes_no_mark() {
+    let owner = shard_record().owner;
+    changed_entry_takes_no_mark(|volume| {
+        let own = volume.events.iter_mut().find(|event| event.host == owner);
+        own.unwrap().kind = EventKind::Attach;
+    });
+}
+
+fn refused_deposition(
+    volume: impl FnOnce(&mut VolumeRecord),
+    asked: impl FnOnce(Target) -> (Target, Host),
+) -> Option<ReconcileError> {
+    let store = world();
+    rewrite_volume(&store, volume);
+    let (target, standby) = asked(Target::of(&shard_now(&store)));
+    let mut steps = steps(&store);
+    let gate = StandbyGate::qualified();
+    steps.deposition(&gate, shard(), target, standby, &[]).err()
+}
+
+#[test]
+fn a_deposition_reads_for_the_records_standby_alone() {
+    let store = restart_tests::store(shard_record(), with_c_and_b());
+    let mut steps = steps(&store);
+    let target = Target::of(&shard_now(&store));
+    let gate = StandbyGate::qualified();
+    let refused = steps
+        .deposition(&gate, shard(), target, b_host(), &[])
+        .err();
+    assert_eq!(refused, Some(ReconcileError::Conflict));
+}
+
+#[test]
+fn a_deposition_refuses_a_standby_with_no_enrolled_pair() {
+    let unenrolled = |volume: &mut VolumeRecord| volume.pairs.retain(|pair| pair.host != c_host());
+    let refused = refused_deposition(unenrolled, |target| (target, c_host()));
+    assert_eq!(refused, Some(ReconcileError::Conflict));
+}
+
+#[test]
+fn a_deposition_refuses_a_retired_volume() {
+    let retired = |volume: &mut VolumeRecord| volume.state = VolumeState::Retired;
+    let refused = refused_deposition(retired, |target| (target, c_host()));
+    assert_eq!(refused, Some(ReconcileError::Conflict));
+}
+
+/// `witness` returns `ReconcileError::Conflict` when the owner's entry binds the standby's instance, before and
+/// after the owner's entry becomes `EventKind::Ended`, and a witness when it binds the owner's own instance.
+#[test]
+fn a_deposition_refuses_an_owner_entry_whose_instance_the_standby_s_entry_binds() {
+    for (shares, refused) in [(true, Some(ReconcileError::Conflict)), (false, None)] {
+        let store = world();
+        let owner = shard_now(&store).owner;
+        let bound = match shares {
+            true => instance_of(c_host()),
+            false => instance_of(owner),
+        };
+        rewrite_volume(&store, |volume| {
+            let own = volume.events.iter_mut().rfind(|event| event.host == owner);
+            own.unwrap().instance = Some(bound);
+        });
+        let mut steps = steps(&store);
+        let read = witness(&mut steps, &store);
+        assert_eq!(
+            read.as_ref().err().copied(),
+            refused,
+            "live, shares {shares}"
+        );
+        rewrite_volume(&store, |volume| {
+            let own = volume.events.iter_mut().rfind(|event| event.host == owner);
+            own.unwrap().kind = EventKind::Ended;
+        });
+        let read = witness(&mut steps, &store);
+        assert_eq!(
+            read.as_ref().err().copied(),
+            refused,
+            "ended, shares {shares}"
+        );
+    }
+}
+
+fn depositions_under(
+    bound: InstanceId,
+    edit: impl FnOnce(&mut VolumeRecord),
+    peers: &[Peer],
+) -> [Option<ReconcileError>; 2] {
+    let store = world();
+    let owner = shard_now(&store).owner;
+    rewrite_volume(&store, |volume| {
+        edit(volume);
+        let own = volume.events.iter_mut().find(|event| event.host == owner);
+        own.unwrap().instance = Some(bound);
+    });
+    let mut steps = steps(&store);
+    let gate = StandbyGate::qualified();
+    let target = Target::of(&shard_now(&store));
+    let live = steps.deposition(&gate, shard(), target, c_host(), peers);
+    rewrite_volume(&store, |volume| {
+        let own = volume.events.iter_mut().find(|event| event.host == owner);
+        own.unwrap().kind = EventKind::Ended;
+    });
+    assert!(volume_now(&store).pinned(owner, 0).is_some());
+    let ended = steps.deposition(&gate, shard(), target, c_host(), peers);
+    [live.err(), ended.err()]
+}
+
+fn row(host: Host, instance: InstanceId) -> Peer {
+    Peer { host, instance }
+}
+
+/// B's recorded attach pair keeps B eligible for lookup after `EventKind::Detach` or `EventKind::Force`. The
+/// deposition returns `ReconcileError::Conflict` when B's row names the instance a live or ended owner entry
+/// binds, and succeeds when B's row names another instance.
+#[test]
+fn a_deposition_refuses_an_owner_instance_a_paired_host_holds_through_the_lookup_behind_its_marker()
+{
+    use crate::failover::records::RecordedPair;
+    use crate::failover::takeover::tests::b_pair;
+    let held = instance_of(b_host());
+    for marker in [EventKind::Detach, EventKind::Force] {
+        let behind = |volume: &mut VolumeRecord| {
+            let attach = volume.push(EventKind::Attach, b_host(), ERA).unwrap();
+            let pair = b_pair();
+            (volume.pairs).push(RecordedPair {
+                host: b_host(),
+                pair,
+                attach,
+            });
+            volume.push(marker, b_host(), ERA).unwrap();
+            assert!(volume.live(b_host()).is_none() && volume.bound_by_lookup(b_host()));
+        };
+        let shared = depositions_under(held, behind, &[row(b_host(), held)]);
+        assert_eq!(shared, [Some(ReconcileError::Conflict); 2], "{marker:?}");
+        let apart = depositions_under(held, behind, &[row(b_host(), instance_of(d_host()))]);
+        assert_eq!(apart, [None; 2], "{marker:?}");
+    }
+}
+
+/// The deposition returns `ReconcileError::Conflict` in either row order when either C row names the instance a
+/// live or ended owner entry binds. The deposition succeeds when both C rows agree on another instance.
+#[test]
+fn a_deposition_reads_lookup_rows_that_disagree_as_a_hold_of_each_instance_they_name() {
+    let unbound = |volume: &mut VolumeRecord| {
+        let standby = volume
+            .events
+            .iter_mut()
+            .find(|event| event.host == c_host());
+        standby.unwrap().instance = None;
+    };
+    let (held, other) = (instance_of(c_host()), instance_of(d_host()));
+    for rows in [
+        [row(c_host(), held), row(c_host(), other)],
+        [row(c_host(), other), row(c_host(), held)],
+    ] {
+        let shared = depositions_under(held, unbound, &rows);
+        assert_eq!(shared, [Some(ReconcileError::Conflict); 2], "{rows:?}");
+    }
+    let agreed = [row(c_host(), other), row(c_host(), other)];
+    assert_eq!(depositions_under(held, unbound, &agreed), [None; 2]);
+}
+
+/// C's attach resolves its instance through the caller's lookup, and the owner's entry binds C's instance. The
+/// deposition returns `ReconcileError::Conflict` when C's lookup row names the owner's instance, and succeeds when
+/// the row names another instance.
+#[test]
+fn a_deposition_refuses_an_owner_instance_the_standby_holds_through_the_lookup() {
+    let unbound = |volume: &mut VolumeRecord| {
+        let standby = volume
+            .events
+            .iter_mut()
+            .find(|event| event.host == c_host());
+        standby.unwrap().instance = None;
+    };
+    let held = instance_of(c_host());
+    let shared = depositions_under(held, unbound, &[row(c_host(), held)]);
+    assert_eq!(shared, [Some(ReconcileError::Conflict); 2]);
+    let apart = depositions_under(held, unbound, &[row(c_host(), instance_of(d_host()))]);
+    assert_eq!(apart, [None; 2]);
+}
+
+#[test]
+fn a_deposition_refuses_another_target_as_stale() {
+    let later = |target: Target| {
+        let asked = Target {
+            attempts: target.attempts + 1,
+            ..target
+        };
+        (asked, c_host())
+    };
+    let refused = refused_deposition(|_| (), later);
+    assert_eq!(refused, Some(ReconcileError::Stale));
+}
+
+#[test]
+fn a_live_owner_entry_gives_no_detach_witness() {
+    let store = world();
+    let owner = shard_now(&store).owner;
+    rewrite_volume(&store, |volume| {
+        let own = volume.events.iter_mut().find(|event| event.host == owner);
+        own.unwrap().instance = Some(instance_of(owner));
+    });
+    let mut steps = steps(&store);
+    let read = witness(&mut steps, &store).unwrap();
+    assert_eq!(read.ended().map(|bound| bound.seq()), None);
+}
+
+#[test]
+fn an_ended_owner_entry_with_no_pair_gives_no_detach_witness() {
+    let (store, mut steps, read) = ended();
+    let owner = read.owner();
+    rewrite_volume(&store, |volume| {
+        volume.pairs.retain(|pair| pair.host != owner)
+    });
+    let behind = witness(&mut steps, &store).unwrap();
+    assert_eq!(behind.ended().map(|bound| bound.seq()), None);
+}
+
+/// The end under a witness read before `edit` moved the shard record returns `refusal` and ends nothing.
+fn end_refuses(edit: impl FnOnce(ShardRecord) -> ShardRecord, refusal: ReconcileError) {
+    let store = world();
+    let mut steps = steps(&store);
+    let read = witness(&mut steps, &store).unwrap();
+    rewrite(&store, edit);
+    let owner = read.owner();
+    let gate = StandbyGate::qualified();
+    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
+    let live = volume_now(&store).live(owner).is_some();
+    assert_eq!((ended, live), (Err(refusal), true));
+}
+
+fn moved_record_ends_nothing(edit: impl FnOnce(ShardRecord) -> ShardRecord) {
+    end_refuses(edit, ReconcileError::Stale);
+}
+
+#[test]
+fn an_end_under_a_witness_of_an_earlier_attempt_count_ends_nothing() {
+    moved_record_ends_nothing(|record| ShardRecord {
+        attempts: record.attempts + 1,
+        ..record
+    });
+}
+
+#[test]
+fn an_end_under_a_witness_of_another_standby_ends_nothing() {
+    moved_record_ends_nothing(|record| ShardRecord {
+        standby: Some(d_host()),
+        ..record
+    });
+}
+
+/// The retry of the mark answers for the mark of the witness's own entry alone. The planted defect
+/// `mark-retry-any` returns `Ok` under any standing mark of the owner: here the mark stands behind an entry that
+/// binds D's instance, which is no entry the witness names.
+#[test]
+fn a_mark_behind_an_entry_that_binds_another_instance_answers_no_retry() {
+    let (store, mut steps, witness) = ended();
+    let owner = witness.owner();
+    rewrite_volume(&store, |volume| {
+        let own = volume.events.iter_mut().find(|event| event.host == owner);
+        own.unwrap().instance = Some(instance_of(d_host()));
+        volume.push(EventKind::Detach, owner, ERA).unwrap();
+    });
+    let standing = volume_now(&store).deposed(owner);
+    let other = standing.map(|(_, instance)| instance);
+    let wrote = clean_mark(&mut steps, &witness);
+    assert_eq!(
+        (other, wrote),
+        (Some(instance_of(d_host())), Err(ReconcileError::Conflict))
+    );
+}
+
+/// A takeover-fence mark requires a `Detach` with `instance == None` after the owner's ended entry.
+#[test]
+fn only_a_detach_with_no_instance_behind_the_ended_entry_is_the_fence_mark() {
+    let (store, _steps, read) = ended();
+    let owner = read.owner();
+    let record = volume_now(&store);
+    let followed_by = |kind: EventKind, instance: Option<InstanceId>| {
+        let mut volume = record.clone();
+        let seq = volume.push(kind, owner, ERA).unwrap();
+        let marker = volume.events.iter_mut().find(|event| event.seq == seq);
+        marker.unwrap().instance = instance;
+        volume.deposed(owner).map(|(_, instance)| instance)
+    };
+    let bound = owner_instance(&store);
+    assert_eq!(followed_by(EventKind::Detach, None), Some(bound));
+    assert_eq!(followed_by(EventKind::Detach, Some(bound)), None);
+    assert_eq!(followed_by(EventKind::Force, None), None);
+}
+
+/// A record of single reach refuses as every reconciler step refuses it. The planted defect `deposition-shared`
+/// drops that check, and the record, which names no standby, then refuses `Conflict`.
+#[test]
+fn a_deposition_refuses_a_record_of_single_reach_as_single_reach() {
+    let store = world();
+    rewrite(&store, |record| ShardRecord {
+        spare: None,
+        standby: None,
+        reach: Reach::Instance,
+        ..record
+    });
+    let mut steps = steps(&store);
+    let target = Target::of(&shard_now(&store));
+    let gate = StandbyGate::qualified();
+    let refused = steps
+        .deposition(&gate, shard(), target, c_host(), &[])
+        .err();
+    assert_eq!(refused, Some(ReconcileError::SingleReach));
+}
+
+/// A record of no attempt holds no owner tenure to depose, so a deposition refuses it though it names the
+/// standby and the asked target is its own. The planted defect `deposition-attempts` drops that check and the
+/// step returns a witness.
+#[test]
+fn a_deposition_refuses_a_record_of_no_attempt() {
+    let store = world();
+    rewrite(&store, |_| ShardRecord {
+        standby: Some(c_host()),
+        ..restart_tests::shard_record(0)
+    });
+    let mut steps = steps(&store);
+    let record = shard_now(&store);
+    let gate = StandbyGate::qualified();
+    let read = steps.deposition(&gate, shard(), Target::of(&record), c_host(), &[]);
+    assert_eq!(
+        (record.attempts, read.err()),
+        (0, Some(ReconcileError::Conflict))
+    );
+}
+
+/// The reconciler's store with one outside write of the shard record behind the first volume write it commits:
+/// the record moves between a step's write and its reread.
+struct MovedBehindWrite {
+    store: Shared,
+    edit: Option<fn(ShardRecord) -> ShardRecord>,
+}
+
+impl Store for MovedBehindWrite {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        AsReconciler(self.store.clone()).read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        let outcome = AsReconciler(self.store.clone()).write(key, write);
+        let ended = matches!((key, &outcome), (Key::Volume(_), Outcome::Committed(_)));
+        if let Some(edit) = self.edit.take_if(|_| ended) {
+            rewrite(&self.store, edit);
+        }
+        outcome
+    }
+
+    fn namespace(&self) -> Namespace {
+        AsReconciler(self.store.clone()).namespace()
+    }
+}
+
+/// END-RECORDED-FIRST: the end write stands, and the reread behind it must still name the witness. The planted
+/// defect `end-reread` drops the reread's comparison, and the end under a record that moved behind the write
+/// then returns `Ok`.
+#[test]
+fn an_end_whose_reread_shows_another_attempt_count_returns_stale_behind_its_write() {
+    let store = world();
+    let moved = MovedBehindWrite {
+        store: store.clone(),
+        edit: Some(|record| ShardRecord {
+            attempts: record.attempts + 1,
+            ..record
+        }),
+    };
+    let mut steps = Reconciler::new(Client::open(moved, MemLog::default()).unwrap());
+    let target = Target::of(&shard_now(&store));
+    let gate = StandbyGate::qualified();
+    let read = steps
+        .deposition(&gate, shard(), target, c_host(), &[])
+        .unwrap();
+    let owner = read.owner();
+    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
+    let live = volume_now(&store).live(owner).is_some();
+    assert_eq!((ended, live), (Err(ReconcileError::Stale), false));
+}
+
+/// A retry behind the mark of the witness's own entry returns `Ok` and writes nothing.
+#[test]
+fn a_retry_behind_the_mark_of_the_witnesses_entry_writes_nothing() {
+    let (store, mut steps, witness) = ended();
+    let first = clean_mark(&mut steps, &witness);
+    let marked = volume_now(&store);
+    let again = clean_mark(&mut steps, &witness);
+    assert_eq!((first, again, volume_now(&store)), (Ok(()), Ok(()), marked));
+}
+
+/// `mark_deposed` takes exactly two listings: a third clean listing between two settled ones writes no mark.
+#[test]
+fn three_listings_write_no_mark() {
+    let (store, mut steps, witness) = ended();
+    let gate = StandbyGate::qualified();
+    let listings = [15, 20, 25].map(|at| Listing { at, instances: &[] });
+    let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, SETTLE);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+/// The mark follows the owner's latest entry alone: a later ended entry of the owner than the witness's, bound to
+/// the same instance, takes no mark under the earlier entry's witness.
+#[test]
+fn an_owner_with_a_later_entry_than_the_witnesses_takes_no_mark() {
+    let (store, mut steps, witness) = ended();
+    let owner = witness.owner();
+    rewrite_volume(&store, |volume| {
+        let seq = volume.push(EventKind::Ended, owner, ERA).unwrap();
+        let later = volume.events.iter_mut().find(|event| event.seq == seq);
+        later.unwrap().instance = Some(instance_of(owner));
+    });
+    let wrote = clean_mark(&mut steps, &witness);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Err(ReconcileError::Conflict), false)
+    );
+}
+
+/// A deposition reads for a standby whose pair is pinned to its live attach: a standby whose entry is ended
+/// keeps its recorded pair and is refused.
+#[test]
+fn a_deposition_refuses_a_standby_whose_attach_is_ended() {
+    let ended = |volume: &mut VolumeRecord| {
+        let standby = volume
+            .events
+            .iter_mut()
+            .find(|event| event.host == c_host());
+        standby.unwrap().kind = EventKind::Ended;
+    };
+    let refused = refused_deposition(ended, |target| (target, c_host()));
+    assert_eq!(refused, Some(ReconcileError::Conflict));
+}
+
+/// If the standby's live entry ends after the deposition while its pair remains recorded, `end_deposed` returns
+/// `Err(ReconcileError::Stale)` and leaves the volume unchanged with the owner still live.
+#[test]
+fn an_end_behind_a_standby_whose_attach_ended_after_the_deposition_ends_nothing() {
+    let (store, mut steps, read) = first_witness();
+    let owner = read.owner();
+    rewrite_volume(&store, |volume| {
+        let standby = volume
+            .events
+            .iter_mut()
+            .find(|event| event.host == c_host());
+        standby.unwrap().kind = EventKind::Ended;
+    });
+    let before = volume_now(&store);
+    assert!(before.records_pair_of(c_host()) && before.enrolled(c_host()).is_none());
+    let gate = StandbyGate::qualified();
+    let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
+    let after = volume_now(&store);
+    assert_eq!((ended, &after), (Err(ReconcileError::Stale), &before));
+    assert!(after.live(owner).is_some());
+}
+
+/// `mark_room` at the cap counts a gone entry on the owner's own instance as room while a listing shows that
+/// instance and the owner's live entry binds it; a record whose next sequence number is `u32::MAX` has no room;
+/// below `MAX_EVENTS`, an unused event slot provides room when `next` is less than `u32::MAX`.
+#[test]
+fn the_mark_s_room_reads_the_owner_s_own_gone_entry_the_sequence_limit_and_the_cap() {
+    use crate::failover::reconcile::mark_room;
+    use crate::failover::records::MAX_EVENTS;
+    let owner = shard_record().owner;
+    let own = instance_of(owner);
+    let below = with_c();
+    let mut own_gone = below.clone();
+    let at = own_gone.live(owner).unwrap();
+    let entry = own_gone.events.iter_mut().find(|entry| entry.seq == at);
+    let entry = entry.unwrap();
+    (entry.kind, entry.instance) = (EventKind::Gone, Some(own));
+    let again = own_gone.push(EventKind::Attach, owner, ERA).unwrap();
+    let entry = own_gone.events.iter_mut().find(|entry| entry.seq == again);
+    entry.unwrap().instance = Some(own);
+    while own_gone.events.len() < MAX_EVENTS {
+        own_gone.push(EventKind::Detach, d_host(), ERA).unwrap();
+    }
+    let exhausted = VolumeRecord {
+        next: u32::MAX,
+        ..below.clone()
+    };
+    let shows = [own.as_str().to_owned()];
+    let rows = [
+        (
+            "the owner's own listed gone entry at the cap",
+            &own_gone,
+            true,
+        ),
+        ("the sequence limit", &exhausted, false),
+        ("below the cap", &below, true),
+    ];
+    for (row, held, room) in rows {
+        assert!(held.events.len() < MAX_EVENTS || held == &own_gone, "{row}");
+        let found = mark_room(held, owner, Some(own), &[], &shows);
+        assert_eq!(found, room, "{row}");
+    }
+}
+
+fn first_witness() -> (Shared, Steps, Deposition) {
+    let store = world();
+    let mut steps = steps(&store);
+    let read = witness(&mut steps, &store).unwrap();
+    (store, steps, read)
+}
+
+/// END-BINDS at the deposed end: the owner's entry binds no instance and the caller's directory lists none for
+/// it, so the end has no instance to bind and ends nothing.
+#[test]
+fn an_end_with_no_instance_to_bind_ends_nothing() {
+    let (store, mut steps, read) = first_witness();
+    let ended = steps.end_deposed(&StandbyGate::qualified(), &read, None, &[], &shown());
+    let live = volume_now(&store).live(read.owner()).is_some();
+    assert_eq!((ended, live), (Err(ReconcileError::Conflict), true));
+}
+
+/// `end_deposed` returns `Err(ReconcileError::Stale)` and leaves the volume unchanged when the listing is `UNREAD`
+/// or shows only the owner's instance from the owner and standby pair.
+#[test]
+fn an_end_whose_listing_omits_the_standby_s_instance_ends_nothing() {
+    use crate::failover::reconcile::UNREAD;
+    let owner = shard_record().owner;
+    let own = instance_of(owner).as_str().to_owned();
+    let other = instance_of(d_host()).as_str().to_owned();
+    let alone = [own.clone()];
+    let beside = [own, other.clone()];
+    let rows: [(&str, &[String]); 3] = [
+        ("the owner alone", &alone),
+        ("the owner and another", &beside),
+        ("unread", UNREAD),
+    ];
+    for (row, listing) in rows {
+        let (store, mut steps, read) = first_witness();
+        let before = volume_now(&store);
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
+        let after = volume_now(&store);
+        assert_eq!(
+            (ended, &after),
+            (Err(ReconcileError::Stale), &before),
+            "{row}"
+        );
+        let shown = shown();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown);
+        assert_eq!(ended, Ok(()), "{row}");
+        assert!(volume_now(&store).live(owner).is_none(), "{row}");
+    }
+    let rows: [(&str, &[String]); 2] = [("empty", &[]), ("another recorded alone", &[other])];
+    for (row, listing) in rows {
+        let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            let seq = volume.push(EventKind::Ended, d_host(), ERA).unwrap();
+            let ended = volume.events.iter_mut().find(|event| event.seq == seq);
+            ended.unwrap().instance = Some(instance_of(d_host()));
+        });
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
+        assert_eq!(ended, Ok(()), "{row}");
+        assert!(volume_now(&store).live(owner).is_none(), "{row}");
+    }
+}
+
+/// ATTACH-OUTSIDE-DESIRED-STATE: `end_deposed` requires each listed instance to match an instance bound by an
+/// attach or ended entry in the volume record.
+#[test]
+fn an_end_whose_listing_shows_an_unrecorded_instance_ends_nothing() {
+    let owner = shard_record().owner;
+    let standby = instance_of(c_host()).as_str().to_owned();
+    let stray = instance_of(d_host()).as_str().to_owned();
+    let beside = [standby, stray.clone()];
+    let alone = [stray];
+    let rows: [(&str, &[String]); 2] = [("beside the standby", &beside), ("alone", &alone)];
+    for (row, listing) in rows {
+        let (store, mut steps, read) = first_witness();
+        let before = volume_now(&store);
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], listing);
+        assert_eq!(
+            (ended, &volume_now(&store)),
+            (Err(ReconcileError::Conflict), &before),
+            "{row}"
+        );
+        let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
+        assert_eq!(ended, Ok(()), "{row}");
+        assert!(volume_now(&store).live(owner).is_none(), "{row}");
+    }
+}
+
+/// END-BINDS at the deposed end: the instance the caller's directory lists for the owner is the one C's attach
+/// entry binds, and the end refuses `Conflict` as each of the step's own refusals does.
+#[test]
+fn an_end_whose_lookup_another_attach_entry_binds_ends_nothing() {
+    let (store, mut steps, read) = first_witness();
+    let taken = Some(instance_of(c_host()));
+    let ended = steps.end_deposed(&StandbyGate::qualified(), &read, taken, &[], &shown());
+    let live = volume_now(&store).live(read.owner()).is_some();
+    assert_eq!((ended, live), (Err(ReconcileError::Conflict), true));
+}
+
+#[test]
+fn a_fence_whose_unbound_owner_and_another_unbound_attach_share_one_row_instance_ends_nothing() {
+    let owner = shard_record().owner;
+    let own = instance_of(owner);
+    let shared = [row(owner, own), row(d_host(), own)];
+    let apart = [row(owner, own), row(d_host(), instance_of(d_host()))];
+    for (rows, refused) in [(shared, Some(ReconcileError::Conflict)), (apart, None)] {
+        let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            volume.push(EventKind::Attach, d_host(), ERA).unwrap();
+        });
+        let before = volume_now(&store);
+        let unbound = |host| before.live(host).is_some() && before.bound_by_lookup(host);
+        assert!(unbound(owner) && unbound(d_host()));
+        let gate = StandbyGate::qualified();
+        let target = Target::of(&shard_now(&store));
+        let witness = steps.deposition(&gate, shard(), target, c_host(), &rows);
+        assert_eq!(witness.err(), refused, "{rows:?}: the witness");
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &shown());
+        assert_eq!(
+            (ended.err(), volume_now(&store) == before),
+            (refused, refused.is_some()),
+            "{rows:?}: the end"
+        );
+    }
+}
+
+/// The end is of the witness's entry alone: the owner holds a later live entry than the one the witness read,
+/// and the end under that witness ends neither.
+#[test]
+fn an_end_under_a_witness_of_an_earlier_entry_ends_nothing() {
+    let (store, mut steps, read) = first_witness();
+    let owner = read.owner();
+    rewrite_volume(&store, |volume| {
+        volume.push(EventKind::Attach, owner, ERA).unwrap();
+    });
+    let later = volume_now(&store).live(owner);
+    let ended = steps.end_deposed(
+        &StandbyGate::qualified(),
+        &read,
+        Some(instance_of(owner)),
+        &[],
+        &shown(),
+    );
+    assert_eq!(
+        (ended, volume_now(&store).live(owner)),
+        (Err(ReconcileError::Conflict), later)
+    );
+}
+
+/// An end under a witness read behind the mark refuses: the owner's latest event is the mark, which is no entry
+/// an end moves.
+#[test]
+fn an_end_under_a_witness_read_behind_the_mark_refuses() {
+    let (store, mut steps, witness) = ended();
+    clean_mark(&mut steps, &witness).unwrap();
+    let behind = self::witness(&mut steps, &store).unwrap();
+    let owner = behind.owner();
+    let ended = steps.end_deposed(
+        &StandbyGate::qualified(),
+        &behind,
+        Some(instance_of(owner)),
+        &[],
+        &shown(),
+    );
+    assert_eq!(ended, Err(ReconcileError::Conflict));
+}
+
+/// The end's first read refuses a record on another active volume `Conflict`, ahead of the witness's comparison.
+#[test]
+fn an_end_over_another_active_volume_refuses_conflict_and_ends_nothing() {
+    let moved = |record| ShardRecord {
+        active: other_volume(),
+        ..record
+    };
+    end_refuses(moved, ReconcileError::Conflict);
+}
+
+/// The end's first read refuses a record of single reach `SingleReach`, as every reconciler step refuses it.
+#[test]
+fn an_end_over_a_record_of_single_reach_refuses_single_reach_and_ends_nothing() {
+    let single = |record| ShardRecord {
+        spare: None,
+        standby: None,
+        reach: Reach::Instance,
+        ..record
+    };
+    end_refuses(single, ReconcileError::SingleReach);
+}
+
+#[test]
+fn a_fence_step_over_a_volume_record_that_names_another_shard_refuses_foreign_volume() {
+    let another = Shard::new(shard().get() + 1).unwrap();
+    let foreign = ReconcileError::ForeignVolume;
+    for (named, refused) in [
+        (None, None),
+        (Some(shard()), None),
+        (Some(another), Some(foreign)),
+    ] {
+        let name = |store: &Shared| rewrite_volume(store, |volume| volume.shard = named);
+
+        let (store, mut steps, read) = first_witness();
+        name(&store);
+        let before = volume_now(&store);
+        assert_eq!(
+            witness(&mut steps, &store).err(),
+            refused,
+            "naming {named:?}: the witness"
+        );
+        let lookup = Some(owner_instance(&store));
+        let gate = StandbyGate::qualified();
+        let end = steps.end_deposed(&gate, &read, lookup, &[], &shown());
+        assert_eq!(
+            (end.err(), volume_now(&store) == before),
+            (refused, refused.is_some()),
+            "naming {named:?}: the end"
+        );
+
+        let (store, mut steps, behind) = ended();
+        name(&store);
+        let before = volume_now(&store);
+        let wrote = clean_mark(&mut steps, &behind);
+        assert_eq!(
+            (wrote.err(), marked(&store), volume_now(&store) == before),
+            (refused, refused.is_none(), refused.is_some()),
+            "naming {named:?}: the mark"
+        );
+    }
+}
+
+/// A volume the shard record's fixture does not name.
+fn other_volume() -> VolumeId {
+    VolumeId::new("vol-0d").unwrap()
+}
