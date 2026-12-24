@@ -17,6 +17,7 @@ const STEP: u64 = H / 2;
 
 thread_local! {
     static WINDOWS: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    static HOLDER_HALVES: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
 pub(super) fn bounds() -> WatchBounds {
@@ -34,7 +35,7 @@ pub(super) fn bounds() -> WatchBounds {
         },
         arbiter: ArbiterBounds {
             h,
-            holder_grace: h / 2,
+            holder_grace: h * HOLDER_HALVES.get() / 2,
             k: 2,
             rounds: 3,
             clock_age: 100 * h,

@@ -12,8 +12,8 @@ use crate::failover::records::{ERA, Host, Layout, ShardRecord, VolumeId};
 use crate::failover::report::status::Events;
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Headroom, HostState, RecordedRole, ReportError, ReportKey, TAG_LEN, VolumeEntry,
-    Writer,
+    BuildIdentity, Headroom, HostState, RecordedRole, ReportError, ReportKey, SealError, TAG_LEN,
+    VolumeEntry, Writer,
 };
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
@@ -201,6 +201,11 @@ impl Fixture {
     }
 
     pub(crate) fn sealed(&mut self, number: u64, entries: &[VolumeEntry]) -> Vec<u8> {
+        let state = self.state(number);
+        self.sealed_as(number, &state, entries, None).unwrap()
+    }
+
+    pub(crate) fn state(&self, number: u64) -> HostState {
         let mut state = HostState {
             headroom: self.headroom,
             ..host_state()
@@ -210,11 +215,20 @@ impl Fixture {
         if let Some(&era) = self.eras.get(&number) {
             state.build.era = era;
         }
+        state
+    }
+
+    pub(crate) fn sealed_as(
+        &mut self,
+        number: u64,
+        state: &HostState,
+        entries: &[VolumeEntry],
+        sealed_at_us: Option<u64>,
+    ) -> Result<Vec<u8>, SealError> {
         self.elapsed += REPORT_PERIOD_US;
         let writer = self.writers.get_mut(&number).unwrap();
-        writer
-            .seal(&state, entries, self.elapsed, self.elapsed)
-            .unwrap()
+        let sealed_at_us = sealed_at_us.unwrap_or(self.elapsed);
+        writer.seal(state, entries, sealed_at_us, self.elapsed)
     }
 
     pub(crate) fn publish(&mut self, number: u64, entries: &[VolumeEntry]) {

@@ -84,10 +84,15 @@ pub(super) struct Proc {
     pid: u32,
 }
 
+thread_local! {
+    pub(super) static FLOOR_US: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn policy() -> Policy {
+    let backoff_us = BACKOFF_US.max(FLOOR_US.get());
     let terms = Terms {
-        backoff_us: BACKOFF_US,
-        cap_us: BACKOFF_CAP_US,
+        backoff_us,
+        cap_us: BACKOFF_CAP_US.max(backoff_us),
         run_behind_us: STATUS_US,
         start_us: STATUS_US,
         tries: PUBLISH_TRIES,

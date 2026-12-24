@@ -9,8 +9,8 @@ use crate::failover::records::{ERA, Host, MIN_ERA, ShardRecord, VolumeId};
 use crate::failover::report::status::{Class, ZonePart};
 use crate::failover::report::tests::unavailable_headroom;
 use crate::failover::report::{
-    BuildIdentity, Gauge, Headroom, Members, Phase, Reader, RecordedRole, ReportKey, VolumeEntry,
-    Writer,
+    BuildIdentity, Gauge, Headroom, HostState, Members, Phase, Reader, RecordedRole, ReportKey,
+    VolumeEntry, Writer,
 };
 use crate::failover::sim::host;
 use crate::failover::zone_loop::actuate::Outcome;
@@ -155,7 +155,12 @@ struct Lab {
     refusals: usize,
     starting: Vec<(u64, u32)>,
     quiet: Vec<(u64, u32)>,
+    twist: Option<Twist>,
+    stamp: Option<u64>,
+    unsealed: Vec<String>,
 }
+
+type Twist = fn(&Lab, HostState, Vec<VolumeEntry>) -> (HostState, Vec<VolumeEntry>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Turn {
@@ -214,6 +219,9 @@ impl Lab {
             refusals: 0,
             starting: Vec::new(),
             quiet: Vec::new(),
+            twist: None,
+            stamp: None,
+            unsealed: Vec::new(),
         }
     }
 
@@ -263,6 +271,16 @@ impl Lab {
             let entries = self.entries(number);
             if self.agents.is_some() {
                 self.seal(number, stated, &entries);
+                continue;
+            }
+            if let Some(twist) = self.twist.filter(|_| number == self.wrong) {
+                let state = self.cell.fixture.state(number);
+                let (state, entries) = twist(self, state, entries);
+                let fixture = &mut self.cell.fixture;
+                match fixture.sealed_as(number, &state, &entries, self.stamp) {
+                    Ok(bytes) => drop(fixture.world.reports.insert(host(number), bytes)),
+                    Err(error) => self.unsealed.push(format!("{error:?}")),
+                }
                 continue;
             }
             self.cell.fixture.publish(number, &entries);
@@ -1012,3 +1030,4 @@ fn two_prototype_rules_for_a_slot_that_takes_no_step() {
 mod at_scale;
 mod own_word;
 mod replace_road;
+mod report_ends;

@@ -452,3 +452,5 @@ fn prototype_cost_a_slow_but_good_start_under_the_kept_observation() {
         ((Some(615), None, Some(690)), (Some(615), Some(660), None))
     );
 }
+
+mod two_forms;

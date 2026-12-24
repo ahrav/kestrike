@@ -86,19 +86,54 @@ pub const MAX_PROBERS: usize = 8;
 
 #[cfg(test)]
 pub(crate) mod cures {
-    use super::{Shard, StandbyTarget, Target};
+    use super::{Host, Shard, StandbyTarget, Target};
 
     thread_local! {
         pub(crate) static SAME_OWNER_KEEPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(crate) static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(crate) static GRACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(crate) static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static REOPENED: std::cell::RefCell<Vec<((Host, Host), u64)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    pub(super) fn risen(kept: &[StandbyTarget], shard: Shard, next: Target) -> bool {
+    pub(crate) fn forget() {
+        REOPENED.with_borrow_mut(Vec::clear);
+    }
+
+    pub(super) fn reopen(pair: (Host, Host), now: u64) {
+        REOPENED.with_borrow_mut(|reopened| {
+            reopened.retain(|(kept, _)| *kept != pair);
+            reopened.push((pair, now));
+        });
+    }
+
+    pub(super) fn holder_since(pair: (Host, Host), tracked_since: u64) -> u64 {
+        let reopened = REOPENED.with_borrow(|reopened| {
+            let kept = reopened.iter().find(|(kept, _)| *kept == pair);
+            kept.map(|(_, at)| *at)
+        });
+        match reopened.filter(|_| HELD.get()) {
+            Some(at) => at.max(tracked_since),
+            None => tracked_since,
+        }
+    }
+
+    fn rose(kept: &[StandbyTarget], shard: Shard, next: Target) -> bool {
         let same = |t: &StandbyTarget| {
             t.shard == shard
                 && (t.target.generation, t.target.owner) == (next.generation, next.owner)
                 && t.target.attempts < next.attempts
         };
-        SAME_OWNER_KEEPS.get() && kept.iter().any(same)
+        kept.iter().any(same)
+    }
+
+    pub(super) fn risen(kept: &[StandbyTarget], shard: Shard, next: Target) -> bool {
+        SAME_OWNER_KEEPS.get() && rose(kept, shard, next)
+    }
+
+    pub(super) fn narrow(kept: &[StandbyTarget], shard: Shard, next: Target) -> bool {
+        (NARROW.get() || GRACED.get() || HELD.get()) && rose(kept, shard, next)
     }
 }
 
@@ -567,6 +602,8 @@ impl Watch {
         self.placement.clear();
         self.placement.extend_from_slice(placement);
         self.scratch.clear();
+        #[cfg(test)]
+        let mut opened: Vec<(Host, bool)> = Vec::new();
         for r in records.iter().filter(|r| r.standby == Some(own)) {
             let target = Target::of(r);
             let kept = self
@@ -581,6 +618,10 @@ impl Watch {
             let fresh = kept.is_none();
             #[cfg(test)]
             let fresh = fresh && !cures::risen(&self.targets, r.shard, target);
+            #[cfg(test)]
+            if fresh {
+                opened.push((r.owner, cures::narrow(&self.targets, r.shard, target)));
+            }
             if fresh && let Some(p) = self.peers.iter_mut().find(|p| p.host == r.owner) {
                 p.changed = true;
             }
@@ -589,6 +630,10 @@ impl Watch {
         for i in 0..self.roster.len() {
             let (h, partition) = self.roster[i];
             if let Some(p) = self.peers.iter_mut().find(|p| p.host == h) {
+                #[cfg(test)]
+                if p.partition != partition {
+                    opened.push((h, false));
+                }
                 p.changed |= p.partition != partition;
                 p.partition = partition;
                 continue;
@@ -627,12 +672,31 @@ impl Watch {
             }
             let generation = self.next();
             let p = &mut self.peers[i];
+            #[cfg(test)]
+            let declared = {
+                let mut causes = opened.iter().filter(|(host, _)| *host == p.host);
+                let narrow = causes.clone().count() > 0 && causes.all(|(_, narrow)| *narrow);
+                narrow.then(|| {
+                    let peer = peer_of(&self.detector, p.slot);
+                    (peer.declared, peer.tracked_since)
+                })
+            };
             // Invariant: `check` put `now` at or after every window close, and `next` is newer than every generation
             // issued, so the retrack cannot refuse.
             self.detector
                 .retrack(p.slot, generation, now)
                 .expect("watched peers stay tracked")
                 .expect("check bounded the time and the generation is newer");
+            #[cfg(test)]
+            if let Some((declared, since)) = declared {
+                let peer = self.detector.tracked(p.slot);
+                let peer = peer.expect("watched peers stay tracked");
+                peer.declared = declared;
+                if cures::GRACED.get() || cures::HELD.get() {
+                    peer.tracked_since = since;
+                    cures::reopen((own, p.host), now);
+                }
+            }
             p.liveness = Liveness::Alive;
             p.vetoed = false;
             p.restart(Phase::Idle);
@@ -1092,7 +1156,10 @@ impl Watch {
                 suspicion,
                 // The observation opened at or after the holder's tenure began, so the holder grace runs at least as
                 // long as the arbiter requires.
+                #[cfg(not(test))]
                 holder_since: peer.tracked_since(),
+                #[cfg(test)]
+                holder_since: cures::holder_since((self.own, p.host), peer.tracked_since()),
                 votes: &votes[..counted],
                 clock,
             },
