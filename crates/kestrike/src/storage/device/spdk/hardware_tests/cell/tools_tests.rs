@@ -1497,7 +1497,8 @@ fn unset_outputs(text: &str) -> Vec<usize> {
     let mut unset = Vec::new();
     let mut imported = false;
     for (at, start) in tokens.iter().enumerate() {
-        imported = (imported || *start == "use") && *start != ";";
+        let import = *start == "use" && tokens.get(at + 1) != Some(&"<");
+        imported = (imported || import) && *start != ";";
         if at == 0 {
             continue;
         }
@@ -1508,7 +1509,7 @@ fn unset_outputs(text: &str) -> Vec<usize> {
             }
             ("status" | "spawn", "::") if called && at >= 2 && tokens[at - 2] == "Command" => false,
             ("spawned", "::") if !called => false,
-            ("spawned", _) if !called && imported => false,
+            ("spawned", before) if !called && imported && before != "as" => false,
             ("spawned", before) if called && !matches!(before, "." | "fn") => {
                 let mut depth = 0_usize;
                 let close = tokens[at + 1..].iter().position(|token| {
@@ -1696,11 +1697,20 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         "    let seen = spawned.is_some();\n",
         "}\n",
     );
-    let found = [renamed, valued, ended].map(unset_outputs);
+    let captured = concat!(
+        "fn captured<'a>(spawned: &'a u8) -> impl Sized + use<'a> {\n",
+        "    spawned\n",
+        "}\n",
+        "fn empty(spawned: u8) -> impl Sized + use<> {\n",
+        "    spawned\n",
+        "}\n",
+    );
+    let aliased = "use std::thread::{self as spawned};\n";
+    let found = [renamed, valued, ended, captured, aliased].map(unset_outputs);
     assert_eq!(
         found,
-        [vec![1], vec![2], vec![]],
-        "the start function in a grouped import: under another name and called by it, as a value, and its name behind an import's end"
+        [vec![1], vec![2], vec![], vec![], vec![]],
+        "the start function in a grouped import: under another name and called by it, as a value, its name behind an import's end, a local of that name behind a capture bound, and another item imported under that name"
     );
 }
 
