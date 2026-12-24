@@ -109,6 +109,8 @@ mod limits_tests;
 mod native;
 #[cfg(test)]
 mod notice_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod outside_hold_cap_tests;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
