@@ -24,7 +24,9 @@
 //!    standby's registration survives it while the own pair stays the one holder. When Report #1 shows instead a
 //!    pair the volume record read after it records for another host as the one holder, with every other registrant
 //!    recorded or under an ended attach's key (`LineagePreempt::resolve_counted` over the census above), the
-//!    restart takes the lineage arm of steps 6 to 9.
+//!    restart takes the lineage arm of steps 6 to 9 when that record pins the pair to its host's live attach or to
+//!    the `Ended` entry the takeover fence marked (`VolumeRecord::preemptable`). A pair the record pins to another
+//!    entry refuses [`Check::RecordedHolder`], and the volume stays active and retained (DEVICE-FAILURE-HOLD).
 //! 6. Bump `E: n -> n + 1` by an exact-version compare-and-swap on the shard record read in step 1, and proceed only
 //!    on its acknowledged success; the session is `g·2^32 + 2n + 2`.
 //! 7. Preempt-and-Abort naming the own key, which requires Success. The lineage arm instead registers the own pair
@@ -325,6 +327,8 @@ pub enum Check {
     /// is a pair recorded for this host. The restart refuses with no flip and carries the record's target in
     /// [`Refused::recovery`]. A registrant the volume record ties to no attach keeps `NotHolding(ForeignHolder)` and
     /// its flip.
+    /// When Report #1 shows another host's recorded pair as the one holder among admitted registrants and
+    /// `VolumeRecord::preemptable` rejects that pair's entry, the restart raises [`Check::RecordedHolder`].
     RecordedHolder,
     /// A step of the lineage arm failed: a full registrant table before its bump, which holds with the step-1 target
     /// in [`Refused::recovery`], or a step after its acknowledged bump, which holds with the bumped target there. No
@@ -1034,6 +1038,8 @@ impl Restart<'_> {
     /// Register has no room. A Report the judgment would admit for the self preempt, the own pair holding with every
     /// other row admitted, refuses [`Check::Unobserved`], which holds with no flip: the rerun takes the self preempt
     /// once the table counts `N_reg`.
+    /// When the Report shows another host's recorded pair as the one holder among admitted registrants and
+    /// `VolumeRecord::preemptable` rejects that pair's entry, `above` returns [`Check::RecordedHolder`].
     fn above<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
