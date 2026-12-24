@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
 use crate::storage::device::BlockWrite;
 use crate::storage::device::sim::{Media, media};
@@ -125,6 +125,7 @@ fn reopens_warm(
         "seed {ARBITRARY:#x}: the never-written unit of LSN 1 holds nonzero bytes on the arbitrary medium alone"
     );
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");

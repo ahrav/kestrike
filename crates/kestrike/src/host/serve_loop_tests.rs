@@ -12,7 +12,9 @@ use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
-use crate::failover::takeover::tests::{c_host, c_pair, rewrite, stored_c, takeover_of};
+use crate::failover::takeover::tests::{
+    Unfenced, c_host, c_pair, fence_owner, rewrite, stored_c, takeover_of,
+};
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
@@ -170,6 +172,11 @@ impl Rounds<'_> {
     /// Replaces the faults of the link's direction toward the client.
     pub(crate) fn fault_toward_client(&self, faults: Faults) {
         self.net.borrow_mut().set_faults(CLIENT_END, faults);
+    }
+
+    /// Replacing the faults toward the owner ends any drawn burst in that direction and keeps its resend window.
+    pub(crate) fn fault_toward_owner(&self, faults: Faults) {
+        self.net.borrow_mut().set_faults(OWNER_END, faults);
     }
 
     /// The carried ordinal the network gives its next datagram: a datagram sent after this call carries it or a
@@ -707,6 +714,16 @@ impl<'w> Stage<'w> {
 /// C's takeover of the volume on `media` through a fencer on the shared reservation table `registry`: it commits
 /// in `store` and preempts.
 pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
+    fence_owner(store);
+    take_over_as_marked(registry, media, store);
+}
+
+pub(crate) fn take_over_unfenced(registry: &Control, media: &Media, store: &Shared) {
+    let _unfenced = Unfenced::set();
+    take_over_as_marked(registry, media, store);
+}
+
+fn take_over_as_marked(registry: &Control, media: &Media, store: &Shared) {
     let (disk, _control) = host_over(registry, media, c_pair());
     let arena = arena_with(16, 9);
     let clock = Ticking::default();

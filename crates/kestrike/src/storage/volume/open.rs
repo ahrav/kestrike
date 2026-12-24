@@ -222,7 +222,7 @@ coded!(fresh::Check = "fresh::Check":
 );
 coded!(takeover::Check = "takeover::Check":
     Records(error), Stale, Restart, PastLimit(past: fields), Exhausted(refusal), Volume(trigger), Predecessor,
-    Local(local),
+    Unfenced, Local(local),
     TakeOver(error), Driver(driver), Ready(failed), HostId(failed), FirstReport(failed), Unparsed(refusal),
     Holder(refusal), Register(failed), Preempt(failed), SecondReport(failed), NotSole(refusal),
     SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named
