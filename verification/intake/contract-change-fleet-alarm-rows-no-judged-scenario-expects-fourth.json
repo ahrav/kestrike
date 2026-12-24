@@ -1,7 +1,7 @@
 {
   "id": "contract-change-fleet-alarm-rows-no-judged-scenario-expects-fourth",
   "kind": "contract-change",
-  "changed": "The invariant of fleet-alarm-rows-no-judged-scenario-expects in verification/obligations.json counts forty-six of the catalog's seventy-seven rows where it counted forty-five of seventy-six, and its written list gains status-late behind status-absent, in catalog order. The list is UNJUDGED of fleet/alarm_tests.rs, which holds the row since the catalog gained it; no fleet scenario and no stated set changes.",
+  "changed": "The invariant of fleet-alarm-rows-no-judged-scenario-expects in verification/obligations.json counts forty-seven of the catalog's seventy-eight rows where it counted forty-six of seventy-seven, and its written list gains status-late behind status-absent, in catalog order. The list is UNJUDGED of fleet/alarm_tests.rs, which holds the row since the catalog gained it; no fleet scenario and no stated set changes.",
   "property_action": {
     "action": "added",
     "place": "obligation",

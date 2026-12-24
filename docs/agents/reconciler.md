@@ -372,7 +372,8 @@ on the evaluator's receive clock and read a zone's status itself:
   reads `zones.tick`, the number of the tick whose survey the sealed
   status holds: the run seals a tick's status behind its survey and ahead
   of its publish, and `status.json` of the same publish carries that
-  number as `tick` and that tick's `overran`. The status that ends a
+  number as `tick` and, from format 5 on, as `part.tick`
+  (`jq .part.tick`), beside that tick's `overran`. The status that ends a
   silence therefore names the tick that ran over, where one did. 20 s is
   `LISTING_GAP_TICKS` times the default `tick_us` of 10 s, and the row
   assumes that default. The row reads the spacing of accepted statuses on
@@ -1066,7 +1067,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 4` for schema 4. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 5` for schema 5. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
