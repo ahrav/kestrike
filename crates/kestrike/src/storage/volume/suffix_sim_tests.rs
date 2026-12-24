@@ -30,9 +30,9 @@ use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
 use super::super::super::recovery::delta::{Cause, Record};
-use super::super::super::recovery::position;
 use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
 use super::super::super::recovery::suffix_tests::take;
+use super::super::super::recovery::{LSN_SHIFT, position};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::super::volume_fixture::{Device, arena_with, read_back};
@@ -472,7 +472,8 @@ fn a_removed_slot_returns_only_after_its_remove_block_persisted_and_a_failed_wri
         done,
         Some(UnitDone::Written {
             slot: stage.slot(),
-            unit: 0
+            unit: 0,
+            count: 1
         })
     );
 }
@@ -558,7 +559,14 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
             dev.volume.take_unit()
         });
         let slot = stage.slot();
-        assert_eq!(done, Some(UnitDone::Written { slot, unit }));
+        assert_eq!(
+            done,
+            Some(UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            })
+        );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         let done = (0..64).find_map(|_| {
             tick(&mut dev.volume, &dev.control);
@@ -655,6 +663,7 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
                 (storage, &ends),
                 bounds,
             )
+            .0
             .unwrap();
             assert!(opened);
             let mine = Suffix {
@@ -1544,6 +1553,7 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(!opened, "a record naming no checkpoint opens no suffix");
     assert_eq!(read.version(), version, "and records none");
@@ -1560,6 +1570,7 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
             (&storage, &[]),
             bounds
         )
+        .0
         .is_err()
     );
     assert_eq!(storage.with_suffix(|log| log.is_open()), Ok(false));
@@ -1577,6 +1588,7 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     drop(held);
     assert!(!opened, "a busy mutex leaves the log closed");
@@ -1593,6 +1605,7 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(opened);
     assert_eq!(
@@ -1612,6 +1625,7 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(!opened, "the log opens once");
     assert_eq!(
@@ -2249,7 +2263,7 @@ fn judge_first_tenure(seen: &ClosedReturn) {
     );
     assert!(
         seen.held
-            && seen.position >> 32 == seen.lsn
+            && seen.position >> LSN_SHIFT == seen.lsn
             && seen.position.checked_add(1) == Some(seen.tail)
             && seen.prefix == seen.lsn
             && seen.absent,
@@ -2477,6 +2491,7 @@ fn suffix_step_clamps_its_extension_to_the_capacity_and_certifies_up_to_the_hand
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(opened);
     let identity = super::super::super::recovery::delta::Identity {
@@ -2936,6 +2951,7 @@ fn a_publish_at_the_reserved_end_is_followed_by_a_continuation_of_the_suffix() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(opened);
     let remove = |n: u8| Record::Remove {
@@ -3039,6 +3055,7 @@ fn a_publish_at_the_tenure_bound_is_followed_by_no_continuation() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(opened);
     let start = storage.with_suffix(|log| log.recorded().start).unwrap();
@@ -3604,6 +3621,7 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(opened);
     let remove = Record::Remove {
@@ -3798,7 +3816,8 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
             (read.clone(), own),
             (&storage, &[]),
             bounds,
-        );
+        )
+        .0;
         let (returned, opened) = opened.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
         assert_eq!(
             (returned.version(), *returned.value(), opened),
@@ -4531,6 +4550,7 @@ fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(opened);
     let remove = Record::Remove {
@@ -4626,6 +4646,7 @@ fn open_suffix_leaves_the_log_closed_while_another_slot_stays_possibly_named() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(!opened, "an unsettled floor leaves the log closed");
     assert_eq!(read.version(), version, "and writes nothing");
@@ -4638,6 +4659,7 @@ fn open_suffix_leaves_the_log_closed_while_another_slot_stays_possibly_named() {
         (&storage, &[]),
         bounds,
     )
+    .0
     .unwrap();
     assert!(opened, "the confirm settled the set");
     records.release();

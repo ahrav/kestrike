@@ -38,7 +38,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
@@ -216,9 +216,20 @@ fn hold(custody: &Path) -> PathBuf {
 }
 
 /// Waits five seconds at the most for the member's exit.
-fn reap(mut member: Child) {
+///
+/// The file `member-awaited` tells a case that the released controller
+/// found its member running, and the returned status tells it that the
+/// member ended ahead of the controller.
+fn reap(mut member: Child, root: &Path) -> ExitStatus {
     let began = Instant::now();
-    while member.try_wait().unwrap().is_none() {
+    loop {
+        if let Some(status) = member.try_wait().unwrap() {
+            return status;
+        }
+        let awaited = root.join("member-awaited");
+        if !awaited.exists() {
+            fs::write(awaited, "the controller waits for its member").unwrap();
+        }
         assert!(
             began.elapsed() < Duration::from_secs(5),
             "the member outlives its release by five seconds"
@@ -284,10 +295,11 @@ fn act(mode: Mode, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<C
                 fs::write(root.join("alive"), began.elapsed().as_nanos().to_string()).unwrap();
                 std::thread::sleep(PAUSE);
             }
-            if let Some(member) = member {
-                reap(member);
-            }
-            fs::write(root.join("exit-marker"), "controller released itself").unwrap();
+            let behind = member.map_or_else(String::new, |member| {
+                format!(" behind its member ({})", reap(member, root))
+            });
+            let marker = format!("controller released itself{behind}");
+            fs::write(root.join("exit-marker"), marker).unwrap();
         }
         Mode::Marker | Mode::Transient => {
             let marker = hold(&flag("--custody"));
@@ -391,6 +403,8 @@ fn a_lane_starts_this_case_as_the_controller() {
             }
             std::thread::sleep(PAUSE);
         }
+        let id = member.id().to_string();
+        fs::write(root.join("member-id"), id).unwrap();
         member
     });
     let argv = serde_json::to_string(&words).unwrap();

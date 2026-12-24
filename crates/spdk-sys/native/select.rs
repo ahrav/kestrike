@@ -2,11 +2,15 @@
 //! Selection normalizes the install's include root, so a relocated install
 //! matches the record of the same headers, and [`prefixes`] gives the two
 //! prefixes the header digest of such an install is taken with.
+//! [`install_patches`] reads the build record that the controlled build left
+//! in the install itself, which is no install record of the checkout.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::string::{String, ToString};
+use std::time::{Duration, Instant};
 use std::vec::Vec;
-use std::{fs, io};
+use std::{fs, io, thread};
 
 /// Stands in for the install's include root in a normalized target line.
 pub const INCLUDE_ROOT: &str = "-I<includedir>";
@@ -21,6 +25,15 @@ pub const INSTALLS: &str = "installs";
 /// The directory of generated outputs under `src/generated`.
 pub const OUTPUTS: &str = "outputs";
 
+/// The file under `src/generated` that each writer of an install record locks exclusively and
+/// the build locks shared through [`shared`].
+pub const LOCK: &str = "lock";
+
+/// The build uses a 60-second deadline when polling for the shared lock. [`shared`] reports a
+/// timeout if an attempt at or after the deadline still blocks. A writer holds the lock across
+/// its record's write, its rename and the sweep.
+pub const LOCK_WAIT: Duration = Duration::from_secs(60);
+
 const TARGET: &str = "Target: ";
 const SANITIZER: &str = "Sanitizer: ";
 const HEADER_DIGEST: &str = "Header digest: ";
@@ -33,6 +46,22 @@ const LINEAGE: [&str; 2] = ["Source: ", "Patches: "];
 /// `build.txt` holds these lines, and [`lineage`] refuses a record that
 /// holds one.
 const MEASUREMENT: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
+/// The directory of an install's build record, under the install's prefix:
+/// `native/install.sh build` writes the receipt `build.txt` there, and no
+/// other writer.
+const RECORD_DIRECTORY: &str = "/share/spdk-sys";
+/// The name of an install's library directory under its prefix, with the
+/// slash ahead of it, as the controlled build installs it.
+const LIB: &str = "/lib";
+/// The most bytes of an install's build record that [`install_patches`]
+/// takes, 1 MiB: the controlled build writes about ten kilobytes.
+const RECORD_BYTES_MAX: usize = 1 << 20;
+/// Linux's `O_NONBLOCK` on x86-64 and AArch64, the architectures the crate's
+/// install records name: the standard library holds no constant for it, and
+/// the crate has no dependency that does. A host other than Linux, where
+/// the flag has another value, opens without it.
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0o4000;
 
 /// The controlled native build's record of an install's source and patch
 /// set: `values[i]` is the value of the `LINEAGE[i]` line.
@@ -92,6 +121,191 @@ pub fn lineage(text: &str) -> Result<Option<Lineage>, String> {
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split(['\n', '\r'])
+}
+
+/// The prefix that `pkg-config` printed for the `prefix` variable of an
+/// install's libdpdk metadata: `printed` without its final line feeds and
+/// otherwise byte for byte. Text that is no UTF-8 names no prefix.
+fn prefix_text(printed: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(printed).ok()?;
+    Some(text.trim_end_matches('\n'))
+}
+
+/// The directory that holds the build record of the install whose archives
+/// the build links, or `None` for an install that has none: `printed` is
+/// what `pkg-config` printed for the `prefix` variable of the install's
+/// libdpdk metadata, read as [`prefix_text`] reads it, and `libdir` its
+/// library directory as printed. The directory is [`RECORD_DIRECTORY`] under
+/// a prefix that opens with a slash and whose [`LIB`] is `libdir` byte for
+/// byte, the layout of a controlled build: a record under a prefix whose
+/// archives stand elsewhere is no record of the linked archives, and an
+/// empty or a relative prefix names a place outside any install.
+pub fn record_directory(printed: &[u8], libdir: &str) -> Option<String> {
+    let prefix = prefix_text(printed).filter(|prefix| prefix.starts_with('/'))?;
+    (libdir.strip_suffix(LIB) == Some(prefix)).then(|| std::format!("{prefix}{RECORD_DIRECTORY}"))
+}
+
+/// The file of an install's build record in `directory`, the install's
+/// [`record_directory`].
+pub fn record_file(directory: &str) -> String {
+    std::format!("{directory}/build.txt")
+}
+
+/// Opens the regular file at `path` for reading, or gives `None` for an entry
+/// of another type. The path's type is read first, so a FIFO that stands
+/// there is never opened; [`opened`] then opens the path and reads the type
+/// again of the opened file, which the caller reads from: an entry exchanged
+/// for another behind the first read is not read unchecked, and on Linux a
+/// FIFO so exchanged is not waited on.
+///
+/// # Errors
+///
+/// The system's error for a path whose type is not read or that is not
+/// opened.
+pub fn regular(path: &Path) -> io::Result<Option<fs::File>> {
+    if !fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    opened(path)
+}
+
+/// Opens `path` for reading and hands the opened file on only where that
+/// file itself is a regular file: `None` for a directory, a FIFO or a
+/// device that the path names at the open, whatever it named before. On
+/// Linux the open does not wait at a FIFO, where a plain open would wait for
+/// a writer; on every other host, the build script's among them, the open
+/// is a plain one behind the same two checks of the type, and a FIFO
+/// exchanged in behind the path's check is waited on there.
+///
+/// Two limits stand on Linux as well. A device exchanged in behind the
+/// path's check reaches its driver's open ahead of the check of the opened
+/// file. A regular file under another process's write lease is not opened,
+/// which is an error here: it gives no digest of an install's record and
+/// fails the build where the file is a patch.
+///
+/// # Errors
+///
+/// The system's error for a path that is not opened or an opened file whose
+/// type is not read.
+pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
+    let opened = options.open(path)?;
+    Ok(opened.metadata()?.is_file().then_some(opened))
+}
+
+/// Locks [`LOCK`] of the generated tree `root` shared and returns the locked file. Dropping the
+/// file releases the lock.
+///
+/// Each output remains available for as long as a record names it, and from a reader's read of
+/// its record through that reader's last read of the output. Each writer of a record,
+/// `regenerate.sh` and `native/install.sh record`, holds [`LOCK`] exclusively across its
+/// record's write, its rename and the sweep of unnamed outputs. A reader holds it shared across
+/// its reads, so each sweep runs before the first of them or after the last.
+///
+/// The reader opens [`LOCK`] for reading alone, so a build in a read-only checkout takes the
+/// lock.
+///
+/// # Errors
+///
+/// `shared` propagates system errors from opening or locking [`LOCK`]; a tree without the file
+/// gives [`io::ErrorKind::NotFound`]. It returns [`io::ErrorKind::InvalidInput`] for a
+/// non-regular entry at [`LOCK`] and [`io::ErrorKind::TimedOut`] if a shared-lock attempt
+/// returns `WouldBlock` and the subsequent deadline check finds that `wait` has elapsed.
+pub fn shared(root: &Path, wait: Duration) -> io::Result<fs::File> {
+    let path = root.join(LOCK);
+    let file = regular(&path)?.ok_or_else(|| {
+        let reason = std::format!("{} is no regular file", path.display());
+        io::Error::new(io::ErrorKind::InvalidInput, reason)
+    })?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock_shared() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                let reason = std::format!("a writer holds {} after {wait:?}", path.display());
+                return Err(io::Error::new(io::ErrorKind::TimedOut, reason));
+            }
+        }
+    }
+}
+
+/// What an install's build record states of the build that made it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Recorded {
+    /// The digest of the patch set the controlled build applied: the value
+    /// of the record's one `Patches: ` line.
+    pub patches: String,
+    /// The record's `Archive: ` lines in its order, each ended by one line
+    /// feed: the checksums of the library archives the controlled build
+    /// installed. A record that holds no such line gives no byte.
+    pub archives: String,
+}
+
+/// What the build record of an install states, `file`, which is `build.txt`
+/// in the install's [`record_directory`] or the file that name resolves to:
+/// the digest of the patch set that the
+/// controlled build applied, the value of the record's one line that opens
+/// with `Patches: `, 64 lowercase
+/// hexadecimal digits, and its `Archive: ` lines. A line ends at a line feed, with a carriage return
+/// ahead of it dropped, so a carriage return elsewhere stays in its line.
+/// `None` is an install that gives no digest: one without the record, which
+/// no controlled build made, a record that is no regular file or is not
+/// read, one of more than [`RECORD_BYTES_MAX`] bytes, one that holds no such
+/// line or several, and a line of another value. The function reads no more
+/// of a record than that bound and one byte, into one buffer of that size,
+/// from the file [`regular`] opened.
+pub fn install_patches(file: &Path) -> Option<Recorded> {
+    use io::Read as _;
+    let opened = regular(file).ok()??;
+    // The byte above the bound tells a longer record from one of the bound's bytes.
+    let mut bytes = Vec::with_capacity(RECORD_BYTES_MAX + 1);
+    let mut bounded = opened.take(RECORD_BYTES_MAX as u64 + 1);
+    bounded.read_to_end(&mut bytes).ok()?;
+    if bytes.len() > RECORD_BYTES_MAX {
+        return None;
+    }
+    let record = String::from_utf8(bytes).ok()?;
+    let mut stated = record
+        .lines()
+        .filter_map(|line| line.strip_prefix(LINEAGE[1]));
+    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    let digest = stated
+        .next()
+        .filter(|value| value.len() == 64 && value.bytes().all(digit))?;
+    let measured = record
+        .lines()
+        .filter(|line| line.starts_with(MEASUREMENT[3]));
+    let archives = measured.map(|line| std::format!("{line}\n")).collect();
+    stated.next().is_none().then(|| Recorded {
+        patches: digest.to_string(),
+        archives,
+    })
+}
+
+/// The install's digest as the build hands it to the library: `patches`,
+/// the record's, where the record describes the archives the build links,
+/// and `None` where it does not. `measured` is the value of
+/// `SPDK_SYS_ARCHIVES` as the environment holds it, by which the lane that
+/// starts the build states the SHA-256 of the `Archive: ` lines it measured
+/// of the install's library directory, and `archives` the SHA-256 of the
+/// record's own [`Recorded::archives`], `None` for a record that holds no
+/// such line. The two are held to one digest wherever the variable is set.
+/// With the variable unset nothing states the linked archives, and the
+/// record is bound to them by its place under the install's prefix alone.
+/// The variable is read as Cargo keys a rerun on it, as text: a value that
+/// is no UTF-8 reads as unset, so one key of Cargo's gives one result.
+pub fn agreed(patches: String, archives: Option<&str>, measured: Option<&OsStr>) -> Option<String> {
+    match measured.and_then(OsStr::to_str) {
+        Some(measured) => (archives == Some(measured)).then_some(patches),
+        None => Some(patches),
+    }
 }
 
 /// The target line an install record holds for an install of `target`
@@ -180,10 +394,7 @@ pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Opt
 /// the parent of an include root without that space, and both then take the
 /// digest of the raw bytes. Text that is no UTF-8 names no prefix.
 pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
-    let prefix = std::str::from_utf8(printed)
-        .ok()
-        .map(|text| text.trim_end_matches('\n'));
-    match prefix.and_then(|prefix| prefixes(prefix, includedir, recorded)) {
+    match prefix_text(printed).and_then(|prefix| prefixes(prefix, includedir, recorded)) {
         Some([install, record]) => std::vec!["--prefixes", install, record, includedir],
         None => std::vec![includedir],
     }
@@ -234,7 +445,12 @@ pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
     let mut recorded = Vec::new();
     for entry in fs::read_dir(root.join(INSTALLS))? {
         let record = entry?.path();
-        let text = fs::read_to_string(&record)?;
+        let mut text = String::new();
+        let mut opened = regular(&record)?.ok_or_else(|| {
+            let reason = std::format!("{} is no regular file", record.display());
+            io::Error::new(io::ErrorKind::InvalidData, reason)
+        })?;
+        io::Read::read_to_string(&mut opened, &mut text)?;
         let line = |prefix: &str| {
             text.lines()
                 .find(|line| line.starts_with(prefix))
@@ -252,10 +468,20 @@ pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
                 std::format!("{}: {reason}", record.display()),
             )
         })?;
+        let output = value(OUTPUT)?;
+        let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        if output.len() != 16 || !output.bytes().all(digit) {
+            let reason = std::format!(
+                "{} names the output `{}`, which is no 16 lowercase hexadecimal digits",
+                record.display(),
+                output.escape_default()
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
         recorded.push(Install {
             target: line(TARGET)?.to_string(),
             header_digest: value(HEADER_DIGEST)?,
-            output: value(OUTPUT)?,
+            output,
             record,
             lineage,
         });

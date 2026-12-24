@@ -276,7 +276,9 @@ fn restart_refusals_read_their_check_store_class_and_next_step() {
 /// volume. A coverage page fenced by a later tenure's activated session shows the same and names a stop, while a
 /// fence above the own session that no tenure can activate (an exhausted generation, a candidate epoch) is page
 /// damage and keeps the restart, as a malformed page does. A retention failure after a lost bump reply reports its
-/// own label, its original's unknown class and its flip request.
+/// own label, its original's unknown class and its flip request. A page cap that the record checks refuse ahead of
+/// the bump reads the label of the fence's refusal of it with a stop, where the fence's refusal behind the bump
+/// reads the same-host restart.
 #[test]
 fn fresh_refusals_read_their_check_store_class_and_next_step() {
     let after_bump = [
@@ -402,6 +404,19 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
             Some(StoreClass::Refused)
         )
     );
+    let page_cap = crate::storage::page_coverage::FencingRefusal::PageCap;
+    for (check, next) in [
+        (fresh::Check::PageCap, RecoveryNext::Stop),
+        (fresh::Check::Fencing(page_cap), RecoveryNext::Restart),
+    ] {
+        let refused = fresh::Refused { check, flip: None };
+        let recovery = reported_refusal(RecoveryKind::Fresh, RecoveryRefusal::from(&refused));
+        assert_eq!(
+            (recovery.check, recovery.next, recovery.store),
+            (Some(RecoveryCheck::Fencing), Some(next), None),
+            "{refused:?}"
+        );
+    }
 }
 
 /// The initial status contains only an attempt count of zero. Each `start` increments the count until it reaches
@@ -562,6 +577,54 @@ fn each_check_variant_reads_the_label_of_its_name() {
     for label in super::super::CHECKS {
         assert!(labels.contains(label), "{label:?} has no producing check");
     }
+    // The `Reach` of the restart and of the fresh first acquisition reads `Records` and carries no store class.
+    let reach = crate::failover::records::Reach::Instance;
+    let of_restart = restart::Refused {
+        check: restart::Check::Reach(reach),
+        flip: None,
+        recovery: None,
+    };
+    let of_fresh = fresh::Refused {
+        check: fresh::Check::Reach(reach),
+        flip: None,
+    };
+    let labels = [
+        RecoveryCheck::from(&of_restart.check),
+        RecoveryCheck::from(&of_fresh.check),
+    ];
+    assert_eq!(labels, [RecoveryCheck::Records; 2]);
+    for refusal in [
+        RecoveryRefusal::from(&of_restart),
+        RecoveryRefusal::from(&of_fresh),
+    ] {
+        assert_eq!(
+            (refusal.check, refusal.store),
+            (RecoveryCheck::Records, None)
+        );
+    }
+    let past = crate::failover::restart::tests::past_limit(2);
+    let past_limits = [
+        RecoveryRefusal::from(&restart::Refused {
+            check: restart::Check::PastLimit(past),
+            flip: None,
+            recovery: None,
+        }),
+        RecoveryRefusal::from(&takeover::Refused {
+            check: takeover::Check::PastLimit(past),
+            recovery: None,
+        }),
+        RecoveryRefusal::from(&fresh::Refused {
+            check: fresh::Check::PastLimit(past),
+            flip: None,
+        }),
+    ];
+    for refusal in past_limits {
+        assert_eq!(
+            (refusal.check, refusal.next, refusal.store),
+            (RecoveryCheck::Records, RecoveryNext::Stop, None),
+            "a record past the last LSN reads records and stops"
+        );
+    }
 }
 
 fn census<C: core::fmt::Debug>(
@@ -615,6 +678,7 @@ fn restart_checks(
             None,
         ),
         (restart::Check::SuffixOnly, None),
+        (restart::Check::Named, None),
         (restart::Check::Local(Local::Absent), None),
         (restart::Check::Driver(Driver::LiveQueues), None),
         (restart::Check::Ready(failed), None),
@@ -708,6 +772,7 @@ fn takeover_checks(
             None,
         ),
         (takeover::Check::SuffixOnly, None),
+        (takeover::Check::Named, None),
     ]
 }
 
@@ -911,7 +976,7 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
         let (label, store) = match &check {
             C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
             C::Deposed => (RecoveryCheck::Deposed, None),
-            C::Reach(_) => (RecoveryCheck::Records, None),
+            C::Reach(_) | C::PastLimit(_) => (RecoveryCheck::Records, None),
             C::Fresh => (RecoveryCheck::Fresh, None),
             C::Restart => (RecoveryCheck::Restart, None),
             C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),

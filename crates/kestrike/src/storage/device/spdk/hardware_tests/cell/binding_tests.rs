@@ -400,6 +400,262 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(other), Vec::<String>::new());
     let unclosed = concat!("use crate::", "{soak::Draw, storage::{Volume");
     assert_eq!(names(unclosed), ["Draw"]);
+    let behind = concat!("return/**/r#\"\\\"#; let dir = crate::", "soak::STORE_DIR;");
+    assert_eq!(
+        names(&uncommented(behind, true)),
+        ["STORE_DIR"],
+        "a path behind a raw string that stands directly behind a block comment"
+    );
+}
+
+/// In `cell`, direct references to `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run`, and `UnitDone::Written` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
+#[test]
+fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
+    let held = outside_head_form(concat!(
+        "a();\nsuper::binding::head_form",
+        "! { x.checkpoint_run(); { y(); } }\nb();\n"
+    ));
+    assert_eq!(held, "a();\nsuper::binding::\nb();\n");
+    let body = |inside: &str| format!("super::binding::head_form{} {{ {inside} }}\n", '!');
+    let correct = [
+        body("let brace = \"}\"; x.checkpoint_run();"),
+        body("let (open, close) = ('{', b'}'); x.stage_unit_run(run);"),
+        body("let raw = r#\"}\"}\"#; /* } */ x.checkpoint_run(); // }\n"),
+        "if values.write_join == 0 {}\n".to_owned(),
+        "let said = \"// volume.write_join = join; x.checkpoint_run()\";\n".to_owned(),
+        "// x.checkpoint_run()\n/* y.stage_unit_run( /* */ */ z();\n".to_owned(),
+        "fn lent<'a>(held: &'a str) -> &'a str { held }\n".to_owned(),
+        body("return/* note */r#\"a\"}\"#;"),
+    ];
+    for source in correct {
+        assert_eq!(head_only(&source), [""; 0], "{source}");
+    }
+    let direct = [
+        ("values.write_join = 4096;\n".to_owned(), ".write_join ="),
+        (
+            "let members = report.write_members;\n".to_owned(),
+            ".write_members",
+        ),
+        (
+            "let slashes = \"//\"; x.checkpoint_run();\n".to_owned(),
+            ".checkpoint_run()",
+        ),
+        (
+            "let quote = '\"'; x.stage_unit_run(run);\n".to_owned(),
+            ".stage_unit_run(",
+        ),
+        (
+            body("let brace = \"}\";") + "x.checkpoint_run();\n",
+            ".checkpoint_run()",
+        ),
+        (
+            "return/**/r#\"\\\"#; x.checkpoint_run();\n".to_owned(),
+            ".checkpoint_run()",
+        ),
+    ];
+    for (source, item) in direct {
+        assert_eq!(head_only(&source), [item], "{source}");
+    }
+    let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
+    let scanned: Vec<(String, String)> = cell_sources()
+        .into_iter()
+        .filter(|(name, _)| !own.contains(&name.as_str()) && !name.starts_with("binding/"))
+        .collect();
+    assert!(scanned.len() > 40, "{}", scanned.len());
+    for directory in ["owner_tests/", "measure/"] {
+        let read = scanned.iter().any(|(name, _)| name.starts_with(directory));
+        assert!(read, "{directory}: the walk reads each subdirectory");
+    }
+    let mut named = Vec::new();
+    for (name, text) in &scanned {
+        let found = head_only(text).into_iter();
+        named.extend(found.map(|item| format!("{name}: {item}")));
+    }
+    assert_eq!(named, Vec::<String>::new());
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let (head, start) = (
+        uncommented(include_str!("binding.rs"), false),
+        uncommented(include_str!("binding_start.rs"), false),
+    );
+    let forward = "volume.write_join = join;";
+    let control = format!("// {forward}\n/* {forward}\n/* */ */\nkept();\n");
+    let control = uncommented(&control, false);
+    assert_eq!(control.trim(), "kept();", "a forward in a comment");
+    let quoted = format!("let slashes = \"//\"; {forward} let star = \"/*\";\n");
+    assert_eq!(
+        uncommented(&quoted, false),
+        quoted,
+        "a forward between two string literals"
+    );
+    for item in [
+        forward,
+        "volume.checkpoint_run()",
+        "volume.stage_unit_run(",
+        "UnitDone::Written { slot, unit, count }",
+        "(report.writes_submitted, report.write_members)",
+    ] {
+        assert_eq!(head.contains(item), head_form, "{item}");
+        assert!(!start.contains(item), "{item}");
+    }
+}
+
+const HEAD_ONLY: [&str; 7] = [
+    ".write_members",
+    ".write_join =",
+    "volume.write_join",
+    "volume().write_join",
+    ".checkpoint_run()",
+    ".stage_unit_run(",
+    "UnitDone::Written {",
+];
+
+/// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
+fn head_only(source: &str) -> Vec<&'static str> {
+    let text = outside_head_form(&uncommented(source, true));
+    let names = |item: &&str| {
+        let assigns = |at: usize| !text[at + item.len()..].starts_with('=');
+        let mut places = text.match_indices(*item).map(|(at, _)| at);
+        places.any(|at| !item.ends_with(" =") || assigns(at))
+    };
+    HEAD_ONLY.into_iter().filter(names).collect()
+}
+
+/// `outside_head_form` counts braces to find the end of each `head_form` body. Callers must supply text in which every brace is a token.
+fn outside_head_form(text: &str) -> String {
+    let opening = concat!("head_form", "! {");
+    let (mut kept, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find(opening) {
+        kept.push_str(&rest[..at]);
+        let body = &rest[at + opening.len() - 1..];
+        let mut depth = 0_i32;
+        let end = body.char_indices().find(|&(_, c)| {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            c == '}' && depth == 0
+        });
+        let end = end.map(|(at, _)| at + 1).expect("a head_form body closes");
+        rest = &body[end..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// `cell_sources` pairs source text with paths relative to the `cell` directory, including paths in subdirectories.
+fn cell_sources() -> Vec<(String, String)> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    const ENTRIES: usize = 1024;
+    const BYTES: u64 = 4 << 20;
+    let open = |path: &std::path::Path, flags: i32| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).custom_flags(libc::O_NOFOLLOW | flags);
+        options.open(path)
+    };
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let root = open(&cell, libc::O_DIRECTORY).expect("the cell's directory");
+    let (mut held, mut sources, mut seen) = (vec![(String::new(), root)], Vec::new(), 0);
+    while let Some((prefix, directory)) = held.pop() {
+        let through = format!("/proc/self/fd/{}", directory.as_raw_fd());
+        let through = std::path::Path::new(&through);
+        for entry in std::fs::read_dir(through).unwrap() {
+            seen += 1;
+            assert!(seen <= ENTRIES, "above {ENTRIES} entries");
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().expect("a UTF-8 name");
+            let (kind, path) = (entry.file_type().unwrap(), through.join(&name));
+            let name = format!("{prefix}{name}");
+            assert!(!kind.is_symlink(), "{name}: a symbolic link");
+            if kind.is_dir() {
+                let below = open(&path, libc::O_DIRECTORY);
+                held.push((format!("{name}/"), below.expect("a subdirectory")));
+            } else if name.ends_with(".rs") {
+                let file = open(&path, libc::O_NONBLOCK).expect("a source");
+                let stated = file.metadata().unwrap();
+                let regular = stated.is_file() && stated.len() <= BYTES;
+                assert!(regular, "{name}: no regular file of at most {BYTES} bytes");
+                let mut text = String::new();
+                file.take(BYTES + 1).read_to_string(&mut text).unwrap();
+                assert!(text.len() as u64 <= BYTES, "{name}: above {BYTES} bytes");
+                sources.push((name, text));
+            }
+        }
+    }
+    sources.sort();
+    sources
+}
+
+/// `uncommented` strips line comments and nested block comments, and keeps `//` and `/*` inside a string or character literal as the literal's text. With `blank` set it also drops the text between each literal's quotes.
+fn uncommented(source: &str, blank: bool) -> String {
+    let (mut code, mut rest, mut depth) = (String::new(), source, 0_usize);
+    while let Some(next) = rest.chars().next() {
+        let before = source[..source.len() - rest.len()].chars().next_back();
+        let taken = if rest.starts_with("/*") {
+            depth += 1;
+            2
+        } else if depth > 0 {
+            let closes = rest.starts_with("*/");
+            depth -= usize::from(closes);
+            if closes { 2 } else { next.len_utf8() }
+        } else if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if let Some((open, len, close)) = literal(rest, before) {
+            let kept = if blank { open } else { len - close };
+            code.push_str(&rest[..kept]);
+            code.push_str(&rest[len - close..len]);
+            len
+        } else {
+            code.push(next);
+            next.len_utf8()
+        };
+        rest = &rest[taken..];
+    }
+    code
+}
+
+/// For a string or character literal at the start of `rest`, `literal` returns three byte counts: opening delimiter length (through the quote), total literal length, and closing delimiter length. `literal` recognizes `b`, `c`, or `r` as a prefix only at an identifier boundary, determined by the preceding character `before`.
+fn literal(rest: &str, before: Option<char>) -> Option<(usize, usize, usize)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let prefixes = ["br", "cr", "b", "c", "r"].into_iter();
+    let mut lens = (prefixes.filter(|prefix| rest.starts_with(prefix))).map(str::len);
+    let prefix = match before.is_some_and(word) {
+        true => 0,
+        false => lens.next().unwrap_or(0),
+    };
+    let raw = rest[..prefix].ends_with('r');
+    let hashes = rest[prefix..].bytes().take_while(|byte| *byte == b'#');
+    let hashes = if raw { hashes.count() } else { 0 };
+    let open = prefix + hashes + 1;
+    let quote = rest[prefix + hashes..].chars().next()?;
+    if raw && quote == '"' {
+        let closing = format!("\"{}", "#".repeat(hashes));
+        let end = rest[open..].find(&closing).map(|at| open + at);
+        return Some(match end {
+            Some(end) => (open, end + closing.len(), closing.len()),
+            None => (open, rest.len(), 0),
+        });
+    }
+    if raw || !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let mut inside = rest[open..].char_indices();
+    if quote == '\'' {
+        let (_, first) = inside.clone().next()?;
+        let closed = rest[open + first.len_utf8()..].starts_with('\'');
+        if first != '\\' {
+            return closed.then_some((open, open + first.len_utf8() + 1, 1));
+        }
+    }
+    let mut escaped = false;
+    let end = inside.find(|&(_, c)| {
+        let ends = !escaped && c == quote;
+        escaped = !escaped && c == '\\';
+        ends
+    });
+    Some(match end {
+        Some((at, _)) => (open, open + at + 1, 1),
+        None => (open, rest.len(), 0),
+    })
 }
 
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
@@ -419,36 +675,38 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "forward_single_reach",
     ];
     const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
-    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/storage/device/spdk/hardware_tests/cell");
     let mut named = std::collections::BTreeSet::new();
     let mut head_forms = std::collections::BTreeMap::new();
-    for entry in std::fs::read_dir(&cell).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    let sources = cell_sources();
+    for (name, text) in &sources {
         let form = ["binding.rs", "binding_start.rs"];
-        if !name.ends_with(".rs") || form.contains(&name.as_str()) {
+        if form.contains(&name.as_str()) || name.starts_with("binding/") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).unwrap();
         let uses = text.matches(concat!("head_form", "!")).count();
         if uses > 0 {
             head_forms.insert(name.clone(), uses);
         }
-        named.extend(soak_names(&text));
+        named.extend(soak_names(&outside_head_form(&uncommented(text, true))));
     }
-    let reach = std::fs::read_to_string(cell.join("owner_tests/reach.rs")).unwrap();
-    let uses = reach.matches(concat!("head_form", "!")).count();
-    head_forms.insert("owner_tests/reach.rs".to_owned(), uses);
+    let reach = sources
+        .iter()
+        .find(|(name, _)| name == "owner_tests/reach.rs");
+    let reach = reach
+        .map(|(_, text)| text.as_str())
+        .expect("the reach cases");
     let held: std::collections::BTreeSet<String> =
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
         ("exercise_tests.rs".to_owned(), 1),
-        ("owner_tests.rs".to_owned(), 2),
+        ("measure_tests.rs".to_owned(), 1),
+        ("merge_tests.rs".to_owned(), 1),
+        ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
+        ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
     ]
     .into();
@@ -607,6 +865,52 @@ fn the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume() {
     let spare = crate::storage::CpuSet::from_cpus(&[3, 200]).unwrap();
     let placed = super::binding::volume_on(spare, 1 << 20, 64, 4);
     assert_eq!(placed.recovery.cpus, spare);
+}
+
+#[test]
+fn the_recovery_report_s_peak_of_warm_reads_is_read_in_the_binding_file_alone() {
+    let read = concat!("recovery_report().warm_reads", "_peak");
+    let names = |text: &str| {
+        let dense: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        dense.contains(read)
+    };
+    let (report, member) = read.split_once('.').unwrap();
+    for sample in [
+        format!("let peak = Some(volume.{read});"),
+        format!("let peak = volume\n    .{report}\n    .{member};"),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "super::binding::warm_reads_peak(warm.volume())",
+        "let warm = volume.recovery_report().warm;",
+        "assert_eq!((record.open, peak), (Opened::Warm, Some(reads)));",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["owner.rs", "owner_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let forms = ["binding.rs", "binding_start.rs"];
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| !forms.contains(&path.as_str()) && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        let defined = text.matches("fn warm_reads_peak<").count();
+        assert_eq!(defined, 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `warm_reads_peak` | ").count(), 1);
+    assert!(!names(start), "binding_start.rs");
+    assert_eq!(names(head), head != start, "binding.rs");
 }
 
 #[test]
@@ -774,8 +1078,10 @@ const SOAK: &str = "soak";
 const INSTALL: &str = "install";
 const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
+const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
+const PEAK: &str = "peak";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -901,8 +1207,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures.
-const REPLACEMENTS: [(&str, &str, &str); 56] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
+const REPLACEMENTS: [(&str, &str, &str); 63] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1064,6 +1370,50 @@ const REPLACEMENTS: [(&str, &str, &str); 56] = [
         TENURE,
         concat!("    storage.pool().capture_membership", "_guard()\n"),
         concat!("    storage.pool().capture_membership", "_lock()\n"),
+    ),
+    (
+        RUN,
+        concat!("    volume.write_join = join;\n", "    Ok(())\n"),
+        concat!(
+            "    let _ = volume;\n",
+            "    match join {\n",
+            "        0 => Ok(()),\n",
+            "        _ => Err(\"write_join: the start form joins no checkpoint units\".to_owned()),\n",
+            "    }\n",
+        ),
+    ),
+    (
+        RUN,
+        concat!("    let _ = join;\n", "    true\n"),
+        "    join == 0\n",
+    ),
+    (
+        RUN,
+        "    volume.checkpoint_run()\n",
+        concat!("    let _ = volume;\n", "    1\n"),
+    ),
+    (
+        RUN,
+        "    volume.stage_unit_run(possible, stage, (unit, count))\n",
+        concat!(
+            "    match count {\n",
+            "        1 => volume.stage_unit_write(possible, stage, unit),\n",
+            "        _ => Err(crate::storage::UnitRefused::Range),\n",
+            "    }\n",
+        ),
+    ),
+    (
+        RUN,
+        "    crate::storage::UnitDone::Written { slot, unit, count }\n",
+        concat!(
+            "    let _ = count;\n",
+            "    crate::storage::UnitDone::Written { slot, unit }\n",
+        ),
+    ),
+    (
+        RUN,
+        "    (report.writes_submitted, report.write_members)\n",
+        "    (report.writes_submitted, report.writes_submitted)\n",
     ),
     (
         VERDICT,
@@ -1682,6 +2032,11 @@ const REPLACEMENTS: [(&str, &str, &str); 56] = [
             "_on(cpus, payload, units, slots)\n",
         ),
         FIXTURE_START,
+    ),
+    (
+        PEAK,
+        concat!("    Some(volume.recovery_report().warm_reads", "_peak)\n",),
+        concat!("    let _ = volume;\n", "    None\n"),
     ),
     (
         SOAK,
@@ -2818,7 +3173,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let built =
         format!("release=\"$({units}cargo test --locked -p kestrike --lib --release --no-run \\");
     let built_tail = "  2>&1 | built)\"";
-    let run = format!("{units}cargo test --locked -p kestrike --lib --release -- \\");
+    let cases = if first { "--lib" } else { "--test cell_unit" };
+    let run = format!("{units}cargo test --locked -p kestrike {cases} --release -- \\");
     let binder = format!(
         "binder=\"$({units}cargo build --locked --release -p kestrike --bin kestrike-bind \\"
     );
@@ -4636,7 +4992,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
         .replacen(copy, "", 1)
         .replace("$start-$head", "$head-$head")
-        .replace(UNITS, "");
+        .replace(UNITS, "")
+        .replacen(" --lib -- storage::", " --test cell_unit -- storage::", 1)
+        .replacen(" --lib --release -- ", " --test cell_unit --release -- ", 1);
     let own_tail = tail(later).replacen(own, "\n", 1);
     let part = |text: &str, from: &str, to: &str| {
         let at = text.find(from).unwrap_or_else(|| panic!("{from}"));
@@ -9335,7 +9693,7 @@ fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_fo
     let body = function(first, "unarmed");
     assert_eq!(body, function(later, "unarmed"));
     assert_eq!(body.lines().count(), 8);
-    for (block, units) in [(first, UNITS), (later, "")] {
+    for (block, units, cases) in [(first, UNITS, "--lib"), (later, "", "--test cell_unit")] {
         let lines = commands(block);
         let calls: Vec<usize> = (0..lines.len())
             .filter(|&at| lines[at].starts_with("unarmed "))
@@ -9346,7 +9704,7 @@ fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_fo
             _ => panic!("{} calls of unarmed", calls.len()),
         };
         let around = |at: usize| (lines[at - 1], lines[at], lines[at + 1]);
-        let run = format!("{units}cargo test --locked -p kestrike --lib --release -- \\");
+        let run = format!("{units}cargo test --locked -p kestrike {cases} --release -- \\");
         assert_eq!(
             around(release),
             (
@@ -9935,8 +10293,16 @@ impl Bound {
         std::fs::read(mappings_path(&held)).unwrap()
     }
 
+    /// # Panics
+    ///
+    /// `renew` panics if the reset reports any lines. When the reset encounters the directory held by `state_dir`, it preserves the directory and reports `<path>: the walk keeps this directory`.
     pub(crate) fn renew(&self, dir: &std::path::Path, made: bool) {
-        renew(&self.scratch, dir, made);
+        let left = (self.scratch).renewed_keeping(dir, made, &self.state_dir);
+        assert!(
+            left.is_empty(),
+            "the reset of {} left {left:?}",
+            dir.display()
+        );
     }
 
     pub(crate) fn overrides(&self) -> (String, String) {
@@ -9945,12 +10311,57 @@ impl Bound {
     }
 
     pub(crate) fn record(&self) -> Option<Vec<u8>> {
-        match std::fs::read(mappings_path(&self.state)) {
-            Ok(record) => Some(record),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => panic!("the mappings record: {error}"),
-        }
+        standing_record(&self.state)
     }
+}
+
+pub(crate) fn standing_record(state: &std::path::Path) -> Option<Vec<u8>> {
+    match super::binding::read_bytes(&mappings_path(state), 1 << 20, |_| true) {
+        Ok(record) => Some(record),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the mappings record: {error}"),
+    }
+}
+
+#[test]
+fn a_bound_fixture_s_reset_keeps_the_state_directory_it_holds_at_its_name_and_below_a_stand_in() {
+    let bound = Bound::on("nvme");
+    let state = bound.state.clone();
+    let before = listing(&bound.held());
+    assert!(
+        !before.is_empty(),
+        "premise: the held state directory's records"
+    );
+    let keeps = "the walk keeps this directory";
+    let refused = |held_at: &std::path::Path| {
+        let reset = std::panic::AssertUnwindSafe(|| bound.renew(&state, false));
+        let told = std::panic::catch_unwind(reset);
+        let told = told.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+        let line = format!("{}: {keeps}", held_at.display());
+        let left = format!("the reset of {} left {:?}", state.display(), [line]);
+        assert_eq!(told, Err(Some(left)), "the held directory at {held_at:?}");
+        assert_eq!(listing(&bound.held()), before, "the held state directory");
+    };
+    refused(&state);
+    super::state::installed(&state, &bound.state_dir).expect("the held directory at its name");
+    let aside = state.with_extension("aside");
+    std::fs::rename(&state, &aside).unwrap();
+    super::owner_tests::private(&state);
+    std::fs::rename(&aside, state.join("inner")).unwrap();
+    refused(&state.join("inner"));
+    std::fs::rename(state.join("inner"), &aside).unwrap();
+    std::fs::write(state.join("stand-in"), b"made").unwrap();
+    bound.renew(&state, false);
+    let gone = std::fs::symlink_metadata(&state).map(drop);
+    let gone = gone.map_err(|error| error.kind());
+    assert_eq!(
+        gone,
+        Err(io::ErrorKind::NotFound),
+        "the stand-in at the name"
+    );
+    std::fs::rename(&aside, &state).unwrap();
+    let behind = listing(&bound.held());
+    assert_eq!(behind, before, "the held state directory behind the reset");
 }
 
 pub(crate) const UNRESTORED: &str = "(null)\n";
@@ -10501,8 +10912,11 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 }
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
+const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
+const LENT_TO: &str = "a handoff on another mount";
 
-/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes.
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until the child is reaped.
+/// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and starts its child with no `LENT` in its environment.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
     let passed = format!("passed {id}");
@@ -10527,7 +10941,10 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
         Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let child = crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, &[]);
+    let lent = (what == LENT_TO).then(Scratch::new);
+    let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
+    let child =
+        crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
     let outcome = child.finish(deadline);
     match &outcome {
@@ -10548,7 +10965,7 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
         "storage::device::spdk::hardware_tests::cell::binding_tests::",
         "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
     );
-    let what = "a handoff on another mount";
+    let what = LENT_TO;
     in_namespaces(id, what, a_mounted_handoff_is_refused);
 }
 
@@ -10556,7 +10973,10 @@ fn a_mounted_handoff_is_refused() -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     let _quiet = spawn_quiet();
-    let bound = Bound::on("nvme");
+    let lent = std::env::var_os(LENT).expect("the parent lends its child a root");
+    let bound = Bound::under(Scratch::under(std::path::Path::new(&lent)), "nvme");
+    let (under, lent) = (bound.scratch.path().parent(), std::path::Path::new(&lent));
+    assert_eq!(under, Some(lent), "the fixture stands under the lent root");
     let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
     let aside = bound.scratch.path().join("aside");
     std::fs::create_dir(&aside).unwrap();
@@ -16196,6 +16616,31 @@ fn a_bound_fixture_whose_root_names_another_directory_writes_its_records_into_th
         "a path beside the state: {held:?}"
     );
     assert!(bound.state.join("exact").is_file(), "the state path itself");
+}
+
+#[test]
+fn each_block_of_the_recipe_runs_the_cell_s_cases_in_the_target_that_builds_them() {
+    let [first, later] = blocks();
+    let cell = "storage::device::spdk::hardware_tests::cell::";
+    for (block, units, cases) in [(first, UNITS, "--lib"), (later, "", "--test cell_unit")] {
+        let runs: Vec<&str> = commands(block)
+            .into_iter()
+            .filter(|line| line.contains("cargo test ") && line.contains(" -- "))
+            .filter(|line| !line.ends_with(" --list"))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                format!("  cargo test --locked -p kestrike {cases} -- {cell}"),
+                format!("{units}cargo test --locked -p kestrike {cases} --release -- \\"),
+            ]
+        );
+    }
+    let root = include_str!("mod.rs");
+    assert!(
+        root.contains("    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };"),
+        "the tree's unit_test! hands the cases of cell/ to cell_unit"
+    );
 }
 
 const LATER_TREES: &str =

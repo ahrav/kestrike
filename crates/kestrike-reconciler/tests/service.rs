@@ -15,6 +15,16 @@
 #[path = "../src/fixture.rs"]
 mod fixture;
 
+#[path = "../../kestrike/src/scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "the fixture makes its directories under the system temporary directory with `own_dir` alone"
+)]
+mod scratch;
+
+#[path = "../../kestrike/src/bind/local_fs.rs"]
+mod local_fs;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,7 +39,7 @@ use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
 use kestrike::failover::report::Members;
-use kestrike::failover::report::status::{CLASSES, StatusKey, StatusReader, StoreAlarm};
+use kestrike::failover::report::status::{CLASSES, SCHEMA, StatusKey, StatusReader, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{
     Instance, ListedVolumeState, VolumeCondition, VolumeMemory, VolumeStatus,
@@ -40,7 +50,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
-use kestrike_reconciler::{config, process, run, signal};
+use kestrike_reconciler::{config, part, process, run, signal};
 use serde_json::{Value, json};
 
 /// Names the scratch directory of the case that runs this binary as its child.
@@ -55,6 +65,38 @@ const PAUSED_TICK: usize = 3;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
+/// The format 2 fixture contains a watermark with marks.
+const MARKED: &[u8] =
+    include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v2.marks");
+/// The soft file size limit of the `limited` cases, in bytes.
+const LIMIT: u64 = 64;
+
+fn stage_marked(state: &Path) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(state.join("watermark.tmp"))
+        .unwrap();
+    file.write_all(MARKED).unwrap();
+}
+
+/// `Some(bytes)` sets the process's soft file size limit to the lesser of `bytes` and the hard limit; `None` sets
+/// it to the hard limit.
+fn file_size_limit(bytes: Option<u64>) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` fills before `setrlimit` reads it.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit), 0);
+        limit.rlim_cur = bytes.map_or(limit.rlim_max, |bytes| bytes.min(limit.rlim_max));
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
+    }
+}
 
 fn binary(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
@@ -376,13 +418,63 @@ mod init {
         fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
-        let named = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
-        assert!(stderr(&second).contains(named), "{}", stderr(&second));
+        let named = format!(
+            "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; with the \
+             service stopped, move each kept staging entry aside by hand",
+            state.display()
+        );
+        assert!(stderr(&second).contains(&named), "{}", stderr(&second));
         assert_eq!(fs::read(state.join("watermark")).unwrap(), recorded);
         assert_eq!(
             fs::read(state.join("watermark.tmp")).unwrap(),
             b"a cut watermark"
         );
+    }
+
+    #[test]
+    fn an_init_whose_write_back_passes_the_file_size_limit_exits_4_naming_the_kept_stage() {
+        use std::os::unix::process::CommandExt;
+
+        let scratch = Scratch::new("init-limited");
+        let config = scratch.config(|_| {});
+        let first = command("init", &config);
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let state = scratch.path().join("state");
+        let recorded = fs::read(state.join("watermark")).unwrap();
+        stage_marked(&state);
+        let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        limited.args(["init".as_ref(), "--config".as_ref(), config.as_os_str()]);
+        // SAFETY: between `fork` and `exec` the closure calls `signal`, `getrlimit` and `setrlimit`, which change
+        // the child's SIGXFSZ disposition and soft file size limit.
+        unsafe {
+            limited.pre_exec(|| {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                    || libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = LIMIT.min(limit.rlim_max);
+                match libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            })
+        };
+        let second = limited.output().unwrap();
+        let said = stderr(&second);
+        assert_eq!(second.status.code(), Some(4), "{:?}: {said}", second.status);
+        let named = format!(
+            "kept the staging entry \"watermark.tmp\" in {}: its read failed: it holds marks and the \
+             write-back of the log \"watermark\" beside it failed: File too large (os error 27)",
+            state.display()
+        );
+        assert!(said.contains(&named), "{said}");
+        assert_eq!(fs::read(state.join("watermark")).unwrap(), recorded);
+        assert_eq!(fs::read(state.join("watermark.tmp")).unwrap(), MARKED);
     }
 
     /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
@@ -519,6 +611,14 @@ mod runs {
                 fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
                 None
             }
+            "limited" => {
+                stage_marked(&state);
+                // SAFETY: `SIGXFSZ` accepts `SIG_DFL` as a disposition.
+                let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+                assert_ne!(set, libc::SIG_ERR);
+                file_size_limit(Some(LIMIT));
+                None
+            }
             "linked" => {
                 fs::hard_link(state.join("watermark"), scratch.join("second-name")).unwrap();
                 None
@@ -575,6 +675,9 @@ mod runs {
             signal::boot_us()
         };
         let exit = run::serve(&service, opener, instances, volumes, clock);
+        if scenario == "limited" {
+            file_size_limit(None);
+        }
         let record = json!({ "exit": format!("{exit:?}"), "calls": *log.borrow() });
         fs::write(scratch.join("calls.json"), record.to_string()).unwrap();
         std::process::exit(i32::from(exit.code()));
@@ -634,6 +737,33 @@ mod runs {
         }
     }
 
+    #[test]
+    fn a_run_prints_the_schema_it_seals_once_ahead_of_its_first_status_line() {
+        let scratch = Scratch::new("schema-line");
+        let mut child = spawn(&scratch, "steady");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let printed: Vec<&str> = (stdout.lines())
+            .filter_map(|line| line.split_once("status_schema="))
+            .map(|(_, schema)| schema)
+            .collect();
+        assert_eq!(printed, [SCHEMA.to_string()], "{stdout}");
+        let at = |mark: &str| stdout.find(mark).unwrap();
+        assert!(at("status_schema=") < at("tick="), "{stdout}");
+        let state = scratch.path().join("state");
+        for sealed in [
+            scratch.path().join("sealed-1"),
+            scratch.path().join("sealed-2"),
+            state.join("status.sealed"),
+        ] {
+            let bytes = fs::read(&sealed).unwrap();
+            assert_eq!(bytes[..4], *b"RSTS", "{}", sealed.display());
+            assert_eq!(bytes[4..6], SCHEMA.to_be_bytes(), "{}", sealed.display());
+        }
+    }
+
     /// Each of the three ticks printed one status line and published a document and a sealed status that the
     /// status reader accepts in sequence, whose zone part counts the document's shards, classes, blockers, sources,
     /// census and warm-up hold. Each document's `overran` holds when its duration passes the 50 ms `tick_us`, and the
@@ -674,7 +804,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(4));
+            assert_eq!(document["format"], json!(5));
             assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));
@@ -713,6 +843,8 @@ mod runs {
                 ),
                 "{document}"
             );
+            assert_eq!(shards[0]["ticks"], json!(tick), "{document}");
+            assert_eq!(shards[1].get("ticks"), None, "{document}");
             assert_eq!(shards[1]["state"], json!("Initial"), "{document}");
             assert_eq!(
                 (&shards[0]["class"], &shards[1]["class"]),
@@ -726,6 +858,7 @@ mod runs {
             assert_eq!(part.zone, Zone(1));
             assert_eq!(part.tick, tick as u64);
             assert_eq!(part.classes.iter().sum::<u32>() as usize, shards.len());
+            assert_eq!(document["part"], part::view(part), "{document}");
             for (class, counted) in CLASSES.iter().zip(part.classes) {
                 let named = json!(format!("{class:?}"));
                 let rows = shards.iter().filter(|shard| shard["class"] == named);
@@ -1055,6 +1188,23 @@ mod runs {
     }
 
     #[test]
+    fn a_run_whose_write_back_passes_the_file_size_limit_exits_4_before_the_table_opens() {
+        let scratch = Scratch::new("limited");
+        let mut child = spawn(&scratch, "limited");
+        assert_eq!(exit_code(&mut child), Some(4));
+        let (exit, calls) = calls(&scratch);
+        assert!(
+            exit.as_str().unwrap().starts_with("State(Staging"),
+            "{exit}"
+        );
+        assert!(calls.is_empty(), "{calls:?}");
+        let state = scratch.path().join("state");
+        assert_eq!(fs::read(state.join("watermark.tmp")).unwrap(), MARKED);
+        let recorded = Watermark::default().encode().unwrap();
+        assert_eq!(fs::read(state.join("watermark")).unwrap(), recorded);
+    }
+
+    #[test]
     fn a_watermark_that_fails_to_load_exits_4_before_the_table_opens() {
         let scratch = Scratch::new("malformed");
         let mut child = spawn(&scratch, "malformed");
@@ -1269,6 +1419,13 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Stopped"));
         assert_eq!(calls, ["DescribeTable"]);
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        assert!(!stdout.contains("tick="), "{stdout}");
+        assert!(
+            !scratch.path().join("state").join("status.sealed").exists(),
+            "the run sealed no status"
+        );
+        assert!(!stdout.contains("status_schema="), "{stdout}");
     }
 }
 

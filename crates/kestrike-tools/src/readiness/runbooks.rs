@@ -266,8 +266,8 @@ fn kept<T: Clone>(
 /// `ctx`, `None` while the catalog is absent. Each entry of [`read_index`], whose parse bounds its
 /// nesting, passes through
 /// [`check_entry`] in list order with one [`Seen`] and `sources`. `ctx.root` and the root of `sources`
-/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo, the lister
-/// and the Python command on the conditions [`check_entry`] and [`check_sections`] state.
+/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo and the lister
+/// on the conditions [`check_entry`] and [`check_sections`] state.
 /// [`readme_text`] reads the README at `ctx.root` and [`check_sections`] checks the index's sections
 /// list, each at most once: on first request or after entry processing for an index that holds an
 /// entry or a section. An entry with a stale reason reads `STALE`. The reasons are each stale reason,
@@ -527,8 +527,8 @@ fn crossed(
 /// the pin `runbooks_sha256`, which [`optional_file`] reads under [`INPUT_LIMIT`], with a new
 /// [`Seen`]. After reading the runbook, `entry_digest` reads the README only if the runbook cites
 /// anchors. It reads the index only after all cited anchors resolve. `root` and the root of `sources`
-/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo, the lister
-/// and the Python command on the conditions [`check_sections`] states.
+/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo and the lister
+/// on the conditions [`check_sections`] states.
 ///
 /// # Errors
 ///

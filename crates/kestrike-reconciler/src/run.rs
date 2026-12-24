@@ -13,6 +13,9 @@
 //! WATERMARK: a tick after which the store client reads withdrawn ends the run with [`Exit::Withdrawn`], after the
 //! tick's status names the client `ClientWithdrawn`; a publish failure on that tick, or a failed read of the
 //! clock for the tick's end, is reported on standard error and the exit stays [`Exit::Withdrawn`].
+//!
+//! SCHEMA-LINE: the run prints `status_schema=<n>` ([`status::schema_line`]) once, ahead of the status line of the
+//! first tick whose sealed status it published. `<n>` is the schema of that status.
 
 use std::fmt;
 use std::fs::File;
@@ -138,7 +141,7 @@ where
     I: InstanceSource,
     V: VolumeSource,
 {
-    if let Err(error) = signal::install() {
+    if let Err(error) = signal::install().and_then(|()| kestrike::soak::limits_as_errors()) {
         return Exit::Open(format!("signal handlers: {error}"));
     }
     let state = match State::open(&service.state) {
@@ -202,6 +205,7 @@ where
         Ok(writer) => writer,
         Err(error) => return Exit::Open(format!("the status writer's nonce draw: {error:?}")),
     };
+    let mut announced = false;
     let directory_path = config.directory.clone();
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
     let origin = match loop_us(&mut clock, 0) {
@@ -209,6 +213,7 @@ where
         Err(exit) => return exit,
     };
     let mut previous: Option<u64> = None;
+    let mut unread = status::Unread::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -241,12 +246,17 @@ where
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
         };
-        let context = status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us);
         let status = tick.survey.status();
-        let document = status::document(status, &context);
+        let runs = unread.count(status);
+        let context =
+            status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us, runs);
+        let document = status::document(status, &tick.part, &context);
         let alarm = context.alarm;
         match status::publish(state, &document, sealed.as_deref().ok()) {
             Ok(()) => {
+                if sealed.is_ok() && !std::mem::replace(&mut announced, true) {
+                    let _ = writeln!(std::io::stdout(), "{}", status::schema_line());
+                }
                 let _ = writeln!(std::io::stdout(), "{}", status::line(status, &context));
             }
             Err(error) if alarm == StoreAlarm::Clear => return Exit::State(StateError::Io(error)),

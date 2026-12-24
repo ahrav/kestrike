@@ -1,11 +1,16 @@
-//! Each case reads a scratch top that holds the registry of the checkout this crate stands in,
-//! whose root is two directories above `CARGO_MANIFEST_DIR`, beside that checkout's inventory and
-//! catalog with the case's edits.
+//! Each case that calls `planted` reads a scratch top that holds the registry of the checkout
+//! this crate stands in, whose root is two directories above `CARGO_MANIFEST_DIR`, beside the
+//! inventory and the catalog that the case gives it, most often that checkout's with the
+//! case's edits.
+//! The case of a strict read whose parse finds no room reads one file alone, which it writes
+//! into an empty scratch top.
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
-//! The two cases of the Quint upload, the case of its path list and the case of the `blocked`
-//! mapping, read a scratch top that holds a workflow and a Quint declaration alone, and the
-//! second removes the declaration for its last answers. The case of the path list reads the
-//! checkout's workflow first.
+//! The cases of a citation's place read the checkout itself.
+//! The case of the `saved-join-only` list and the case of the `blocked` mapping read a scratch
+//! top that holds a workflow and a Quint declaration alone, and the second removes the
+//! declaration for its last answers. The first reads the checkout's workflow first. The case of
+//! the path list as the runner and the upload action read it reads a scratch top that holds a
+//! workflow alone.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -21,14 +26,17 @@ use std::time::{Duration, Instant};
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::{
-    Checkout, QUINT, WORKFLOW, limited, quint_shards_uploaded, read_strict, saved_join_only,
+    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, limited, quint_shards_uploaded,
+    read_strict, saved_join_only,
 };
-use crate::json::{self, Value};
+use crate::heap::{self, refusals};
+use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::selector::{READ_BYTES, load_inventory, read_committed};
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::records::{keyed, malformed};
 use crate::verify_receipts::shared::READ_LIMIT;
+use crate::verify_receipts::test_support::{ROOM, no_room, wide};
 
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTRY: &str = "scripts/test-registry.json";
@@ -582,8 +590,9 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
     }
 }
 
-/// An `evidence-quint` upload step up to its path list, with the name and the `path: |` line the
-/// admission reads, in the committed workflow's form and at its indentation.
+/// A stand-in for the `evidence-quint` upload step up to its path list: the name and the
+/// `path: |` line, which the admission reads, in the committed workflow's form and at its
+/// indentation.
 const AHEAD_OF_LIST: &str = "      - name: Evidence
         uses: actions/upload-artifact@v4
         with:
@@ -593,9 +602,9 @@ const AHEAD_OF_LIST: &str = "      - name: Evidence
           path: |
 ";
 
-/// What stands behind the path list in the committed workflow, at its indentation: the step's
-/// next key, and the step that uploads the raw shards of a refused judgment, whose own path is
-/// the shards directory.
+/// A stand-in for what stands behind the path list in the committed workflow: a next key of
+/// the step at the `path` key's indentation, and a later step that uploads the raw shards of a
+/// refused judgment, whose own path is the shards directory.
 const BEHIND_LIST: &str = "          retention-days: 90
       - name: Raw shards of a refused judgment
         uses: actions/upload-artifact@v4
@@ -607,13 +616,40 @@ const BEHIND_LIST: &str = "          retention-days: 90
 ";
 
 /// A workflow whose `evidence-quint` upload lists each of `paths` below the join's evidence
-/// directory, with what stands behind the list in the committed workflow.
+/// directory, as [`listed_workflow`] writes a list, with [`BEHIND_LIST`] behind the list also
+/// where `paths` holds no path.
 fn quint_workflow(paths: &[&str]) -> String {
-    let listed: String = paths
+    let list: String = paths
         .iter()
-        .map(|path| format!("            ${{{{ steps.prepare.outputs.path }}}}/{path}\n"))
+        .map(|path| format!("${{{{ steps.prepare.outputs.path }}}}/{path}\n"))
         .collect();
-    format!("{AHEAD_OF_LIST}{listed}{BEHIND_LIST}")
+    let mut workflow = listed_workflow(&list);
+    if paths.is_empty() {
+        workflow.push_str(BEHIND_LIST);
+    }
+    workflow
+}
+
+/// A workflow whose `evidence-quint` upload lists the text `list`, with the committed list's
+/// indentation ahead of each of its lines, so a line that opens with blanks stands deeper
+/// than that list. A list that ends with a newline has [`BEHIND_LIST`] behind it, and a list
+/// that ends with none ends the file.
+fn listed_workflow(list: &str) -> String {
+    let mut workflow = AHEAD_OF_LIST.to_owned();
+    for line in list.split_inclusive('\n') {
+        workflow.push_str("            ");
+        workflow.push_str(line);
+    }
+    if list.ends_with('\n') {
+        workflow.push_str(BEHIND_LIST);
+    }
+    workflow
+}
+
+/// `joined` is [`saved_join_only`] over `catalog` with a parse of the Quint declaration of its
+/// own, as one admission of the checkout at `top` makes it.
+fn joined(top: &Path, catalog: &Value) -> Result<Vec<Text>, Fault> {
+    saved_join_only(top, &QuintDeclaration::new(top), catalog, &[])
 }
 
 /// The admission reads the upload of the Quint join's evidence by the text of its path list
@@ -635,7 +671,7 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     let uploaded = |top: &Path| quint_shards_uploaded(top).map_err(|fault| fault.to_string());
     assert_eq!(uploaded(&checkout()), Ok(true));
     let scratch = Scratch::new("verify-receipts-admit");
-    let [workflow, declaration] = [WORKFLOW, QUINT].map(|name| scratch.0.join(name));
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
     for file in [&workflow, &declaration] {
         fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
     }
@@ -680,12 +716,12 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     for (paths, answered) in shapes {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
         assert_eq!(uploaded(&scratch.0), Ok(answered), "{paths:?}");
-        let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
+        let named = joined(&scratch.0, &catalog).expect("the records are read");
         let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
         assert_eq!(named, wanted, "{paths:?}");
     }
-    let listed = "            ${{ steps.prepare.outputs.path }}";
-    let appended = format!("{AHEAD_OF_LIST}{listed}/receipt.json\n{listed}shards\n{BEHIND_LIST}");
+    let listed = "${{ steps.prepare.outputs.path }}";
+    let appended = listed_workflow(&format!("{listed}/receipt.json\n{listed}shards\n"));
     fs::write(&workflow, appended).expect("the workflow is written");
     assert_eq!(uploaded(&scratch.0), Ok(false));
     // A `}}` inside a single-quoted string ends no expression, and a doubled quote stands for
@@ -699,10 +735,10 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
         ("${{ format('}}/shards", false),
     ];
     for (line, answered) in quoted {
-        let listed = format!("{AHEAD_OF_LIST}            {line}\n{BEHIND_LIST}");
+        let listed = listed_workflow(&format!("{line}\n"));
         fs::write(&workflow, listed).expect("the workflow is written");
         assert_eq!(uploaded(&scratch.0), Ok(answered), "{line}");
-        let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
+        let named = joined(&scratch.0, &catalog).expect("the records are read");
         let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
         assert_eq!(named, wanted, "{line}");
     }
@@ -720,22 +756,212 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     );
 }
 
+/// The admission answers for a path list as the workflow's runner ends an expression and as
+/// the upload action trims a listed line, in three forms. A final entry that ends the file
+/// with no newline is an entry, behind another entry and alone, whatever it names. An
+/// expression ends at its first `}}` outside a single-quoted string, on whichever line of
+/// the list that stands: a line inside a quoted string is no entry, whether the leading
+/// expression or one behind a name holds the string and whether or not that expression ends
+/// in the list, and the name is what stands behind the leading expression's end on that
+/// end's line. The action trims each listed line as JavaScript's `trim` does, which drops
+/// U+FEFF, behind a final entry and behind one ahead of another, and keeps U+0085.
+/// The answers are of the list's text. The list ends at the first line that opens with no
+/// expression or stands shallower than its first line: a key of the step at the `path` key's
+/// depth ends it, with the directory in the key's value and a final newline or none behind
+/// that value. A line ends at a line feed, which the read also gives for a carriage return,
+/// and at no other character; each list here is written with line feeds alone.
+/// Thirteen lists hold the read to its rule beside those: the name starts at a byte offset,
+/// a quote opens a string only inside an expression, a blank inside the line stays part of
+/// the name, a blank outside ASCII behind the name does not, a name ahead of an expression
+/// with no end in the list stays a name, the name runs to the end of its line, through an
+/// expression behind it, a line end inside an expression gives the expression that opens
+/// behind it no listed line, the walk goes on behind a line that holds a second expression
+/// and behind a name whose expression ends on a later line, a comment or an exclusion that
+/// names the directory is no entry, a comment ends the list ahead of an entry behind it, and
+/// a line deeper than the list's first line stays in the list.
+/// A `path` key with no list behind it is no upload step of the form the admission reads,
+/// whether the step's next key behind it opens with a name or with an expression: a key at
+/// the `path` key's depth that opens with an expression is no entry, and neither is the line
+/// of its value that names the directory, with a final newline or none behind it. A list
+/// whose first line is blank, a comment, an exclusion or a path behind no expression is no
+/// such step either.
+#[test]
+fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let workflow = scratch.0.join(WORKFLOW);
+    fs::create_dir_all(workflow.parent().expect("a directory")).expect("the directory is made");
+    let lists = [
+        // A final entry with no newline: the directory behind another entry, the directory
+        // alone, another name alone, and a name below another directory that ends in
+        // `/shards`.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n${{ env.EVIDENCE }}/shards",
+            true,
+        ),
+        ("${{ env.EVIDENCE }}/shards", true),
+        ("${{ env.EVIDENCE }}/receipt.json", false),
+        ("${{ env.EVIDENCE }}/archive/shards", false),
+        // A second line inside a quoted string: of a leading expression that ends on a line
+        // that opens otherwise, of one that ends on a third line that opens with `${{`, and of
+        // an expression behind a name, whose own end has `/shards` behind it or stands on a
+        // line that opens otherwise. A leading expression holds its string in a comparison
+        // and gives the directory, as `&&` gives its second operand behind a first that holds.
+        (
+            "${{ env.EVIDENCE != '\n${{ env.EVIDENCE }}/shards\n' && env.EVIDENCE }}/receipt.json\n",
+            false,
+        ),
+        (
+            "${{ env.EVIDENCE != '\n${{ env.EVIDENCE }}/shards\n${{ ' && env.EVIDENCE }}/receipt.json\n",
+            false,
+        ),
+        (
+            "${{ env.EVIDENCE }}/receipt.json${{ format('\n${{ env.EVIDENCE }}/shards\n${{ ') }}/shards\n",
+            false,
+        ),
+        (
+            "${{ env.EVIDENCE }}/receipt.json${{ format('\n${{ env.EVIDENCE }}/shards\n') }}\n",
+            false,
+        ),
+        // An expression that ends on its second line, behind a quoted `}}`.
+        (
+            "${{ env.EVIDENCE != '}}\n${{ ' && env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        // The action's trim of each line drops a run of U+FEFF and a blank, ahead of another
+        // entry and behind the list's last name, and it keeps U+0085. The no of the third row
+        // follows that trim: the line break that a YAML reader of the workflow makes of U+0085
+        // is not modelled.
+        (
+            "${{ env.EVIDENCE }}/shards\u{feff} \u{feff}\n${{ env.EVIDENCE }}/receipt.json\n",
+            true,
+        ),
+        ("${{ env.EVIDENCE }}/shards\u{feff} \u{feff}\n", true),
+        ("${{ env.EVIDENCE }}/shards\u{85}\n", false),
+        // U+00A0 behind the list's last name, a blank outside ASCII.
+        ("${{ env.EVIDENCE }}/shards\u{a0}\n", true),
+        // A character of two bytes ahead of the `}}`.
+        ("${{ env.EVIDENCE || '\u{e9}' }}/shards\n", true),
+        // A quote in a name, outside every expression.
+        (
+            "${{ env.EVIDENCE }}/it's.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        // A blank between the expression's end and the separator.
+        ("${{ env.EVIDENCE }} /shards\n", false),
+        // The directory ahead of an expression that ends on a line that opens otherwise.
+        (
+            "${{ env.EVIDENCE }}/shards\n${{ env.EVIDENCE != '\n' && env.EVIDENCE }}/receipt.json\n",
+            true,
+        ),
+        // An expression behind the name, on the name's line.
+        ("${{ env.EVIDENCE }}/shards${{ github.run_id }}\n", false),
+        // An expression that opens behind the end of one that runs over a line end.
+        ("${{ format('\n${{ ') }}${{ env.EVIDENCE }}/shards\n", false),
+        // The directory on a line of its own behind a line that holds a second expression, and
+        // behind a name whose expression ends on a later line than it opens.
+        (
+            "${{ env.EVIDENCE }}/receipt-${{ github.run_id }}.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        (
+            "${{ env.EVIDENCE != '}}\n${{ ' && env.EVIDENCE }}/receipt.json\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+        // A comment that names the directory, behind a listed line.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n# ${{ env.EVIDENCE }}/shards\n",
+            false,
+        ),
+        // An entry that names the directory behind a comment. The no is the read's own: it
+        // ends the list at the comment, where the upload action passes over a comment and
+        // reads the entry behind it.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n# a note\n${{ env.EVIDENCE }}/shards\n",
+            false,
+        ),
+        // An exclusion that names the directory, behind a listed line.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n!${{ env.EVIDENCE }}/shards\n",
+            false,
+        ),
+        // A line two blanks deeper than the list's first line, and the directory on a line
+        // back at the first line's depth.
+        (
+            "${{ env.EVIDENCE }}/receipt.json\n  ${{ env.EVIDENCE }}/pins.txt\n${{ env.EVIDENCE }}/shards\n",
+            true,
+        ),
+    ];
+    let no_step = "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads";
+    // Each list stands at its own depths behind the `path` key, which stands ten blanks deep.
+    let stepped: [(&str, Result<bool, &str>); 4] = [
+        // A key of the step's inputs at the `path` key's depth, behind a list of one entry at
+        // the committed list's depth. The key's value names the directory, and the list ends
+        // ahead of the key, with a final newline behind the value and with none.
+        (
+            "            ${{ env.EVIDENCE }}/receipt.json\n          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards\n",
+            Ok(false),
+        ),
+        (
+            "            ${{ env.EVIDENCE }}/receipt.json\n          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards",
+            Ok(false),
+        ),
+        // The same key behind a `path` key with no list: the key's line is no entry, so the
+        // step holds no list, with a final newline behind the key's value and with none.
+        (
+            "          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards\n",
+            Err(no_step),
+        ),
+        (
+            "          ${{ 'note' }}: >-\n            ${{ env.EVIDENCE }}/shards",
+            Err(no_step),
+        ),
+    ];
+    let mut differing = Vec::new();
+    let mut held = |written: String, list: &str, wanted: Result<bool, &str>| {
+        fs::write(&workflow, written).expect("the workflow is written");
+        let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
+        if said != wanted.map_err(str::to_owned) {
+            differing.push(format!("{list:?} answers {said:?}, not {wanted:?}"));
+        }
+    };
+    for (list, answered) in lists {
+        held(listed_workflow(list), list, Ok(answered));
+    }
+    for (list, wanted) in stepped {
+        held(format!("{AHEAD_OF_LIST}{list}"), list, wanted);
+    }
+    // The step's next key stands behind a `path` key with no list, and a valid entry that
+    // names the directory stands behind each first line that is no entry.
+    assert_eq!(quint_workflow(&[]), format!("{AHEAD_OF_LIST}{BEHIND_LIST}"));
+    held(quint_workflow(&[]), "", Err(no_step));
+    for first in [
+        "",
+        "# a note",
+        "!${{ env.EVIDENCE }}/pins.txt",
+        "receipt.json",
+    ] {
+        let list = format!("{first}\n${{{{ env.EVIDENCE }}}}/shards\n");
+        held(listed_workflow(&list), &list, Err(no_step));
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
 /// The admission holds the `blocked` mapping of the Quint declaration to the lane's own
 /// validation whatever the upload lists. A mapping that names an undeclared case, an empty
 /// gate, or a case beside no `tests` member is the same fault under an upload that lists the
 /// shards directory as under one that lists the saved files alone, with no Quint record in the
-/// catalog. So is a declaration that stands and holds no JSON text, or a list in an object's
-/// place. A checkout with no declaration is admitted under an upload that lists the
-/// directory and names no record.
+/// catalog. So is a declaration that stands and holds no JSON text, a list in an object's place,
+/// or an object that repeats a member, which the lane's judge refuses to read. A checkout with
+/// no declaration is admitted under an upload that lists the directory and names no record.
 #[test]
 fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
     let scratch = Scratch::new("verify-receipts-admit");
-    let [workflow, declaration] = [WORKFLOW, QUINT].map(|name| scratch.0.join(name));
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
     for file in [&workflow, &declaration] {
         fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
     }
     let catalog = json::parse(r#"{"records": []}"#).expect("a catalog");
-    let named = |top: &Path| saved_join_only(top, &catalog, &[]).map_err(|fault| fault.to_string());
+    let named = |top: &Path| joined(top, &catalog).map_err(|fault| fault.to_string());
     let undeclared = "Crash: the blocked mapping names an undeclared case or empty gate";
     let malformed = [
         (
@@ -763,7 +989,14 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
             );
         }
     }
-    let unread = [("{", "Crash: unreadable "), ("[]", "AttributeError: ")];
+    let unread = [
+        ("{", "Crash: unreadable "),
+        ("[]", "AttributeError: "),
+        (
+            r#"{"tests": [], "blocked": {}, "blocked": {}}"#,
+            "Crash: unreadable ",
+        ),
+    ];
     for (declared, opening) in unread {
         fs::write(&declaration, declared).expect("the declaration is written");
         for paths in lists {
@@ -777,4 +1010,155 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
         assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
     }
+}
+
+/// A valid file whose parse finds no room is a crash that names the file and the reservation:
+/// under the thread's limit the reader is refused the one reservation of the file's wide
+/// array, and with the limit lifted the same file is read. The control is a file that is no
+/// JSON ahead of its wide array, which is the crash of its own fault under the limit, on no
+/// refused request, and without it. The crash names the file and the parser's reservation, so
+/// the case rejects a split form that words a refused reservation as a file that is no
+/// document, or that leaves the reservation out of its sentence.
+#[test]
+fn a_strict_read_whose_parse_finds_no_room_is_a_crash_of_the_file_and_the_reservation() {
+    let scratch = Scratch::new("verify-receipts-admit-no-room");
+    let catalog = |first: &str| format!(r#"{{"records": [], "samples": {}}}"#, wide(first, "0"));
+    let path = scratch.0.join("catalog.json");
+    let shown = path.display();
+    let read = || {
+        let read = read_strict(&scratch.0, "catalog.json", limited);
+        read.map(|read| matches!(read, Value::Object(_)))
+            .map_err(|fault| fault.to_string())
+    };
+
+    fs::write(&path, catalog("0")).expect("the catalog is written");
+    let fault = format!("Crash: unreadable {shown}: {}", no_room(&catalog("0")));
+    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    assert_eq!(read(), Ok(true));
+
+    fs::write(&path, catalog("NaN")).expect("the catalog is written");
+    let blamed = Err(format!(
+        "Crash: unreadable {shown}: holds NaN, which is no JSON value"
+    ));
+    assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed.clone(), 0));
+    assert_eq!(read(), blamed);
+}
+
+/// [`saved_join_only`] judges the parse its command lends, whatever stands at the
+/// declaration's path by then, under an upload that lists the shards directory and under one
+/// that does not. The parse is taken first here, as the catalog's lookup takes it, and the
+/// file is changed behind it. A declaration whose mapping withholds no record is replaced by
+/// one whose mapping withholds the catalog's one record behind a gate: the check still names
+/// that record where the upload does not list the directory, where a check that chose the ids
+/// from a read of its own would name none. It is then replaced by one whose mapping holds an
+/// empty gate, and the check still passes, where a check that held a read of its own to the
+/// lane's validation would end in that gate's fault. A declaration whose mapping holds an empty
+/// gate is then lent and its file removed: the check ends in that gate's fault under either
+/// upload, where a check that looked at the path again would find no declaration under the
+/// upload that lists the directory and pass. No step depends on when the command first asks
+/// Git.
+#[test]
+fn the_saved_join_check_judges_the_lent_parse_whatever_stands_at_its_path_by_then() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    let record = r#"{"id": "joined", "property": "p", "transition": "t", "invariant": "i", "job": "quint", "tests": ["unit::a_case"], "controls": [], "reference": "r"}"#;
+    let catalog = json::parse(&format!(r#"{{"records": [{record}]}}"#)).expect("a catalog");
+    let passed = r#"{"tests": ["unit::a_case"], "blocked": {}}"#;
+    let withheld = r#"{"tests": ["unit::a_case"], "blocked": {"unit::a_case": "a gate"}}"#;
+    let refused = r#"{"tests": ["unit::a_case"], "blocked": {"unit::a_case": ""}}"#;
+    let lent = |text: &str| {
+        fs::write(&declaration, text).expect("the declaration is written");
+        let lent = QuintDeclaration::new(&scratch.0);
+        lent.value().expect("the declaration is read");
+        lent
+    };
+    let uploads: [(&[&str], &[&str]); 2] = [
+        (&["receipt.json", "shards"], &[]),
+        (&["receipt.json"], &["joined"]),
+    ];
+    for (paths, named) in uploads {
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        let read = lent(passed);
+        for second in [withheld, refused] {
+            fs::write(&declaration, second).expect("the declaration is replaced");
+            let ids = saved_join_only(&scratch.0, &read, &catalog, &[]);
+            assert_eq!(ids.expect("the lent parse passes"), named, "{paths:?}");
+        }
+        let read = lent(refused);
+        fs::remove_file(&declaration).expect("the declaration is removed");
+        let fault = saved_join_only(&scratch.0, &read, &catalog, &[]);
+        assert_eq!(
+            fault.map_err(|fault| fault.to_string()),
+            Err("Crash: the blocked mapping names an undeclared case or empty gate".to_owned()),
+            "{paths:?}"
+        );
+    }
+}
+
+/// A Quint record of the id `id` that cites the test `test` and whose one control cites the
+/// test `control`.
+fn citing(id: &str, test: &str, control: &str) -> String {
+    format!(
+        r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "quint", "tests": ["{test}"], "controls": [{{"test": "{control}", "violation": "v"}}], "reference": "r"}}"#
+    )
+}
+
+/// `unlisted_join` is [`saved_join_only`] over a catalog of `records`, under an upload that
+/// does not list the shards directory and a declaration that lists the cases `unit::free` and
+/// `unit::held` and whose `blocked` mapping withholds `unit::held` alone.
+fn unlisted_join(records: &[String]) -> Vec<Text> {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    fs::write(&workflow, quint_workflow(&["receipt.json"])).expect("the workflow is written");
+    let declared =
+        r#"{"tests": ["unit::free", "unit::held"], "blocked": {"unit::held": "a gate"}}"#;
+    fs::write(&declaration, declared).expect("the declaration is written");
+    let records = records.join(", ");
+    let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
+    joined(&scratch.0, &catalog).expect("the records are read")
+}
+
+/// A gate withholds a Quint record whose control cites a blocked case, also where no test of
+/// the record does: the record is not named beside the one that cites no blocked case. A check
+/// that read a record's tests and not the tests of its controls would name both.
+#[test]
+fn a_record_that_a_control_s_test_alone_blocks_is_withheld_from_the_saved_join() {
+    let records = [
+        citing("by-control", "unit::free", "unit::held"),
+        citing("free", "unit::free", "unit::free"),
+    ];
+    assert_eq!(unlisted_join(&records), ["free"]);
+}
+
+/// A gate withholds by id: where one record of an id cites a blocked case, no record of that
+/// id is named, whether it stands ahead of the blocked one in the catalog or behind it. A check
+/// that withheld each record by its own citations would name the id twice.
+#[test]
+fn one_blocked_record_withholds_every_record_of_its_id_from_the_saved_join() {
+    let records = [
+        citing("twin", "unit::free", "unit::free"),
+        citing("twin", "unit::held", "unit::free"),
+        citing("twin", "unit::free", "unit::free"),
+        citing("free", "unit::free", "unit::free"),
+    ];
+    assert_eq!(unlisted_join(&records), ["free"]);
+}
+
+/// Records of one id that no gate withholds are each named, in the sorted list. A check that
+/// withheld an id where no record of it cites a blocked case would name neither, and one that
+/// kept one name for an id would name it once.
+#[test]
+fn records_of_one_id_that_no_gate_withholds_are_each_named_in_the_saved_join() {
+    let records = [
+        citing("pair", "unit::free", "unit::free"),
+        citing("ahead", "unit::free", "unit::free"),
+        citing("pair", "unit::free", "unit::free"),
+    ];
+    assert_eq!(unlisted_join(&records), ["ahead", "pair", "pair"]);
 }

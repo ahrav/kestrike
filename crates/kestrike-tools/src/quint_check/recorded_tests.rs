@@ -709,6 +709,8 @@ const MODEL_WITNESSES: [&str; 8] = [
     "extent", "grace", "lookup", "mint", "pool", "reclaim", "register", "report",
 ];
 
+const UNRENDERED_REPLAYS: [&str; 1] = ["loss"];
+
 const SEVEN: [&str; 7] = [
     "episode",
     "identity",
@@ -831,9 +833,11 @@ pub(super) fn sixteen_fields(row: &Value) -> bool {
     row.len() == FIELDS.len() && FIELDS.iter().all(|key| row.get(key).is_some())
 }
 
-/// Compares the recording with the family's cases, argv and input texts read under `top`. The
-/// returned notice lists the checks `compare` skips while the model blob differs.
-fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
+/// Compares the recording with the family's cases, argv and input texts read under `top`.
+/// `compare` subtracts the family's entries in `added_cases.json` from its case set before
+/// comparing the remaining cases. The returned notice lists the checks `compare` skips while the
+/// model blob differs.
+pub(super) fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let entry = DISPATCH
         .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -878,7 +882,12 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     }
     let recorded: Vec<CaseFields> = cases.iter().map(fields).collect();
     let frozen: Vec<_> = recorded.iter().filter(held).collect();
-    let declared: Vec<_> = listed.iter().map(Case::fields).filter(held).collect();
+    let declared: Vec<_> = listed
+        .iter()
+        .map(Case::fields)
+        .filter(|f| !names_tests::added(&f.name))
+        .filter(held)
+        .collect();
     let follows =
         |(declared, frozen): (&&CaseFields, &&CaseFields)| departs(declared, frozen).is_ok();
     if declared.len() != frozen.len() || !declared.iter().zip(&frozen).all(follows) {
@@ -921,6 +930,13 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         };
         let texts = member(input, "texts")?;
         if matches!(texts, Value::Null) {
+            let bound = matches!(DISPATCH.replay_traces(&probe), Ok(Some(_)));
+            if bound && UNRENDERED_REPLAYS.contains(&name) {
+                DISPATCH
+                    .inputs(&probe, &source)
+                    .map_err(|e| format!("{n}: the dispatch refuses the bound replay: {e}"))?;
+                continue;
+            }
             let wanted = format!("{n}: the {name} replay requires committed traces");
             match DISPATCH.inputs(&probe, &source) {
                 Err(refusal) if refusal.to_string() == wanted => continue,
@@ -966,6 +982,24 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         same,
         notice,
     })
+}
+
+#[test]
+fn a_bound_replay_s_recorded_texts_taken_out_fail_the_family_whose_recorder_gave_them() {
+    let document = include_str!("creation_recorded.json");
+    let row = document
+        .lines()
+        .find(|line| line.starts_with(r#"{"name": "creation-replay", "argv""#))
+        .unwrap();
+    let at = row.find(r#""texts": "#).unwrap();
+    let end = row.rfind('}').unwrap();
+    let emptied = format!("{}\"texts\": null{}", &row[..at], &row[end..]);
+    let changed = document.replacen(row, &emptied, 1);
+    assert_ne!(changed, document);
+    assert_eq!(
+        compare(&changed, "creation", &top()).unwrap_err(),
+        "creation-replay: the dispatch gives inputs the recording has none of"
+    );
 }
 
 /// Prints a notice when the checkout's model blob differs from the recorded blob.
@@ -1564,58 +1598,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     let held = RUN_TABLE.iter().filter(|name| !own(name));
     assert!(named.eq(held.copied()), "{RUN_TABLE:?}");
     let dir = Scratch::new("retired-module");
-    modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));
-    for (name, document, rows) in documents {
-        assert!(RUN_TABLE.contains(&name), "{name}");
-        traced(name, &dir.0);
-        let module = format!("quint/{name}_check.py");
-        assert!(!dir.0.join(&module).exists(), "{module}");
-        assert_eq!(
-            compare(document, name, &dir.0).unwrap().rows,
-            rows,
-            "{name}"
-        );
-        let frozen = super::sweep_tests::frozen_blob(&module);
-        let other = flipped(document, &format!("\"{module}\": \""));
-        let pairs = blobs(&other).unwrap();
-        let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
-        assert_ne!(id, frozen, "{name}");
-        assert_eq!(
-            compare(&other, name, &dir.0).unwrap_err(),
-            format!("{module} is blob {frozen}, recorded {id}")
-        );
-    }
-}
-
-#[test]
-fn the_run_table_names_families_of_the_dispatch_in_name_order() {
-    assert!(RUN_TABLE.is_sorted_by(|a, b| a < b), "{RUN_TABLE:?}");
-    let declared: Vec<_> = DISPATCH.0.iter().map(|(family, _)| *family).collect();
-    assert_eq!(RUN_TABLE, declared.as_slice());
-}
-
-#[test]
-fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_their_modules() {
-    let documents = [
-        ("report", include_str!("report_recorded.json"), 56),
-        ("saturation", include_str!("saturation_recorded.json"), 26),
-        ("watermark", include_str!("watermark_recorded.json"), 133),
-        ("window", include_str!("window_recorded.json"), 63),
-    ];
-    let dir = Scratch::new("retired-report-module");
-    let quint = dir.0.join("quint");
-    fs::create_dir(&quint).unwrap();
-    let witnessed = DISPATCH
-        .0
-        .iter()
-        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
-    let own = documents.map(|(name, ..)| format!("{name}.qnt"));
-    let mut models: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
-    models.sort_unstable();
-    models.dedup();
-    for file in models {
-        fs::copy(tree().join(file), quint.join(file)).unwrap();
-    }
+    let quint = modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));
     let listed: Vec<_> = fs::read_dir(&quint)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -1624,13 +1607,14 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     assert_eq!(listed, Vec::<OsString>::new());
     for (name, document, rows) in documents {
         assert!(RUN_TABLE.contains(&name), "{name}");
+        traced(name, &dir.0);
         let module = format!("quint/{name}_check.py");
+        assert!(!dir.0.join(&module).exists(), "{module}");
         let model = quint.join(format!("{name}.qnt"));
         let model_path = format!("quint/{name}.qnt");
         let frozen = super::sweep_tests::frozen_blob(&module);
         let pairs = blobs(document).unwrap();
         let recorded = |wanted: &str| &pairs.iter().find(|(path, _)| path == wanted).unwrap().1;
-        assert_eq!(recorded(&module), frozen, "{name}");
         let same = blob_id::<sha1::Sha1>(&fs::read(&model).unwrap()) == *recorded(&model_path);
         let passed = compare(document, name, &dir.0).unwrap();
         assert_eq!((passed.rows, passed.same), (rows, same), "{name}");
@@ -1642,11 +1626,22 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
+        let entry = DISPATCH.family_checks(&forms::safety(name).unwrap());
+        if !matches!(entry.unwrap().binds_traces, Traces::None) {
+            continue;
+        }
         let tree = fs::read_to_string(&model).unwrap();
         fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
         let drifted = compare(document, name, &dir.0).unwrap();
         assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
     }
+}
+
+#[test]
+fn the_run_table_names_families_of_the_dispatch_in_name_order() {
+    assert!(RUN_TABLE.is_sorted_by(|a, b| a < b), "{RUN_TABLE:?}");
+    let declared: Vec<_> = DISPATCH.0.iter().map(|(family, _)| *family).collect();
+    assert_eq!(RUN_TABLE, declared.as_slice());
 }
 
 #[test]
