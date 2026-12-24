@@ -34,6 +34,7 @@ use super::fixture::{
 };
 use super::host::SysfsKernel;
 use super::lock::{DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, RouteStepLock};
+use crate::exact_child;
 
 /// The listing of the ENI's addresses that a bind's capture reads.
 const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
@@ -74,6 +75,8 @@ const HELD: Duration = Duration::from_secs(60);
 const ALIASED: Duration = Duration::from_secs(10);
 /// The bound of a wait that the case of the wait's end lets run out.
 const SHORT: Duration = Duration::from_millis(200);
+/// The deadline of the case that runs in a process of its own.
+const ALONE: Duration = Duration::from_secs(60);
 
 /// The regular files of the fixture's state directory and device lock
 /// directory that hold a lock, each as its directory and its name, sorted.
@@ -413,33 +416,44 @@ fn a_wait_for_the_route_step_lock_ends_at_its_bound_and_leaves_the_lock_to_its_h
 /// go: a second open file is still refused the lock. The program waits for
 /// one line of input; the case feeds it that line and finishes the run,
 /// which reaps the program, and the lock is then free.
+///
+/// The case runs in a process of its own. That spawn forks, and a forked
+/// child holds every descriptor of its parent until its exec: in the test
+/// executable those are the locks of every case that runs beside this one,
+/// and a case that lets a lock go and takes it again at once would find it
+/// held.
 #[test]
 fn a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_exits() {
-    let fixture = Fixture::new(4096);
-    let locks = fixture.device_locks();
-    let entry = locks.join(ROUTE_STEP_LOCK);
-    let held = || {
-        let refused = |file: fs::File| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
-        fs::File::open(&entry).is_ok_and(refused)
-    };
-    let guard = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
-    let started = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
-        SysfsKernel::spawn_holding("sh", &["-c", "read line"], guard.as_fd())
-            .map_err(|error| error.kind())
+    let id = "bind::route_step_lock_tests::\
+              a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_exits";
+    exact_child::run(id, ALONE, || {
+        let fixture = Fixture::new(4096);
+        let locks = fixture.device_locks();
+        let entry = locks.join(ROUTE_STEP_LOCK);
+        let held = || {
+            let refused =
+                |file: fs::File| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+            fs::File::open(&entry).is_ok_and(refused)
+        };
+        let guard = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+        let started = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
+            SysfsKernel::spawn_holding("sh", &["-c", "read line"], guard.as_fd())
+                .map_err(|error| error.kind())
+        });
+        drop(guard);
+        let behind_the_guard = held();
+        let ended = started.map(|mut running| {
+            running.feed("\n");
+            running.run().map_err(|error| error.kind())
+        });
+        let behind_the_exit = held();
+        assert_eq!(
+            (ended, behind_the_guard, behind_the_exit),
+            (Ok(Ok(String::new())), true, false),
+            "(the program's run, the lock held behind the guard's drop while the program lives, the lock \
+             held once the program was reaped)"
+        );
     });
-    drop(guard);
-    let behind_the_guard = held();
-    let ended = started.map(|mut running| {
-        running.feed("\n");
-        running.run().map_err(|error| error.kind())
-    });
-    let behind_the_exit = held();
-    assert_eq!(
-        (ended, behind_the_guard, behind_the_exit),
-        (Ok(Ok(String::new())), true, false),
-        "(the program's run, the lock held behind the guard's drop while the program lives, the lock held \
-         once the program was reaped)"
-    );
 }
 
 /// A release hands the lock's open file to each of its route batches and
