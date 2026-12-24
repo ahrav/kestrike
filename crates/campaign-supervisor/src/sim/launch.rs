@@ -263,7 +263,7 @@ fn drain(child: &mut Child, group: u32, streams: &mut Streams) -> (io::Result<Ex
             return (Err(late()), false);
         }
         if let Err(refused) = sys::pause(POLL.min(left)) {
-            return (Err(refused), false);
+            return (Err(io::Error::new(refused.kind(), refused)), false);
         }
     }
     let emptied = killed.is_ok() && emptied(child.id(), group, deadline, streams);

@@ -197,7 +197,7 @@ fn a_drain_and_a_pipe_collection_whose_pause_is_refused_end_with_the_worker_reta
             return None;
         }
         let paused = libc::c_long::from(data.nr) == libc::SYS_clock_nanosleep;
-        Some(if paused { -i64::from(libc::EPERM) } else { 0 })
+        Some(if paused { -i64::from(libc::ECHILD) } else { 0 })
     });
     let watchdog = Duration::from_millis(100);
     let worker = shell("while :; do :; done");
