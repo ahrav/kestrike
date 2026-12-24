@@ -1294,7 +1294,7 @@ listed! {
 
 const _: () = assert!(
     LOAD_CAUSES.len() == 3,
-    "cause codes 1 to 3 stand below the clock class's codes; a fourth cause would take the code of a class"
+    "the causes hold codes 1 to 3 and the clock's classes codes 3 to 6; a fourth cause would take the code of a class"
 );
 
 /// The first code of the cause `Clock` in the three-bit code that bits 3, 4 and 7 of the flags byte hold, bit 7 its
