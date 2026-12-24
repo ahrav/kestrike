@@ -175,7 +175,7 @@ use super::inputs;
 use super::lane::{Done, Job, Lane, Plane};
 use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::bounds::Bounds;
-use crate::failover::evidence::{NotSole, Pair, ReservationType};
+use crate::failover::evidence::{Pair, ReservationType};
 use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
@@ -192,7 +192,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
 use crate::storage::store::{Read, Store, StoreError, Tally, WatermarkLog};
-use crate::storage::{Disk, Platform, PolledReport, Readiness};
+use crate::storage::{Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +210,9 @@ pub enum Open {
     /// Publish moves the open back to `Opening`.
     Opened,
     /// The open ends here because the lane runs over another storage than the owner's, the suffix bounds or the
-    /// view's layout admit no log, the first View's layout differs from the warm read's layout, a later View's layout
+    /// view's layout admit no log, the first View's layout differs from the layout the owner's attach bound, which
+    /// is the warm read's layout after a warm attach and the layout of the authority's volume record after a cold
+    /// one, that attach bound no layout over the storage's metadata units, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume or a volume record that names another shard than the shard record's, a view record is missing
     /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
@@ -404,7 +406,7 @@ type Stamped<T> = (T, u64);
 /// The Report and the listing a view's poll judges, both taken when the duties submit the view, and the view's
 /// stamp. The listing carries the stamp of its adoption.
 type Snapshot = (
-    Result<PolledReport, NotSole>,
+    Result<PolledReport, PolledRefusal>,
     Option<Stamped<Vec<String>>>,
     u64,
 );
@@ -1144,9 +1146,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// the first reservation follows that Confirm. A View after a failed write keeps the set, so an own write of
     /// unknown outcome stays possibly named until an own success settles it.
     ///
-    /// The suffix log maps each LSN to a prefix unit by the set's layout. The first View of a warm tenure must show
-    /// the layout of the warm read, and each later View must show the set's layout. A layout mismatch can direct a
-    /// suffix write to a unit holding the loaded checkpoint or a predecessor suffix block.
+    /// The suffix log maps each LSN to a prefix unit by the set's layout. The first View must show the layout the
+    /// owner's attach bound (`Owner::admits_layout`): the warm read's layout after a warm attach, and the layout of
+    /// the volume record the authority carried after a cold attach. An owner whose attach bound no layout over the
+    /// storage's metadata units admits none, so its first View ends the open. Each later View must show the set's
+    /// layout. A layout mismatch can direct a suffix write to a unit holding the loaded checkpoint, a checkpoint the
+    /// cold tenure wrote or a predecessor suffix block.
     fn begin<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1211,7 +1216,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         verdict: Verdict,
-        (names, polled): (bool, &Result<PolledReport, NotSole>),
+        (names, polled): (bool, &Result<PolledReport, PolledRefusal>),
         now: u64,
     ) -> Option<Exit> {
         match verdict {
@@ -1722,6 +1727,9 @@ mod loss_grant_tests;
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
 #[cfg(test)]
+#[path = "duties_read_fault_tests.rs"]
+mod read_fault_tests;
+#[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
@@ -1747,3 +1755,6 @@ pub(crate) mod transfer_tests;
 #[cfg(test)]
 #[path = "duties_view_tests.rs"]
 pub(super) mod view_tests;
+#[cfg(test)]
+#[path = "duties_write_fault_tests.rs"]
+mod write_fault_tests;

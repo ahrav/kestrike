@@ -523,6 +523,38 @@ fn a_recording_under_the_tag_ahead_of_the_carried_held_label_is_refused_ahead_of
 }
 
 #[test]
+fn a_recording_under_either_tag_ahead_of_the_joined_changes_is_refused_ahead_of_its_tape() {
+    let config = Config::cold_fallback(1, true);
+    let report = run_shared(&config).expect("a run that ends");
+    let recording = report.recording();
+    assert_eq!(recording.identity, config.identity());
+    let before = replays();
+    for tag in [
+        &b"fleet-v109-a-recovery-s-rounds-count-the-second-read-of-its-suffix-s-tail"[..],
+        b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds",
+    ] {
+        let earlier = config.identity_tagged(tag);
+        assert_ne!(earlier, config.identity());
+        for tape in [recording.tape.clone(), vec![0xff; 3]] {
+            let recorded = Recording {
+                identity: earlier.clone(),
+                tape,
+            };
+            assert_eq!(
+                replay(&config, &recorded),
+                Err(Stopped::Identity {
+                    recorded: earlier.clone(),
+                    replayed: config.identity(),
+                })
+            );
+        }
+    }
+    assert_eq!(replays(), before, "a refused recording runs no tape");
+    assert_eq!(replay(&config, &recording), Ok(report));
+    assert_eq!(replays(), before + 1, "the tape ran once");
+}
+
+#[test]
 fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses_its_witness() {
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
     assert_eq!(hosts::expected(&legal), Verdict::Pass);
@@ -2386,6 +2418,7 @@ fn the_end_faults_name_a_cells_shard_by_its_row_under_reordered_histories() {
     let standing = oracles::EndFaults {
         impaired: BTreeSet::from([BESIDE]),
         held: BTreeSet::new(),
+        plane_down: BTreeSet::new(),
     };
     assert_eq!(report.end_faults(), standing);
     let (beside, lost) = (BESIDE as usize - 1, LOST as usize - 1);
@@ -2688,11 +2721,26 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         let tenure = serving.tenure;
         match then {
             Then::Refill(n) => {
-                assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
+                assert!(filled(
+                    &mut fleet.cells[FAULTED].world,
+                    serving,
+                    n,
+                    &mut actors::duties_alone
+                ));
             }
             Then::Captured(n, beside) => {
-                assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
-                assert!(filled(&mut fleet.cells[FAULTED].world, serving, beside));
+                assert!(filled(
+                    &mut fleet.cells[FAULTED].world,
+                    serving,
+                    n,
+                    &mut actors::duties_alone
+                ));
+                assert!(filled(
+                    &mut fleet.cells[FAULTED].world,
+                    serving,
+                    beside,
+                    &mut actors::duties_alone
+                ));
             }
             Then::RefusedSweep(n) => fleet.refuse_sweep = Some(n),
             Then::End

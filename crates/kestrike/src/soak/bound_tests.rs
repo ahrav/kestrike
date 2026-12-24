@@ -18,7 +18,9 @@ use super::{
 };
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::bounds::Bounds;
-use crate::native::{ArenaRegistration, Environment, RegistrationStep, registration_tests};
+use crate::native::{
+    ArenaRegistration, Capacity, Environment, Memlock, RegistrationStep, registration_tests,
+};
 use crate::storage::Phase;
 use crate::storage::device::connect::HELD;
 use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
@@ -34,9 +36,8 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::{Fail, Log, Op};
 use crate::storage::volume_fixture::{attached, config_for, facts_for};
 use crate::storage::{
-    AttachShape, BufferArena, CommandToken, CpuSet, EngineBudget, InitError, InitPhase, Native,
-    Operation, OsCode, PoolKind, Region, RegisterError, RetainedMapping, ServingAuthority,
-    SpdkDisk, Storage,
+    AttachShape, BufferArena, CommandToken, CpuSet, EngineBudget, Native, Operation, OsCode,
+    PoolKind, Region, RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -86,6 +87,40 @@ fn a_sigterm_ends_the_run_interrupted_when_standard_error_refuses_the_notice() {
                 silent_gate_outcome(PATIENT),
                 Ok(Some(SoakFailure::Interrupted))
             );
+        },
+    );
+}
+
+/// With SIGTERM pending before the first step, the run ends `Interrupted` and writes exactly one line containing
+/// `SIGTERM` to standard error. That line starts with `soak: close requested by SIGTERM after `.
+#[test]
+fn a_sigterm_closes_the_run_behind_one_notice_that_starts_close_requested_by_sigterm_after() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_closes_the_run_behind_one_notice_that_starts_close_requested_by_sigterm_after",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsFd;
+            let dir = state("close-notice");
+            let log = dir.join("standard-error");
+            let file = fs::File::create(&log).unwrap();
+            let _serving = crate::net::serving::Serving::start(Duration::from_secs(600));
+            // SAFETY: raises SIGTERM on this thread, whose handler `Serving::start` installed.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            let outcome = crate::exact_child::on_standard_error(file.as_fd(), || {
+                silent_gate_outcome(PATIENT)
+            });
+            assert_eq!(outcome.ok(), Some(Ok(Some(SoakFailure::Interrupted))));
+            let printed = fs::read_to_string(&log).unwrap();
+            let notices: Vec<&str> = printed
+                .lines()
+                .filter(|line| line.contains("SIGTERM"))
+                .collect();
+            assert!(
+                matches!(notices[..], [line] if line.starts_with("soak: close requested by SIGTERM after ")),
+                "{printed}"
+            );
+            fs::remove_file(&log).unwrap();
+            remove(&dir);
         },
     );
 }
@@ -428,17 +463,42 @@ fn an_environment_failure_releases_the_arena_before_the_storage_s_first_unmap() 
     }
 }
 
+#[test]
+fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
+    let (platform, arena_log) = logged_platform(Some(Fail {
+        op: Op::MapHuge(crate::storage::HugepageSize::TwoMiB),
+        ordinal: 1,
+        code: OsCode(libc::ENOMEM),
+        region: None,
+    }));
+    let error = arena_with(
+        platform,
+        &mut EngineBudget::new(usize::MAX),
+        Some(reservation_limits()),
+    )
+    .expect_err("the platform refuses the arena's map");
+    assert_eq!(
+        arena_log
+            .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
+            .len(),
+        1
+    );
+    assert_eq!(
+        error,
+        format!(
+            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}; reserve 4 free 2 MiB pages on node 0 \
+             beyond the native environment's draw from the same pool, and run again",
+            std::io::Error::from_raw_os_error(libc::ENOMEM)
+        )
+    );
+}
+
 /// If `Op::Populate` fails and the platform refuses the rollback unmap, the
 /// arena error identifies the retained mapping. `early_exit` reports that
 /// error before the storage finalization error.
 #[test]
 fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_report() {
     let (mut storage, storage_log) = logged_storage(Some(REFUSED_UNMAP));
-    let refused = InitError::Os {
-        phase: InitPhase::Populate,
-        region: Region::Buffers,
-        code: OsCode(libc::EIO),
-    };
     let (platform, arena_log) = logged_platform(Some(Fail {
         op: Op::Populate,
         ordinal: 1,
@@ -464,7 +524,10 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
     };
     assert_eq!(
         error,
-        format!("arena: {refused:?}; arena rollback retained {retained:?}")
+        format!(
+            "arena: the Populate of Buffers failed: {}; arena rollback retained {retained:?}",
+            std::io::Error::from_raw_os_error(libc::EIO)
+        )
     );
     let message = early_exit(error.clone(), &mut storage, None);
     let report = message
@@ -1010,7 +1073,10 @@ fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_me
     let serving = serving_arena();
     assert_eq!(
         registration_tests::registered_within(&env, &serving, 4 << 20).err(),
-        Some(RegistrationStep::Capacity),
+        Some(RegistrationStep::Capacity(Capacity::Memlock(Memlock {
+            limit: 4 << 20,
+            extent: 8 << 20,
+        }))),
         "the soak run's arena of 8 MiB is refused under that limit"
     );
     let registered = registration_tests::registered_within(&env, &serving, 8 << 20)
@@ -1085,6 +1151,130 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
+#[test]
+fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_last_report_once() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_last_report_once",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsFd;
+
+            use crate::failover::evidence::{Pair, Registrant};
+            use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+            use crate::storage::{GateRefusal, GateStep, MetadataOutcome};
+            let dir = state("gate-foreign");
+            let row = |cntlid, holder, pair| Registrant {
+                cntlid,
+                holder,
+                pair,
+            };
+            let other = Pair {
+                exhid: Exhid::new(
+                    *b"\x01\x23\x45\x67\x89\xab\xcd\xef\xfe\xdc\xba\x98\x76\x54\x32\x10",
+                )
+                .unwrap(),
+                key: Key::new(Epoch::new(3).unwrap(), Incarnation::new(9).unwrap()),
+            };
+            let foreign = gate_fixture::foreign();
+            let registrant = GateRefusal::ForeignRegistrant;
+            let acquire = GateRefusal::CommandFailed(GateStep::Acquire);
+            let two = vec![
+                row(20, false, foreign),
+                row(21, false, foreign),
+                row(22, false, other),
+            ];
+            let mut unread = vec![row(20, true, foreign)];
+            unread.extend((0..8).map(|at| {
+                let pair = Pair {
+                    exhid: Exhid::new([0x30 + at; 16]).unwrap(),
+                    key: Key::new(
+                        Epoch::new(4 + u32::from(at)).unwrap(),
+                        Incarnation::new(1).unwrap(),
+                    ),
+                };
+                row(30 + u16::from(at), false, pair)
+            }));
+            let mut cases = vec![
+                ("registrant", two.clone(), 0, registrant, false, 0),
+                ("interrupted", two, 0, registrant, true, 0),
+                ("unread", unread, 2, acquire, false, 0),
+            ];
+            cases.extend((0..4).map(|spent| {
+                (
+                    "acquire",
+                    vec![row(20, true, foreign)],
+                    2,
+                    acquire,
+                    false,
+                    spent,
+                )
+            }));
+            for (case, rows, rtype, refusal, interrupted, spent) in cases {
+                let log = dir.join(format!("{case}-{spent}"));
+                let file = fs::File::create(&log).unwrap();
+                let storage = smoke_storage();
+                let arena = sim_arena();
+                let (disk, control) = sim_device();
+                let (disk, registry) = reserving(disk);
+                registry.borrow_mut().entries.extend(rows);
+                registry.borrow_mut().rtype = rtype;
+                let volume = attach(
+                    &storage,
+                    &arena,
+                    disk,
+                    ScriptedClock::trusted(),
+                    ServingAuthority::fixture(),
+                )
+                .map_err(|(error, _)| error)
+                .expect("the soak's attach");
+                let reader = storage.register().unwrap();
+                let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
+                soak.device = Some(control);
+                let ended = crate::exact_child::on_standard_error(file.as_fd(), || {
+                    for _ in 0..200 {
+                        if interrupted && registry.borrow().log.len() == 3 {
+                            soak.interrupt();
+                        }
+                        if soak.failure().is_some() {
+                            break;
+                        }
+                        soak.poll();
+                    }
+                    gate_fixture::SPENT_PICKS.set(spent);
+                    let failure = soak.close().failure;
+                    gate_fixture::SPENT_PICKS.set(0);
+                    failure
+                });
+                let line = |host: &str, key: &str| {
+                    format!(
+                        "kestrike-soak: the serving authority's last Report beside {refusal:?} lists another registrant: host ID {host}, key {key}\n"
+                    )
+                };
+                let first = line("02020202020202020202020202020202", "0x0000000200000001");
+                let second = line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
+                let lines = match case {
+                    "acquire" => first,
+                    "unread" => String::new(),
+                    _ => first + &second,
+                };
+                assert_eq!(
+                    fs::read_to_string(&log).unwrap(),
+                    lines,
+                    "{case} behind {spent} empty picks"
+                );
+                let recorded = match interrupted {
+                    true => SoakFailure::Interrupted,
+                    false => SoakFailure::Metadata {
+                        outcome: MetadataOutcome::Unfenced(refusal),
+                    },
+                };
+                assert_eq!(ended.ok().flatten(), Some(recorded), "{case}");
+            }
+            remove(&dir);
+        },
+    );
+}
+
 fn refused_before_the_attach(
     address: &'static str,
     (entries, max_transfer): (u32, u32),
@@ -1110,7 +1300,9 @@ fn refused_before_the_attach(
         .expect("the controller stopped, so the run hands its outcome back");
     assert_eq!(
         outcome,
-        Err(format!("attach shape: {words} of {EBS:?}")),
+        Err(format!(
+            "attach shape: {words} of {EBS:?}; no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate"
+        )),
         "closed: {closed}"
     );
     assert!(
@@ -1130,7 +1322,8 @@ fn a_device_whose_largest_transfer_is_below_one_buffer_ends_the_run_with_the_sha
             address,
             (QUEUE_ENTRIES, 131_072),
             closed,
-            "Transfer { granted: 131072, buffer: 262144 }",
+            "the driver's largest usable transfer of 131072 bytes is below the shape's buffer of 262144 bytes; \
+             Transfer { granted: 131072, buffer: 262144 }",
         );
     }
 }
@@ -1138,15 +1331,17 @@ fn a_device_whose_largest_transfer_is_below_one_buffer_ends_the_run_with_the_sha
 #[test]
 fn a_device_whose_queue_grants_fewer_commands_than_the_table_ends_the_run_with_the_shape_s_refusal()
 {
-    for (address, closed) in [
-        ("scripted:soak-shape-table", false),
-        ("scripted:soak-shape-table-closed", true),
+    for (address, closed, max_transfer) in [
+        ("scripted:soak-shape-table", false, 262_144),
+        ("scripted:soak-shape-table-closed", true, 262_144),
+        ("scripted:soak-shape-table-and-transfer", false, 131_072),
     ] {
         refused_before_the_attach(
             address,
-            (16, 262_144),
+            (16, max_transfer),
             closed,
-            "Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
+            "the driver's effective queue takes 12 commands, fewer than the shape's 16; \
+             Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
         );
     }
 }
@@ -2078,6 +2273,86 @@ fn each_single_reach_row_ends_by_its_reach_code(
 
 const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
 
+const REMEDY: &str = "kestrike-soak: remedy: the record is of an earlier boot of this instance; a release clears \
+    such a record where each device it names is on its kernel driver, and restores the devices of a record of this \
+    boot instead, so keep every other bind, release and client start off the directory from this line until the \
+    release has returned; where a bind or a release has run there since this line, or that hold cannot be kept, \
+    release nothing and escalate with this output to the owner of the host's bindings; where the release prints \
+    cleared the record of the earlier boot, run the bind again and then the soak, and where it prints anything \
+    else, run no bind and escalate with its output; the release, to which each other owner's state directory on \
+    this host is added as --other-state-dir: ";
+
+#[track_caller]
+fn plain(path: &Path) -> &str {
+    let text = path.to_str().expect("premise: a scratch path of UTF-8");
+    let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+    assert!(
+        text.bytes().all(bare),
+        "premise: the scratch path {text:?} holds letters, digits and /._- alone, so a shell takes it bare"
+    );
+    text
+}
+
+pub(super) fn another_boot(state: &Path) -> String {
+    let state = fs::canonicalize(state).unwrap();
+    format!(
+        "mappings: Boot\n{REMEDY}kestrike-bind --release --state-dir {}",
+        plain(&state)
+    )
+}
+
+#[test]
+fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_or_in_words() {
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::DirBuilderExt;
+    let setup = Setup::new();
+    let mut record = setup.lock.mappings().unwrap();
+    record.boot = "6f2a9a1c-0000-4000-8000-00000000000f".to_owned();
+    let state = fs::canonicalize(&setup.state).unwrap();
+    let refused = |name: &str| {
+        let dir = state.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        record.write(&dir.join("mappings")).unwrap();
+        let lock = OwnerLock::acquire(&dir).unwrap();
+        let refused = super::bound::recorded(setup.host(), &lock).map(drop);
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        refused.unwrap_err()
+    };
+    let above = plain(&state);
+    let command = "kestrike-bind --release --state-dir";
+    assert_eq!(
+        refused("plain"),
+        format!("mappings: Boot\n{REMEDY}{command} {above}/plain"),
+        "a name of letters stands as it is, and the line ends behind it"
+    );
+    let rows = [
+        ("a$b", format!("'{above}/a$b'")),
+        ("a`b", format!("'{above}/a`b'")),
+        ("a,", format!("{above}/a,")),
+        (
+            "a $HOME `b` it's",
+            format!("'{above}/a $HOME `b` it'\\''s'"),
+        ),
+    ];
+    for (name, word) in rows {
+        assert_eq!(
+            refused(name),
+            format!("mappings: Boot\n{REMEDY}{command} {word}"),
+            "{name:?} prints as one shell word, and the line ends behind the word"
+        );
+    }
+    let worded = refused("a\nkestrike-soak: remedy: forged");
+    assert_eq!(
+        worded,
+        format!(
+            "mappings: Boot\n{REMEDY}kestrike-bind --release with --state-dir naming the directory of \
+             KESTRIKE_MAPPINGS"
+        ),
+        "a name with a control character prints in no line"
+    );
+}
+
 #[test]
 fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
     each_single_reach_row_ends_by_its_reach_code("", |setup| setup.host().clone());
@@ -2110,8 +2385,11 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
             called.set(true);
             Ok(())
         });
-        let refusal = if boot { "Boot" } else { "Instance" };
-        assert_eq!(ended.map(drop), Err(format!("mappings: {refusal}")));
+        let refusal = match boot {
+            true => another_boot(&setup.state),
+            false => "mappings: Instance".to_owned(),
+        };
+        assert_eq!(ended.map(drop), Err(refusal));
         assert!(
             called.get(),
             "control: an ebs mapping reaches the receipt first"
@@ -2366,6 +2644,13 @@ enum Beside {
 
 const LATER_LINE: &str = "a line another process appends\n";
 
+fn no_inputs() -> crate::soak::InForce {
+    crate::soak::InForce::acceptance(crate::soak::Given {
+        value: false,
+        given: false,
+    })
+}
+
 /// Each row follows `soak_bound`'s call order: it calls `claimed` only if `receipted` succeeds. The rows run in a child
 /// process because one row spawns `/bin/sh` while its fixture is live.
 fn refused_runs_behind_a_receipt() {
@@ -2483,7 +2768,7 @@ fn refused_runs_behind_a_receipt() {
         fs::create_dir(&outside).unwrap();
         let receipt = outside.join("receipt");
         let passed = receipted(&host, &mut setup.lock, |locked| {
-            locked.open_receipt(&receipt).map(drop)
+            locked.open_receipt(&receipt, &no_inputs()).map(drop)
         })
         .map(drop);
         fs::write(&receipt, EARLIER_RECEIPT).unwrap();
@@ -2492,7 +2777,7 @@ fn refused_runs_behind_a_receipt() {
         let other = (beside == Beside::Run).then(|| DeviceClaim::acquire(&host, &nvme).unwrap());
         let opened = Cell::new(false);
         let refused = receipted(&host, &mut setup.lock, |locked| {
-            let open = locked.open_receipt(&receipt);
+            let open = locked.open_receipt(&receipt, &no_inputs());
             opened.set(open.is_ok());
             if beside == Beside::Appender {
                 let appended = std::process::Command::new("/bin/sh")
@@ -2592,7 +2877,7 @@ fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_
     let refused = receipted(&host, &mut setup.lock, |locked| {
         fs::rename(&store, &aside).unwrap();
         fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
-        locked.open_receipt(&receipt)
+        locked.open_receipt(&receipt, &no_inputs())
     })
     .map(drop);
     let stand_in = store_files(&state);
@@ -2615,5 +2900,41 @@ fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_
     assert!(
         before.is_some() && after == before,
         "the held store's records keep their bytes"
+    );
+}
+
+#[test]
+fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_second_line() {
+    use super::bound::soak_status;
+    use crate::failover::records::Reach;
+    use crate::storage::MetadataOutcome;
+    let receipt = Path::new("receipts/soak");
+    assert_eq!(soak_status(Ok(None), receipt), (0, None));
+    assert_eq!(
+        soak_status(
+            Ok(Some((SoakFailure::Inconclusive, Reach::Shared))),
+            receipt
+        ),
+        (1, Some("kestrike-soak: Inconclusive".to_owned()))
+    );
+    let stale = SoakFailure::Metadata {
+        outcome: MetadataOutcome::StaleSession,
+    };
+    let (status, diagnostic) = soak_status(Ok(Some((stale, Reach::Shared))), receipt);
+    let diagnostic = diagnostic.unwrap();
+    let lines: Vec<&str> = diagnostic.lines().collect();
+    assert_eq!(status, 1);
+    assert_eq!(lines.len(), 2, "{diagnostic}");
+    assert_eq!(
+        lines[0],
+        "kestrike-soak: Metadata { outcome: StaleSession }"
+    );
+    assert!(
+        lines[1].starts_with("kestrike-soak: a valid root slot holds a session at or above"),
+        "{diagnostic}"
+    );
+    assert_eq!(
+        soak_status(Err("arena: refused".to_owned()), receipt),
+        (2, Some("kestrike-soak: arena: refused".to_owned()))
     );
 }

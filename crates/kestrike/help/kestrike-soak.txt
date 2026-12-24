@@ -1,36 +1,101 @@
 kestrike-soak
 kestrike-soak --help
+kestrike-soak --version
 
 Runs the bound soak of the volume the state directory's mappings record, or,
 with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The program
 reads its inputs from the environment. Its command line takes one word,
---help or -h, which prints this text. Any other word, and a second word,
-ends the program with exit status 2 and one line on standard error that
-names the first word it refuses. The program reads its command line ahead of
-either mode: ahead of the mappings, the receipt, the state directory's lock
-and any device step.
+--help or -h, which prints this text, or --version or -V at any place among
+its words, which answers ahead of the help and of every refusal. On a
+command line with neither --version nor -V, any other word, and a second
+word, ends the program with exit status 2 and one line on standard error
+that names the first word it refuses. The program reads its command line
+ahead of either mode: ahead of the mappings, the receipt, the state
+directory's lock and any device step.
+
+--version or -V prints `kestrike-soak <revision>` on standard output, then
+one line for each format the program reads or writes,
+`family=<name> reads=<low>-<high> writes=<low>-<high>`. A line holds
+`reads=` for a format the program reads and `writes=` for one it writes,
+each with the lowest and the highest version, which are equal for one
+version. `<revision>` is the commit the build recorded, with `-dirty` behind
+it where a tracked file of the built tree differed from that commit. A build
+whose command gave no revision prints `kestrike-soak unrecorded` with the
+same format lines and names the build's variable on standard error. The help
+of `kestrike-bind` gives the build command that records the revision.
 
 The soak run:
 
   KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> \
-      KESTRIKE_N_REG=<registrants> KESTRIKE_N_RESV=2 \
-      KESTRIKE_T_REPORT=<positive owner-clock units> \
-      KESTRIKE_T_PA=<positive owner-clock units> \
-      KESTRIKE_N_RETRY=<positive count> \
-      KESTRIKE_SERVING_WINDOW_US=<microseconds> \
-      KESTRIKE_REPORT_PERIOD_US=<positive microseconds> \
-      KESTRIKE_CLOCK_ERROR_US=<microseconds> \
-      [KESTRIKE_SOAK_SECONDS=<n>] [KESTRIKE_SOAK_SEED=<n>] \
-      [KESTRIKE_ALLOW_NO_IOMMU=1] \
+      KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for ebs> \
+      KESTRIKE_N_RESV=2 \
+      KESTRIKE_T_REPORT=<microseconds, 1 or more> \
+      KESTRIKE_T_PA=<microseconds, 1 or more> \
+      KESTRIKE_N_RETRY=<count, 1 to 4294967295> \
+      KESTRIKE_SERVING_WINDOW_US=<microseconds, above the sum below> \
+      KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> \
+      KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> \
+      [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] \
+      [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] \
       kestrike-soak
+
+The soak run requires eight counts and times:
+
+  KESTRIKE_N_REG             a count of registrants from 1 to 32,766, so the
+                             Extended Report of `64 + 64 * (N_REG + 1)`
+                             bytes fits one 2 MiB page. A Report is
+                             conclusive for a volume record's pairs when
+                             `N_REG >= 8`. The attach of an `ebs` volume
+                             also refuses a Report larger than the device's
+                             largest transfer, which is at most 262,144
+                             bytes, the Report of 4,094 registrants.
+  KESTRIKE_N_RESV            a count of reservation commands, exactly 2.
+  KESTRIKE_T_REPORT          the Report's deadline, 1 or more microseconds.
+  KESTRIKE_T_PA              the deadline of a Register or an Acquire, 1 or
+                             more microseconds, counted from the serving
+                             clock's reading ahead of the command's submit.
+                             A missing or falling reading defers the step
+                             to a later tick.
+  KESTRIKE_N_RETRY           the `N_retry` count of the serving bounds, from
+                             1 to 4,294,967,295. The soak validates and
+                             stores the count; its value changes no retry
+                             of this program.
+  KESTRIKE_REPORT_PERIOD_US  the period between Report submissions, 1 or
+                             more microseconds.
+  KESTRIKE_CLOCK_ERROR_US    the serving clock's error bound, 0 or more
+                             microseconds.
+  KESTRIKE_SERVING_WINDOW_US the serving window after a Report's submission,
+                             in microseconds above the period plus
+                             `T_REPORT` plus the clock error.
+
+The five timing inputs are 64-bit counts of microseconds of `BootClock`
+(`CLOCK_BOOTTIME`), whose readings are nondecreasing and include suspended
+time. A missing input ends the program with exit status 2 and a line that
+names it, and an input that does not parse or is out of bounds ends it with
+a line that names the input and its bound. Starting values, under which no
+run on a device has measured a soak pass, from the gated owner case
+(`limits` and its `Bounds::new` in
+`storage/device/spdk/hardware_tests/gated/owner.rs`): `N_REG` 2, `N_RESV` 2,
+`T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a window of 10,000,000, a
+period of 100,000 and a clock error of 0.
+
+The program refuses two sets of names as usage errors ahead of both modes: a
+set name within two edits of an input's name that is no input, and
+KESTRIKE_DEVICE_ACCEPTANCE beside an input that the soak run alone takes. An
+edit inserts, removes or replaces one byte, or exchanges two neighbours, and
+a letter's case counts as none. The soak run prints a line `kestrike-soak:
+inputs in force:` on standard error once its receipt opens, and the device
+acceptance mode once it has read the mappings. The line holds each input the
+mode took, marked given or default. The same inputs open the soak run's
+receipt.
 
 `kestrike-soak` checks `AttachShape::EBS` before volume attach. The check
 returns `Table(DepthExceedsDevice { .. })` for an effective queue depth below
 16, then `Transfer { .. }` for a usable largest transfer below 262,144 bytes
 if the depth check passes. After a proven controller stop, `kestrike-soak`
-reports the refusal as `kestrike-soak: attach shape: {refusal:?} of
-{SHAPE:?}` and exits 2. A stop error takes precedence; an unproven stop
-parks the process.
+reports the refusal on a line that starts `kestrike-soak: attach shape: `
+and exits 2. A stop error takes precedence; an unproven stop parks the
+process.
 
 The state directory must be a 0700 directory of the running user under
 ancestors only root or that user can write, outside `/run` and `/var/run`.
@@ -42,6 +107,30 @@ directory's `soak-store` consumes one attempt, even when it fails later; a
 refusal ahead of the bump consumes none. That store stays with the bound
 volume for the volume's whole life; a store refusal exits 2 before any
 device access.
+
+The operator verifies two premises before the first run, since the program
+checks neither. The state directory stands on persistent XFS or journaled
+ext4 at every boot: an overlay, and a disk file system on a RAM block
+device, pass both checks with a backing that a reboot discards. The disk
+under it writes each sector whole or not at all (SECTOR-ATOMIC in
+`docs/storage-assumptions.md`).
+
+The soak needs the instance metadata service on (HttpEndpoint enabled), its
+session tokens (IMDSv2) and a response hop limit that reaches this process
+(HttpPutResponseHopLimit). An attach refused behind a metadata read names no
+answer, a refused session token and another instance apart.
+
+One host and one state directory serve a volume: a second start's Register
+can end the first soak. The store stays with the volume for its whole life:
+copy `soak-store` with `cp -a` behind each run, and restore only the last
+copy, whole, into an absent `soak-store`. Make and restore a copy with no
+run, bind or owner at work on the state directory.
+
+SIGTERM asks a run to stop in order once the run has printed `owner serving
+until`; ahead of that line it can end the process where it stands. A drained
+stop exits 1 with `Interrupted` behind a teardown that succeeds, and the
+soak line of its receipt reads `lifecycle: drained`. SIGINT and SIGHUP end a
+run where it stands.
 
 `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file. A receipt
 takes a terminal, a file or a pipe with a reader; the run refuses a FIFO
@@ -55,19 +144,23 @@ diagnostics written to standard error. Where `/dev/stdout` or `/dev/stderr`
 names a regular file, the receipt opens that file with a write offset of
 its own: receipt records and the lines the program writes to that stream
 overwrite each other, and the receipt's first write empties the file. Give
-the receipt a file of its own there. The run writes the receipt with no
-time bound: a pipe whose reader stops reading holds the run, its device and
-its owner lock until the reader reads again.
+the receipt a file of its own there. Each line of the receipt has 30
+seconds, and the emptying of a file that stood, the line of the inputs and
+the first record share one such bound. A line that fails or outlasts its
+bound ends the receipt and the run, with exit status 1. A write that
+outlasts its bound keeps the owner lock until it ends or the process exits,
+so a run started in that time is refused at the lock.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
-FIFO with no reader, and a path of 4,096 bytes or more; a refusal names its
-cause. The open refuses a receipt that names or links a record of the state
-directory or an entry of its `soak-store`, and a new receipt at such a
-record's name in any ASCII case. The open preserves the contents of an
-existing regular file, and the run's first write of the receipt empties that
-file ahead of its own bytes. A run refused before its first receipt write
-therefore keeps the receipt of an earlier run. When the path names no entry,
+FIFO with no reader, a regular file that another run holds as its receipt,
+and a path of 4,096 bytes or more; a refusal names its cause. The open
+refuses a receipt that names or links a record of the state directory or an
+entry of its `soak-store`, and a new receipt at such a record's name in any
+ASCII case. The open preserves the contents of an existing regular file, and
+the run's first write of the receipt empties that file ahead of its own
+bytes. A run refused before its first receipt write therefore keeps the
+receipt of an earlier run. When the path names no entry,
 the open creates the receipt with `O_TMPFILE` and links it at the name after
 its checks, so a refusal before the link leaves no entry. On a file system
 that makes no file with no name (`O_TMPFILE`), the run refuses a receipt
@@ -78,7 +171,8 @@ has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
 With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on
-NUMA node 0 for its DMA arena. Larger buffers require additional hugepages
+NUMA node 0 for its DMA arena. DPDK's own allocations draw from the same
+hugepage pool. Larger buffers require additional hugepages
 when the arena exceeds 8 MiB. In IOMMU mode the arena's registration
 requires a memlock limit of at least the arena's extent, 8 MiB for four
 hugepages.
@@ -95,27 +189,35 @@ the process can still run and hold the device behind a printed verdict. The
 attach and the stop each run under a deadline of 30 seconds, and the
 teardown (the unregistration, the detach and the environment finish) under a
 third. The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena,
-which holds its two reservation buffers of 4 KiB.
+which holds its two reservation buffers of 4 KiB. Its verdict does not judge
+the soak's attach shape, and on `ebs` it can stand beside
+`reservations=false` or an atomic unit below 4,096 bytes, where an owner's
+attach can still refuse.
 
 Exit status, each with what stands behind it:
 
   0  The soak run drained with no failure, and the receipt holds the run's
      lines. In the device acceptance mode the driver attached and its
      record accepts every supply, and the record stands on standard
-     output. For --help or -h, this text stands on standard output.
+     output. For --help or -h, this text stands on standard output. For
+     --version or -V, the answer of a build that recorded a revision stands
+     on standard output.
   1  The soak run recorded a failure, a failed receipt write included, or
      ended inconclusive. The receipt holds the lines the run wrote, and a
      failed receipt write leaves it short of them. Where the first write
      cannot empty a regular receipt that stood, the receipt keeps the
-     earlier run's bytes and none of this run's lines. In the device
+     earlier run's bytes and none of this run's lines, and a second line
+     on standard error names that receipt. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
-     the record stands on standard output.
+     the record stands on standard output. For --version or -V, the build
+     recorded no revision or standard output refused the answer.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
      drain, environment finish or arena release error of a run that
      recorded no failure. What stands behind it follows the place of the
      error. A refused word, a missing or invalid environment value, a
+     refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
      owner lock and a mapping of single reach come ahead of the receipt's
      open: the run makes no receipt, and a receipt that stands keeps its
@@ -141,6 +243,9 @@ Exit status, each with what stands behind it:
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status.
 
-The program writes each `kestrike-soak:` line to standard error within a
-bound of 30 seconds. A line that standard error refuses, or does not take
-within the bound, leaves the exit status as it stands.
+Outside the answer to --version or -V, the program writes each
+`kestrike-soak:` line to standard error within a bound of 30 seconds, and
+the line of the inputs in force within one second. A line that standard
+error refuses, or does not take within the bound, leaves the exit status as
+it stands. The answer's writes to standard output and standard error have
+no bound of their own.

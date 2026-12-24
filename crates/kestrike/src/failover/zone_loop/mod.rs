@@ -116,6 +116,8 @@ pub struct ZoneLoop<S, L> {
     detached: reclaim::Detached,
     detach_turns: reclaim::DetachTurns,
     fences: reclaim::Fences,
+    deposing: reclaim::Deposing,
+    nominated: reclaim::Nominated,
     tried: actuate::Tried,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
@@ -177,6 +179,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             detached: reclaim::Detached::new(),
             detach_turns: reclaim::DetachTurns::new(),
             fences: reclaim::Fences::new(),
+            deposing: reclaim::Deposing::new(),
+            nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),
             telemetry: StatusMemory::default(),
             opened,
@@ -220,6 +224,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (alarm, &tally),
             clock,
         );
+        builder.errored(self.volumes.errored(self.ticks));
         let shards = view.map_or(&[][..], |view| &view.shards[..]);
         let reserved: std::collections::BTreeSet<_> = (survey.plan().steps.iter())
             .filter_map(|step| match step {
