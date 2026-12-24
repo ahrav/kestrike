@@ -2237,7 +2237,8 @@ impl Gate {
         self.mark(observation);
         self.follow(observation);
         for admitted in &mut self.actions {
-            if admitted.progress == Progress::Unverified {
+            let pending = self.omitted.contains(&admitted.action.id.bytes());
+            if admitted.progress == Progress::Unverified || pending {
                 admitted.against(observation, &self.bounds);
             }
         }

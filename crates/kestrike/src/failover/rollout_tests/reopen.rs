@@ -2383,3 +2383,67 @@ fn a_handoff_that_a_rebuild_ended_explains_no_owner_change_behind_its_first_fitt
         "tick 5: a tick of that view latches the takeover"
     );
 }
+
+#[test]
+fn a_refused_tick_behind_a_reopen_s_rebuild_keeps_what_it_reads_against_the_handoff_the_rebuild_ended()
+ {
+    use super::complete::crowd;
+    use crate::failover::report::Restart;
+    for refusal in [true, false] {
+        let mut world = World::new();
+        let extra = crowd(&mut world);
+        let mut replaced = gate();
+        let moved = tick(&mut replaced, &mut world, vec![handoff(&world, 1, 7)]).admitted;
+        assert_eq!(
+            pairs(&moved),
+            [(1, 1)],
+            "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted and sent"
+        );
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&halted), ALARMED, "tick 2: the store alarm latches");
+        world.inputs.store_alarm = false;
+        let mut standing = replaced.clone();
+        let mut gate = Gate::succeeding(bounds(), &replaced);
+        assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
+        world.later(1);
+        world.omitted.clone_from(&extra);
+        if refusal {
+            let refused = ExitStatus::Restarting(Restart::TransferRefused);
+            world.entry(1).exit = exit(moved[0].id, refused);
+        }
+        let over = tick(&mut gate, &mut world.clone(), vec![Command::Resume]);
+        let beside = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+        let refused = vec![Decision::Refused(Reason::Inventory)];
+        assert_eq!(
+            (over.decisions, beside.decisions),
+            (refused.clone(), refused),
+            "tick 3, refusal {refusal}: the view omits one baseline more than the bound, and host 1 reports \
+             the transfer refused where refusal holds"
+        );
+        world.omitted.clear();
+        world.entry(1).exit = None;
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        world.later(1);
+        let abandon = Command::Abandon { id: moved[0].id };
+        tick(&mut standing, &mut world.clone(), vec![abandon]);
+        tick(&mut gate, &mut world.clone(), Vec::new());
+        world.later(1);
+        let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+        let on_reopened = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let expected = match refusal {
+            true => TAKEOVER,
+            false => (State::Idle, Some(Reason::NoWave)),
+        };
+        assert_eq!(
+            (read(&on_replaced), read(&on_reopened)),
+            (expected, expected),
+            "tick 5, refusal {refusal}: a resume behind the tick that names host 3 owner at the next attempt, \
+             with the report of the refusal gone"
+        );
+    }
+}
