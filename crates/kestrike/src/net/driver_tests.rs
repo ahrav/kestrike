@@ -3835,7 +3835,8 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
         open_log(&scene);
         // From here the owner would remove the key, and no INVALIDATE reaches it: the key stays a hit.
         let got = scene.submit(key(1), Request::Get, &[], 10_000);
-        let hit = end_noting(&mut scene, got, 100, &mut seen);
+        // Rounds past the get's own deadline, so an owner that never answers it fails the assertion below and not the bound.
+        let hit = end_noting(&mut scene, got, 150, &mut seen);
         assert_eq!(hit.outcome, Outcome::Complete, "the named key is a hit");
         assert!(
             hit.bytes() == &stored[..],
@@ -3946,7 +3947,8 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
         );
         open_log(&scene);
         let absent = scene.submit(key(2), Request::Get, &[], 10_000);
-        let missed = scene.end(absent, 100);
+        // Rounds past this get's own deadline too, so an owner that never answers it fails the assertion below and not the bound.
+        let missed = scene.end(absent, 150);
         assert_eq!(
             (missed.outcome, missed.endpoint),
             (Outcome::Missing, Some(0)),
