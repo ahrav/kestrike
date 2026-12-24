@@ -6161,24 +6161,73 @@ fn a_slot_renamed_back_behind_its_open_is_still_a_slot_this_run_holds() {
 #[test]
 fn an_uncounted_repeat_syncs_the_failures_directory_that_holds_the_directory_it_read() {
     use crate::step::Step;
-    session!(case, plan, worker, session);
-    recorded_at(&plan.root, "a claim");
-    let files = [("first-failure.claim", "a claim\n")];
-    let artifacts = left(&session, "w0", &files);
-    let (failures, away, mut swap) = (plan.root.join("failures"), case.root.join("away"), true);
-    let observe = move |step| {
-        if step == Step::Check && std::mem::take(&mut swap) {
-            std::fs::rename(&failures, &away).unwrap();
-            std::fs::create_dir(&failures).unwrap();
+    for (at, returned, reason) in [
+        (Step::Check, false, "the repeat read"),
+        (Step::Sync, false, "the repeat synced"),
+        (Step::Sync, true, "the repeat synced"),
+    ] {
+        session!(case, plan, worker, session);
+        recorded_at(&plan.root, "a claim");
+        let files = [("first-failure.claim", "a claim\n")];
+        let artifacts = left(&session, "w0", &files);
+        let (failures, away, mut swap) = (plan.root.join("failures"), case.root.join("away"), true);
+        let observe = move |step| {
+            if step == at && std::mem::take(&mut swap) {
+                std::fs::rename(&failures, &away).unwrap();
+                std::fs::create_dir(&failures).unwrap();
+                if returned {
+                    let name = id("a claim");
+                    std::fs::rename(away.join(&name), failures.join(&name)).unwrap();
+                }
+            }
+        };
+        let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+        assert!(
+            matches!(&held, Err(Error::Held(text)) if text.contains(reason)),
+            "{at:?} {returned}: {held:?}"
+        );
+        assert_eq!(count(&plan.root, "a claim"), None);
+        assert_eq!(names(&artifacts), ["first-failure.claim"]);
+    }
+}
+
+#[test]
+fn a_repair_holds_where_failures_left_its_name_ahead_of_a_line_or_a_count() {
+    use crate::step::Step;
+    for (at, returned, listed) in [
+        (Step::Sync, false, false),
+        (Step::Sync, true, false),
+        (Step::Read, false, true),
+    ] {
+        session!(case, plan, worker, session);
+        recorded_at(&plan.root, "a claim");
+        let list = plan.root.join("findings.jsonl");
+        if listed {
+            std::fs::write(&list, line(&id("a claim"), &whole("a claim"))).unwrap();
         }
-    };
-    let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
-    assert!(
-        matches!(&held, Err(Error::Held(reason)) if reason.contains("the repeat read")),
-        "{held:?}"
-    );
-    assert_eq!(count(&plan.root, "a claim"), None);
-    assert_eq!(names(&artifacts), ["first-failure.claim"]);
+        let before = std::fs::read(&list).ok();
+        let (failures, away) = (plan.root.join("failures"), case.root.join("away"));
+        let mut left = if listed { 2 } else { 1 };
+        let observe = move |step| {
+            left -= i32::from(step == at);
+            if step == at && left == 0 {
+                std::fs::rename(&failures, &away).unwrap();
+                std::fs::create_dir(&failures).unwrap();
+                if returned {
+                    let name = id("a claim");
+                    std::fs::rename(away.join(&name), failures.join(&name)).unwrap();
+                }
+            }
+        };
+        let mut keys = BTreeMap::new();
+        let held = crate::store::fixture::observed(observe, || repaired(session.root, &mut keys));
+        assert!(
+            matches!(&held, Err(Error::Held(text)) if text.contains("failures")),
+            "{at:?} {returned}: {held:?}"
+        );
+        assert!(keys.is_empty(), "{at:?} {returned}: {keys:?}");
+        assert_eq!(std::fs::read(&list).ok(), before, "{at:?} {returned}");
+    }
 }
 
 #[test]

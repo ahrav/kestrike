@@ -620,16 +620,25 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         keys.keys().chain(stored.iter().map(|(_, read)| &read.key)),
     ))?;
     for (name, read) in stored {
-        if !read.standing(directory(&failures, OsStr::new(&name))?.as_ref())? {
-            return Err(Error::Held(format!(
-                "failures/{name} changed during the repair"
-            )));
-        }
-        let Stored { key, record, .. } = read;
-        let line = line(&name, &record);
-        let relisted = |listed: &Rows| listed.contains_key(&name) && keys.contains_key(&key);
-        if !holds(&listed, &name, &record) && !relisted(&listed) {
+        let standing = || {
+            let named = directory(&failures, OsStr::new(&name))?;
+            let named = read.standing(named.as_ref())?;
+            still(base, OsStr::new("failures"), &failures, || {
+                "failures gives another entry than the directory the repair read".into()
+            })?;
+            match named {
+                true => Ok(()),
+                false => Err(Error::Held(format!(
+                    "failures/{name} changed during the repair"
+                ))),
+            }
+        };
+        standing()?;
+        let line = line(&name, &read.record);
+        let relisted = |listed: &Rows| listed.contains_key(&name) && keys.contains_key(&read.key);
+        if !holds(&listed, &name, &read.record) && !relisted(&listed) {
             failures.sync().map_err(held)?;
+            standing()?;
             let list = match &mut list {
                 Some(list) => list,
                 vacant => {
@@ -639,13 +648,13 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
                     vacant.insert(opened)
                 }
             };
-            if !holds(&listed, &name, &record) && !relisted(&listed) {
+            if !holds(&listed, &name, &read.record) && !relisted(&listed) {
                 list.append_within(line.as_bytes(), LIST_BOUND)
                     .map_err(held)?;
                 printed(&line);
             }
         }
-        keys.entry(key).or_insert(1);
+        keys.entry(read.key).or_insert(1);
     }
     Ok(())
 }
@@ -1598,12 +1607,19 @@ impl Session<'_> {
             if let Some(stored) = stored.filter(|_| !keys.contains_key(&key)) {
                 let failures = entered(base.dir, OsStr::new("failures"))?;
                 let name = id(&key);
-                still(&failures, OsStr::new(&name), &stored.dir, || {
-                    format!(
-                        "failures/{name} gives another entry than the directory the repeat read"
-                    )
-                })?;
+                let standing = || {
+                    still(base.dir, OsStr::new("failures"), &failures, || {
+                        "failures gives another entry than the directory the repeat synced".into()
+                    })?;
+                    still(&failures, OsStr::new(&name), &stored.dir, || {
+                        format!(
+                            "failures/{name} gives another entry than the directory the repeat read"
+                        )
+                    })
+                };
+                standing()?;
                 failures.sync().map_err(held)?;
+                standing()?;
             }
             let count = keys.entry(key.clone()).or_insert(u64::from(repeat));
             *count = count.saturating_add(1);
