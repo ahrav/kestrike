@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -844,19 +844,34 @@
     while the admitted directory lists a host in the zone: the report source answers `Unreachable` for every host
     on this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), so a false
     `complete.reports` does not show that the repair failed.
-  - A running unit that prints no line (step 1): read two ages at one moment on `{reconciler_host}`, in one
+  - A running unit that prints no line (step 1): the silence by itself shows no stall. The run prints a tick's
+    status line behind that tick's publish, a tick makes its reads in series, and no deadline bounds a whole
+    tick ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)): a tick of many shards
+    under slow reads prints no status line for its whole length while each read answers. Read two ages at one
+    moment on `{reconciler_host}`, in one
     command line. `journalctl -u kestrike-reconciler -n 1 -o short-unix` prints the time of the journal's last
     line, which the journal stamps on the host's wall clock, in seconds since the Unix epoch;
     `observed_at_us` of `status.json` is the time the reconciler wrote on that wall clock at the start of its
     last published tick, in microseconds since that epoch; and `date -u +%s` reads the clock now. `tick_us`
     is the tick period, read from `{config}` (10 s where the file names none). Both ages are readings of one
-    wall clock, so a step of it moves both alike. A unit whose two ages both exceed 60 s, the window of
-    `status-absent`, reads stalled: its loop stands inside one tick's reads or on a stream that nothing
-    drains ([the reconciler guide](../../agents/reconciler.md#tick-timing)), and the unit file sets no
-    watchdog, so nothing ends the run. This step neither stops nor starts such a unit: escalate to
-    `{escalation_owner}` with both ages, `tick_us`, the journal's last lines and the unit's `MainPID`. Ages
-    below the window are a tick that still runs its reads: return to step 1. Where one age exceeds the window
-    and the other does not, take the readings once more, and escalate with both sets where they still differ.
+    wall clock, so a step of it moves both alike. The ages give the length of the silence and no cause. Read
+    progress by publications across an interval taken from `tick_us`: two tick periods or, where the journal
+    holds an overrun line behind the unit's last `Started` line, the `<d>` of the last such line and one tick
+    period. A run whose ticks fit their period, or take no longer than that `<d>`, publishes a document inside
+    the interval. At each end of the interval take step 1's reply of `systemctl show` and the `tick` of
+    `status.json`. Both replies read `active` under one `InvocationID` and the second `tick` is the higher:
+    the run published, so its loop works. [A late status](#a-late-status) reads its lines; where the journal
+    holds no status line of the later tick, escalate to `{escalation_owner}` with the readings. Leave the unit
+    running. Both replies read `active` under one `InvocationID` and the `tick` is unchanged: the readings show
+    no publication and no cause. A tick that still runs its reads, a loop that stands inside one read, publish
+    or print, and a stream that nothing drains
+    ([the reconciler guide](../../agents/reconciler.md#tick-timing)) read alike from outside the process, and
+    the unit file sets no watchdog, so nothing ends the run. Record the cause as unknown, and never as a stall.
+    This step neither stops nor starts such a unit: escalate to
+    `{escalation_owner}` with both ages, `tick_us`, the interval, both replies, both readings of `tick`, the
+    journal's last lines and the unit's `MainPID`. A reply that reads another state than `active`, or two
+    replies that print different `InvocationID`s: the unit stopped or restarted inside the interval, and no
+    reading of this branch counts. Classify the unit anew by step 1's Action.
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start; follow [RB-store-degraded](RB-store-degraded.md#store-restore).
@@ -869,7 +884,17 @@
     `PrivateTmp=yes` in `kestrike-reconciler.service`), and a cover can be gone by the time an operator looks.
     Read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
     refused the file for a second name, the disk needs no repair, and the branch below for exit 4 with
-    `the watermark file has more than one hard link` applies. A count of 1: repair the disk under `{state_dir}`;
+    `the watermark file has more than one hard link` applies. A count of 1: read the unit's descriptor limit
+    ahead of any repair of the disk, `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`.
+    `LimitNOFILESoft` is the limit that an open of the service meets. The shipped unit sets no `LimitNOFILE=`,
+    so the reply is the service manager's default or a site's own setting. A raise that replaces `watermark`
+    whole opens its staging file and its directory on top of the descriptors the run holds. Where one of those
+    opens meets the limit, the raise fails and the client withdraws under `Log`, and the line
+    `ClientWithdrawn` reads the same as behind a fault of the disk
+    ([the reconciler guide](../../agents/reconciler.md#deployment) counts the descriptors a run takes). A limit
+    that those counts reach: the disk is not shown at fault, and this step changes no unit file and no limit.
+    Keep the unit stopped and escalate to `{escalation_owner}` with the reply and the journal's line. A limit
+    above those counts: repair the disk under `{state_dir}`;
     start once only when the original table is unchanged,
     `{state_dir}/watermark` is the file the service last wrote (no restore, snapshot or rename touched it since the
     service started), and you have established, from the host's change record, that no mount covered the entry
@@ -965,12 +990,13 @@
     start it once. When the next run also ends by exit 1, by another status of this branch or by a signal, the
     same one or another (a panic after a kill, say), stop the unit (`sudo systemctl stop kestrike-reconciler`) so that it does not
     restart every 75 s, and escalate to `{escalation_owner}` with both runs' journal lines.
-- **Expected invariant:** the service reloads the recorded watermark before its first request, prints its
+- **Expected invariant:** the service loads the recorded watermark and checks that the file has one hard link
+  before the table's open, whose `DescribeTable` is the first request the run sends to the store or to EC2. It
+  reloads the watermark behind that open, ahead of the first tick's listings and store reads. It prints its
   `status_schema=<n>` line ahead of the status line of the first tick whose sealed status it published, and
   prints a line per
-  tick. The load and the link check stand ahead of the table's open, and the reload behind it, ahead of the
-  first tick's store reads. Both are read from the new run's journal: a run reaches its first status line
-  only behind them, and a run whose watermark fails either ends with exit 4 and its
+  tick. The load, the link check and the reload are read from the new run's journal: a run reaches its first
+  status line only behind all three, and a run whose watermark fails one of them ends with exit 4 and its
   `state directory <path>: ...` line. Where the journal of the start is not read, record the reload as unread.
 - **Timeout:** two tick periods (`tick_us`, default 10 s). A first tick that takes longer than two tick periods
   delays the `status_schema=<n>` line and the first status line past this timeout. While the unit stays active
@@ -1005,7 +1031,9 @@
   of its path and the file's owner, group, mode, type and size before and after; no part of its content reaches
   `{evidence_store}`. For a repaired state directory, the journal's line, the reading of its path, its owner
   and mode before and after, and both persons. For a running unit that prints no line, the three readings,
-  both ages, `tick_us` and the escalation.
+  both ages, `tick_us`, the interval, the reply of `systemctl show` and the document's `tick` at each end of
+  it, and the publication read or the words that the cause is unknown, with the escalation. For a `Log`
+  withdrawal whose watermark reads a link count of 1, the reply of the read of the unit's descriptor limit.
   For a `{config}` or a directory file that this step refuses for its owner or its write permission, the error
   and the file's owner, group, mode, type and size as found, and for a directory file or a `{config}` repaired
   in its owner or mode the reading of its path and the same reading of the file before and after. For a key
@@ -1064,8 +1092,14 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
   runs go on across it, unless the tick also prints the line on no progress: a publish or a print that blocked
   past that line's bound is a standstill. The line gives the sum of the publish and the print.
 - `tick <n> made no progress for <s> us, longer than two reads' deadlines and one tick period (<b> us), so its listings count from its start`:
-  a standstill inside a tick. The host suspended, the process was stopped, or one read, publish or print
-  blocked, for `<s>` between two of the tick's marks of progress. The run counts that tick's listings from the
+  a standstill inside a tick. `<s>` is the longest time between two of the tick's marks of progress. The run
+  takes a mark at the tick's start, behind each listing and each store read, behind the seal, behind the
+  publish and behind the print of the tick's lines. The time between two marks can hold two acts: the read of
+  the directory file and the instance listing stand between the first two marks, and the loop's judgment and
+  the seal between the last store read's mark and the next. The line names no act. The host suspended, the
+  process was stopped, or what stands between two marks took `<s>`: one act, or the two that share a span.
+  The bound `<b>` is twice the longest deadline of one read, a
+  listing's 10 s, and one tick period, 30 s at the default `tick_us`. The run counts that tick's listings from the
   tick's start, and the next tick prints the gap line where it starts more than two tick periods behind that
   start. A listing that answered behind the standstill started its dwells or error runs again at that tick.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
@@ -1074,6 +1108,16 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 
 The four can stand in one span of the journal. Record a gap line or a line on no progress and its escalation
 first, then read the others.
+
+The times in these lines count on the loop's clock on `{reconciler_host}`, and the row counts on the
+evaluator's receive clock. Between two accepted statuses the evaluator reads the time between the two publishes,
+plus the later status's collection delay, less the earlier one's. The row fires at the first status or
+evaluation instant behind its window, so a firing's time also holds the wait for that instant. A tick of
+length `<d>` publishes more than `<d>` behind the publish before it. Two publishes further apart than the
+window read late only where the later status's collection delay falls short of the earlier one's by less than
+the excess, and two publishes inside the window read late where the later status's collection delay is the
+longer by more than the rest of the window. The unit's journal gives the loop's share alone: where the lines'
+times do not reach the window, the rest is the delivery's, which step 1's Deviation routes.
 
 An overrun of an active unit is by itself no ground for a stop, a start or a repair. This section reads only. It
 gives no start and no repair: each of those is step 3's, behind that step's read of step R1's evidence
