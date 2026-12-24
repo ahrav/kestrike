@@ -22,7 +22,7 @@ use crate::host_stop::{
 };
 use crate::json::{Object, Value};
 use crate::python::{repr, repr_float};
-use crate::text::Text;
+use crate::text::{Text, text};
 
 /// The times a ready read is dated against: restore's start, a wall reading; the latest time among
 /// the stop, the stopped report and the abort; and the stopped report's time where one stands.
@@ -31,6 +31,10 @@ struct Times {
     start: f64,
     floor: Number,
     stopped_at: Option<Number>,
+    /// `open_stop` holds the stop request time while its outcome is unresolved: `stopped_at` is
+    /// `None` and either `aborted` is false or the abort detail indicates that the request may have
+    /// been sent.
+    open_stop: Option<Number>,
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
@@ -89,10 +93,12 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let shown = self.stands_in(&injection, "stopped.json")?;
         let aborted = self.stands_in(&injection, "abort.json")?;
         if !(aborted || shown) {
-            return Err(refused(
+            return Err(Halt::refused(text!(
                 "the run ended with neither stopped.json nor abort.json, so its outcome is \
-                 unknown and restore records nothing; follow GD-2's restoration steps",
-            ));
+                 unknown and restore records nothing; follow GD-2's restoration steps, as the \
+                 catalog holds them at this restore: ",
+                self.gd2.steps(),
+            )));
         }
         let what = Text::from("injection/roles.json");
         let roles = read_json(&beside(&injection, "roles.json"), &what, limit)?;
@@ -109,20 +115,31 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         } else {
             None
         };
-        let (reviewed_sha256, aborted_at) = if aborted {
+        let (reviewed_sha256, aborted_at, left) = if aborted {
             let path = beside(&injection, "abort.json");
-            let (digest, at) =
-                check_reviewed(reviewed, &path, Path::new(evidence), now, &stop, limit)?;
+            let (digest, at, departure) = check_reviewed(
+                reviewed,
+                &path,
+                Path::new(evidence),
+                self.gd2.steps(),
+                now,
+                &stop,
+                limit,
+            )?;
             let line = Text::from(format!("{TOOL}reviewed record sha256 {digest}"));
             self.cx.say(Stream::Out, &line);
-            (Value::String(Text::from(digest)), Some(at))
+            (
+                Value::String(Text::from(digest)),
+                Some(at),
+                departure.left(),
+            )
         } else {
             if reviewed.is_some() {
                 return Err(refused(
                     "--reviewed names a review of an abort, and no abort stands",
                 ));
             }
-            (Value::Null, None)
+            (Value::Null, None, true)
         };
         // For ties at the latest time, `floor` keeps the first value in this order: the stop's
         // time, the stopped report's, the abort's.
@@ -136,6 +153,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             start,
             floor,
             stopped_at,
+            open_stop: (left && stopped_at.is_none()).then(|| stop.time()),
         };
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
@@ -165,6 +183,16 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 self.operator.deadline_seconds()
             ));
             line.push_text(&seen);
+            if let Some(requested) = times.open_stop {
+                line.push_str(&format!(
+                    "; the stop request at {requested} left or may have left by the opening of \
+                     injection/abort.json's detail and no stopped.json stands, so until a read \
+                     shows a launch more than {SKEW_SECONDS} s after it the stop's outcome is \
+                     open: if the instance was started more than {SKEW_SECONDS} s after that \
+                     request, run restore again; otherwise see the instance stop and start it, or \
+                     stop and start it by hand, then run restore again"
+                ));
+            }
             self.cx.say(Stream::Out, &line);
             return Ok(1);
         };
@@ -186,7 +214,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         let mut line = Text::from(TOOL);
         line.push_text(&instance);
-        line.push_str(" runs again with both status checks ok");
+        line.push_str(
+            " runs again with both status checks ok; a new run takes a new export of the \
+             snapshot, cut after this start",
+        );
         self.cx.say(Stream::Out, &line);
         Ok(0)
     }
@@ -268,7 +299,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     }
 
     /// For the ready read at wall reading `at`, `dated` returns `Ok(Err(reason))` when the record
-    /// provides insufficient evidence to establish a restoration time. When the record establishes
+    /// provides insufficient evidence to establish a restoration time. While `times.open_stop`
+    /// holds a request time, `dated` returns `Ok(Err(reason))` unless `launch` minus
+    /// [`SKEW_SECONDS`] compares later than that time: any other launch leaves a post-request
+    /// start unproven. When the record establishes
     /// a time, `dated` returns `Ok(Ok(time))`, where `time` is the greater of `times.floor` and
     /// the record's `LaunchTime` minus [`SKEW_SECONDS`].
     fn dated(
@@ -291,6 +325,16 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             let shown = format!(
                 "the target's record dates its last launch at {launch}, more than {SKEW_SECONDS} s \
                  before the stopped report at {stopped_at}, so it shows no start after the stop"
+            );
+            return Ok(Err(Text::from(shown)));
+        }
+        if let Some(requested) = times.open_stop
+            && launch.minus(skew).partial_cmp(&requested) != Some(Ordering::Greater)
+        {
+            let shown = format!(
+                "the target's record dates its last launch at {launch}, not more than \
+                 {SKEW_SECONDS} s after the stop request at {requested}, so it shows no start after \
+                 that request"
             );
             return Ok(Err(Text::from(shown)));
         }

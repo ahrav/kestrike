@@ -146,6 +146,7 @@ thread_local! {
     /// if the incarnation ran no park) with the status in the link's cell when the incarnation returned. An
     /// incarnation that waits, and a tenure that ends ahead of its incarnation, leave it as it was.
     pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
+    pub(super) static UNBROUGHT_EXIT: Cell<Option<Exit>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -860,7 +861,18 @@ fn refused(
         Some(Fell::Back(Fallback::Refused(StoreError::Log))) => Some("dropped-log-error"),
         Some(Fell::Back(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))))
         | Some(Fell::Unwound) => Some("unknown"),
-        Some(Fell::Back(Fallback::Refused(_))) => Some("refused"),
+        Some(Fell::Back(Fallback::Refused(
+            StoreError::Unavailable
+            | StoreError::Refused(_)
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Withdrawn
+            | StoreError::Namespace,
+        ))) => Some("refused"),
     };
     if let Some(Some(status)) = taken {
         HANDED.set(Some(status));
@@ -913,12 +925,25 @@ fn pooled(
     }
     let retired = arena.report(PoolKind::ReceiveWrite).retired;
     let buffers = receive.count.saturating_sub(retired);
+    fills_held(buffers, storage).map_err(Ending::named("bounds"))
+}
+
+/// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
+/// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
+/// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
+/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
+/// width that the plan still holds.
+///
+/// # Errors
+///
+/// The sentence with both figures, where `buffers` fall below the storage's fill records and one.
+pub(super) fn fills_held(buffers: u32, storage: &Storage<TestPlatform>) -> Result<(), String> {
     let needed = storage.fill_records.saturating_add(1);
     if (buffers as usize) < needed {
-        let why = format!(
+        return Err(format!(
             "the arena's {buffers} receive-write buffers fall below the {needed} the storage's fills need"
-        );
-        return Err(Ending::named("bounds")(why));
+        ));
     }
     Ok(())
 }
@@ -1799,6 +1824,9 @@ where
         Incarnated::Ended(ending) => ending,
     };
     PARKED.set(Some((left, link.status.take())));
+    if fallback.is_some() {
+        UNBROUGHT_EXIT.set(Some(exit.clone()));
+    }
     let released = match released {
         incarnation::Stopped::Custody(released) => released,
         incarnation::Stopped::Nothing(_) => Ok(()),
