@@ -57,10 +57,10 @@
 //! each fill record of its shard. A later BEGIN that reaches the fill table is answered `InProgress` for a key
 //! whose earlier PUT is live or ended with its record unrevoked, and `StoragePressure` for every other, a key
 //! whose PUT published among them, since a publication revokes its own record; ahead of the table a BEGIN is
-//! refused as before, for a missing permit, as `RequestPressure` or as `Contended`. No object is evicted, no
-//! object is removed for its expiry and no retired slot returns to use, until the storage closes; a lookup
-//! still answers an object at or past its deadline as expired. The maintenance terms are the composition's to
-//! set.
+//! refused for other causes, a missing permit, `RequestPressure` and `Contended` among them. No object is
+//! evicted, no object is removed for its expiry and no retired slot returns to use, until the storage closes;
+//! a lookup still answers an object at or past its deadline as expired. The maintenance terms are the
+//! composition's to set.
 
 use std::fmt;
 use std::net::Ipv4Addr;
