@@ -1,7 +1,7 @@
 //! `Wire::send` makes at most one request per call. `Https` implements it
 //! over a ureq agent that connects directly to the request host, returns
-//! redirect statuses as replies, and keeps at most one idle connection,
-//! which a later send reuses while it is younger than `IDLE_AGE`. A send
+//! redirect statuses as replies, and keeps at most `IDLE_CONNECTIONS` idle
+//! connections, each reused by a later send while it is younger than `IDLE_AGE`. A send
 //! on a reused connection reads the reply to its own request: ureq 3.5.2
 //! pools a connection only after consuming all input. `Https`
 //! accepts a reply body only when the reply frames it with `Content-Length`
@@ -12,6 +12,7 @@
 use std::error;
 use std::fmt;
 use std::io;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use ureq::Agent;
@@ -25,6 +26,10 @@ use crate::dial::{Dial, Lookup, unsent_step};
 /// `IDLE_AGE` bounds the age at which a send still reuses an idle
 /// connection.
 pub const IDLE_AGE: Duration = Duration::from_secs(5);
+
+/// `Https` retains at most `IDLE_CONNECTIONS` idle connections across all hosts; one host can use the entire
+/// pool.
+pub const IDLE_CONNECTIONS: usize = 16;
 
 /// The header names that control how the body is sent, which `Https::send`
 /// derives from the body itself.
@@ -127,6 +132,15 @@ pub trait Wire {
     /// `send` returns `Lost` if it ends before receiving a complete reply.
     /// An implementation reports `LostAt::Connect` only for a send that wrote no request byte.
     fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost>;
+
+    /// `send_all` sends each request once under `deadline` and returns the results in input order. This default
+    /// sends them in order.
+    fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        requests
+            .iter()
+            .map(|request| self.send(request, deadline))
+            .collect()
+    }
 }
 
 /// `Https` is the production `Wire`. Each send refuses a deadline more than
@@ -176,7 +190,8 @@ impl Https {
             .tls_config(TlsConfig::builder().root_certs(roots).build())
             .max_redirects(0)
             .http_status_as_error(false)
-            .max_idle_connections(1)
+            .max_idle_connections(IDLE_CONNECTIONS)
+            .max_idle_connections_per_host(IDLE_CONNECTIONS)
             .max_idle_age(IDLE_AGE)
             .build();
         Self {
@@ -250,6 +265,37 @@ impl Wire for Https {
             .read_to_vec()
             .map_err(|error| exchange(lost(error).kind))?;
         Ok(Reply { status, body })
+    }
+
+    /// `Https::send_all` allows requests to overlap under the shared `deadline`. A request whose thread fails to
+    /// start reports `LostAt::Connect`.
+    fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        let Some((first, rest)) = requests.split_first() else {
+            return Vec::new();
+        };
+        thread::scope(|scope| {
+            let started: Vec<_> = rest
+                .iter()
+                .map(|request| {
+                    thread::Builder::new().spawn_scoped(scope, move || self.send(request, deadline))
+                })
+                .collect();
+            let mut results = vec![self.send(first, deadline)];
+            results.extend(started.into_iter().map(|thread| {
+                let lost = |at, kind| Lost {
+                    at,
+                    step: None,
+                    kind,
+                };
+                match thread {
+                    Ok(sender) => sender
+                        .join()
+                        .unwrap_or(Err(lost(LostAt::Exchange, io::ErrorKind::Other))),
+                    Err(error) => Err(lost(LostAt::Connect, error.kind())),
+                }
+            }));
+            results
+        })
     }
 }
 

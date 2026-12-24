@@ -221,12 +221,10 @@ fn an_idle_connection_carries_the_next_send_and_a_closed_one_is_replaced() {
     );
 }
 
-/// Both servers hold their connections open. The wire keeps one idle
-/// connection, so the connection to the second server takes the place of
-/// the first server's, and the next send to the first server opens a new
-/// one.
+/// Both servers hold their connections open. The final send reuses the
+/// first server's connection after a send to the second server.
 #[test]
-fn the_wire_keeps_one_idle_connection() {
+fn the_wire_keeps_an_idle_connection_to_each_of_two_hosts() {
     let keep =
         || serve(|_| Answer::Keep(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()));
     let (first, second) = (keep(), keep());
@@ -237,7 +235,7 @@ fn the_wire_keeps_one_idle_connection() {
     }
     assert_eq!(
         (first.served.connections(), first.served.requests()),
-        (2, 2)
+        (1, 2)
     );
     assert_eq!(
         (second.served.connections(), second.served.requests()),
@@ -1329,5 +1327,53 @@ fn a_status_below_200_ahead_of_a_reply_leaves_each_send_its_own_reply() {
         let wire = anchored();
         let sends = [server.try_send(&wire), server.try_send(&wire)];
         reads_its_own(&row, sends, server.counts().0);
+    }
+}
+
+/// The server answers a request only once four requests wait at it together, so four requests sent in order end
+/// at their deadline with no reply. `send_all` gets each of its four requests a reply, at the request's own
+/// position, over four connections, and a second call reuses those four.
+#[test]
+fn the_requests_of_one_call_are_out_together_and_keep_their_positions() {
+    let together = Arc::new(std::sync::Barrier::new(4));
+    let server = serve(move |head| {
+        together.wait();
+        let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{nth}",
+            nth.len()
+        );
+        Answer::Keep(reply.into_bytes())
+    });
+    let host = server.host();
+    let headers: Vec<Vec<(String, String)>> = (0..4)
+        .map(|nth| {
+            vec![
+                ("host".to_owned(), host.clone()),
+                ("x-nth".to_owned(), nth.to_string()),
+            ]
+        })
+        .collect();
+    let requests: Vec<Request<'_>> = headers
+        .iter()
+        .map(|headers| Request {
+            host: &host,
+            headers,
+            body: b"{}",
+            body_cap: CAP,
+        })
+        .collect();
+    let wire = Https::plain();
+    for round in 1..=2 {
+        let replies = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+        let bodies: Vec<Vec<u8>> = replies
+            .into_iter()
+            .map(|reply| reply.map(|reply| reply.body).unwrap_or_default())
+            .collect();
+        assert_eq!(bodies, [b"0", b"1", b"2", b"3"].map(|body| body.to_vec()));
+        assert_eq!(
+            (server.served.connections(), server.served.requests()),
+            (4, 4 * round)
+        );
     }
 }
