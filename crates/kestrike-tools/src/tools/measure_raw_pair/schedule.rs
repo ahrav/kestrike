@@ -60,7 +60,6 @@ pub enum Unbuilt {
     /// The workload's population holds this many objects, and the tape's load and saturation sections a row
     /// for each, more than the `bounds::COUNT_MAX` the tool builds a section of.
     Population(u64),
-    Composition,
     /// The tape is not printed. [`Schedule::of`] reports [`TapeError::Seed`] itself, ahead of the tape, for a
     /// seed that is none of the workload's; any other value is what `measure::tape::write` returned.
     Tape(TapeError),
@@ -86,10 +85,6 @@ impl fmt::Display for Unbuilt {
                 "the tape's load and saturation sections hold {rows} rows each, population_objects, and the \
                  tool builds a tape of at most {COUNT_MAX} rows a section"
             ),
-            Unbuilt::Composition => write!(
-                f,
-                "the workload holds a composition, and the tool builds the tape of a workload with none"
-            ),
             Unbuilt::Tape(TapeError::Seed) => write!(f, "the seed is none of the workload's seeds"),
             Unbuilt::Tape(TapeError::Write(error)) => write!(f, "the tape is not written: {error}"),
         }
@@ -112,9 +107,6 @@ pub fn open_rows(workload: &Workload) -> Result<u64, Unbuilt> {
 
 /// [`open_rows`] with `cap` as the most rows a part and a section of the tape hold.
 fn open_rows_within(workload: &Workload, cap: u64) -> Result<u64, Unbuilt> {
-    if workload.composition().is_some() {
-        return Err(Unbuilt::Composition);
-    }
     let rate = workload.requests_per_second();
     let rows = rate * workload.steady_s();
     if rows > cap {
