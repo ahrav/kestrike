@@ -272,7 +272,7 @@ mod source_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod starts_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod views_tests;
 #[cfg(test)]

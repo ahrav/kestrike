@@ -270,8 +270,9 @@ pub(super) fn record(path: &OsStr, limit: u64) -> Result<Vec<u8>, String> {
         return Err("it is no regular file".into());
     }
     let mut data = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut data)
+    let read = (&file).take(limit.saturating_add(1)).read_to_end(&mut data);
+    crate::fixtures::close(file)
+        .and(read)
         .map_err(|e| said(&e))?;
     if u64::try_from(data.len()).is_ok_and(|read| read <= limit) {
         Ok(data)
