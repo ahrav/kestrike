@@ -662,7 +662,7 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
 const RERUNS: [&str; 4] = ["reproduced", "unreproduced", "diverged", "not run"];
 
 /// A SHA-256 Git object name uses 64 lowercase hexadecimal digits.
-const REVISION: usize = 64;
+pub(super) const REVISION: usize = 64;
 
 /// The number of distinct keys among `keys` that count against [`KEYS`]:
 /// every key but [`OTHER`].
@@ -744,8 +744,7 @@ impl Stored {
             return Ok(());
         }
         Err(Error::Held(format!(
-            "failures/{}/input is no regular file that opens, and the record's rerun ran on \
-             it; the repeat's files stay",
+            "failures/{}/input is no regular file that opens, and the record's rerun ran on it",
             id(&self.key)
         )))
     }
@@ -789,7 +788,10 @@ pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
             "failures/{name}/record.json holds another rerun than the control's filing"
         )));
     }
-    Ok(holds(&listed(base)?, &name, &stored.record))
+    if !holds(&listed(base)?, &name, &stored.record) {
+        return Ok(false);
+    }
+    stored.kept().map(|()| true)
 }
 
 const ASIDE: &str = "corpus.intake";

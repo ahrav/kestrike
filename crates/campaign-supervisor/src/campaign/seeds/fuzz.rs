@@ -1243,6 +1243,13 @@ fn opened<'a>(
     claimed: &'a crate::store::PrivateDir,
 ) -> Result<Session<'a>, Error> {
     let root = claimed.dir();
+    if worker.provenance.revision.as_str().len() > intake::REVISION {
+        return Err(Error::Rejected(format!(
+            "the archive's revision holds more than {} bytes, the most a finding's record \
+             takes",
+            intake::REVISION
+        )));
+    }
     recovered(&plan.root).map_err(held)?;
     intake::restored(root)?;
     let before = regular_files(&plan.root.join("corpus")).map_err(held)?;

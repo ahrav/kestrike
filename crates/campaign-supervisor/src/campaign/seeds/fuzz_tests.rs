@@ -150,6 +150,23 @@ pub(super) fn awaited(paths: &[PathBuf], stop: &OnceLock<&'static str>) {
 }
 
 #[test]
+fn a_start_refuses_an_archive_whose_revision_passes_the_bound_of_a_finding_s_record() {
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let mut worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    for (length, admitted) in [(64, true), (65, false)] {
+        worker.provenance.revision = Text::new(&"a".repeat(length)).unwrap();
+        let number = opened(&plan, &worker, PEN, &locked).map(|session| session.number);
+        match admitted {
+            true => assert_eq!(number.unwrap(), 0),
+            false => assert!(matches!(number, Err(Error::Rejected(_))), "{number:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_start_reads_the_record_of_the_directory_its_claim_holds() {
     let _processes = processes();
     let case = Case::new();

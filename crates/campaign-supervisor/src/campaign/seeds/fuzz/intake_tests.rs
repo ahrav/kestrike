@@ -90,6 +90,7 @@ fn judged_as(root: &Path, rerun: &str) -> String {
     let mut record = json(&stored.join("record.json"));
     record["rerun"] = json!(rerun);
     std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
+    std::fs::write(stored.join("input"), "the planted input").unwrap();
     let row = line(&id(PLANTED), &record);
     std::fs::write(control.join("findings.jsonl"), &row).unwrap();
     row
@@ -970,6 +971,13 @@ fn a_control_is_caught_only_by_the_planted_claim_reproduced_and_stored() {
     let rows = std::fs::read_to_string(&list).unwrap();
     let rows = rows.replace(r#""rerun":"not run""#, r#""rerun":"reproduced""#);
     std::fs::write(&list, rows).unwrap();
+    let input = record.with_file_name("input");
+    let unkept = super::caught(&control, &filed(PLANTED, Some("reproduced")));
+    assert!(
+        matches!(&unkept, Err(Error::Held(reason)) if reason.contains("input is no regular file")),
+        "{unkept:?}"
+    );
+    std::fs::write(&input, "the planted input").unwrap();
     assert!(caught(&filed(PLANTED, Some("reproduced"))));
     verdict("diverged");
     let differs = super::caught(&control, &filed(PLANTED, Some("reproduced")));
@@ -6011,6 +6019,12 @@ fn an_append_past_the_list_s_bound_and_a_listing_past_the_scan_s_are_held() {
     }
     assert_eq!(std::fs::metadata(&list).unwrap().len(), full.len() as u64);
     std::fs::remove_file(&list).unwrap();
+    repaired(session.root, &mut BTreeMap::new()).unwrap();
+    assert_eq!(
+        findings(&plan.root).len(),
+        2,
+        "a line for each published directory"
+    );
     let slot = plan.root.join(ASIDE).join("intake-0-0");
     left_at(&slot, &[("one", "1"), ("two", "2")]);
     let many = left(&session, "w1", &[("crash-1", "a"), ("crash-2", "b")]);
