@@ -2195,6 +2195,15 @@ fn each_attempt_fixture_fails_its_own_rule() {
             "include!(\"../../benches/probe/entry.rs\");",
             "`include!` names a path outside `src`",
         ),
+        // The shared reader judges a source whole: an `include!` anywhere in
+        // it, here in a function that only a test build compiles, can bring
+        // in a declaration the reader does not see, so no path of that
+        // source out of `src` is followed. A reader that asked of the one
+        // declaration would follow this one.
+        (
+            "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;\n#[cfg(test)]\nfn t() { include!(\"x.rs\"); }",
+            "module `probe` names a path outside `src`",
+        ),
     ] {
         assert_eq!(
             leaving(
