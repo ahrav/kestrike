@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-sets-the-zone-loss-with-a-deposed-owner",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-alarm-sets-match-on-root-1-of-every-scenario stated that the zone loss with a deposed owner (Scenario::ZoneDeposed) fires producer-missing beside the loss rows, since one restart's load of 22 rounds outlasts three reports of its host. That load read the two blocks of the deposed owner's suffix once and, behind the warm load's second reads, a second time. The reader now issues no command at or above the certified end of a suffix that another session's suffix follows, and in this scenario the new owner's suffix follows the deposed owner's, whose certified end is its start. The returning owner's load therefore reads neither block and ends within three reports of its host, and fleet::alarms::expected states for the scenario the loss rows and owner-attach-ended with no producer-missing. The unread-takeover cell of the planned handoff's faults stated producer-missing for its target's takeover load on the same ground and states it no longer; the invariant's clause on that cell names no producer-missing and stands as it was. No other stated set changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-replay-reads-a-followed-suffix-only-below-its-certified-end",
+    "reason": "The rule's record holds the reader's range: storage::checkpoint::tests::a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end fails with the reader's runs left at the suffix's recorded range. With that range restored in a scratch tree the fleet case net::takeover_history_tests::fleet::alarm_tests::every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root passes under the earlier sets of both scenarios and fails under the sets of this change. Counted ahead of the unread-takeover cell's change, the zone loss's loads send 16 suffix commands with the range restored and 14 at this change, the two that are gone being LSNs 0 and 1 of one load. At this change the case passes under the sets without producer-missing."
+  }
+}
