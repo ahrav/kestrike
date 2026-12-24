@@ -73,6 +73,6 @@ pub(super) fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
 /// Whether `entry`, a record or the mappings file, is one that an owner
 /// `trusted` admits owns and no other user can write: the rule the
 /// directories are held to, for the file a start takes its facts from.
-pub(super) fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
+pub(crate) fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
     trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
 }

@@ -44,7 +44,6 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::net::Ipv4Addr;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -211,8 +210,9 @@ pub(super) fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
 ///
 /// The read admits the file it opened only where root or the running user
 /// owns it and it holds no write bit for its group or for others, the rule
-/// the hosted start holds the same file to, since the record chooses the
-/// functions the environment probes as root. This is an admission by owner
+/// the hosted start holds the same file to, through that start's own
+/// function, since the record chooses the functions the environment
+/// probes as root. This is an admission by owner
 /// and mode at the read: it rules out neither root, nor the file's owner,
 /// nor a writer that opened the file while its mode still let it.
 ///
@@ -229,7 +229,7 @@ fn locked(path: &Path, ahead_of_the_read: impl FnOnce()) -> (Mappings, &'static 
     ahead_of_the_read();
     let trusted = crate::bind::Trusted::read(crate::bind::fixture::euid()).unwrap();
     let mappings = lock
-        .mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+        .mappings_where(|entry| crate::native::hosted::trust::owned(entry, trusted))
         .unwrap();
     (mappings, Box::leak(Box::new(lock)))
 }
