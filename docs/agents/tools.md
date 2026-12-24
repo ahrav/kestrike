@@ -2361,12 +2361,15 @@ and closes on one line, and it refuses:
   where the line stands outside a table, holds no quote mark or holds each of its quote marks
   at the place of the same mark of the line that opens that text, counted from the first, and
   opens its text with a character other than
-  `>` and `#`, with no list mark ahead of white space or at the line's end and with no line of
-  `=`, `-`, `*` or `_` among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
-  its own `[`. Every other line opens a text of its own, and the reader holds the lines below
+  `>`, with no heading mark (one to six `#` ahead of a blank, a tab or the line's end), with no
+  list mark ahead of white space or at the line's end, with no line of `=` or `-` among blanks
+  and tabs and with no three or more `*` or `_` among them; a line that opens with a heading
+  mark behind such marks also ends the text of
+  its own `[`. A `#` ahead of another character, as in `#tag`, and one or two `*` or `_` are
+  text. Every other line opens a text of its own, and the reader holds the lines below
   it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
-  marks and the quote marks among them, is empty, opens with `#` or is such a line of `=`, `-`,
-  `*` or `_`, the next line that holds text opens one, since a page ends an empty list item,
+  marks and the quote marks among them, is empty, opens with a heading mark or is such a line
+  of `=`, `-`, `*` or `_`, the next line that holds text opens one, since a page ends an empty list item,
   an empty quote, a heading, a thematic break and a line under a heading with the line. The
   line below a thematic break that opens its line behind at most three spaces opens a text as
   the line below a heading does, so a quote behind a list mark there keeps its link. Inside a link's parentheses it also

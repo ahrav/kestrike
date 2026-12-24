@@ -337,7 +337,11 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         );
         if matches!(begins, Some(Begins::Heading | Begins::Break)) {
             brackets = Brackets::default();
-        } else if line.bytes().find(|byte| !CONTAINER.contains(byte)) == Some(b'#') {
+        } else if line
+            .bytes()
+            .position(|byte| !CONTAINER.contains(&byte))
+            .is_some_and(|at| headed(&line.as_bytes()[at..]))
+        {
             brackets.carried = brackets.open;
         }
         if quoted && closed(text) {
@@ -391,8 +395,7 @@ fn begins(line: &str) -> Option<Begins> {
     if bytes.first() == Some(&b'>') {
         return Some(Begins::Quote);
     }
-    let hashes = run(bytes, b'#');
-    if (1..=6).contains(&hashes) && (spaced(hashes) || hashes == bytes.len()) {
+    if headed(bytes) {
         return Some(Begins::Heading);
     }
     if breaks(bytes) {
@@ -400,6 +403,11 @@ fn begins(line: &str) -> Option<Begins> {
     }
     let marker = item(rest).filter(|&width| interrupts(rest, width))?;
     (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty()).then_some(Begins::Item)
+}
+
+fn headed(bytes: &[u8]) -> bool {
+    let hashes = run(bytes, b'#');
+    (1..=6).contains(&hashes) && matches!(bytes.get(hashes), None | Some(b' ' | b'\t'))
 }
 
 /// A thematic break holds three or more of one of `*`, `-` and `_` among blanks and tabs.
@@ -493,8 +501,10 @@ fn closed(text: &str) -> bool {
             .all(|byte| byte == mark || matches!(byte, b' ' | b'\t'))
     };
     match rest.bytes().next() {
-        None | Some(b'#') => true,
-        Some(mark @ (b'=' | b'-' | b'*' | b'_')) => ruled(mark),
+        None => true,
+        Some(b'#') => headed(rest.as_bytes()),
+        Some(mark @ (b'=' | b'-')) => ruled(mark),
+        Some(b'*' | b'_') => breaks(rest.as_bytes()),
         Some(_) => false,
     }
 }

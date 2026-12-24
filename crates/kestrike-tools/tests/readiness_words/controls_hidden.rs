@@ -569,6 +569,42 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             CARRIED,
         ),
         (
+            "titled-in-item.md",
+            "> - > # Title\nSee [the\n> step](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "hashtag-coded.md",
+            ">     #tag\nSee [the\n> end](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "lone-hash.md",
+            "> #\nSee [the\n> step](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "hash-tabbed.md",
+            "> #\tTitle [the\n> end](the-gate-holds).\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "broken.md",
+            "> ***\nSee [the\n> end](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "broken-spaced.md",
+            "> _ _ _\nSee [the\n> end](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
             "header.md",
             "See [the\na](the-gate-holds) | b\n--- | ---\n",
             2,
@@ -996,6 +1032,41 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "quoted-in-item.md",
             "> - > x\nSee [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "hashtag.md",
+            "> - > #tag\nSee [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "hashtag-first.md",
+            "#tag See [the\nstep](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "hashtag-second.md",
+            "See [the\n#tag step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "hashtag-quoted.md",
+            "> #tag See [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "seven.md",
+            "> ####### x\nSee [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "starred.md",
+            "> **\nSee [the\n> end](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "scored.md",
+            "> _ _\nSee [the\n> end](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         (
