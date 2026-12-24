@@ -57,7 +57,8 @@
 //! the archive's name. With the variable unset the build names the install's prefix
 //! as a rerun input, so an entry made, removed or exchanged in the library
 //! directory, in `share` or in the prefix itself reruns the script at the
-//! next build. The prefix
+//! next build. On a host other than Linux on AArch64 or x86-64 the build
+//! opens no file beneath a directory, and an install gives no digest. The prefix
 //! is resolved once, ahead of the record's read, and the directory at the
 //! resolved path is opened and held: the record's file is
 //! resolved under it, with each link followed, and read only where the
@@ -485,7 +486,8 @@ fn commit_patches() -> String {
 
 /// The archives that stand in the library directory `libdir` under the names of `system`, the
 /// libraries the link takes by a bare name, each with the file opened for it beneath the held
-/// prefix; a library with no entry `lib<name>.a` there has none. `None` where such an entry is
+/// prefix; a library with no entry `lib<name>.a` in the prefix's own `lib` has none. Each entry
+/// is asked beneath the held prefix and not by the directory's path. `None` where such an entry is
 /// no archive of the prefix's own: one that resolves, through links, to no regular file under the
 /// prefix's `lib`, a directory and a link that leads nowhere among them; one that opens with
 /// another magic than an archive's that holds its members, as a thin archive does; and one whose
@@ -497,19 +499,13 @@ fn bare_archives(
     libdir: &Path,
     system: &[String],
 ) -> Option<Vec<(String, fs::File)>> {
-    // Whether no entry stands at `entry`, or `None` where its lookup fails other than as not found.
-    let absent = |entry: PathBuf| match fs::symlink_metadata(entry) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(true),
-        Err(_) => None,
-        Ok(_) => Some(false),
-    };
     let mut archives = Vec::new();
     for name in system {
         let archive = libdir.join(format!("lib{name}.a"));
-        if !absent(libdir.join(format!("lib{name}.so")))? {
+        if held.stands(&format!("lib{name}.so"))? {
             return None;
         }
-        if absent(archive.clone())? {
+        if !held.stands(&format!("lib{name}.a"))? {
             continue;
         }
         let (mut file, mut opening) = (held.archive(&archive)?, [0; 8]);

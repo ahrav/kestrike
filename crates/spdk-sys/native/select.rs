@@ -6,7 +6,7 @@
 //! in the install itself, which is no install record of the checkout.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::string::{String, ToString};
 use std::time::{Duration, Instant};
 use std::vec::Vec;
@@ -206,61 +206,84 @@ pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
 /// An install's prefix, resolved once and held open. [`Held::open`] resolves the prefix, each
 /// link followed, and opens the directory at the resolved path; [`Held::record`] and
 /// [`Held::archive`] resolve a file's name and open the resolved file beneath that directory,
-/// which stays the one opened whatever is renamed over its path.
+/// which stays the one opened whatever is renamed over its path. On a host other than Linux on
+/// AArch64 or x86-64 nothing is opened beneath a directory, [`Held::open`] gives `None`, and
+/// an install gives no digest.
 pub struct Held {
     root: PathBuf,
     directory: fs::File,
 }
 
-/// Opens `name`, an entry of the open directory `directory` or, with none, a path of its own:
-/// a regular file for reading where `file` is set, and a directory else. The entry is opened
-/// through the directory's descriptor under `/proc/self/fd` and under `O_NOFOLLOW`, so a link at
-/// that name is not followed, and the opened entry's own type is read: a file is opened without
-/// a wait, and a directory under `O_PATH`, which asks no leave to list it.
+/// Opens `name`, an entry of the open directory `directory` or, with none, the directory at the
+/// resolved path `name`. The entry is opened through the directory's descriptor under
+/// `/proc/self/fd` and under `O_NOFOLLOW`, so a link at that name is not followed: with `named`
+/// set under `O_PATH`, which gives a descriptor that names the entry, a link itself among them,
+/// and asks no leave to read or list it, and else for reading without a wait. A directory
+/// opened by its path is handed on only where its own name, read through its descriptor, is
+/// that path: an ancestor exchanged for a link behind the path's resolution is refused.
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-fn entry(directory: Option<&fs::File>, _: &Path, name: &Path, file: bool) -> Option<fs::File> {
+fn entry(directory: Option<&fs::File>, name: &Path, named: bool) -> io::Result<fs::File> {
     use std::os::fd::AsRawFd as _;
     const O_PATH: i32 = 0o10_000_000;
     let through = |held: &fs::File| std::format!("/proc/self/fd/{}", held.as_raw_fd());
-    let path = directory.map_or_else(|| name.into(), |held| Path::new(&through(held)).join(name));
+    let place = directory.map_or_else(|| name.into(), |held| Path::new(&through(held)).join(name));
     let mut options = fs::File::options();
     options.read(true);
-    let flags = if file { O_NONBLOCK } else { O_PATH };
+    let flags = if named { O_PATH } else { O_NONBLOCK };
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, flags | O_NOFOLLOW);
-    let opened = options.open(path).ok()?;
-    let kind = opened.metadata().ok()?;
-    let wanted = if file { kind.is_file() } else { kind.is_dir() };
-    wanted.then_some(opened)
+    let opened = options.open(place)?;
+    if directory.is_none() && fs::read_link(through(&opened))? != name {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(opened)
 }
 
-/// On every other host the entry is opened by its path under `at`, the directory's path: a link
-/// at that name is followed there, and a file is opened as [`regular`] opens it.
+/// On every other host no entry is opened.
 #[cfg(not(all(
     target_os = "linux",
     any(target_arch = "aarch64", target_arch = "x86_64")
 )))]
-fn entry(_: Option<&fs::File>, at: &Path, name: &Path, file: bool) -> Option<fs::File> {
-    if file {
-        return regular(&at.join(name)).ok()?;
-    }
-    let opened = fs::File::open(at.join(name)).ok()?;
-    opened.metadata().ok()?.is_dir().then_some(opened)
+fn entry(_: Option<&fs::File>, _: &Path, _: bool) -> io::Result<fs::File> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 impl Held {
-    /// Resolves `prefix` and opens the directory it names, or gives `None` where either fails.
+    /// Resolves `prefix` and holds the directory it names, or gives `None` where either fails.
     pub fn open(prefix: &Path) -> Option<Self> {
-        let root = fs::canonicalize(prefix).ok()?;
-        let directory = entry(None, Path::new(""), &root, false)?;
-        Some(Self { root, directory })
+        Self::at(fs::canonicalize(prefix).ok()?)
+    }
+
+    /// Holds the directory at `root`, a resolved prefix, as [`entry`] opens it: `None` where
+    /// the path leads to no directory, or to one whose own name is another.
+    pub fn at(root: PathBuf) -> Option<Self> {
+        let directory = entry(None, &root, true).ok()?;
+        let held = directory.metadata().ok()?.is_dir();
+        held.then_some(Self { root, directory })
     }
 
     /// The install's `lib` under the resolved prefix.
     pub fn lib(&self) -> PathBuf {
         self.root.join(LIB.trim_start_matches('/'))
+    }
+
+    /// Whether an entry of whatever type stands under `name` in the prefix's own `lib`, asked
+    /// beneath the held directory with no link followed, and not by the library directory's
+    /// path: `None` where that `lib` is no directory or the lookup fails other than as not
+    /// found.
+    pub fn stands(&self, name: &str) -> Option<bool> {
+        let lib = Path::new(LIB.trim_start_matches('/'));
+        let lib = entry(Some(&self.directory), lib, true).ok()?;
+        if !lib.metadata().ok()?.is_dir() {
+            return None;
+        }
+        match entry(Some(&lib), Path::new(name), true) {
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        }
     }
 
     /// The place below the resolved prefix of the install's build record, `build.txt` in
@@ -296,22 +319,25 @@ impl Held {
     }
 
     /// Opens for reading the regular file at `below`, a place of plain names under the held
-    /// directory, or gives `None`. Each name is opened in turn as an entry of the directory
-    /// opened before it, as [`entry`] opens it: on Linux a name exchanged for a link behind the
-    /// resolution that gave `below` is refused and not followed, and `None` is also a host whose
-    /// `/proc` is not mounted.
+    /// directory, or gives `None`, as it does for a place that holds another component than a
+    /// plain name. Each name is opened in turn as an entry of the directory opened before it,
+    /// as [`entry`] opens it, and the opened entry's own type is read: a name exchanged for a
+    /// link, a FIFO or a directory behind the resolution that gave `below` is refused, and
+    /// `None` is also a host whose `/proc` is not mounted.
     pub fn beneath(&self, below: &Path) -> Option<fs::File> {
-        let (mut at, mut names) = (self.root.clone(), below.iter().peekable());
+        let plain = |name: &Component| matches!(name, Component::Normal(_));
+        let mut names = below.components().peekable();
         let mut directory = None;
-        while let Some(name) = names.next() {
+        while let Some(name) = names.next().filter(plain) {
             let file = names.peek().is_none();
             let held = directory.as_ref().unwrap_or(&self.directory);
-            let opened = entry(Some(held), &at, Path::new(name), file)?;
-            if file {
-                return Some(opened);
+            let opened = entry(Some(held), Path::new(&name), !file).ok()?;
+            let kind = opened.metadata().ok()?;
+            match (file, kind.is_file(), kind.is_dir()) {
+                (true, true, _) => return Some(opened),
+                (false, _, true) => directory = Some(opened),
+                _ => return None,
             }
-            at.push(name);
-            directory = Some(opened);
         }
         None
     }

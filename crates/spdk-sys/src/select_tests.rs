@@ -885,32 +885,46 @@ fn within<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
 
 /// The build opens the install's record and each of its archives beneath the held directory of
 /// the resolved prefix and follows no link on the way. Over a prefix whose record states one patch
-/// set and a foreign tree whose record states another: the record's place is resolved, `share` is
+/// set, a foreign tree beside it whose name opens with the prefix's and whose record states
+/// another, and a third tree under another directory: the record's place is resolved, `share` is
 /// then exchanged for a link to the foreign tree's, and the open beneath the held directory gives
 /// no file, where an open of the resolved path by its name reads the foreign record. With `share`
-/// back the open gives the prefix's record. The prefix itself then moves to another name and a
-/// link to the foreign tree takes its name: the open beneath the held directory still gives the
-/// prefix's record, where an open by name reads the foreign one, and the record resolved again by
-/// name, which now leads out of the held prefix, is refused. An archive of the prefix's own `lib`
-/// is opened the same way, and one that a link leads to outside `lib` is not.
+/// back the open gives the prefix's record. The record's own name exchanged for a link to the
+/// foreign record, for a FIFO and for a directory gives no file, the FIFO without a wait, and a
+/// place that holds `..` or opens at the root gives none. The prefix itself then moves to another
+/// name and a link to the foreign tree takes its name: the open beneath the held directory still
+/// gives the prefix's record, where an open by name reads the foreign one, the record resolved
+/// again by name, which now leads out of the held prefix, is refused, and an entry of `lib` is
+/// asked of the held prefix's `lib` and not of the foreign one. With the directory above the
+/// prefix exchanged for a link to the third tree's behind the prefix's resolution, the resolved
+/// name leads to a directory of another name, and it is not held. An archive of the prefix's own
+/// `lib` is opened the same way, and one that a link leads to outside `lib`, one under `lib64`
+/// and a file of the prefix outside `lib` are not.
 #[test]
 fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_resolution() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const FOREIGN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let tree = Tree::new("held-prefix");
-    let (prefix, foreign) = (tree.0.join("prefix"), tree.0.join("foreign"));
-    for (root, patches) in [(&prefix, APPLIED), (&foreign, FOREIGN)] {
+    let (outer, other) = (tree.0.join("outer"), tree.0.join("other"));
+    let (prefix, foreign) = (outer.join("prefix"), outer.join("prefix-foreign"));
+    for (root, patches) in [
+        (&prefix, APPLIED),
+        (&foreign, FOREIGN),
+        (&other.join("prefix"), FOREIGN),
+    ] {
         std::fs::create_dir_all(root.join("share/spdk-sys")).unwrap();
         let record = root.join("share/spdk-sys/build.txt");
         std::fs::write(record, std::format!("Patches: {patches}\n")).unwrap();
         std::fs::create_dir(root.join("lib")).unwrap();
         std::fs::write(root.join("lib/libown.a"), patches).unwrap();
     }
+    std::fs::write(foreign.join("lib/libforeign.a"), FOREIGN).unwrap();
     let held = Held::open(&prefix).unwrap();
     let stated = |opened: Option<std::fs::File>| {
         let record = opened.and_then(install_patches);
         record.map(|record| record.patches)
     };
+    let named = |path: &Path| stated(crate::select::regular(path).unwrap());
     assert_eq!(stated(held.record()).as_deref(), Some(APPLIED));
     let record = prefix.join("share/spdk-sys/build.txt");
     let below = held.record_below().unwrap();
@@ -918,31 +932,62 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
     let (share, kept) = (prefix.join("share"), prefix.join("share-kept"));
     std::fs::rename(&share, &kept).unwrap();
     std::os::unix::fs::symlink(foreign.join("share"), &share).unwrap();
-    assert_eq!(
-        stated(crate::select::regular(&record).unwrap()).as_deref(),
-        Some(FOREIGN)
-    );
+    assert_eq!(named(&record).as_deref(), Some(FOREIGN));
     assert_eq!(stated(held.beneath(&below)), None, "a link at `share`");
     std::fs::remove_file(&share).unwrap();
     std::fs::rename(&kept, &share).unwrap();
     assert_eq!(stated(held.beneath(&below)).as_deref(), Some(APPLIED));
-    let moved = tree.0.join("moved");
+    // The record's own name, exchanged behind the resolution for a link, a FIFO and a directory.
+    let kept = record.with_file_name("kept.txt");
+    std::fs::rename(&record, &kept).unwrap();
+    std::os::unix::fs::symlink(foreign.join("share/spdk-sys/build.txt"), &record).unwrap();
+    assert_eq!(named(&record).as_deref(), Some(FOREIGN));
+    assert_eq!(stated(held.beneath(&below)), None, "a link at the name");
+    std::fs::remove_file(&record).unwrap();
+    let made = Command::new("mkfifo").arg(&record).status().unwrap();
+    assert!(made.success(), "mkfifo {}", record.display());
+    let (root, place) = (prefix.clone(), below.clone());
+    let opened = within(move || Held::open(&root).is_some_and(|held| held.beneath(&place).is_some()));
+    assert!(!opened, "a FIFO at the name");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    assert!(held.beneath(&below).is_none(), "a directory at the name");
+    std::fs::remove_dir(&record).unwrap();
+    std::fs::rename(&kept, &record).unwrap();
+    let climbing = Path::new("../prefix-foreign/share/spdk-sys/build.txt");
+    assert!(prefix.join(climbing).is_file());
+    assert!(held.beneath(climbing).is_none(), "a place that climbs");
+    assert!(held.beneath(&record).is_none(), "a place at the root");
+    let moved = outer.join("moved");
     std::fs::rename(&prefix, &moved).unwrap();
     std::os::unix::fs::symlink(&foreign, &prefix).unwrap();
-    assert_eq!(
-        stated(crate::select::regular(&record).unwrap()).as_deref(),
-        Some(FOREIGN)
-    );
+    assert_eq!(named(&record).as_deref(), Some(FOREIGN));
     assert_eq!(stated(held.beneath(&below)).as_deref(), Some(APPLIED));
     assert_eq!(stated(held.record()), None, "a prefix that leads elsewhere");
+    assert!(prefix.join("lib/libforeign.a").is_file());
+    let stands = ["libown.a", "libforeign.a"].map(|name| held.stands(name));
+    assert_eq!(stands, [Some(true), Some(false)], "the held `lib`");
     std::fs::remove_file(&prefix).unwrap();
     std::fs::rename(&moved, &prefix).unwrap();
+    // The directory above the prefix, exchanged behind the prefix's resolution.
+    let (resolved, kept) = (std::fs::canonicalize(&prefix).unwrap(), tree.0.join("kept"));
+    std::fs::rename(&outer, &kept).unwrap();
+    std::os::unix::fs::symlink(&other, &outer).unwrap();
+    assert_eq!(named(&record).as_deref(), Some(FOREIGN));
+    assert!(Held::at(resolved.clone()).is_none(), "a directory above");
+    std::fs::remove_file(&outer).unwrap();
+    std::fs::rename(&kept, &outer).unwrap();
+    assert!(Held::at(resolved).is_some(), "the prefix's own directory");
     let read = |opened: Option<std::fs::File>| opened.map(std::io::read_to_string);
     let own = read(held.archive(&prefix.join("lib/libown.a")));
     assert_eq!(own.map(Result::unwrap).as_deref(), Some(APPLIED));
     let led = prefix.join("lib/libled.a");
     std::os::unix::fs::symlink(foreign.join("lib/libown.a"), &led).unwrap();
     assert!(held.archive(&led).is_none(), "an archive outside `lib`");
+    std::fs::create_dir(prefix.join("lib64")).unwrap();
+    std::fs::write(prefix.join("lib64/libown.a"), APPLIED).unwrap();
+    let beside = held.archive(&prefix.join("lib64/libown.a"));
+    assert!(beside.is_none(), "an archive under `lib64`");
     let record = prefix.join("lib/librecord.a");
     std::os::unix::fs::symlink(prefix.join("share/spdk-sys/build.txt"), &record).unwrap();
     assert!(
