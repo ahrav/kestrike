@@ -1176,6 +1176,7 @@ struct Ticker {
 
 impl Ticker {
     fn started(status: Arc<File>) -> io::Result<Self> {
+        nonblocking(status.as_raw_fd())?;
         unread(&status)?;
         let (taken, read) = io::pipe()?;
         let (done, ended) = mpsc::channel();
