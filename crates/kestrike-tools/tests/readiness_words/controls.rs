@@ -1393,15 +1393,32 @@ fn placed(path: &str) -> Option<String> {
     Some(names.join("/"))
 }
 
-/// `copied` holds the committed table under `tables` and, under `documents`, the raw bytes of each
-/// document its rows name, each at its place.
+/// `copied` holds the committed table of the game days under `tables` and, under `documents`, the raw
+/// bytes of each document its rows name, each at its place.
 fn copied() -> Tree {
+    let (tree, documents) = copied_table("gamedays", None);
+    assert!(documents.contains(RECORD_PATH));
+    tree
+}
+
+/// `copied_table` holds the committed table `name` under `tables` and, under `documents`, each document
+/// its rows name, at its place: the document's committed text, or for the document that `changed`
+/// names the text that `changed` makes of it. It returns the tree and the documents' places.
+///
+/// # Panics
+///
+/// `copied_table` panics where no row of the table names the document that `changed` names.
+fn copied_table(
+    name: &str,
+    changed: Option<(&str, &dyn Fn(String) -> String)>,
+) -> (Tree, BTreeSet<String>) {
     let tree = Tree::new();
     let read = |root: &Path, path: &Path| {
         read_file(root, path)
             .unwrap_or_else(|error| panic!("{}: {error}", root.join(path).display()))
     };
-    let documents: BTreeSet<String> = committed()
+    let committed = table(name).unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
+    let documents: BTreeSet<String> = committed
         .rows()
         .iter()
         .filter_map(|row| match &row.form {
@@ -1413,20 +1430,109 @@ fn copied() -> Tree {
                 .unwrap_or_else(|| panic!("{document:?} names no path below the tree's top"))
         })
         .collect();
-    assert!(documents.contains(RECORD_PATH));
-    for path in &documents {
-        tree.write(
-            &format!("documents/{path}"),
-            read(&top(), Path::new(path)).as_bytes(),
+    if let Some((document, _)) = changed {
+        assert!(
+            documents.contains(document),
+            "no row of {name} names {document}"
         );
     }
-    let table = read(&super::tables(), Path::new("gamedays.json"));
-    tree.write("tables/gamedays.json", table.as_bytes());
-    tree
+    for path in &documents {
+        let text = read(&top(), Path::new(path));
+        let text = match changed {
+            Some((document, change)) if document == path => change(text),
+            _ => text,
+        };
+        tree.write(&format!("documents/{path}"), text.as_bytes());
+    }
+    let file = format!("{name}.json");
+    let table = read(&super::tables(), Path::new(&file));
+    tree.write(&format!("tables/{file}"), table.as_bytes());
+    (tree, documents)
 }
 
-fn committed() -> super::Table {
-    table("gamedays").unwrap_or_else(|refused| panic!("{}", refused.join("\n")))
+const BIND_RUNBOOK: &str = "docs/runbooks/failover/RB-bind-volume.md";
+
+/// `replaced` is `text` with `with` in the place of its passage that opens with `from` and runs to the
+/// end of the first `to` behind it.
+///
+/// # Panics
+///
+/// `replaced` panics unless `text` holds `from` once and `to` behind it: a text that lacks the
+/// passage is no text with the passage taken out.
+fn replaced(text: &str, from: &str, to: &str, with: &str) -> String {
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "premise: the text holds {from:?} once"
+    );
+    let (ahead, passage) = text.split_once(from).expect("counted above");
+    let (_, behind) = passage
+        .split_once(to)
+        .unwrap_or_else(|| panic!("premise: the text holds {to:?} behind {from:?}"));
+    format!("{ahead}{with}{behind}")
+}
+
+/// The failures of the word rows of the volume requirement's table over a copy of the committed tree
+/// whose bind runbook is the text that `planted` makes of the committed one. The copy with the
+/// committed runbook holds, so each failure is one the planted text draws.
+fn bind_runbook_walked(planted: &dyn Fn(String) -> String) -> Vec<String> {
+    let walked = |change: &dyn Fn(String) -> String| {
+        let (tree, _) = copied_table("volume-requirement", Some((BIND_RUNBOOK, change)));
+        tree.walk(Kind::Words)
+    };
+    assert_eq!(walked(&|text| text), [] as [String; 0]);
+    walked(planted)
+}
+
+/// Control of the walk over the volume requirement's rows. A copy whose bind runbook opens step 1's
+/// Action with the block, without the first form of the read of the volume's type and its Multi-Attach
+/// setting, fails the row that holds the Action's opening: by its key, with the read's words as its
+/// mark and the region the copy holds. Each failure is of a row of the bind runbook.
+#[test]
+fn a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action()
+{
+    let read =
+        "first, where the operator holds the profile `{ec2_read_profile}`, read the volume's type";
+    let failures =
+        bind_runbook_walked(&|text| replaced(&text, read, "Then, as root on", "as root on"));
+    let runbook = "document docs/runbooks/failover/RB-bind-volume.md: ";
+    let row = "document docs/runbooks/failover/RB-bind-volume.md: key starts";
+    let opening = |line: &&String| {
+        line.contains(row)
+            && line.contains(read)
+            && line.contains("\": the region is \"as root on `{bind_host}`")
+    };
+    let opened = failures.iter().filter(opening).count();
+    assert!(
+        opened == 1 && failures.iter().all(|line| line.contains(runbook)),
+        "{failures:#?}"
+    );
+}
+
+/// Control of the walk over the volume requirement's rows. A copy whose bind runbook orders the release
+/// behind a refused attach once the owner's process has ended, in the place of the sentence on the two
+/// confirmations of a detach and of a normal end, fails: each failure is of a row of the bind runbook
+/// whose mark holds that sentence.
+#[test]
+fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence()
+ {
+    let on_the_end = "Otherwise run that release once the owner's process has ended, as the owner's \
+                      operator confirms";
+    let failures = bind_runbook_walked(&|text| {
+        replaced(
+            &text,
+            "Run that release only where",
+            "by its own exit",
+            on_the_end,
+        )
+    });
+    let row = "document docs/runbooks/failover/RB-bind-volume.md: key ";
+    let confirmations = "Run that release only where the owner's operator confirms both";
+    let failed = |line: &String| line.contains(row) && line.contains(confirmations);
+    assert!(
+        !failures.is_empty() && failures.iter().all(failed),
+        "{failures:#?}"
+    );
 }
 
 const WALKED_RECORD: &str = r#"{"entries": [

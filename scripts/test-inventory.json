@@ -7038,6 +7038,8 @@
         "tools": {
           "modules": [
             "probe_fence",
+            "readiness_words::controls",
+            "readiness_words::walking",
             "runbook_commands",
             "rust_lane_fuzz",
             "rust_lane_text",
@@ -7053,6 +7055,9 @@
             "probe_fence::a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands",
             "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
             "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
+            "readiness_words::controls::a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence",
+            "readiness_words::controls::a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action",
+            "readiness_words::walking::every_word_row_of_the_tables_holds",
             "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
             "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
             "rust_lane_fuzz::a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence",

@@ -488,7 +488,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 31] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 34] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -520,6 +520,9 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 31] = [
     "restart::a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child",
     "restart::a_failed_rerun_reports_its_child_s_captured_lines_under_an_inherited_nocapture",
     "fixtures::pooled::tests::negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it",
+    "readiness_words::walking::every_word_row_of_the_tables_holds",
+    "readiness_words::controls::a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action",
+    "readiness_words::controls::a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
