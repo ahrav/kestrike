@@ -1373,7 +1373,7 @@ mod opened {
         fs::write(&image, golden()).unwrap();
         let upper = GOLDEN_SHA256.to_uppercase();
         let long = "a".repeat(21);
-        let cases: [(&[&str], &str); 11] = [
+        let cases: [(&[&str], &str); 12] = [
             (
                 &["--sha256", &GOLDEN_SHA256[1..]],
                 "--sha256 needs 64 hexadecimal digits in lowercase",
@@ -1414,6 +1414,10 @@ mod opened {
             (
                 &["--sha256", GOLDEN_SHA256, "--range", "0:4096"],
                 "--sha256 and --range are given together",
+            ),
+            (
+                &["--range", "0:4096", "--range", "0:4096"],
+                "--range is given twice",
             ),
         ];
         for (words, refusal) in cases {
