@@ -105,9 +105,8 @@ fn the_rooted_wrapper_states_its_root_s_prefix_ahead_of_the_model_s_step() {
 
 /// The tenure family's reclaim wrapper states the reclaim root's prefix as its turns ahead of
 /// `reclaimStep`, an action narrower than the model's `step`, and a start of the case's own:
-/// no turn for the root `serving`, the six actions of the root `takenOver`, the eight of the
-/// root `ended` and the ten of the root `paused`. A site that knows the first two roots alone
-/// states nothing for the other two.
+/// The `serving` prefix takes zero turns, `takenOver` takes eight, `ended` takes ten and `paused` takes
+/// fourteen.
 #[test]
 fn the_reclaim_wrapper_states_its_root_s_prefix_a_narrower_action_and_a_start_of_its_own() {
     let own = [false, false, true];
@@ -116,6 +115,8 @@ fn the_reclaim_wrapper_states_its_root_s_prefix_a_narrower_action_and_a_start_of
         member("prefixed", &[], "reclaimStep", own)
     );
     let taken_over = [
+        "fenceEnd",
+        "fenceMark",
         r#"takeoverStart("h2")"#,
         "decideAny",
         "reply(2)",
@@ -127,16 +128,20 @@ fn the_reclaim_wrapper_states_its_root_s_prefix_a_narrower_action_and_a_start_of
         stated("tenure-reclaim-takenOver-h3"),
         member("prefixed", &taken_over, "reclaimStep", own)
     );
-    let ended = [&taken_over[..], &["endRead(1)", "endWrite(1)"]].concat();
+    let ended = [&taken_over[..], &["reportPoll", "dropPair(1)"]].concat();
     assert_eq!(
         stated("tenure-reclaim-ended-h3"),
         member("prefixed", &ended, "reclaimStep", own)
     );
     let paused = [
+        "fenceEnd",
+        "fenceMark",
         r#"takeoverStart("h2")"#,
         "decideAny",
         "reply(2)",
         r#"nameStandby("h3")"#,
+        "fenceEnd",
+        "fenceMark",
         r#"takeoverStart("h3")"#,
         "decideAny",
         "reply(3)",
