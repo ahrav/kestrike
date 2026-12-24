@@ -941,9 +941,15 @@ fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_
 /// tip, where a reader that checks each line's form alone judges the two older commits,
 /// which pass. The second gives it without its second line, where a reader that holds the
 /// list's end to the tip and compares no first parent judges the range without that commit.
-/// The third gives an empty listing: Git does not confirm that the base reaches the tip,
+/// The third gives it without its first line, a shorter chain that ends at the tip: the
+/// first parent of the commit it opens with stands in the range, by Git's own count, and
+/// the range has no verdict, where a reader that asks nothing about that parent judges the
+/// range without its oldest commit. With a reply of nothing to that count the range has
+/// none either, where a reader that takes such a reply for a count of `0` gives the
+/// verdict.
+/// The fourth gives an empty listing: Git does not confirm that the base reaches the tip,
 /// where a reader that takes each empty list for such a base judges the tip's tree alone.
-/// The fourth answers that the repository is shallow and names the base, whose header names
+/// The fifth answers that the repository is shallow and names the base, whose header names
 /// a parent, as the commit at which the base's history ends: the oldest commit descends from
 /// it, by Git's own count, and the range has its verdict. With a reply of nothing to that
 /// count the range has none, where a reader that takes such a reply for descent gives the
@@ -968,7 +974,7 @@ fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
     let named = "a.py: the file's name is a Python file's".to_owned();
     let clean = |commit: String| (commit, Vec::new());
     let judged = Ok(vec![
-        clean(first),
+        clean(first.clone()),
         clean(second),
         (tip.clone(), vec![named]),
     ]);
@@ -982,6 +988,15 @@ fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
         let arm = format!(r#"{listing} git "$@" | sed '{lost}';;"#);
         assert_eq!(since(&arm), Err(cut.clone()), "{lost}");
     }
+    let short = format!(
+        "git rev-list --first-parent --parents: the list lacks {first}, the first parent of \
+         its oldest commit, which the base {base} does not reach, so the range has no verdict"
+    );
+    let arm = format!(r#"{listing} git "$@" | sed '1d';;"#);
+    assert_eq!(since(&arm), Err(short));
+    let uncounted = "git rev-list --count: the reply is no count, so the range has no verdict";
+    let silent = r#""rev-list --count") exit 0;;"#;
+    assert_eq!(since(silent), Err(uncounted.to_owned()));
     let unconfirmed = format!(
         "Git lists no commit of the range and does not confirm that the base {base} reaches \
          {tip}, so the range has no verdict: git merge-base --is-ancestor {tip} {base}: exit \
@@ -993,9 +1008,8 @@ fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
 "rev-list --max-parents=0") echo {base};;"#
     );
     assert_eq!(since(&ends), judged);
-    let uncounted = "git rev-list --count: the reply is no count, so the range has no verdict";
     assert_eq!(
-        since(&format!("{ends}\n\"rev-list --count\") exit 0;;")),
+        since(&format!("{ends}\n{silent}")),
         Err(uncounted.to_owned())
     );
 }

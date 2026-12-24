@@ -36,9 +36,11 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// oldest first, each with its first parent's id. `head` and `base` are full object ids.
 /// A list that holds a commit is held whole: it ends at `head`, and the first parent of each
 /// commit behind the oldest is the commit listed ahead of it, the first of the parents that
-/// a merge's line lists. The first parent of the oldest commit stands outside the list and
-/// is compared with nothing. An empty list is returned as it is: [`ranged`] asks Git
-/// whether `base` reaches `head` before it takes the list for that.
+/// a merge's line lists. The first parent of the oldest commit stands outside a whole list,
+/// so `base` reaches it: `chain` asks the listing's own question of that parent as a count,
+/// the commits on its first-parent chain that `base` does not reach, and `0` says that the
+/// list lost no commit ahead of its oldest. An empty list is returned as it is: [`ranged`]
+/// asks Git whether `base` reaches `head` before it takes the list for that.
 /// `chain` reads the stored header of a commit only where Git lists the commit with no
 /// parent, in the range and, in a shallow repository, in the base's history: it checks the
 /// header of no other commit. Such a commit has no parent where that header is whole and
@@ -62,7 +64,7 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// range holds a commit, so that a range that holds none asks nothing of the base's side.
 /// The second is taken behind the read of that side, the question of a shallow repository,
 /// the commits at which the base's history ends and their headers, and it is the list that
-/// `chain` checks, returns and asks the descent question about. A fetch that deepens the
+/// `chain` checks, returns and asks its two counts about. A fetch that deepens the
 /// history while `chain` runs then leaves the range the verdict of the deeper history or
 /// none: a list taken ahead of that read could hold a commit from below a cut that the read
 /// no longer finds, and that commit would be judged. A fetch that makes the history
@@ -78,6 +80,7 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// `chain` returns the errors of [`output`], an error for a reply line that is not a
 /// commit id followed by parent ids, an error for a list that holds a commit and does not
 /// end at `head` or names a commit whose first parent is not the commit listed ahead of it,
+/// an error for a list whose oldest commit names a first parent that `base` does not reach,
 /// an error for a commit that the reply lists with no
 /// parent and whose header names one or is not whole, an error for a reply to the question of
 /// a shallow repository that is neither word, as the reply of a Git that does not know the
@@ -199,17 +202,13 @@ pub fn chain(
         // that a fetch deepens while this function runs is then listed as it stands behind
         // that read and held to the cut that the read found.
         commits = listed()?;
-        let Some((oldest, _)) = commits.first() else {
+        let Some((oldest, below)) = commits.first() else {
             return Ok(commits);
         };
-        // The question is asked as a count, which a reply of nothing does not answer: `0`
-        // says that the oldest commit descends from each cut commit.
-        let above = format!("^{oldest}");
-        let mut args = vec!["rev-list", "--count"];
-        args.extend(cut.iter().copied());
-        args.push(&above);
-        if !cut.is_empty() {
-            let reply = output(start, &args)?;
+        // Git answers a question about the range as a count, which a reply of nothing does
+        // not answer: `true` for a count of `0`.
+        let none = |args: &[&str]| {
+            let reply = output(start, args)?;
             let count = reply.strip_suffix(b"\n").unwrap_or(&reply);
             if count.is_empty() || !count.iter().all(u8::is_ascii_digit) {
                 return Err(
@@ -217,11 +216,33 @@ pub fn chain(
                         .to_owned(),
                 );
             }
-            if count != b"0" {
+            Ok(count == b"0")
+        };
+        // No commit that a cut commit reaches and the oldest commit does not: the oldest
+        // commit descends from each cut commit.
+        let above = format!("^{oldest}");
+        let mut args = vec!["rev-list", "--count"];
+        args.extend(cut.iter().copied());
+        args.push(&above);
+        if !cut.is_empty() && !none(&args)? {
+            return Err(format!(
+                "the history of the base {base} is cut in this repository, and the commit \
+                 {oldest} may stand below the cut, so the range has no verdict: fetch the \
+                 base's history and run again"
+            ));
+        }
+        // A reply that lost its first lines is a shorter chain that ends at the head, and no
+        // tree of the commits it lost would be judged. The first parent of the oldest listed
+        // commit stands on the head's first-parent chain, so it is a commit of the range
+        // unless the base reaches it: Git counts the commits on that parent's own
+        // first-parent chain that the base does not reach.
+        if let Some(parent) = below {
+            let asked = ["rev-list", "--count", "--first-parent", parent, &excluded];
+            if !none(&asked)? {
                 return Err(format!(
-                    "the history of the base {base} is cut in this repository, and the commit \
-                     {oldest} may stand below the cut, so the range has no verdict: fetch the \
-                     base's history and run again"
+                    "git rev-list --first-parent --parents: the list lacks {parent}, the \
+                     first parent of its oldest commit, which the base {base} does not \
+                     reach, so the range has no verdict"
                 ));
             }
         }
