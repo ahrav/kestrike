@@ -4499,8 +4499,24 @@ fn a_tlc_case_s_log_is_of_the_module_its_command_names() {
         root("putCase")
     );
     assert_eq!(judged(fill, 1, &below), judged(fill, 1, &trace));
+    let linked = |resolved: &str, given: &str| {
+        format!(
+            "Parsing file /scratch/real/quint-tlc-qRWE8G/{resolved}.tla \
+             (file:/scratch/link/quint-tlc-qRWE8G/{given}.tla)"
+        )
+    };
+    let spaced = "Parsing file /scratch/re al(2)/quint-tlc-qRWE8G/fillCase.tla \
+                  (file:/scratch/sp%20ace(1)/quint-tlc-qRWE8G/fillCase.tla)";
+    for first in [linked("fillCase", "fillCase"), spaced.to_owned()] {
+        let parsed = format!("{first}\n{library}\n{trace}");
+        assert_eq!(judged(fill, 1, &parsed), judged(fill, 1, &trace), "{first}");
+    }
     for first in [
         library.to_owned(),
+        library.replace("Integers", "fillCase"),
+        linked("putCase", "fillCase"),
+        format!("{}.bak", linked("fillCase", "fillCase")),
+        format!("{} ", linked("fillCase", "fillCase")),
         root("xfillCase"),
         root("fillCase").replace("/fillCase", "/fillCase/x"),
         format!("{}.bak", root("fillCase")),

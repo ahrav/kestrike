@@ -154,7 +154,7 @@ patterns! {
     STARTED = r"\Atest ([^\s]+) \.\.\. ";
     SLOW = r"\Atest ([^\s]+) has been running for over \d+ seconds\z";
     RAN = r"\Arunning \d+ tests?(?: \(shuffle seed: \d+\))?\z";
-    ROOT = r"\AParsing file (?:.*/)?([^/]+)\.tla\z";
+    ROOT = r"\AParsing file (?:.*/)?([^/]+)\.tla(?: \(file:[^\s]*\))?\z";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
     SUMMARY = &format!(r"\A\s*{SUMMARY_OPENS}");
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
@@ -724,7 +724,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
 /// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
 /// For such a replay, `judge` returns [`Refused::Mismatch`] if `log` contains a libtest count line (`running <n> test` or `running <n> tests`, optionally followed by ` (shuffle seed: <seed>)`) but neither of the two test-name formats above occurs.
-/// For a TLC case, if `log` contains a line starting with `Parsing file `, the first such line must match `Parsing file <module>.tla` or `Parsing file <directory>/<module>.tla`, with `<module>` equal to the `--main` argument. A violation yields [`Refused::Mismatch`] for an otherwise valid case.
+/// For a TLC case, if `log` contains a line starting with `Parsing file `, the first such line must match `Parsing file <module>.tla` or `Parsing file <directory>/<module>.tla`, with `<module>` equal to the `--main` argument. Either form can end with ` (file:<address>)`, where `<address>` holds no white space. A violation yields [`Refused::Mismatch`] for an otherwise valid case.
 /// For a session reach witness in `session_cases::ACTS`, `judge` returns [`Refused::Mismatch`] if the final trace state binds `session_last` but its top-level `act` is missing or differs from the witness action.
 pub fn judge(
     dispatch: &Dispatch,
