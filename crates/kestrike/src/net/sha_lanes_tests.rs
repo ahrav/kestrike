@@ -445,7 +445,15 @@ fn the_tail_computes_the_rfc_4231_vectors_in_every_chain_position() {
         #[cfg(all(target_endian = "little", not(miri)))]
         {
             let mut tag = [0; 16];
-            if super::sha_lanes::lone_tail(&keyed[0], middle, last, &keyed[1], &pad, &mut tag) {
+            let ran =
+                super::sha_lanes::lone_tail(&keyed[0], middle, last, &keyed[1], &pad, &mut tag);
+            assert_eq!(
+                ran,
+                std::arch::is_aarch64_feature_detected!("sha2")
+                    && std::arch::is_aarch64_feature_detected!("sha3"),
+                "the chain alone runs exactly where the CPU has `sha2` and `sha3`"
+            );
+            if ran {
                 assert_eq!(tag, mac[..16], "the chain alone");
             }
         }
