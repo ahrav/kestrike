@@ -515,6 +515,30 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
         ),
         ("opened.md", "See [x](a\\\\[the-gate-holds) d.\n", 1, OPENER),
         (
+            "opened-plain.md",
+            "See [x](a[the-gate-holds) d.\n",
+            1,
+            OPENER,
+        ),
+        (
+            "reopened-next.md",
+            "See [a [b](c) [d]\ne](the-gate-holds)\n",
+            2,
+            REOPENED,
+        ),
+        (
+            "carried-twice.md",
+            "a [b [c\n===\nd] e](the-gate-holds)\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "body.md",
+            "| a | b |\n| - | - |\n| c | See [the\nstep](the-gate-holds) | d\n",
+            4,
+            CARRIED,
+        ),
+        (
             "underlined-lazy.md",
             "> See [the\nstep, which a quote's\n===\nparagraph keeps\n> to its end](the-gate-holds).\n",
             5,
@@ -1037,6 +1061,21 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "hashtag.md",
             "> - > #tag\nSee [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "numbered-hash.md",
+            "1# Read [the\nstep](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "bare-closed.md",
+            "a [b\n===\nc] [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "pairs.md",
+            "See [a](x()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()the-gate-holds).\n",
             "[]",
         ),
         (

@@ -180,16 +180,7 @@ impl Items {
     /// and the line holds no list mark and no further quote mark.
     fn coded(&mut self, line: &str) -> bool {
         let bytes = line.as_bytes();
-        let (mut at, mut quotes) = (0, Vec::new());
-        loop {
-            let spaces = run(&bytes[at..], b' ');
-            if spaces > 3 || bytes.get(at + spaces) != Some(&b'>') {
-                break;
-            }
-            quotes.push(at + spaces);
-            at += spaces + 1;
-            at += usize::from(bytes.get(at) == Some(&b' '));
-        }
+        let (quotes, at) = quoted(line);
         let moved = quotes != self.quotes;
         if moved {
             self.open.clear();
@@ -298,9 +289,10 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             continue;
         }
         let blank = line.trim_matches([' ', '\t']).is_empty();
+        let (alone, ruled) = (marks_alone(line), delimiter(line));
         let begins = begins(line);
         let ends = match begins {
-            Some(Begins::Quote) => !brackets.quoted || marks_alone(line),
+            Some(Begins::Quote) => !brackets.quoted || alone,
             Some(Begins::Heading | Begins::Break | Begins::Item) => true,
             None => blank,
         };
@@ -312,7 +304,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             .take_while(|byte| CONTAINER.contains(byte))
             .any(|byte| byte == b'>');
         let header = lines.get(index + 1).and_then(|next| delimiter(next));
-        let tabled = width.or(header).is_some() || delimiter(line).is_some();
+        let tabled = width.or(header).or(ruled).is_some();
         let (marks, text) = quotes(line, brackets.first.is_none());
         let text = text.trim_start_matches([' ', '\t']);
         let parted = (brackets.coded && !coded)
@@ -337,27 +329,22 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         );
         if matches!(begins, Some(Begins::Heading | Begins::Break)) {
             brackets = Brackets::default();
-        } else if line
-            .bytes()
-            .position(|byte| !CONTAINER.contains(&byte))
-            .is_some_and(|at| headed(&line.as_bytes()[at..]))
-        {
+        } else if headed(inner(text).as_bytes()) {
             brackets.carried = brackets.open;
         }
         if quoted && closed(text) {
             brackets.first = None;
         }
-        items.above =
-            if marks_alone(line) || matches!(begins, Some(Begins::Heading | Begins::Break)) {
-                Above::Closed
-            } else if coded || tabled || closed(text) {
-                Above::Unsure
-            } else {
-                Above::Text
-            };
-        if marks_alone(line) {
+        items.above = if alone || matches!(begins, Some(Begins::Heading | Begins::Break)) {
+            Above::Closed
+        } else if coded || tabled || closed(text) {
+            Above::Unsure
+        } else {
+            Above::Text
+        };
+        if alone {
             width = None;
-        } else if let Some(cells) = delimiter(line) {
+        } else if let Some(cells) = ruled {
             width = Some(width.map_or(cells, |open| open.min(cells)));
         }
         if let Some(cells) = width.or(header) {
@@ -428,18 +415,21 @@ fn interrupts(text: &str, width: usize) -> bool {
 /// marks, each behind at most three spaces and ahead of at most one space of its own, then
 /// blanks and tabs alone.
 fn marks_alone(line: &str) -> bool {
-    let mut rest = line;
+    line[quoted(line).1..].trim_matches([' ', '\t']).is_empty()
+}
+
+fn quoted(line: &str) -> (Vec<usize>, usize) {
+    let bytes = line.as_bytes();
+    let (mut at, mut marks) = (0, Vec::new());
     loop {
-        let mark = rest.trim_start_matches(' ');
-        let Some(behind) = mark.strip_prefix('>') else {
-            break;
-        };
-        if rest.len() - mark.len() > 3 {
-            break;
+        let spaces = run(&bytes[at..], b' ');
+        if spaces > 3 || bytes.get(at + spaces) != Some(&b'>') {
+            return (marks, at);
         }
-        rest = behind.strip_prefix(' ').unwrap_or(behind);
+        marks.push(at + spaces);
+        at += spaces + 1;
+        at += usize::from(bytes.get(at) == Some(&b' '));
     }
-    rest.trim_matches([' ', '\t']).is_empty()
 }
 
 fn item(text: &str) -> Option<usize> {
@@ -485,17 +475,21 @@ fn content(text: &str) -> Option<&str> {
     (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_start_matches([' ', '\t']))
 }
 
-fn closed(text: &str) -> bool {
+fn inner(text: &str) -> &str {
     let mut rest = text;
     loop {
-        if let Some(inner) = content(rest) {
-            rest = inner;
-        } else if let Some(inner) = rest.strip_prefix('>') {
-            rest = inner.trim_start_matches([' ', '\t']);
+        if let Some(behind) = content(rest) {
+            rest = behind;
+        } else if let Some(behind) = rest.strip_prefix('>') {
+            rest = behind.trim_start_matches([' ', '\t']);
         } else {
-            break;
+            return rest;
         }
     }
+}
+
+fn closed(text: &str) -> bool {
+    let rest = inner(text);
     let ruled = |mark: u8| {
         rest.bytes()
             .all(|byte| byte == mark || matches!(byte, b' ' | b'\t'))
