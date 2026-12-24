@@ -929,7 +929,7 @@ const CASES: &[Case] = &[
     Case { name: "a row selects exact tests for another lane",
         falsifier: "PT1: a selection of exact tests passes for a lane whose judge reads none",
         head: &[&[Set(E, JUDGE, J_TESTS_JOB)]],
-        refused: &[("ledger-link", ROW, "its judge selects exact tests, which the rule reads for the job workspace alone")], ..ON_E },
+        refused: &[("ledger-link", ROW, "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone")], ..ON_E },
     Case { name: "a row selects one test twice",
         falsifier: "PT1: a judge outside the forms passes",
         head: &[&[Set(E, JUDGE, J_TESTS_TWICE)]],

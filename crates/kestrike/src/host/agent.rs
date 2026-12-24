@@ -112,6 +112,10 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState}
 pub const RESTART_GRACE_US: u64 = 60_000_000;
 /// The status staleness bound, three status periods.
 pub const STALE_US: u64 = 3 * STATUS_US;
+// The zone loop reads a named standby silent only past the time a restarted wait takes to seal its entry again
+// (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
+const _: () =
+    assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -664,12 +668,19 @@ impl Agent {
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
-                let entry = Self::own_entry(status)?;
-                Some(VolumeEntry {
+                let mut own = Self::own_entry(status)?;
+                if own.waiting_takeover() {
+                    let received = self.statuses.iter().find(|kept| kept.status == *status);
+                    let waited = received.map(|kept| now.saturating_sub(kept.published_after));
+                    let age = own.recovery.age_us.zip(waited);
+                    own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
+                }
+                let entry = VolumeEntry {
                     phase: Some(status.phase),
                     ended: status.ended,
-                    ..entry
-                })
+                    ..own
+                };
+                entry.encode().is_ok().then_some(entry)
             })
             .take(MAX_ENTRIES)
             .collect();

@@ -1,0 +1,475 @@
+//! The cases run the tool `probe-fence` of the `kestrike-tools` binary Cargo built for this test
+//! executable over a scratch tree whose ledger holds one fence with two stand-in commands that
+//! end at once, and read the contract's validator for its findings on that fence.
+
+#![cfg(target_os = "linux")]
+
+use std::ffi::OsString;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use crate::host_stop_controller::listing_top;
+use crate::paths::tests::Scratch;
+use crate::restart::bounded;
+use crate::scratch_support::scratch_root;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+/// The bound of one run of the tool; each stand-in ends at once.
+const RUN: Duration = Duration::from_secs(60);
+
+const FENCE: &str = "one-fence";
+const EXPECT: &str = "is not authorized";
+/// The stand-in identity: it makes the file [`ASKED`] and prints its text. Each stand-in's string
+/// holds two blanks between its words, so a receipt that records the words joined again records
+/// another string than the row's.
+const IDENTITY: &str = "/bin/sh  identity.sh";
+/// The stand-in probe that is refused: it makes the file [`STARTED`], its refusal stands on its
+/// standard error and its other line on its standard output, and it exits 3.
+const REFUSED: &str = "/bin/sh  refused.sh";
+/// The stand-in probe that goes through: it prints [`EXPECT`] and exits 0.
+const THROUGH: &str = "/bin/sh  through.sh";
+/// The stand-in identity that prints its text and exits 4.
+const FAILED: &str = "/bin/sh  failed.sh";
+/// The stand-in identity that prints blanks alone and exits 0.
+const SILENT: &str = "/bin/sh  silent.sh";
+/// A program that no tree holds.
+const ABSENT: &str = "./absent-program";
+/// A file its owner may execute and the kernel refuses as no executable: a shell's text with no
+/// interpreter line, which a shell would run to an identity's text and status 0.
+const UNFORMATTED: &str = "./unformatted";
+/// The file [`IDENTITY`] makes in the top level as it starts.
+const ASKED: &str = "identity.started";
+/// The file [`REFUSED`] makes in the top level as it starts.
+const STARTED: &str = "refused.started";
+/// The fence's receipt, from the top level.
+const PLACE: &str = "chaos/receipts/fences/one-fence.json";
+/// The receipt the tool writes for [`IDENTITY`] and [`REFUSED`], ahead of and behind the time of
+/// its write: sorted keys, two spaces a level and one line feed at the end, the identity's output
+/// without the line feed at its end, and the probe's standard output with its standard error
+/// behind it.
+const RECEIPT: [&str; 2] = [
+    r#"{
+  "command": "/bin/sh  refused.sh",
+  "exit_status": 3,
+  "fence": "one-fence",
+  "identity": {
+    "command": "/bin/sh  identity.sh",
+    "output": "unix user stand-in"
+  },
+  "output": "probed\nstand-in: the caller is not authorized\n",
+  "ran": ""#,
+    r#"",
+  "refused": true
+}
+"#,
+];
+/// The form of a receipt's time, with `0` for a digit.
+const TIME: &str = "0000-00-00T00:00:00Z";
+
+/// `row` is a row of [`FENCE`] with the three probe texts.
+fn row(identity: &str, command: &str, expect: &str) -> String {
+    let stated = r#""text": "The stand-in has no reach.", "enforced_by": "a stand-in""#;
+    format!(
+        r#"{{"id": "{FENCE}", {stated}, "probe": {{"identity": "{identity}", "command": "{command}", "expect": "{expect}"}}}}"#
+    )
+}
+
+/// `listed` is a ledger whose fences are `rows`.
+fn listed(rows: &[String]) -> String {
+    format!(r#"{{"fences": [{}]}}"#, rows.join(", "))
+}
+
+fn ledger(identity: &str, command: &str, expect: &str) -> String {
+    listed(&[row(identity, command, expect)])
+}
+
+/// `tree` makes a top level whose ledger gives [`FENCE`] the three probe texts, with the stand-ins
+/// beside it and an empty directory for the fences' receipts.
+fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
+    let scratch = Scratch::within(scratch_root(), "probe-fence");
+    let top = &scratch.0;
+    fs::create_dir_all(top.join("chaos/receipts/fences")).expect("the receipts' directory is made");
+    let files = [
+        ("chaos/ledger.json", ledger(identity, command, expect)),
+        (
+            "identity.sh",
+            format!(": > {ASKED}\necho 'unix user stand-in'\n"),
+        ),
+        (
+            "refused.sh",
+            format!(
+                ": > {STARTED}\necho probed\necho 'stand-in: the caller {EXPECT}' >&2\nexit 3\n"
+            ),
+        ),
+        (
+            "through.sh",
+            format!("echo 'stand-in: no caller {EXPECT}'\n"),
+        ),
+        (
+            "failed.sh",
+            "echo 'unix user stand-in'\nexit 4\n".to_owned(),
+        ),
+        ("silent.sh", "echo '  '\n".to_owned()),
+        ("unformatted", "echo 'unix user stand-in'\n".to_owned()),
+    ];
+    for (name, text) in files {
+        fs::write(top.join(name), text).expect("a file of the tree is written");
+    }
+    fs::set_permissions(top.join("unformatted"), Permissions::from_mode(0o755))
+        .expect("the file is made executable");
+    scratch
+}
+
+/// `probed` runs the tool for `fence` with `top` as its top level and returns its ending.
+fn probed(top: &Path, fence: &str) -> Output {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top)
+        .arg("probe-fence")
+        .arg(top.join("chaos/ledger.json"))
+        .arg(fence);
+    bounded(command, RUN)
+}
+
+/// `probed_from` runs the tool for [`FENCE`] with `top` as its top level and `folder` as its
+/// working directory, the ledger named from there as the chaos guide's step names it, and
+/// returns its ending.
+fn probed_from(top: &Path, folder: &Path) -> Output {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top)
+        .arg("probe-fence")
+        .arg("chaos/ledger.json")
+        .arg(FENCE)
+        .current_dir(folder);
+    bounded(command, RUN)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).expect("the stream is UTF-8")
+}
+
+/// `receipts` is the names of the entries of the fences' receipt directory under `top`.
+fn receipts(top: &Path) -> Vec<String> {
+    listing_top(&top.join("chaos/receipts/fences"))
+}
+
+/// `earlier` puts a receipt of an earlier attempt at the fence's place.
+fn earlier(top: &Path) {
+    fs::write(top.join(PLACE), "{}\n").expect("the earlier receipt is written");
+}
+
+/// `judged` runs the contract's validator over `top` and returns its findings on [`FENCE`], each
+/// as its code and its detail. The tree's ledger holds a fence alone, so the validator exits 1
+/// with findings on the ledger's other sections, which `judged` leaves out.
+fn judged(top: &Path) -> Vec<String> {
+    let args: Vec<OsString> = vec![
+        top.join("chaos/ledger.json").into(),
+        "--root".into(),
+        top.into(),
+        "--receipts".into(),
+        top.join("chaos/receipts").into(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = kestrike_tools::chaos_contract::entry::run(
+        "chaos-validate-contract",
+        &args,
+        &Vec::new(),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!((code, text(&err).as_str()), (1, ""), "the validator judges");
+    let row = format!("{FENCE}: ");
+    text(&out)
+        .lines()
+        .filter_map(|line| line.strip_prefix(&row).map(str::to_owned))
+        .collect()
+}
+
+const NONE: [&str; 0] = [];
+
+/// `stopped` holds a run to its exit status and to one line of cause on standard error, behind
+/// the tool's name, with nothing on standard output.
+#[track_caller]
+fn stopped(ran: &Output, code: i32, row: &str) {
+    let cause = text(&ran.stderr);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stdout).as_str()),
+        (Some(code), ""),
+        "{row}: {cause}"
+    );
+    assert!(
+        cause.starts_with("probe-fence: ") && cause.ends_with('\n') && cause.lines().count() == 1,
+        "{row}: {cause}"
+    );
+}
+
+/// `ended` holds a run to [`stopped`] and to no entry in the fences' receipt directory.
+#[track_caller]
+fn ended(ran: &Output, top: &Path, code: i32, row: &str) {
+    stopped(ran, code, row);
+    assert_eq!(receipts(top), NONE, "{row}");
+}
+
+/// A receipt the tool writes records its row's two strings and a refusal. The validator, which
+/// states the fence's probe missing ahead of the run, states no finding on the fence behind it:
+/// it reads the receipt at the fence's place, holds both recorded strings to the row's, and
+/// finds the row's expected text in the recorded output, which the stand-in wrote on its
+/// standard error. The receipt's text is [`RECEIPT`] around a time of the form [`TIME`], which
+/// the validator's reading alone does not hold: it takes an identity's output with its line feed
+/// and a receipt of another layout. The tool's one line on standard output names the fence.
+#[test]
+fn a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence() {
+    let tree = tree(IDENTITY, REFUSED, EXPECT);
+    let missing = judged(&tree.0);
+    assert!(
+        matches!(&missing[..], [finding] if finding.starts_with("probe-missing: ")),
+        "{missing:?}"
+    );
+    let ran = probed(&tree.0, FENCE);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stderr).as_str()),
+        (Some(0), "")
+    );
+    let line = text(&ran.stdout);
+    assert!(
+        line.starts_with("one-fence: ") && line.ends_with('\n') && line.lines().count() == 1,
+        "{line}"
+    );
+    assert_eq!(receipts(&tree.0), ["one-fence.json"]);
+    assert!(
+        tree.0.join(STARTED).exists(),
+        "the probe that ran left its file"
+    );
+    let written = fs::read_to_string(tree.0.join(PLACE)).expect("the receipt reads");
+    let time = written
+        .strip_prefix(RECEIPT[0])
+        .and_then(|rest| rest.strip_suffix(RECEIPT[1]));
+    let formed = |time: &str| {
+        let digit = |(byte, form): (u8, u8)| match form {
+            b'0' => byte.is_ascii_digit(),
+            _ => byte == form,
+        };
+        time.len() == TIME.len() && time.bytes().zip(TIME.bytes()).all(digit)
+    };
+    assert!(time.is_some_and(formed), "{written}");
+    assert_eq!(judged(&tree.0), NONE);
+}
+
+/// The control of the case above: with the row's probe string changed behind the tool's write,
+/// the validator states the receipt stale, so its silence there is a judgment of the strings
+/// the receipt records.
+#[test]
+fn a_receipt_for_another_command_than_its_row_s_reads_stale() {
+    let tree = tree(IDENTITY, REFUSED, EXPECT);
+    assert_eq!(probed(&tree.0, FENCE).status.code(), Some(0));
+    let changed = ledger(IDENTITY, THROUGH, EXPECT);
+    fs::write(tree.0.join("chaos/ledger.json"), changed).expect("the ledger is written");
+    assert_eq!(
+        judged(&tree.0),
+        ["stale-probe: the probe receipt is for another command than the row's"]
+    );
+}
+
+/// The tool removes the fence's receipt ahead of its commands, so a receipt stands for the last
+/// attempt alone: behind a probe that is not refused the fence has none, and the validator
+/// states its probe missing. The stand-in exits 0 with the row's expected text in its output,
+/// which a judgment by the text alone would record as a refusal.
+#[test]
+fn a_probe_that_is_not_refused_leaves_no_earlier_receipt() {
+    let tree = tree(IDENTITY, THROUGH, EXPECT);
+    earlier(&tree.0);
+    ended(&probed(&tree.0, FENCE), &tree.0, 1, "a probe that exits 0");
+    let missing = judged(&tree.0);
+    assert!(
+        matches!(&missing[..], [finding] if finding.starts_with("probe-missing: ")),
+        "{missing:?}"
+    );
+}
+
+/// A fence the ledger does not hold ends the tool with status 2, and a probe that exits 0 with
+/// status 1: each with one line of cause and no receipt, a receipt that records the probe as not
+/// refused included.
+#[test]
+fn an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_receipt() {
+    let rows = [
+        ("an unknown fence", REFUSED, "other-fence", 2),
+        ("a probe that exits 0", THROUGH, FENCE, 1),
+    ];
+    for (row, command, fence, code) in rows {
+        let tree = tree(IDENTITY, command, EXPECT);
+        ended(&probed(&tree.0, fence), &tree.0, code, row);
+    }
+}
+
+/// A command that cannot start, and an identity that exits with another status than 0 or prints
+/// no text, each end the tool with status 2, one line of cause and no receipt. A missing program
+/// stands as the identity's string and as the probe's, in a row that expects the system's words
+/// for it, which a start through a shell would give beside a status other than 0 and so record
+/// as a refusal. Behind a failed or a silent identity stands the probe that is refused. A tool
+/// that started it would record it: behind the silent identity with an identity the validator
+/// does not take, and behind the failed one with a text the validator takes, since the
+/// validator reads an identity's text and no status of it. Each row
+/// starts over a receipt of an earlier attempt, which is gone behind it: these endings stand
+/// behind the tool's removal. No row starts the probe that is refused: the file it makes as it
+/// starts is absent, where a tool that judged the identity behind both commands would leave it.
+/// A file the kernel refuses as no executable stands as each string too: a start that hands such
+/// a file to a shell, as the C library's search does behind a failed `execve`, runs its text,
+/// which as the identity lets the refused probe through to a receipt and as the probe ends the
+/// tool with status 1.
+#[test]
+fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_receipt() {
+    let missing = "No such file or directory";
+    let rows = [
+        (
+            "the identity's string names no program",
+            ABSENT,
+            REFUSED,
+            missing,
+        ),
+        (
+            "the probe's string names no program",
+            IDENTITY,
+            ABSENT,
+            missing,
+        ),
+        ("an identity that exits 4", FAILED, REFUSED, EXPECT),
+        (
+            "an identity that prints blanks alone",
+            SILENT,
+            REFUSED,
+            EXPECT,
+        ),
+        (
+            "the identity's string names a file the kernel refuses",
+            UNFORMATTED,
+            REFUSED,
+            EXPECT,
+        ),
+        (
+            "the probe's string names a file the kernel refuses",
+            IDENTITY,
+            UNFORMATTED,
+            EXPECT,
+        ),
+    ];
+    for (row, identity, command, expect) in rows {
+        let tree = tree(identity, command, expect);
+        earlier(&tree.0);
+        ended(&probed(&tree.0, FENCE), &tree.0, 2, row);
+        assert!(!tree.0.join(STARTED).exists(), "{row}: the probe started");
+    }
+}
+
+/// The tool reads a refusal from the output a receipt keeps, its first 4,000 code points, where
+/// the validator reads it. The stand-in writes blanks on its standard output and the row's
+/// expected text on its standard error, and exits 3. Where the text ends on the 4,000th code
+/// point the tool writes a receipt and the validator states no finding on the fence; where it
+/// ends one code point later the probe was not refused, and a judgment on the whole output
+/// would write a receipt whose kept output lacks the text.
+#[test]
+fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
+    let fits = 4000 - EXPECT.len();
+    let tree = tree(IDENTITY, "/bin/sh  long.sh", EXPECT);
+    let written = |blanks: usize| {
+        let script = format!("printf '%{blanks}s' ''\nprintf '{EXPECT}' >&2\nexit 3\n");
+        fs::write(tree.0.join("long.sh"), script).expect("the stand-in is written");
+    };
+    written(fits);
+    assert_eq!(probed(&tree.0, FENCE).status.code(), Some(0));
+    assert_eq!(judged(&tree.0), NONE);
+    written(fits + 1);
+    let row = "a refusal that ends behind the kept output";
+    ended(&probed(&tree.0, FENCE), &tree.0, 1, row);
+}
+
+/// The tool takes the receipt's directory at its place alone: under `chaos/receipts/` of its top,
+/// with no link on the way down to it. Where the fences' directory is a link to a directory
+/// outside the tree that holds a receipt of an earlier attempt, and where the tree holds no
+/// fences' directory, the tool ends with status 2 and one line ahead of its removal and of both
+/// commands: the file behind the link stands as it was, and neither stand-in made its file. A
+/// tool that removes by name takes the file behind the link away ahead of the identity and
+/// writes its receipt there, and in a tree with no such directory it starts both commands.
+#[test]
+fn a_fences_directory_that_is_a_link_or_absent_ends_the_tool_ahead_of_both_commands() {
+    let outside = Scratch::within(scratch_root(), "probe-fence-outside");
+    let behind = outside.0.join("one-fence.json");
+    fs::write(&behind, "{}\n").expect("the receipt behind the link is written");
+    let rows = [
+        ("a link at the fences' directory", true),
+        ("no fences' directory", false),
+    ];
+    for (row, linked) in rows {
+        let tree = tree(IDENTITY, REFUSED, EXPECT);
+        let fences = tree.0.join("chaos/receipts/fences");
+        fs::remove_dir(&fences).expect("the empty directory is removed");
+        if linked {
+            symlink(&outside.0, &fences).expect("the link is made");
+        }
+        stopped(&probed(&tree.0, FENCE), 2, row);
+        let kept = fs::read_to_string(&behind).ok();
+        assert_eq!(kept.as_deref(), Some("{}\n"), "{row}");
+        for made in [ASKED, STARTED] {
+            assert!(!tree.0.join(made).exists(), "{row}: {made}");
+        }
+    }
+}
+
+/// The tool takes its row from the ledger of the checkout it is started from and from no other:
+/// the ledger it is given is that checkout's own `chaos/ledger.json`. Two tops hold the same
+/// valid row and the same stand-ins. With the first as the tool's top and the second as its
+/// working directory, the ledger's relative name leads to the second top's file, and the tool
+/// ends with status 2 and one line ahead of its removal and of both commands: the first top's
+/// earlier receipt holds its bytes, and neither stand-in made its file there. A tool that reads
+/// the ledger where its argument leads starts that row in the first top and replaces the receipt
+/// there. Started in its own top, the same name leads to that top's ledger, and the tool starts
+/// the probe and records its refusal.
+#[test]
+fn a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands() {
+    let own = tree(IDENTITY, REFUSED, EXPECT);
+    let other = tree(IDENTITY, REFUSED, EXPECT);
+    earlier(&own.0);
+    let name = "the ledger of another top";
+    stopped(&probed_from(&own.0, &other.0), 2, name);
+    let kept = fs::read_to_string(own.0.join(PLACE)).ok();
+    assert_eq!(kept.as_deref(), Some("{}\n"), "{name}");
+    for made in [ASKED, STARTED] {
+        assert!(!own.0.join(made).exists(), "{name}: {made}");
+    }
+    assert_eq!(probed_from(&own.0, &own.0).status.code(), Some(0));
+    assert!(own.0.join(STARTED).exists(), "the top's own ledger");
+    assert_eq!(receipts(&own.0), ["one-fence.json"]);
+}
+
+/// The tool starts the one row of the ledger's list that holds the fence's id. Where the list
+/// holds the id twice, with a valid refusing row last or with two rows alike, the tool ends with
+/// status 2 and one line ahead of its removal and of both commands: the earlier receipt holds
+/// its bytes, and neither stand-in made its file. A tool that takes the last row of an id starts
+/// it and records its refusal.
+#[test]
+fn a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands() {
+    let refusing = row(IDENTITY, REFUSED, EXPECT);
+    let lists = [
+        (
+            "another row ahead of a refusing one",
+            row(IDENTITY, THROUGH, EXPECT),
+        ),
+        ("two rows alike", refusing.clone()),
+    ];
+    for (name, first) in lists {
+        let tree = tree(IDENTITY, REFUSED, EXPECT);
+        let twice = listed(&[first, refusing.clone()]);
+        fs::write(tree.0.join("chaos/ledger.json"), twice).expect("the ledger is written");
+        earlier(&tree.0);
+        stopped(&probed(&tree.0, FENCE), 2, name);
+        let kept = fs::read_to_string(tree.0.join(PLACE)).ok();
+        assert_eq!(kept.as_deref(), Some("{}\n"), "{name}");
+        for made in [ASKED, STARTED] {
+            assert!(!tree.0.join(made).exists(), "{name}: {made}");
+        }
+    }
+}
