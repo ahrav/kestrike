@@ -739,11 +739,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal on a live device ended the pass.
+    #[inline(always)]
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
-        let mut submitted = 0;
         if self.open_runs.is_empty() {
-            return (submitted, false);
+            return (0, false);
         }
+        self.flush_open_runs()
+    }
+
+    /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
+    /// `flush_open_runs` stays out of line, so a poll with no open run builds no stack frame for the pass.
+    #[inline(never)]
+    fn flush_open_runs(&mut self) -> (u32, bool) {
+        let mut submitted = 0;
         for &index in &self.open_runs {
             self.runs[index as usize].state = RunState::Sealed;
         }
