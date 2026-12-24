@@ -708,6 +708,11 @@ impl fmt::Display for Refusal {
             Refusal::Error(job) => write!(f, "job {job}: error is not 0"),
             Refusal::Options(job) => write!(f, "job {job}: its options are not the job file's"),
             Refusal::Percentile(job, key) => write!(f, "job {job}: lat_ns lacks percentile {key}"),
+            Refusal::Longest(job, side, max, 0, mean, min) => write!(
+                f,
+                "job {job}: {side}.lat_ns.N is 0, where fio writes a min, a mean and a max of 0: \
+                 min of {min}, mean of {mean}, max of {max}"
+            ),
             Refusal::Longest(job, side, max, count, mean, min) => write!(
                 f,
                 "job {job}: {side}.lat_ns.max of {max} does not agree with its N of {count}, its \

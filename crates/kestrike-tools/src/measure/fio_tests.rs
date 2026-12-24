@@ -3979,6 +3979,11 @@ fn an_output_that_raises_both_runtimes_and_the_longest_request_alone_is_refused(
         "job read: read.lat_ns.max of 9 does not agree with its N of 2, its mean of 3.500000 and \
          its min of 1"
     );
+    assert_eq!(
+        Refusal::Longest("read".to_owned(), "read", 0, 0, "0.000000".to_owned(), 1).to_string(),
+        "job read: read.lat_ns.N is 0, where fio writes a min, a mean and a max of 0: min of 1, \
+         mean of 0.000000, max of 0"
+    );
 }
 
 #[test]
