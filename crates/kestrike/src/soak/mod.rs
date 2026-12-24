@@ -32,6 +32,7 @@ mod acceptance;
 #[cfg(test)]
 mod acceptance_tests;
 mod bound;
+mod inputs;
 mod monitor;
 mod open;
 mod output;
@@ -61,7 +62,10 @@ pub use acceptance::{
 #[cfg(test)]
 pub(crate) use bound::complain_within;
 pub(crate) use bound::current_cpu;
-pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
+pub use bound::{
+    BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, soak_status, startup_notice,
+};
+pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub use receipt::Receipt;
@@ -86,7 +90,7 @@ use crate::sim::choice::{Candidate, Chooser, Domain, Site};
 use crate::storage::{
     BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, InvalidateError,
     LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason, Platform,
-    QuiesceProgress, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
+    QuiesceProgress, Quiesced, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
     RefusalReason, Registration, RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget,
     WritableFill,
 };
@@ -112,6 +116,7 @@ thread_local! {
     pub(crate) static PLANT_NO_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AT_FLUSH: std::cell::RefCell<Option<Box<dyn FnMut() -> bool>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
     pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -339,6 +344,30 @@ macro_rules! format_mismatch {
     };
 }
 
+pub(crate) fn registrant_lines(
+    outcome: MetadataOutcome,
+    seen: impl Iterator<Item = crate::failover::evidence::Pair>,
+) -> Option<String> {
+    use crate::storage::{GateRefusal, GateStep};
+    let refusal = match outcome {
+        MetadataOutcome::Unfenced(
+            refusal @ (GateRefusal::ForeignRegistrant
+            | GateRefusal::CommandFailed(GateStep::Acquire)),
+        ) => refusal,
+        _ => return None,
+    };
+    let lines: Vec<String> = seen
+        .map(|pair| {
+            let host: String = pair.exhid.bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+            format!(
+                "kestrike-soak: the serving authority's last Report beside {refusal:?} lists another registrant: host ID {host}, key {:#018x}",
+                pair.key.encode()
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 impl SoakFailure {
     /// Whether a volume that never reached `Serving` explains this failure: it admits no fill and no read, so a fill
     /// refused by the volume, a refused or incomplete read, or a lookup or invalidation that finds no published key
@@ -487,6 +516,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     /// The feed position of the last invalidation that returned `Ok`: positions go only to those, in order, so every lower one returned `Ok` and the soak advances coverage to each as it is assigned.
     feed: u64,
     failure: Option<SoakFailure>,
+    named: bool,
     cancelled: u64,
     stalled: u64,
     missing: u64,
@@ -500,6 +530,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closed_total: u64,
     was_paused: bool,
     closing: bool,
+    unheard: bool,
     #[cfg(test)]
     clock: Option<u64>,
     #[cfg(test)]
@@ -565,6 +596,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             refused: 0,
             feed: 0,
             failure: None,
+            named: false,
             cancelled: 0,
             stalled: 0,
             missing: 0,
@@ -578,6 +610,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             closed_total: 0,
             was_paused: false,
             closing: false,
+            unheard: false,
             #[cfg(test)]
             clock: None,
             #[cfg(test)]
@@ -696,7 +729,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         } else {
             self.act()
         };
-        self.poll_with(records);
+        self.poll_with(records.as_deref_mut());
         if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
             self.witnesses.served |=
                 self.volume.authority_state() == crate::failover::serving::State::Serving;
@@ -710,7 +743,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             || self.stepped >= STEPS_PER_WINDOW
             || outcome.is_err()
         {
-            self.checkpoint();
+            self.cut(records);
         }
         outcome
     }
@@ -1094,6 +1127,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         };
         if let Some(outcome) = outcome {
             self.fail(SoakFailure::Metadata { outcome });
+            if !self.named
+                && let Some(lines) = registrant_lines(outcome, self.volume.foreign_registrants())
+            {
+                self.named = true;
+                bound::complain(lines);
+            }
         }
     }
 
@@ -1313,6 +1352,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     /// Checks the ledger against the storage's own counts and cuts the window.
     pub fn checkpoint(&mut self) {
+        self.cut(None);
+    }
+
+    fn cut(&mut self, records: Option<&mut Renewal<'_>>) {
         if !self.reads.is_empty() {
             self.witnesses.held_read = true;
         }
@@ -1346,12 +1389,57 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        if writeln!(self.receipt, "{line}").is_err() {
-            self.fail(SoakFailure::Receipt);
-        }
         self.window += 1;
         self.settled = 0;
         self.stepped = 0;
+        self.record(&line, records, true);
+    }
+
+    fn record(&mut self, line: &str, mut records: Option<&mut Renewal<'_>>, serves: bool) {
+        if self.unheard {
+            return;
+        }
+        let begun = Instant::now();
+        let mut written = writeln!(self.receipt, "{line}");
+        while written.is_ok() {
+            let flushed = self.flushed();
+            if !matches!(&flushed, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock) {
+                written = flushed;
+                break;
+            }
+            self.unheard = begun.elapsed() > self.config.patience;
+            if self.unheard {
+                written = flushed;
+            } else if serves {
+                std::thread::yield_now();
+                self.serve(records.as_deref_mut());
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        if written.is_err() {
+            self.fail(SoakFailure::Receipt);
+        }
+    }
+
+    fn flushed(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if AT_FLUSH.with_borrow_mut(|hook| hook.as_mut().is_some_and(|pending| pending())) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.receipt.flush()
+    }
+
+    fn serve(&mut self, mut records: Option<&mut Renewal<'_>>) {
+        if self.closing {
+            self.pause();
+        } else if self.failure.is_none()
+            && let Some(records) = records.as_deref_mut()
+            && self.renew(records)
+        {
+            let _ = self.volume.close();
+        }
+        self.poll_with(records);
     }
 
     /// An outstanding write keeps the fill open while `filling.begun.elapsed() <= self.config.patience`, and at any
@@ -1419,11 +1507,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 store: self.closed_store,
             });
         }
+        self.closing = true;
         if self.stepped > 0 || self.settled > 0 {
             self.checkpoint();
         }
         let _ = self.release(self.leases.len());
-        self.closing = true;
         #[cfg(test)]
         AT_ENTRY.set(true);
         self.pause();
@@ -1449,11 +1537,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let begun = Instant::now();
         let quiesced = loop {
-            if matches!(self.volume.close(), QuiesceProgress::Quiesced(_)) {
-                break true;
-            }
-            if begun.elapsed() > self.config.patience {
-                break false;
+            let progress = self.volume.close();
+            let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
+            // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
+            let collected = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned)
+                && self.volume.holds_terminals();
+            if (quiesced && !collected) || begun.elapsed() > self.config.patience {
+                break quiesced;
             }
             self.poll();
         };
@@ -1496,12 +1586,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        if writeln!(self.receipt, "{line}")
-            .and_then(|()| self.receipt.flush())
-            .is_err()
-        {
-            self.fail(SoakFailure::Receipt);
-        }
+        self.record(&line, None, false);
         Ended {
             closed: if drained {
                 Closed::Drained(self.volume)

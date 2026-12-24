@@ -1,12 +1,12 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::acceptance_tests::{lingering, until};
-use super::output::{Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
+use super::output::{AHEAD, Attempt, Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
 use crate::storage::device::isolated;
 
 const BOUND: Duration = Duration::from_millis(100);
@@ -313,6 +313,18 @@ fn a_record_goes_out_in_parts_of_pipe_buf_bytes_and_no_part_starts_at_or_past_th
     );
     assert_eq!(whole.parts, [libc::PIPE_BUF, libc::PIPE_BUF, 7]);
     assert_eq!(whole.taken, record);
+    let lines =
+        [vec![b'i'; 1000], vec![b'l'; libc::PIPE_BUF - 1]].map(|line| [line, vec![b'\n']].concat());
+    let mut framed = Scripted::default();
+    assert_eq!(
+        delivered(&mut framed, &lines.concat(), until).map_err(|error| error.kind()),
+        Ok(true)
+    );
+    assert_eq!(
+        framed.parts,
+        [1001, libc::PIPE_BUF],
+        "a line that fits one part goes out in one"
+    );
     let until = Instant::now() + SLACK / 10;
     let mut cut = Scripted::stepping([Step::TakePast(until)]);
     assert_eq!(
@@ -430,83 +442,6 @@ fn the_wait_for_a_result_ends_at_the_deadline_the_thread_was_given() {
     );
 }
 
-struct Gated {
-    gate: std::sync::mpsc::Receiver<()>,
-    classifying: Arc<Mutex<Option<String>>>,
-    writer: Shared,
-    closed: Arc<AtomicBool>,
-}
-
-impl Write for Gated {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.writer.write(bytes)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Output for Gated {
-    fn classify(&mut self) {
-        let thread = std::thread::current();
-        *self.classifying.lock().unwrap() = Some(thread.name().unwrap_or("unnamed").to_owned());
-        let _ = self.gate.recv_timeout(SETTLED);
-    }
-
-    fn ready(&self, until: Instant) -> std::io::Result<bool> {
-        self.writer.ready(until)
-    }
-}
-
-impl Drop for Gated {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
-    }
-}
-
-#[test]
-fn a_classification_held_past_the_bound_ends_the_print_as_timed_out_and_its_record_reaches_no_write()
- {
-    let (release, gate) = std::sync::mpsc::channel();
-    let classifying = Arc::new(Mutex::new(None));
-    let writer = Shared::default();
-    let closed = Arc::new(AtomicBool::new(false));
-    let gated = Gated {
-        gate,
-        classifying: Arc::clone(&classifying),
-        writer: writer.clone(),
-        closed: Arc::clone(&closed),
-    };
-    let mut out = Threaded::new(gated, BOUND).unwrap();
-    let printing = Instant::now();
-    timed_out(out.print("record\n".to_owned()));
-    assert!(
-        printing.elapsed() >= BOUND && printing.elapsed() < SETTLED / 2,
-        "{:?}",
-        printing.elapsed()
-    );
-    assert_eq!(
-        classifying.lock().unwrap().as_deref(),
-        Some("soak-output"),
-        "the output thread runs the classification"
-    );
-    assert!(
-        !closed.load(Ordering::SeqCst),
-        "the premise: the classification is held at its gate behind the print's error"
-    );
-    drop(release);
-    until("the output thread never dropped its writer", || {
-        closed.load(Ordering::SeqCst)
-    });
-    let script = writer.0.lock().unwrap();
-    assert!(
-        script.parts.is_empty() && script.taken.is_empty(),
-        "the record reached a write behind its deadline: {:?}",
-        script.parts
-    );
-}
-
 #[test]
 fn a_bound_past_the_range_of_the_clock_is_refused_ahead_of_the_write() {
     let writer = Shared::default();
@@ -570,4 +505,65 @@ fn the_drop_of_a_sink_keeps_the_handle_of_a_thread_inside_its_close_and_a_later_
             assert_eq!(joined, 1, "a join takes the finished thread's handle");
         },
     );
+}
+
+#[test]
+fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_byte_follows_it() {
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (names, named) = std::sync::mpsc::channel();
+    AHEAD.set(Some(Box::new(move |attempt| {
+        if attempt == Attempt::Kind {
+            let _ = names.send(std::thread::current().name().map(str::to_owned));
+            let _ = gate.recv_timeout(SETTLED);
+        }
+        Ok(())
+    })));
+    let (reader, writer) = pipe();
+    let saying = Instant::now();
+    let stalled = said(writer.as_fd(), &"kestrike-soak: line", BOUND);
+    let waited = saying.elapsed();
+    drop(writer);
+    drop(release);
+    timed_out(stalled);
+    assert!(waited >= BOUND && waited < SETTLED / 2, "{waited:?}");
+    assert_eq!(
+        named.try_iter().collect::<Vec<_>>(),
+        [Some("soak-output".to_owned())],
+        "the output thread alone reads the kind, once"
+    );
+    assert_eq!(drained(reader), b"");
+}
+
+struct Masked(std::sync::mpsc::Sender<[bool; 2]>);
+
+impl Write for Masked {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // SAFETY: all-zero bytes are a valid `sigset_t`; with a null new mask `pthread_sigmask` writes the calling
+        // thread's mask to `held`, and `sigismember` reads that initialized set.
+        let blocked = unsafe {
+            let mut held: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut held);
+            [libc::SIGXFSZ, libc::SIGTTOU].map(|signal| libc::sigismember(&held, signal) == 1)
+        };
+        self.0.send(blocked).unwrap();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Output for Masked {
+    fn ready(&self, _: Instant) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn the_output_thread_blocks_the_signals_that_would_end_or_stop_the_process_at_a_write() {
+    let (masks, seen) = std::sync::mpsc::channel();
+    let mut out = Threaded::new(Masked(masks), SETTLED).unwrap();
+    out.print("record\n".to_owned()).unwrap();
+    assert_eq!(seen.try_recv(), Ok([true, true]), "(SIGXFSZ, SIGTTOU)");
 }
