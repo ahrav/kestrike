@@ -8,8 +8,7 @@ use std::vec::Vec;
 use crate::select::{
     Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, digest_words,
     flags_line, include_root, install_patches, matching, normalized, opened, prefixes,
-    record_directory, record_file, recorded, recorded_sanitizer, regular, sanitizer, shared,
-    states,
+    record_directory, record_file, recorded, recorded_sanitizer, sanitizer, shared, states,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -678,7 +677,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     let (printed, libdir) = (std::format!("{prefix}\n"), std::format!("{prefix}/lib"));
     let read = |printed: &[u8], libdir: &str| {
         let file = record_directory(printed, libdir).map(|directory| record_file(&directory));
-        let opened = file.and_then(|file| regular(Path::new(&file)).ok()?);
+        let opened = file.and_then(|file| crate::select::regular(Path::new(&file)).ok()?);
         opened.and_then(install_patches)
     };
     let given =
@@ -919,7 +918,10 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
     let (share, kept) = (prefix.join("share"), prefix.join("share-kept"));
     std::fs::rename(&share, &kept).unwrap();
     std::os::unix::fs::symlink(foreign.join("share"), &share).unwrap();
-    assert_eq!(stated(regular(&record).unwrap()).as_deref(), Some(FOREIGN));
+    assert_eq!(
+        stated(crate::select::regular(&record).unwrap()).as_deref(),
+        Some(FOREIGN)
+    );
     assert_eq!(stated(held.beneath(&below)), None, "a link at `share`");
     std::fs::remove_file(&share).unwrap();
     std::fs::rename(&kept, &share).unwrap();
@@ -927,7 +929,10 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
     let moved = tree.0.join("moved");
     std::fs::rename(&prefix, &moved).unwrap();
     std::os::unix::fs::symlink(&foreign, &prefix).unwrap();
-    assert_eq!(stated(regular(&record).unwrap()).as_deref(), Some(FOREIGN));
+    assert_eq!(
+        stated(crate::select::regular(&record).unwrap()).as_deref(),
+        Some(FOREIGN)
+    );
     assert_eq!(stated(held.beneath(&below)).as_deref(), Some(APPLIED));
     assert_eq!(stated(held.record()), None, "a prefix that leads elsewhere");
     std::fs::remove_file(&prefix).unwrap();
