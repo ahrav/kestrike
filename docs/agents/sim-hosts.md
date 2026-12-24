@@ -1002,118 +1002,87 @@ person still needs. Leave unresolved each finding that still waits for
 triage or that should block a release; its root then stays. Only a
 `resolved` disposition meets the fifth condition.
 
-The step runs as `sim` on one host, one root at a time, with `jq` on
-`PATH`. `STATE` is the runner's `--state`, `BUILD` the failing build's
-SHA-256 and `INSTANCE` this host's instance id, as `sim-host check`
-prints it under `instance`.
+`sim-host retire` does the step. Run it as `sim` on the host, one root
+and one finding at a time, while the runner keeps running: it takes no
+lock of the state directory. `STATE` is the runner's `--state` and
+`BUILD` the failing build's SHA-256.
 
-1. Check the build's files against its own record, and read the build of
-   the copy in force:
-
-   ```sh
-   if printf '%s\n' "$BUILD" | grep -Eqx '[0-9a-f]{64}' && test -n "$INSTANCE"; then
-     echo "inputs ok"
-     RECORD="$STATE/builds/$BUILD/record.json"
-     test "$(jq -r .build "$RECORD")" = "$BUILD" && echo "record ok"
-     test "$(sha256sum "$STATE/builds/$BUILD/archive/build" | cut -d' ' -f1)" = "$BUILD" &&
-       echo "archive ok"
-     test "$(sha256sum "$STATE/builds/$BUILD/campaign" | cut -d' ' -f1)" = \
-       "$(jq -r .campaign "$RECORD" | grep -Ex '[0-9a-f]{64}' || echo none)" && echo "binary ok"
-   fi
-   NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
-   echo "the copy in force names build $NEW"
-   ```
-
-   Go on only when the four lines print `ok` and `NEW` is a build's
-   SHA-256 other than `BUILD`. The first line holds `BUILD` to 64
-   lowercase hex digits and `INSTANCE` to a value, and the other three
-   compare the files with
-   the host's own record; they do not authenticate the record. While
-   `NEW` is `BUILD`, `null` or empty, the host has not moved: the runner
-   keeps a root of the assigned build, so wait until the host sweeps
-   another build. The read shows what the copy named at that moment;
-   the runner itself reads the assigned build and the current root again
-   before it deletes a root.
-
-2. List the roots the step may clear: this instance's roots of the
-   build, other than the current root and a root marked `deleting`.
+1. List the roots the step may clear, with their findings. The command
+   writes nothing:
 
    ```sh
-   jq -r --arg build "$BUILD" --arg instance "$INSTANCE" '.current as $current
-     | .roots | to_entries[]
-     | select(.value.build == $build and .value.instance == $instance
-         and .key != $current and .value.deleting != true)
-     | .key' "$STATE/state.json"
+   sim-host retire --state "$STATE" --build "$BUILD"
    ```
+
+   It reads the instance id as `run` does, `state.json`, and the copy in
+   force that `state.json` names, which it holds to its digest. It
+   checks `builds/<build>/` against the build's own `record.json`, as
+   the runner does before it starts a build's binary; the check compares
+   the files with the host's own record and does not authenticate the
+   record. It prints one JSON document:
+
+   | Member | Meaning |
+   | --- | --- |
+   | `build` | the build given |
+   | `assigned` | the build the copy in force names |
+   | `instance` | this host's instance id |
+   | `roots` | one row for each root of the build that this instance created, other than the current root and a root marked `deleting`: its `campaign`, its `confirmation` and `pending` from `state.json`, and under `listing` the document the build's own `campaign findings` printed for the root's `confirm/state` |
 
    A root of another instance is left as it is, and while it names the
-   build, the build stays on disk.
+   build, the build stays on disk. A root with no `confirm/state`
+   directory and no confirmed line has the listing of no finding. A root
+   whose listing fails carries `error` in place of `listing`, the other
+   roots are still listed, and the exit is 1: leave that root, whose
+   error the health record also names under `upload_error`. A finding
+   whose row holds no `resolved` member names a record the listing could
+   not verify; `dispose` does not resolve it, and its root stays until a
+   person has read it.
 
-3. For one listed root, with `CAMPAIGN` its name, list its findings. The
-   command writes nothing:
-
-   ```sh
-   ROOT="$STATE/roots/$CAMPAIGN/confirm/state"
-   "$STATE/builds/$BUILD/campaign" findings --state "$ROOT" |
-     jq -r '.findings[] | [.id, (if has("resolved") then .resolved else "held" end | tostring), (.blocker | tostring)] | @tsv'
-   ```
-
-   Each line holds a finding's id, `true` or `false` for resolved, and
-   whether it blocks a release. A root with no `confirm/state` directory
-   has no finding. A `findings` that exits other than 0 printed no
-   listing: read its line, which the health record also names under
-   `upload_error`, and leave the root. A row that reads `held` names a
-   record the listing could not verify; `dispose` does not resolve it,
-   and its root stays until a person has read it.
-
-4. Dispose one finding you reviewed, with `ID` its id. The block reads
-   the copy in force and the root again, and it writes only when the
-   copy names a build of 64 lowercase hex digits other than `BUILD` and
-   the root is still one that step 2 lists:
+2. Dispose one finding you reviewed, with `CAMPAIGN` the root's name in
+   the listing and `ID` the finding's id:
 
    ```sh
-   NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
-   if jq -e --arg campaign "$CAMPAIGN" --arg build "$BUILD" --arg instance "$INSTANCE" \
-        '.current != $campaign and (.roots[$campaign]
-           | .build == $build and .instance == $instance and .deleting != true)' \
-        "$STATE/state.json" > /dev/null &&
-      printf '%s\n' "$NEW" | grep -Eqx '[0-9a-f]{64}' && test "$NEW" != "$BUILD"
-   then
-     "$STATE/builds/$BUILD/campaign" dispose --state "$ROOT" --finding "$ID" \
-       --disposition resolved --evidence "the assignment moved to build $NEW"
-   else
-     false
-   fi
-   echo "exit $?"
+   sim-host retire --state "$STATE" --build "$BUILD" --root "$CAMPAIGN" --finding "$ID"
    ```
 
-   The evidence is the text above with the new build's SHA-256 in it,
-   which marks the finding as retired with its build and not as fixed.
-   The read and the write are two acts: while the runner runs, another
-   copy can take force between them, and the evidence names the build
-   the copy held at the read.
+   The command makes the checks of step 1 again and refuses a root that
+   step 1 does not list. It then starts the build's own
+   `campaign dispose` once, on that root's `confirm/state`, whose path
+   it builds from the root's name in `state.json`, with the disposition
+   `resolved` and the evidence `the assignment moved to build` followed
+   by the build the copy in force names. The evidence marks the finding
+   as retired with its build and not as fixed. The command prints what
+   `dispose` printed, each line on the stream `dispose` wrote it to. The
+   read and the write are two acts: while the runner runs, another copy
+   can take force between them, and the evidence names the build the
+   copy held at the read.
 
    | Exit | What to do |
    | --- | --- |
    | 0 | `dispose` printed the disposition it recorded |
-   | 1, with no line of `dispose` | the copy in force names no build other than `BUILD`, or the root is no longer one that step 2 lists; nothing was written: go back to step 1 |
-   | 2 | `dispose` refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
-   | 3 (`another process holds the state directory lock`) | another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
-   | 4 | `dispose` holds, such as on a record under the root's `confirm/state` that does not read or verify: leave the root and read the line `dispose` printed |
+   | 2 | `retire` refused the call and started no `dispose`; nothing was written. Its line on standard error names the cause: the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, or the root is not one that step 1 lists. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1 |
+   | 12 | `dispose` exited 2: it refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
+   | 13 | `dispose` exited 3 (`another process holds the state directory lock`): another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
+   | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify: leave the root and read the line `dispose` printed |
+   | 10 | `dispose` ended any other way: another code, a signal, a wait of 600 seconds that ran out, or a start that failed. The line on standard error names the cause. Whether the disposition was written is unknown: list the root again |
+   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root` and `--finding` come together |
 
-5. List the root again, as step 3 does, after each `confirm` of it has
-   ended. A root whose confirmation is `backlog`, or whose `pending` is
-   true in `state.json`, can still run queued jobs, and a later `confirm`
+   The first form exits 0 with every root listed, 1 where a root's
+   listing failed, and 2 and 64 as above.
+
+3. List the roots again, as step 1 does, after each `confirm` of the
+   root has ended. A root whose `confirmation` is `backlog`, or whose
+   `pending` is true, can still run queued jobs, and a later `confirm`
    of it can record more findings. The root is clear when its
-   confirmation is `idle`, its `pending` is false and every row of its
+   `confirmation` is `idle`, its `pending` is false and every row of its
    listing is resolved.
 
 The step writes dispositions under each root's own `confirm/state` and
 nothing else. A later store pass stores the root's new findings, and the
 runner then deletes the root and, once no root names it, the build, when
 all six conditions above hold, the assigned build among them. A root
-that has left `.roots` of `state.json` is gone. The bucket keeps every
-object.
+that has left the listing and `.roots` of `state.json` is gone. The
+bucket keeps every object.
 
 ## Run a stored suspect line again
 
