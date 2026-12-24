@@ -2275,7 +2275,9 @@ fn each_single_reach_row_ends_by_its_reach_code(
 
 const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
 
-const REMEDY: &str = "kestrike-soak: remedy: the record is of an earlier boot of this instance; a release clears \
+const REMEDY: &str = "kestrike-soak: remedy: the record is of an earlier boot of this instance; make the release \
+    and the bind below only where no hosted client ran on this boot of the host, as the Entry conditions of \
+    RB-bind-volume ask; a release clears \
     such a record where each device it names is on its kernel driver, and restores the devices of a record of this \
     boot instead, so keep every other bind, release and client start off the directory from this line until the \
     release has returned; where a bind or a release has run there since this line, or that hold cannot be kept, \

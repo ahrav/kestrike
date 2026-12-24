@@ -846,7 +846,9 @@ fn bind_slip(
                  and their dataplane has stopped, release it with {}, and with --other-state-dir \
                  for each other owner's state directory that this command did not give; where \
                  it records a binding of an earlier boot of this instance, as a reboot leaves it \
-                 in a state directory that it keeps, run that same release, which clears the \
+                 in a state directory that it keeps, and no hosted client ran on this boot of \
+                 the host, which the Entry conditions of RB-bind-volume ask ahead of every \
+                 release and bind, run that same release, which clears the \
                  record where each device it names is on its kernel driver and prints cleared \
                  the record of the earlier boot, and run this bind again; where \
                  this bind belongs to another directory, give that one as --state-dir; where \
@@ -962,15 +964,30 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
                 Some(None) => "no driver".to_owned(),
                 None => "a driver link that could not be read".to_owned(),
             };
+            let agree = matches!(driver, Some(Some(on)) if on == kernel) && recorded == kernel;
+            let refused = match pci.is_some() && agree {
+                true => {
+                    "; the three drivers agree, so the fact that failed is the PCI pair, which \
+                         is none the record admits for that device"
+                }
+                false => "",
+            };
             format!(
                 "{earlier} each device it names holds a PCI pair the record admits and is on \
                  its kernel driver, which the record names as its original driver: for the \
                  device at {bdf} the release read {pair} and {on}, the record names the \
-                 original driver {recorded}, and the clear needs {kernel}"
+                 original driver {recorded}, and the clear needs {kernel}{refused}"
             )
         }
     };
     Slip::of(cause, left_in_place(&record))
+}
+
+fn shown(value: &str) -> String {
+    match value == value.trim() {
+        true => value.to_owned(),
+        false => format!("{value:?} (its white space is part of the value)"),
+    }
 }
 
 fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
@@ -1099,17 +1116,24 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
         ),
         KernelFault::Release { running, approved } => Slip::of(
             format!(
-                "the running kernel's release {running} differs from kernel={approved} of {whose}"
+                "the running kernel's release {running} differs from kernel={} of {whose}",
+                shown(approved)
             ),
-            match release {
-                true => format!(
+            match (release, approved.trim() == running) {
+                (true, _) => format!(
                     "a bind of this boot records the running kernel's release, so this record \
                      holds another; escalate with this output to the owner of the host's \
                      bindings, and leave the record {record} in place"
                 ),
-                false => format!(
+                (false, true) => format!(
+                    "have the approving deployment write the kernel= line of {whose} with the \
+                     value {running} and no white space around it, as kestrike-bind --help \
+                     lists the line"
+                ),
+                (false, false) => format!(
                     "give --wc-manifest the manifest the approving deployment wrote for \
-                     {running}, or, {RELEASED}, boot the kernel {approved}"
+                     {running}, or, {RELEASED}, boot the kernel {}",
+                    shown(approved)
                 ),
             },
         ),
@@ -1127,10 +1151,11 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
         } => Slip::of(
             format!(
                 "the SHA-256 of /boot/config-{running} is {computed}, and config_sha256 of {whose} \
-                 is {approved}"
+                 is {}",
+                shown(approved)
             ),
-            match release {
-                true => format!(
+            match (release, approved.trim() == computed) {
+                (true, _) => format!(
                     "first have each other binding of this host whose release passes under \
                      the present /boot/config-{running} released by its owner, once its \
                      dataplane has stopped; then restore that file to the \
@@ -1141,10 +1166,16 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                      restored, escalate with this output to the owner of the host's bindings, \
                      and leave the record {record} in place"
                 ),
-                false => format!(
+                (false, true) => format!(
+                    "have the approving deployment write the config_sha256= line of {whose} \
+                     with the value {computed} and no white space around it, as kestrike-bind \
+                     --help lists the line"
+                ),
+                (false, false) => format!(
                     "give --wc-manifest the manifest the approving deployment wrote for this \
                      configuration, or, {RELEASED}, boot the kernel {running} with a \
-                     /boot/config-{running} whose SHA-256 is {approved}"
+                     /boot/config-{running} whose SHA-256 is {}",
+                    shown(approved)
                 ),
             },
         ),
@@ -2424,7 +2455,59 @@ mod tests {
             computed: "ab12".into(),
             approved: "cd34".into(),
         };
-        let cases: [(KernelFault, &Arguments, &[&str], &[&str]); 6] = [
+        let blank = |approved: &str| KernelFault::Release {
+            running: "6.1.0-wc".into(),
+            approved: approved.into(),
+        };
+        let blank_digest = KernelFault::Digest {
+            release: "6.1.0-wc".into(),
+            computed: "ab12".into(),
+            approved: "ab12\t".into(),
+        };
+        let cases: [(KernelFault, &Arguments, &[&str], &[&str]); 10] = [
+            (
+                blank("6.1.0-wc "),
+                &bind,
+                &[
+                    "release 6.1.0-wc differs from kernel=\"6.1.0-wc \" (its white space is part of the value) of the manifest /etc/kestrike/wc.manifest",
+                ],
+                &[
+                    "have the approving deployment write the kernel= line of the manifest /etc/kestrike/wc.manifest with the value 6.1.0-wc and no white space around it",
+                ],
+            ),
+            (
+                blank("6.1.0-wc "),
+                &release,
+                &[
+                    "differs from kernel=\"6.1.0-wc \" (its white space is part of the value) of the manifest the record /run/kb/mappings holds",
+                ],
+                &[
+                    "escalate with this output",
+                    "leave the record /run/kb/mappings in place",
+                ],
+            ),
+            (
+                blank(" 6.2.0"),
+                &bind,
+                &[
+                    "differs from kernel=\" 6.2.0\" (its white space is part of the value) of the manifest",
+                ],
+                &[
+                    "the manifest the approving deployment wrote for 6.1.0-wc",
+                    "boot the kernel \" 6.2.0\" (its white space is part of the value)",
+                ],
+            ),
+            (
+                blank_digest,
+                &bind,
+                &[
+                    "SHA-256 of /boot/config-6.1.0-wc is ab12",
+                    "is \"ab12\\t\" (its white space is part of the value)",
+                ],
+                &[
+                    "have the approving deployment write the config_sha256= line of the manifest /etc/kestrike/wc.manifest with the value ab12 and no white space around it",
+                ],
+            ),
             (
                 KernelFault::ReleaseUnread {
                     approved: "6.1.0-wc".into(),
@@ -2495,7 +2578,8 @@ mod tests {
         for (mismatch, arguments, cause, remedy) in cases {
             let lines = bind_lines(&refused(mismatch), arguments, None);
             assert_slip(&lines, "kestrike-bind: Wc(Kernel)", cause, remedy);
-            if matches!(arguments.action, Action::Release) {
+            let white_space_alone = remedy.iter().any(|act| act.contains("no white space"));
+            if matches!(arguments.action, Action::Release) || white_space_alone {
                 assert!(!lines[2].contains("boot the kernel"), "{lines:#?}");
             }
         }
@@ -2829,7 +2913,7 @@ mod tests {
                 "a release of a record of this boot restores every device the record names, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
-                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again;",
+                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, and no hosted client ran on this boot of the host, which the Entry conditions of RB-bind-volume ask ahead of every release and bind, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again;",
                 "where this bind belongs to another directory, give that one as --state-dir",
                 "where that release refuses the record, or where the record, the binding or its stop cannot be confirmed, escalate",
             ],
@@ -2837,6 +2921,11 @@ mod tests {
         assert!(
             !lines[2].contains("Mappings(Boot)"),
             "the remedy sends a record of an earlier boot to the release and to no escalation: {lines:#?}"
+        );
+        let rule = lines[2].find("no hosted client ran on this boot of the host");
+        assert!(
+            rule.is_some() && rule < lines[2].find("run that same release"),
+            "the rule that bars a release and a bind stands ahead of the release: {lines:#?}"
         );
         assert_eq!(
             lines[2].matches("kestrike-bind --release").count(),
@@ -3101,6 +3190,26 @@ mod tests {
                 "for the device at 0000:00:1f.0 the release read the PCI pair 1d0f:8061 and the \
                  driver vfio-pci, the record names the original driver nvme, and the clear needs \
                  nvme",
+            ],
+            &kept,
+        );
+        let pair = "the three drivers agree, so the fact that failed is the PCI pair";
+        assert!(!boot[1].contains(pair), "{boot:#?}");
+        let other_pair = device(
+            "0000:00:1f.0",
+            "nvme",
+            Some((0x1d0f, 0x0065)),
+            Some(Some("nvme")),
+        );
+        let other_pair = bind_lines(&other_pair, &release_request(&[]), None);
+        assert_slip(
+            &other_pair,
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "for the device at 0000:00:1f.0 the release read the PCI pair 1d0f:0065 and the \
+                 driver nvme, the record names the original driver nvme, and the clear needs \
+                 nvme; the three drivers agree, so the fact that failed is the PCI pair, which is \
+                 none the record admits for that device",
             ],
             &kept,
         );

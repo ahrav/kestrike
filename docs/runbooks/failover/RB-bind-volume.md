@@ -210,10 +210,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   it for the memory DPDK itself locks for the device. DPDK's own allocations draw from the same hugepage pool;
   no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
   `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
-  unless it ends with `arena rollback retained` and a mapping, the act: reserve that many free pages of that
+  unless it holds the words `arena rollback retained`, the act: reserve that many free pages of that
   size on those nodes beyond the environment's draw (behind the second, or raise the hugetlb limit of the
   process's control group), and run again. Every other `arena:` line states its failure with no act: escalate
-  with it, and with a line that ends with a retained mapping as well. A `registration:` line with `Capacity`
+  with it, and with a line that holds those words as well. A `registration:` line with `Capacity`
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
   the extent (raise it to the extent and run again); where both held, run again only once a list is free as
   well.
