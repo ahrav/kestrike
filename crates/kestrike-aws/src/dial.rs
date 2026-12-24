@@ -21,7 +21,7 @@ use ureq::config::Config;
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
-    ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
+    Buffers, ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
 };
 
 use crate::wire::Step;
@@ -124,6 +124,31 @@ fn mark(step: Step, error: ureq::Error) -> ureq::Error {
     }
 }
 
+#[derive(Debug)]
+struct Drained<T>(T);
+
+impl<T: Transport> Transport for Drained<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.0.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.0.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.0.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.0.buffers().input().is_empty() && self.0.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.0.is_tls()
+    }
+}
+
 /// `Dial` opens a connection through ureq's TCP connector and wraps an
 /// `https` connection in TLS through ureq's rustls connector. It
 /// returns an `Unsent` `TimedOut` error when no connect time is left, and
@@ -148,7 +173,8 @@ impl Connector<()> for Dial {
         let tcp = self
             .tcp
             .connect(details, chained)
-            .map_err(|error| mark(Step::Connect, error))?;
+            .map_err(|error| mark(Step::Connect, error))?
+            .map(Drained);
         let tls = self
             .tls
             .connect(details, tcp)
@@ -167,12 +193,6 @@ impl Connector<()> for Dial {
 ///
 /// KEPT-ANSWER: a helper records each answer that holds an address, also
 /// where the call that started it has returned. A send for the recorded
-/// target within `keep` of that record takes the recorded addresses and
-/// waits for no lookup. From the age `renew` on, such a send also starts a
-/// helper that looks the target up again, where no such lookup is running
-/// and a helper can start. So a send waits for a lookup only where its
-/// target has no recorded answer younger than `keep`, and an address
-/// serves for at most `keep` behind the lookup that returned it. A kept
 /// address that no longer serves fails the connect, which is `Unsent`, and
 /// the send makes one attempt.
 #[derive(Debug)]

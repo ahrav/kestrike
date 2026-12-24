@@ -13,7 +13,7 @@ use ureq::unversioned::transport::{ConnectionDetails, Connector, NextTimeout, Tr
 
 use super::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Step, Wire, lost};
 use crate::config::MAX_DEADLINE;
-use crate::dial::{Dial, LOOKUPS, Lookup};
+use crate::dial::{Dial, KEPT, LOOKUPS, Lookup};
 use crate::loopback::{
     Answer, CAP, Hand, Resend, accept_one, refused, reply, reset, serve, silent,
 };
@@ -527,13 +527,7 @@ const UNTRUSTED_KEY: [u8; 48] = [
 
 type Handshake = (Option<String>, Option<rustls::Error>);
 
-/// The server thread makes `connections` sequential accept attempts and
-/// uses `UNTRUSTED_CERTIFICATE` for each TLS handshake. Each TLS attempt
-/// records the name available from `session.server_name()` and any
-/// handshake error. An empty accept records a `General` error.
-fn untrusted_tls(connections: usize) -> (SocketAddr, thread::JoinHandle<Vec<Handshake>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
+fn untrusted_config() -> Arc<rustls::ServerConfig> {
     #[allow(
         deprecated,
         reason = "every rustls release from the manifest's minimum builds the ring provider through this function, and 0.23.48 marks it deprecated"
@@ -548,7 +542,17 @@ fn untrusted_tls(connections: usize) -> (SocketAddr, thread::JoinHandle<Vec<Hand
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(UNTRUSTED_KEY.to_vec())),
         )
         .unwrap();
-    let config = Arc::new(config);
+    Arc::new(config)
+}
+
+/// The server thread makes `connections` sequential accept attempts and
+/// uses `UNTRUSTED_CERTIFICATE` for each TLS handshake. Each TLS attempt
+/// records the name available from `session.server_name()` and any
+/// handshake error. An empty accept records a `General` error.
+fn untrusted_tls(connections: usize) -> (SocketAddr, thread::JoinHandle<Vec<Handshake>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = untrusted_config();
     let handshake = move || {
         let Some(mut stream) = accept_one(&listener) else {
             return (
@@ -650,8 +654,18 @@ fn refused_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
 /// its port, so the lookups are the attempts the send made.
 #[test]
 fn a_refused_connect_is_tried_once() {
-    let wire = Https::resolving(refused_lookup);
-    let (outcome, _) = send_to(&wire, "refused.invalid:1", Duration::from_secs(1));
+    static CLOCK: Hand = Hand::new();
+    static READINGS: AtomicUsize = AtomicUsize::new(0);
+    fn stepping() -> Instant {
+        let reading = READINGS.fetch_add(1, Ordering::SeqCst);
+        CLOCK.set(KEPT * u32::try_from(reading).unwrap());
+        CLOCK.now()
+    }
+    let wire = || {
+        let lookup = Lookup::timed(refused_lookup, stepping);
+        Https::build(false, lookup, RootCerts::WebPki)
+    };
+    let (outcome, _) = send_to(&wire(), "refused.invalid:1", Duration::from_secs(1));
     assert_eq!(
         outcome,
         Err(Lost {
@@ -661,6 +675,9 @@ fn a_refused_connect_is_tried_once() {
         })
     );
     assert_eq!(*REFUSED_LOOKUPS.lock().unwrap(), ["refused.invalid:1"]);
+    let (twice, _) = send_to(&Resend(wire()), "refused.invalid:1", Duration::from_secs(1));
+    assert!(twice.is_err(), "{twice:?}");
+    assert_eq!(REFUSED_LOOKUPS.lock().unwrap().len(), 3);
 }
 
 /// `Https::plain` resolves `localhost` with the resolver `Https::new`
@@ -1044,5 +1061,111 @@ fn a_send_to_a_kept_address_verifies_the_certificate_for_the_requests_host() {
     for (name, ended) in &served[1..] {
         assert_eq!(name.as_deref(), Some("named.invalid"));
         assert!(ended.is_some(), "{ended:?}");
+    }
+}
+
+type Script = dyn Fn(usize) -> Vec<Vec<u8>> + Send + Sync;
+
+fn kept_tls(script: impl Fn(usize) -> Vec<Vec<u8>> + Send + Sync + 'static) -> KeptTls {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let (config, script, served) = (untrusted_config(), Arc::new(script), Arc::clone(&counts));
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            served[0].fetch_add(1, Ordering::SeqCst);
+            let (config, script, served) = (config.clone(), script.clone(), served.clone());
+            thread::spawn(move || keep_tls(stream, config, &*script, &served[1]));
+        }
+    });
+    KeptTls { address, counts }
+}
+
+fn keep_tls(
+    mut stream: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    script: &Script,
+    requests: &AtomicUsize,
+) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut session = rustls::ServerConnection::new(config).unwrap();
+    loop {
+        let (mut request, mut byte) = (Vec::new(), [0]);
+        while !request.ends_with(b"\r\n\r\n{}") {
+            let mut tls = rustls::Stream::new(&mut session, &mut stream);
+            if !matches!(tls.read(&mut byte), Ok(1)) {
+                return;
+            }
+            request.push(byte[0]);
+        }
+        for message in script(requests.fetch_add(1, Ordering::SeqCst)) {
+            session.writer().write_all(&message).unwrap();
+        }
+        let mut records = Vec::new();
+        while session.wants_write() {
+            session.write_tls(&mut records).unwrap();
+        }
+        if stream.write_all(&records).is_err() {
+            return;
+        }
+    }
+}
+
+struct KeptTls {
+    address: SocketAddr,
+    counts: Arc<[AtomicUsize; 2]>,
+}
+
+impl KeptTls {
+    fn send(&self, wire: &Https) -> Vec<u8> {
+        let host = self.address.to_string();
+        let request = Request {
+            host: &host,
+            headers: &[],
+            body: b"{}",
+            body_cap: 16 * 1024,
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        wire.send(&request, deadline).unwrap().body
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        let [connections, requests] = &*self.counts;
+        (
+            connections.load(Ordering::SeqCst),
+            requests.load(Ordering::SeqCst),
+        )
+    }
+}
+
+#[test]
+fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
+    let framed = |body: &[u8]| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        [head.as_bytes(), body].concat()
+    };
+    let trusting = || {
+        let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+        Https::build(true, Lookup::default(), anchor)
+    };
+    let clean = kept_tls(move |_| vec![framed(b"{}")]);
+    let wire = trusting();
+    for _ in 0..2 {
+        assert_eq!(clean.send(&wire), b"{}");
+    }
+    assert_eq!(clean.counts(), (1, 2));
+    for length in (2048..=2048 + 4096).step_by(128) {
+        let server = kept_tls(move |nth| match nth {
+            0 => vec![framed(&vec![b'x'; length]), framed(&[b'u'; 3000])],
+            _ => vec![framed(b"{\"own\":2}")],
+        });
+        let wire = trusting();
+        assert_eq!(server.send(&wire), vec![b'x'; length], "{length}");
+        let second = String::from_utf8(server.send(&wire)).unwrap();
+        assert_eq!(second, "{\"own\":2}", "{length}");
+        assert_eq!(server.counts(), (2, 2), "{length}");
     }
 }
