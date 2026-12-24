@@ -14,16 +14,16 @@ use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
 
-const CAPTURE: u32 = 5;
+pub(super) const CAPTURE: u32 = 5;
 
 /// Field widths in mask-bit order: session, cache version, deadline, lifetime, tail, extent index, extent count.
 const WIDTHS: [usize; 7] = [8, 8, 8, 4, 2, 2, 2];
 const ALL: u8 = 0x7f;
 /// `SHAPE` stores `tail` per row and the six shared fields once per unit.
 const SHAPE: u8 = ALL & !(1 << 4);
-const BOTH: [BlockWrite; 2] = [BlockWrite::Atomic, BlockWrite::Sealed];
+pub(super) const BOTH: [BlockWrite; 2] = [BlockWrite::Atomic, BlockWrite::Sealed];
 
-fn room(write: BlockWrite) -> usize {
+pub(super) fn room(write: BlockWrite) -> usize {
     match write {
         BlockWrite::Atomic => 4096 - 128,
         BlockWrite::Sealed => 4096 - 128 - 7 * 16,
@@ -150,7 +150,7 @@ fn sealed(write: BlockWrite, capture: u32, at: usize, payload: &[u8]) -> Box<[u8
     sealed_under(write, checkpoint(capture), at, payload)
 }
 
-fn sealed_under(
+pub(super) fn sealed_under(
     write: BlockWrite,
     checkpoint: Checkpoint,
     at: usize,
@@ -299,7 +299,7 @@ fn twin_load(write: BlockWrite, entries: &[CaptureEntry], units: &Units) -> Slot
     read(write, (CAPTURE, units_of_rows(entries)), &every(units), 1)
 }
 
-fn read(
+pub(super) fn read(
     write: BlockWrite,
     (capture, slot_units): (u32, u32),
     units: &[Option<&[u8]>],
@@ -321,7 +321,7 @@ fn read(
     fed.finish()
 }
 
-fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
+pub(super) fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
     let mut whole = Box::new(*unit);
     if write == BlockWrite::Sealed {
         super::sector::gather(&mut whole);
@@ -330,16 +330,16 @@ fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
     whole[start..start + room(write)].to_vec()
 }
 
-fn units_of_rows(entries: &[CaptureEntry]) -> u32 {
+pub(super) fn units_of_rows(entries: &[CaptureEntry]) -> u32 {
     units(rows_of(entries).len() as u64) as u32
 }
 
-fn every(units: &Units) -> Vec<Option<&[u8]>> {
+pub(super) fn every(units: &Units) -> Vec<Option<&[u8]>> {
     units.iter().map(|unit| Some(&unit[..])).collect()
 }
 
 const TENURES: [u64; 3] = [(3 << 32) | 2, (3 << 32) | 4, (3 << 32) | 6];
-const READER: u64 = TENURES[2];
+pub(super) const READER: u64 = TENURES[2];
 
 fn entry(at: usize, session: u64, lifetime_ms: u32, tail: u16) -> CaptureEntry {
     let mut key = [0xa5; 32];
@@ -356,11 +356,11 @@ fn entry(at: usize, session: u64, lifetime_ms: u32, tail: u16) -> CaptureEntry {
     }
 }
 
-fn sized(at: usize) -> u16 {
+pub(super) fn sized(at: usize) -> u16 {
     1024 + (at * 37 % 3000) as u16
 }
 
-fn one_tenure(count: usize, tail: fn(usize) -> u16) -> Vec<CaptureEntry> {
+pub(super) fn one_tenure(count: usize, tail: fn(usize) -> u16) -> Vec<CaptureEntry> {
     (0..count)
         .map(|at| entry(at, SESSION, 60_000, tail(at)))
         .collect()
@@ -513,7 +513,7 @@ fn compact_slots_of_both_strides_load_their_form_0_twins_entries() {
     }
 }
 
-fn cold(load: &GuardedLoad) -> bool {
+pub(super) fn cold(load: &GuardedLoad) -> bool {
     let stale = super::LoadRefusal::StaleWrite;
     matches!(load, GuardedLoad::Cold { refusal, .. } if *refusal == stale)
 }
@@ -527,7 +527,7 @@ type Plant<'a> = (&'a str, &'a dyn Fn(&mut Vec<u8>), u32);
 const INDEX: usize = 8 + 8 + 8 + 8 + 4;
 
 const DATA: [Change; 13] = [
-    ("form 2", |payload| payload[4] = 2),
+    ("form 3", |payload| payload[4] = 3),
     ("form 255", |payload| payload[4] = 255),
     ("mask bit 7", |payload| payload[5] |= 0x80),
     ("byte 6", |payload| payload[6] = 1),
@@ -599,7 +599,7 @@ fn word(payload: &[u8], at: usize) -> u64 {
 }
 
 const UNIT_0: [Change; 6] = [
-    ("form 2", |payload| payload[20] = 2),
+    ("form 3", |payload| payload[20] = 3),
     ("a form word above 1", |payload| payload[23] = 1),
     ("a byte after the form", |payload| payload.push(1)),
     ("rows that need more units", |payload| set(payload, 0, 163)),
@@ -650,7 +650,7 @@ fn a_compact_unit_0_of_another_form_or_counts_out_of_range_loads_the_slot_cold()
         let counted = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
             if at == 0 {
                 payload[16] += 1;
-                payload[20] = 2;
+                payload[20] = 3;
             }
         });
         let (damage, load) = damaged(counted.load());

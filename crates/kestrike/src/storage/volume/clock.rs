@@ -4,7 +4,9 @@ use super::super::device::Disk;
 use super::super::os::Platform;
 #[cfg(test)]
 use super::super::portable::plant::{Plant, planted};
-use super::super::portable::{ClockReport, PhysicalClock, PortableExpiry, Reading, Trust};
+use super::super::portable::{
+    BootRule, ClockReport, PhysicalClock, PortableExpiry, Reading, Trust, Writers,
+};
 use super::super::slot::deadline_seconds;
 use super::attach::Volume;
 
@@ -18,6 +20,7 @@ pub(super) struct Clock {
     /// EXPIRY-SHORTENS holds for every deadline converted from a pair whose reading precedes its sample, so a pair serves each publication made within [`PAIR_NS`] of its sample. A reading that converts to no pair, such as one its provider reports untrusted, yields the same absence for each of those publications, so they share it too: publications read the provider at most once in each [`PAIR_NS`] of the monotonic clock while its samples succeed.
     pair: Option<(Reading, Option<u64>)>,
     pub(super) report: ClockReport,
+    pub(super) rule: BootRule,
 }
 
 impl Clock {
@@ -26,7 +29,14 @@ impl Clock {
             provider,
             pair: None,
             report: ClockReport::default(),
+            rule: BootRule::NONE,
         }
+    }
+
+    pub(super) fn boot_rule(&mut self, own: u64, writers: &Writers) -> BootRule {
+        let now = self.provider.boot_witness();
+        self.rule = BootRule::of(own, now.as_ref(), writers);
+        self.rule
     }
 
     /// When present, `after` must be a monotonic sample taken after `reading`.

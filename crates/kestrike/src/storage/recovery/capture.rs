@@ -63,6 +63,10 @@ pub struct CaptureEntry {
     /// `ExtentLocator` bits of every extent the member owns, in sequence order; a loadable entry has at least one.
     pub extents: Vec<u64>,
 }
+const _: () = assert!(
+    size_of::<CaptureEntry>() == 96,
+    "the suffix estimate and the capture side list charge 96 bytes for each entry"
+);
 impl Clone for CaptureEntry {
     #[inline]
     fn clone(&self) -> Self {

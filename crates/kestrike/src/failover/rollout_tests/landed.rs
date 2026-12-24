@@ -42,7 +42,7 @@ const LANDED: &[Row] = &[
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[];
+const ENTERED: &[Row] = &[("SuffixRecord", (1, 6), (1, 3))];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Migration {
