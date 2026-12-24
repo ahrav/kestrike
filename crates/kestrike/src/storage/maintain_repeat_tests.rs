@@ -6,7 +6,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
 use super::allocation::AllocationId;
-use super::budget::WorkBudget;
+use super::budget::{BudgetDimension, WorkBudget};
 use super::evict::{Commit, OBSERVE_COMMIT, SELECT_MIN};
 use super::lookup_tests::{key, lookup, publish};
 use super::maintain::{MaintainReport, MaintainStage, RemovedMember};
@@ -366,8 +366,94 @@ fn a_call_at_4096_steps_takes_its_most_victims_within_the_budget_bound_and_alloc
         "{} victims against a bound of {bound}: {report:?}",
         report.evicted
     );
+    assert_eq!(
+        (
+            report.started_in,
+            report.budget_exhausted,
+            report.stopped_by
+        ),
+        (MaintainStage::Fills, true, Some(BudgetDimension::Cpu)),
+        "Headroom is the call's last stage, so the stop is its own: {report:?}"
+    );
     assert!(
         !report.headroom.done && report.more_work && budget.remaining() < stage,
         "the budget ended the stage with the volume short: {report:?}"
     );
+}
+
+#[test]
+fn a_close_behind_the_second_victim_ends_the_stage_and_the_next_call_delegates() {
+    let (storage, report) = ended_by(|storage| storage.close());
+    assert_eq!(
+        (
+            report.evicted,
+            report.headroom.done,
+            report.more_work,
+            report.budget_exhausted
+        ),
+        (2, false, true, false),
+        "{report:?}"
+    );
+    assert_eq!(storage.domain_report().unwrap().members, 13);
+    assert!(matches!(
+        storage.maintain(&mut generous()),
+        Ok(Maintained::Closed(_))
+    ));
+}
+
+#[test]
+fn a_parked_retirement_ends_the_stage_behind_its_victim() {
+    let storage: Leaked = Box::leak(Box::new(ready(LOW)));
+    fill_big(storage);
+    let holder = super::evict_tests::hold_pool_gate_during_commit(storage);
+    let report = open(storage, &mut generous());
+    let pending = storage.live_pool().unwrap().pending_mark().is_pending();
+    super::evict_tests::release_holder(holder);
+    assert!(
+        pending,
+        "premise: the retirement parked behind the held gate"
+    );
+    assert_eq!(
+        (
+            report.evicted,
+            report.contended,
+            report.headroom.done,
+            report.more_work
+        ),
+        (1, 0, true, true),
+        "a repeat behind the parked victim would meet the held gate: {report:?}"
+    );
+}
+
+#[test]
+fn a_spare_the_allowance_cannot_leave_refuses_the_victim_and_keeps_the_gate() {
+    for retired_first in [false, true] {
+        let storage = ready(LOW);
+        fill_big(&storage);
+        let mut pinned = storage.register().unwrap();
+        let protected = pinned.enter().unwrap();
+        if retired_first {
+            let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+            assert!(matches!(step.commit, Some(Commit::Evicted { .. })));
+        }
+        let before = storage.domain_report().unwrap();
+        assert_eq!(before.retired_units, u64::from(retired_first));
+        let step = storage
+            .evict_step_sparing(&mut generous(), u64::MAX, |_, _| true)
+            .unwrap();
+        assert_eq!(
+            (step.commit, step.beyond_allowance),
+            (None, true),
+            "retired first {retired_first}"
+        );
+        let after = storage
+            .domain_report()
+            .expect("the step left the pool gate unpoisoned");
+        assert_eq!(
+            (after.members, after.retired_units),
+            (before.members, before.retired_units),
+            "retired first {retired_first}"
+        );
+        drop(protected);
+    }
 }

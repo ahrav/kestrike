@@ -303,8 +303,7 @@ impl<P: Platform> Storage<P> {
             // step examines it first.
             chosen.filter(|victim| {
                 report.units = tables.held_units(victim.id.slot().0) as usize;
-                let charge = (report.units as u64).saturating_add(spare);
-                let fits = fits_allowance(tables, live, charge);
+                let fits = fits_allowance(tables, live, report.units as u64, spare);
                 if !fits {
                     report.beyond_allowance = true;
                     let slot = victim.id.slot().0 as u32;
@@ -326,7 +325,6 @@ impl<P: Platform> Storage<P> {
     /// # Errors
     ///
     /// As [`evict_step_sparing`](Self::evict_step_sparing).
-    #[cfg(test)]
     pub(crate) fn evict_step(
         &self,
         budget: &mut WorkBudget,
@@ -621,8 +619,11 @@ fn select(
 /// beside the units already retired, under the pool gate the caller holds;
 /// a storage configured without watermarks has `retired_limit` `u64::MAX`,
 /// which every victim fits.
-fn fits_allowance(tables: &Tables<'_>, live: &Pool, units: u64) -> bool {
-    tables.domain.retired_units + units <= live.image.retired_limit
+fn fits_allowance(tables: &Tables<'_>, live: &Pool, units: u64, spare: u64) -> bool {
+    (live.image.retired_limit)
+        .checked_sub(tables.domain.retired_units)
+        .and_then(|room| room.checked_sub(spare))
+        .is_some_and(|room| units <= room)
 }
 
 /// What one walk did: the candidate's slot, incarnation and the hand's new

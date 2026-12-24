@@ -3231,6 +3231,11 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
         .iter()
         .map(|member| name_of(member.allocation))
         .collect();
+    assert_eq!(
+        victims,
+        [1, 2, 3, 4, 5],
+        "the call takes the five oldest publications, oldest first"
+    );
     let expected: Vec<Identity> = (removed.iter().zip(&victims))
         .map(|(member, n)| Identity {
             key: key(*n),
@@ -3250,6 +3255,14 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
         recorded, expected,
         "the medium holds one removal record for each victim, in the order the call reported them"
     );
+    for n in 1..=6u8 {
+        let expected = (n == 6).then(|| bytes(&key(n), &[n; 40]));
+        assert_eq!(
+            served(&storage, &mut dev.volume, &dev.control, &key(n)),
+            expected,
+            "the tenure serves key {n} behind the call as its eviction says"
+        );
+    }
     assert!(
         dev.control.held().is_empty(),
         "premise: the device holds no command of the tenure at the crash"
@@ -3288,6 +3301,51 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
                 "the member the call kept serves behind the restart"
             );
         }
+    }
+}
+
+#[test]
+fn a_suffix_that_closes_behind_the_second_victim_ends_the_stage_and_keeps_the_third() {
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 63,
+        retired_units: u64::MAX,
+    };
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    for n in 1..=6 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let mut removals = 0;
+    let mut report = super::super::super::MaintainReport::default();
+    let maintained = storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |_| {
+        removals += 1;
+        if removals == 2 {
+            storage.with_suffix(SuffixLog::close).unwrap();
+        }
+    });
+    assert_eq!(maintained, Ok(None));
+    assert_eq!(
+        (
+            report.evicted,
+            removals,
+            report.suffix_refused,
+            report.headroom.done,
+            report.more_work
+        ),
+        (2, 2, 1, true, true),
+        "{report:?}"
+    );
+    for n in 1..=6u8 {
+        let expected = (n > 2).then(|| bytes(&key(n), &[n; 40]));
+        assert_eq!(
+            served(&storage, &mut dev.volume, &dev.control, &key(n)),
+            expected,
+            "key {n}"
+        );
     }
 }
 

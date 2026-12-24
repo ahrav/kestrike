@@ -489,15 +489,15 @@ impl MaintainReport {
                 fingerprint,
                 ..
             }) => {
-                removed(RemovedMember {
-                    fingerprint,
-                    allocation: victim,
-                });
                 if evicting {
                     self.evicted += 1;
                 } else {
                     self.expired += 1;
                 }
+                removed(RemovedMember {
+                    fingerprint,
+                    allocation: victim,
+                });
             }
             Some(Commit::Replacing) => self.replacing += 1,
             Some(Commit::Contended | Commit::Poisoned | Commit::Corrupt) => self.contended += 1,
@@ -1023,30 +1023,35 @@ impl<P: Platform> Storage<P> {
             // slot freed before the hold is counted before a victim is chosen,
             // and a busy gate costs the attempt alone.
             let mut short = false;
-            let evicted =
-                match self.evict_step_sparing(budget, u64::from(!first), |tables, budget| {
-                    budget
-                        .debit(WorkKind::Comparison)
-                        .expect("the stage minimum covered the predicate read");
-                    let read = self.read_domain(tables, marks);
-                    short = read.short();
-                    report.domain = Some(read);
-                    short
-                }) {
-                    Ok(evicted) => evicted,
-                    Err(EvictError::Gate(error)) => {
-                        // A poisoned pool gate stays poisoned; only a busy one may
-                        // free up.
-                        report.contended += 1;
-                        report.more_work |= error == GateError::Contended;
-                        return;
-                    }
-                    Err(EvictError::TornDown | EvictError::BudgetExhausted) => {
-                        unreachable!(
-                            "an open call runs on a live storage and checked the stage minimum"
-                        )
-                    }
-                };
+            let admit = |tables: &mut super::tables::Tables<'_>, budget: &mut WorkBudget| {
+                budget
+                    .debit(WorkKind::Comparison)
+                    .expect("the stage minimum covered the predicate read");
+                let read = self.read_domain(tables, marks);
+                short = read.short();
+                report.domain = Some(read);
+                short
+            };
+            let stepped = if first {
+                self.evict_step(budget, admit)
+            } else {
+                self.evict_step_sparing(budget, 1, admit)
+            };
+            let evicted = match stepped {
+                Ok(evicted) => evicted,
+                Err(EvictError::Gate(error)) => {
+                    // A poisoned pool gate stays poisoned; only a busy one may
+                    // free up.
+                    report.contended += 1;
+                    report.more_work |= error == GateError::Contended;
+                    return;
+                }
+                Err(EvictError::TornDown | EvictError::BudgetExhausted) => {
+                    unreachable!(
+                        "an open call runs on a live storage and checked the stage minimum"
+                    )
+                }
+            };
             if short && first {
                 saturating_add(&self.maintain.short_stages, 1);
             }
@@ -1128,6 +1133,10 @@ impl<P: Platform> Storage<P> {
             // The domain was short when read; a later step or call decides again.
             report.more_work = true;
             if !recorded {
+                return;
+            }
+            if self.closed().load(Ordering::Relaxed) {
+                report.headroom.done = false;
                 return;
             }
             if budget.remaining() < minimum {

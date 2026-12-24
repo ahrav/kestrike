@@ -2327,12 +2327,15 @@ fn fragmented(visited: impl Fn(u8) -> bool) -> Storage<TestPlatform> {
 
 /// For calls that evict, the headroom invariant sets a strict upper bound
 /// on credited units: `low_units + victim`.
-fn within_one_victim(report: &MaintainReport, victim: u64) -> bool {
+fn within_one_victim(
+    storage: &Storage<TestPlatform>,
+    report: &MaintainReport,
+    victim: u64,
+) -> bool {
+    let domain = storage.domain_report().unwrap();
     report.evicted == 0
-        || report.domain.is_some_and(|domain| {
-            domain.placeable_units.saturating_sub(domain.escrow_units) + domain.in_flight_units
-                < domain.low_units + victim
-        })
+        || domain.placeable_units.saturating_sub(domain.escrow_units) + domain.in_flight_units
+            < domain.low_units + victim
 }
 
 /// Runs maintenance until the placeable units reach the watermark with no
@@ -2348,7 +2351,7 @@ fn until_placeable(storage: &Storage<TestPlatform>) -> u64 {
         }
         let report = maintain(storage);
         assert!(
-            within_one_victim(&report, 16),
+            within_one_victim(storage, &report, 16),
             "a victim past the watermark: {report:?}"
         );
     }
@@ -2415,7 +2418,7 @@ fn a_waiting_builder_completes_through_placeable_headroom() {
     for _ in 0..4000 {
         let report = maintain(&storage);
         assert!(
-            within_one_victim(&report, 16),
+            within_one_victim(&storage, &report, 16),
             "a victim past the watermark: {report:?}"
         );
         match builder.retry(&mut generous()) {
