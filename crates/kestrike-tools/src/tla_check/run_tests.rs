@@ -247,10 +247,11 @@ pub(in crate::tla_check) fn java_pid(path: &Path) -> Option<libc::pid_t> {
 }
 
 /// The supervisor shares the test clock with capture threads that adopt it. The clock returns
-/// `origin` until a read observes an open gate or records expiry.
+/// `origin` until a read observes an open gate or records expiry. Once `seen` is set, a reading is
+/// `origin` plus `shift` of its event plus the real time since `seen`.
 pub(in crate::tla_check) struct HeldClock {
     gate: Box<dyn Fn() -> bool + Send + Sync>,
-    shifts: [Duration; 2],
+    shift: Box<dyn Fn(Observed) -> Duration + Send + Sync>,
     budget: Instant,
     state: Mutex<ClockState>,
 }
@@ -262,17 +263,11 @@ struct ClockState {
     origin: Option<Instant>,
     seen: Option<Instant>,
     expired: Option<Instant>,
-    readings: Vec<(Reader, Instant)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::tla_check) enum Reader {
-    Supervisor = 0,
-    Capture = 1,
+    readings: Vec<(Observed, Instant)>,
 }
 
 impl HeldClock {
-    fn read(&self, reader: Reader) -> Instant {
+    fn read(&self, observed: Observed) -> Instant {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut real = Instant::now();
         let origin = *state.origin.get_or_insert(real);
@@ -286,24 +281,28 @@ impl HeldClock {
             }
         }
         let reading = match (state.seen, state.expired) {
-            (Some(seen), _) => origin + self.shifts[reader as usize] + (real - seen),
+            (Some(seen), _) => origin + (self.shift)(observed) + (real - seen),
             (None, Some(expired)) => origin + (real - expired),
             (None, None) => origin,
         };
-        state.readings.push((reader, reading));
+        state.readings.push((observed, reading));
         reading
     }
+}
+
+pub(in crate::tla_check) fn unshifted(_: Observed) -> Duration {
+    Duration::ZERO
 }
 
 #[test]
 fn the_held_clock_takes_no_gate_behind_its_budget() {
     let clock = HeldClock {
         gate: Box::new(|| true),
-        shifts: [Duration::ZERO; 2],
+        shift: Box::new(unshifted),
         budget: Instant::now(),
         state: Mutex::default(),
     };
-    clock.read(Reader::Supervisor);
+    clock.read(Observed::Start);
     let state = clock.state.lock().unwrap();
     assert!(state.seen.is_none(), "the gate opened behind the budget");
     assert!(state.expired.is_some());
@@ -314,47 +313,47 @@ fn the_held_clock_takes_no_gate_behind_its_budget() {
             thread::sleep(left + Duration::from_millis(1));
             true
         }),
-        shifts: [Duration::ZERO; 2],
+        shift: Box::new(unshifted),
         budget,
         state: Mutex::default(),
     };
-    late.read(Reader::Supervisor);
+    late.read(Observed::Start);
     let state = late.state.lock().unwrap();
     assert!(state.seen.is_none(), "a gate that answers past the budget");
     assert!(state.expired.is_some_and(|expired| expired >= budget));
 }
 
 thread_local! {
-    static HELD: std::cell::RefCell<Option<(Arc<HeldClock>, Reader)>> =
+    static HELD: std::cell::RefCell<Option<Arc<HeldClock>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn held_clock() -> Option<Instant> {
-    let held = HELD.with(|slot| slot.borrow().clone())?;
-    Some(held.0.read(held.1))
+pub(super) fn held_clock(observed: Observed) -> Option<Instant> {
+    let held = shared_clock()?;
+    Some(held.read(observed))
 }
 
 pub(super) fn shared_clock() -> Option<Arc<HeldClock>> {
-    HELD.with(|slot| slot.borrow().as_ref().map(|(clock, _)| Arc::clone(clock)))
+    HELD.with(|slot| slot.borrow().clone())
 }
 
 pub(super) fn adopt_clock(clock: Option<Arc<HeldClock>>) {
-    HELD.with(|slot| *slot.borrow_mut() = clock.map(|clock| (clock, Reader::Capture)));
+    HELD.with(|slot| *slot.borrow_mut() = clock);
 }
 
 pub(in crate::tla_check) struct Hold(Arc<HeldClock>);
 
 pub(in crate::tla_check) fn hold_clock(
     gate: impl Fn() -> bool + Send + Sync + 'static,
-    shifts: [Duration; 2],
+    shift: impl Fn(Observed) -> Duration + Send + Sync + 'static,
 ) -> Hold {
     let clock = Arc::new(HeldClock {
         gate: Box::new(gate),
-        shifts,
+        shift: Box::new(shift),
         budget: Instant::now() + GATE_BUDGET,
         state: Mutex::default(),
     });
-    HELD.with(|slot| *slot.borrow_mut() = Some((Arc::clone(&clock), Reader::Supervisor)));
+    adopt_clock(Some(Arc::clone(&clock)));
     Hold(clock)
 }
 
@@ -367,32 +366,22 @@ impl Hold {
         self.state().seen
     }
 
-    pub(in crate::tla_check) fn past(&self, reader: Reader, limit: Duration) -> usize {
+    /// Returns the offsets from `origin` for readings tagged with `observed`, in read order.
+    pub(in crate::tla_check) fn readings(&self, observed: Observed) -> Vec<Duration> {
         let state = self.state();
-        let Some(origin) = state.origin else {
-            return 0;
-        };
-        let cutoff = origin + limit;
+        let origin = state.origin;
         state
             .readings
             .iter()
-            .filter(|&&(by, reading)| by == reader && reading > cutoff)
-            .count()
-    }
-
-    pub(in crate::tla_check) fn read_by(&self, reader: Reader) -> usize {
-        let state = self.state();
-        state
-            .readings
-            .iter()
-            .filter(|&&(by, _)| by == reader)
-            .count()
+            .filter(|&&(of, _)| of == observed)
+            .map(|&(_, reading)| reading - origin.expect("a reading sets the origin"))
+            .collect()
     }
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        HELD.with(|slot| *slot.borrow_mut() = None);
+        adopt_clock(None);
     }
 }
 
@@ -1119,8 +1108,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         let mut out = Vec::new();
         let case_dir = output.join("bounded");
         let stamp = case_dir.join("java.pid");
-        let hold =
-            stalled.map(|_| hold_clock(move || java_pid(&stamp).is_some(), [Duration::ZERO; 2]));
+        let hold = stalled.map(|_| hold_clock(move || java_pid(&stamp).is_some(), unshifted));
         let result = run_with(
             &case,
             Paths {
@@ -2788,7 +2776,7 @@ fn the_last_capture_wait_is_clipped_to_the_original_cutoff() {
             || panic!("the child has already been reaped"),
             Some(&capture),
             (
-                || clock.get(),
+                |_| clock.get(),
                 |pending, span| {
                     assert!(pending);
                     assert_eq!(span, tick + tick);
@@ -2837,7 +2825,7 @@ fn the_cutoff_rechecks_capture_published_after_the_last_probe() {
             || panic!("the child has already been reaped"),
             Some(&capture),
             (
-                || {
+                |_| {
                     if let Some(finished) = remaining.take() {
                         *publisher.lock().unwrap() = Some((finished, Ok(b"captured".to_vec())));
                     }
@@ -2878,7 +2866,7 @@ fn a_capture_at_the_cutoff_requires_a_timely_exit_and_no_interrupt() {
             || Ok(child_exits.then_some(ExitStatus::from_raw(0))),
             Some(&capture),
             (
-                || {
+                |_| {
                     *publisher.lock().unwrap() = Some((cutoff, Ok(b"kept".to_vec())));
                     if interrupted {
                         signal.record(libc::SIGINT);
@@ -2925,7 +2913,7 @@ fn ready_capture_waits_for_java_at_the_original_cutoff() {
             || Ok((now.get() >= cutoff).then_some(exit)),
             Some(&result),
             (
-                || now.get(),
+                |_| now.get(),
                 |pending, span| {
                     assert!(!pending);
                     assert_eq!(span, tick);
@@ -2972,7 +2960,7 @@ fn a_reserved_capture_slot_cannot_hold_the_cutoff() {
         || panic!("Java is reaped"),
         Some(&capture),
         (
-            || started + job.limit,
+            |_| started + job.limit,
             |_, _| panic!("the cutoff has passed"),
         ),
     );
@@ -3144,22 +3132,24 @@ fn made_run(
 fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
     let limit = Duration::from_secs(5);
     let late_by = limit + Duration::from_secs(1);
-    for late in ["exit", "end of file", "neither"] {
+    for (late, event) in [
+        ("exit", Some(Observed::Exit)),
+        ("end of file", Some(Observed::EndOfFile)),
+        ("neither", None),
+    ] {
         let scratch = Scratch::new("tlc-late-observation");
         let stamp = scratch.0.join("java.pid");
-        let (script, shifts) = match late {
-            "exit" => (
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\nexec >&- 2>&-\n/usr/bin/sleep 0.5\n",
-                [late_by, Duration::ZERO],
+        let script = match late {
+            "exit" => {
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\nexec >&- 2>&-\n/usr/bin/sleep 0.5\n"
+            }
+            "end of file" => concat!(
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\n/usr/bin/sleep 0.2\n",
+                "( n=0; while kill -0 \"$$\" 2>/dev/null; do ",
+                "[ \"$n\" -lt 500 ] || exit 98; /usr/bin/sleep .01; n=$((n+1)); done ) &\n",
+                "printf '%s\\n' \"$!\" > holder.pid\nexit 0\n",
             ),
-            "end of file" => (
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\n/usr/bin/sleep 0.3 &\nprintf '%s\\n' \"$!\" > holder.pid\nexit 0\n",
-                [Duration::ZERO, late_by],
-            ),
-            _ => (
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\n",
-                [Duration::ZERO; 2],
-            ),
+            _ => "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\n",
         };
         let env = java(&scratch.0, script);
         let job = Java {
@@ -3170,12 +3160,13 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
             interrupt: None,
             expiry: "capture deadline",
         };
-        let hold = if late == "exit" {
-            hold_clock(reaped(stamp.clone()), shifts)
-        } else {
-            let stamped = stamp.clone();
-            hold_clock(move || java_pid(&stamped).is_some(), shifts)
-        };
+        let hold = hold_clock(reaped(stamp.clone()), move |observed| {
+            if Some(observed) == event {
+                late_by
+            } else {
+                Duration::ZERO
+            }
+        });
         let began = Instant::now();
         let result = job.captured(1024, "made output");
         let spent = began.elapsed();
@@ -3189,22 +3180,21 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
             matches!(process::held(pid as u32), Ok(process::Held::Gone)),
             "{late}: the direct child is reaped"
         );
-        let past = |reader| hold.past(reader, limit);
-        assert!(
-            hold.read_by(Reader::Capture) > 0,
-            "{late}: the end of file is observed"
-        );
-        match late {
-            "exit" => assert_eq!(
-                (past(Reader::Supervisor), past(Reader::Capture)),
-                (1, 0),
-                "{late}: the reap alone stands past the cutoff"
-            ),
-            "end of file" => assert!(
-                past(Reader::Supervisor) == 0 && past(Reader::Capture) > 0,
-                "{late}: the end of file alone stands past the cutoff"
-            ),
-            _ => assert_eq!((past(Reader::Supervisor), past(Reader::Capture)), (0, 0)),
+        for observed in [Observed::Exit, Observed::EndOfFile] {
+            let past: Vec<_> = hold
+                .readings(observed)
+                .iter()
+                .map(|&at| at > limit)
+                .collect();
+            assert_eq!(
+                past,
+                [Some(observed) == event],
+                "{late}: one reading of {observed:?}, past the cutoff in its own arm alone"
+            );
+        }
+        for observed in [Observed::Cancelled, Observed::Failed, Observed::Lost] {
+            let read = hold.readings(observed);
+            assert!(read.is_empty(), "{late}: {observed:?} at {read:?}");
         }
         match late {
             "neither" => {
@@ -3237,7 +3227,7 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
         ..LIMITS
     };
     let case_dir = output.join("bounded");
-    let hold = hold_clock(reaped(case_dir.join("java.pid")), [Duration::ZERO; 2]);
+    let hold = hold_clock(reaped(case_dir.join("java.pid")), unshifted);
     let began = Instant::now();
     let result = made_run(&case, (&source, &output), &env, limits);
     let spent = began.elapsed();
@@ -3252,13 +3242,14 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
         hold.seen().is_some(),
         "the supervisor reaped SANY ahead of the count"
     );
-    assert_eq!(
-        hold.past(Reader::Capture, limit),
-        hold.read_by(Reader::Capture),
-        "no end of file is observed in time"
+    assert!(
+        hold.readings(Observed::EndOfFile).is_empty(),
+        "no end of file is observed"
     );
     assert!(
-        hold.past(Reader::Supervisor, limit) > 0,
+        hold.readings(Observed::Deadline)
+            .last()
+            .is_some_and(|&at| at >= limit),
         "the deadline passes"
     );
     drop(hold);

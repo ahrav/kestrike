@@ -350,9 +350,22 @@ const CAPTURE_JOIN: Duration = Duration::from_secs(1);
 /// `REAP` bounds the polls for Java's exit status after SIGKILL.
 const REAP: Duration = Duration::from_secs(5);
 
-fn now() -> Instant {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Observed {
+    Start,
+    Exit,
+    Deadline,
+    EndOfFile,
+    Cancelled,
+    /// The capture reader uses `Failed` for every error `drain` returns.
+    Failed,
+    /// `capture_end` uses `Lost` for a reader that dropped its handle before publishing a result.
+    Lost,
+}
+
+fn now(#[cfg_attr(not(test), expect(unused_variables))] observed: Observed) -> Instant {
     #[cfg(test)]
-    if let Some(held) = tests::held_clock() {
+    if let Some(held) = tests::held_clock(observed) {
         return held;
     }
     Instant::now()
@@ -385,8 +398,11 @@ impl Capture {
             #[cfg(test)]
             tests::adopt_clock(clock);
             before_read();
-            let result = drain(reader, limit, &name, &stopped);
-            let finished = now();
+            let (observed, result) = match drain(reader, limit, &name, &stopped) {
+                Ok((bytes, observed)) => (observed, Ok(bytes)),
+                Err(error) => (Observed::Failed, Err(error)),
+            };
+            let finished = now(observed);
             *publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((finished, result));
@@ -423,7 +439,7 @@ fn capture_end(result: &CaptureResult) -> Option<CaptureEnd> {
     slot.take().or_else(|| {
         (Arc::strong_count(result) == 1).then(|| {
             (
-                now(),
+                now(Observed::Lost),
                 Err(RunFailure::Io(io::Error::other(
                     "the Java capture reader exited without a result",
                 ))),
@@ -437,12 +453,12 @@ fn drain(
     limit: u64,
     name: &str,
     cancel: &AtomicBool,
-) -> Result<Vec<u8>, RunFailure> {
+) -> Result<(Vec<u8>, Observed), RunFailure> {
     let mut bytes = Vec::new();
     let mut buf = [0; 8192];
     while !cancel.load(Ordering::Relaxed) {
         match reader.read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) => return Ok((bytes, Observed::EndOfFile)),
             Ok(count) if (bytes.len() as u64).saturating_add(count as u64) > limit => {
                 return Err(over_limit(&name, limit));
             }
@@ -454,7 +470,7 @@ fn drain(
             Err(error) => return Err(during("the read of", name)(error)),
         }
     }
-    Ok(bytes)
+    Ok((bytes, Observed::Cancelled))
 }
 
 fn wait_for_pipe(reader: &impl AsRawFd) -> io::Result<()> {
@@ -692,7 +708,7 @@ impl Java<'_> {
             },
         )
         .map_err(at(Path::new("java")))?;
-        let started = now();
+        let started = now(Observed::Start);
         let descriptor = match pin(child.id()) {
             Ok(descriptor) => descriptor,
             Err(error) => {
@@ -749,7 +765,7 @@ impl Java<'_> {
         status: &mut Option<(ExitStatus, Instant)>,
         mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
         capture: Option<&CaptureResult>,
-        (mut now, mut wait): (impl FnMut() -> Instant, impl FnMut(bool, Duration)),
+        (mut now, mut wait): (impl FnMut(Observed) -> Instant, impl FnMut(bool, Duration)),
     ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
         let mut pause = process::FIRST_PAUSE;
         let mut bytes = None;
@@ -757,7 +773,7 @@ impl Java<'_> {
             if status.is_none() {
                 *status = poll()
                     .map_err(during("the wait for", "java"))?
-                    .map(|status| (status, now()));
+                    .map(|status| (status, now(Observed::Exit)));
             }
             check_interrupt(self.interrupt)?;
             if let Some((_, observed)) = *status {
@@ -777,7 +793,7 @@ impl Java<'_> {
             }
             let left = self
                 .limit
-                .saturating_sub(now().saturating_duration_since(started));
+                .saturating_sub(now(Observed::Deadline).saturating_duration_since(started));
             if left.is_zero() {
                 break;
             }
