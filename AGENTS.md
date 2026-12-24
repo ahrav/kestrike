@@ -271,8 +271,8 @@ Beside the section, three rules hold:
   `crates/kestrike/src/exact_child.rs`, run
   `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
   The pre-push hook runs those cases on Linux on the pushed tips that need
-  them. Where the hook skips them, as on a host other than Linux, and the tip
-  holds the cases, run the command on the same tree on Linux before pushing.
+  them. On a host without `/proc`, macOS among them, the hook refuses the
+  push, so run the command, and push, on a Linux host.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run

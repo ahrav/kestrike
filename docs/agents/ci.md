@@ -4338,7 +4338,8 @@ files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the chaos
 libraries', game-day judge, host stop controller, suite tool, links, TLC runner and judge, or cell
-start scan cases. Every check of that tip runs there. The Linux-only rows are skipped on another host.
+start scan cases. Every check of that tip runs there. On a host without `/proc`, macOS among them, the
+hook refuses the push.
 A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
