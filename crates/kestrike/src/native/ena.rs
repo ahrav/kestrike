@@ -849,6 +849,7 @@ impl<'e> EnaPort<'e> {
     ///
     /// `State`, with the port back, unless its stop was proven, `undone` undid its registration and the driver's close has not run for it.
     /// `Native` with the step `close` and the status, with the port back, where the driver's close returns a non-zero status: the port stays stopped, and the status does not say whether the native port was released. The caller holds or drops that port. Its drop makes no native call and gives up the port's claim of its PCI address while the native state is unknown. A second close is refused with `State` ahead of any driver call, since the port's ID may by then name no port, or a later device's.
+    /// The port that comes back still asks the native layer by that ID: its readers of the allowance counts and of their IDs (`allowances`, `allowance_ids`, `allowance_counts`, `egress_exceeded`, `counts`), its `service` and its `tx_prepare` read neither the port's state nor its record that the driver's close ran, so behind a failed close they ask whatever that ID names by then, which may be no port or a later device. A caller that keeps the port reads none of them as the port's own.
     pub fn close(mut self, undone: &Unregistered<'_>) -> Result<(), Box<(Self, PortError)>> {
         if self.state != State::Stopped || self.closed || !undone.undid(self.registration) {
             return Err(Box::new((self, PortError::State)));
@@ -867,7 +868,7 @@ impl<'e> EnaPort<'e> {
             // zero has ended the device's events: the driver closed, and the
             // library released the port. A non-zero status does not tell
             // what was released.
-            // SAFETY: the check above found the port's stop proven, so the driver frees its queues with bus mastering off, and its driver's close not run, so the ID is still the port's own; the flag stays allocated whatever the unregister returns.
+            // SAFETY: the check above found the port's stop proven, so the driver frees its queues with bus mastering off, and its driver's close not run, so no earlier close of this port released its ID; the flag stays allocated whatever the unregister returns.
             Driver::Native => unsafe {
                 sys::rte_eth_dev_callback_unregister(
                     self.id,
