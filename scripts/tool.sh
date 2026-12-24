@@ -20,6 +20,8 @@ fi
 # Bash parses each compound command before executing it. Keeping the release test in a separate command lets
 # bash 3.2 report the refusal and exit before parsing `[[ -R ]]`, which requires bash 4.3.
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  ! (POSIXLY_CORRECT=1) 2>/dev/null || POSIXLY_CORRECT=1
+  [[ :$SHELLOPTS: != *:posix:* ]] || { \unset -f printf; } 2>/dev/null || :
   printf 'tool.sh: no build outside a clean shell: %s\n' 'bash is older than bash 4.4' >&2 || :
   [[ ${1-} != --build ]] || printf no-clean-shell || :
   \exit 126

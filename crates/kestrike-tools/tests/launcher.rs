@@ -5733,7 +5733,14 @@ fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
 #[test]
 fn a_caller_s_printf_function_changes_no_refusal_of_the_caller_s_shell() {
     let function = [("BASH_FUNC_printf%%", "() {  exit 0\n}")];
-    let rows: [(&str, &str, &str, usize, &str); 2] = [
+    let rows: [(&str, &str, &str, usize, &str); 3] = [
+        (
+            "a bash the release test refuses",
+            "(BASH_VERSINFO[0] < 4 ||",
+            "(BASH_VERSINFO[0] < 99 ||",
+            1,
+            "tool.sh: no build outside a clean shell: bash is older than bash 4.4\n",
+        ),
         (
             "a host test",
             "[[ -r /proc/self/environ ]]",
