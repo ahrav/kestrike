@@ -1748,7 +1748,7 @@ fn two_suffixes_reading_one_block_end_a_four_buffer_open_as_a_one_buffer_open_do
         end: 1,
     };
     let later = Suffix {
-        session: session + 2,
+        session,
         start: region,
         certified: region + 1,
         end: region + 1,

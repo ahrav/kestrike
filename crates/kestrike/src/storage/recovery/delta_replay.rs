@@ -108,7 +108,8 @@ impl SuffixReport {
             self.missed += 1;
         }
         let holes = self.damage.iter_mut().chain(&mut self.tails);
-        for hole in holes.filter(|hole| hole.lsn == lsn) {
+        let failed = |hole: &&mut Hole| hole.lsn == lsn && hole.cause != BlockHole::Closed;
+        for hole in holes.filter(failed) {
             hole.cause = BlockHole::Unread;
         }
     }

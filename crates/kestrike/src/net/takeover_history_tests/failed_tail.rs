@@ -202,6 +202,17 @@ fn no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invali
                  {name}"
             );
         }
+        let stops: Vec<(u32, u32)> = (shown.later.iter())
+            .map(|tenured| {
+                let warm = tenured.report.warm;
+                (warm.suffix_tails, warm.suffix_closed)
+            })
+            .collect();
+        assert_eq!(
+            stops,
+            [(1, 1), (1, 2)],
+            "each later load counts one tail, its last suffix's, and each closed suffix apart from it: {name}"
+        );
         assert_eq!(
             shown.judged,
             Ok(4),

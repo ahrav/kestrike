@@ -2139,7 +2139,8 @@ impl ReplayJob {
 
     fn judged(&self, report: &SuffixReport, checked: &[(u64, u64)]) -> BTreeSet<u64> {
         let holes = report.damage.iter().chain(&report.tails);
-        let holes = holes.filter(|hole| hole.cause != BlockHole::Unread);
+        let holes =
+            holes.filter(|hole| !matches!(hole.cause, BlockHole::Unread | BlockHole::Closed));
         let ranges = checked.iter().flat_map(|&(from, at)| from..=at);
         let rested = (holes.map(|hole| hole.lsn))
             .chain(report.other.iter().copied())
@@ -2149,7 +2150,11 @@ impl ReplayJob {
             (lsn - first < count).then_some(first)
         };
         let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
-        for tail in report.tails.iter().filter(|_| report.unread.is_empty()) {
+        let tails = report
+            .tails
+            .iter()
+            .filter(|tail| tail.cause != BlockHole::Closed);
+        for tail in tails.filter(|_| report.unread.is_empty()) {
             let suffixes = self.ancestry.iter();
             let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
             let Some(suffix) = suffixes.find(|lsns| lsns.contains(&tail.lsn)) else {

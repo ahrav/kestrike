@@ -433,6 +433,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 first_damage: Some(first),
                 suffix_damage: 3,
                 suffix_tails: 4,
+                suffix_closed: 0,
                 suffix_dropped: 5,
                 suffix_unread: 6,
                 suffix_missed: 7,
