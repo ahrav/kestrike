@@ -2,7 +2,7 @@
 //! runner's parsers and checks the build with [`build::verify_recorded`].
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -52,6 +52,20 @@ struct Moved {
 /// or when [`build::verify_recorded`] returns an error.
 fn moved(dir: &Path, build: &str, instance: &str) -> Result<Moved, String> {
     file::existing_private_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for held in [
+        build::builds(dir),
+        build::dir(dir, build),
+        state::assignments(dir),
+        state::roots(dir),
+    ] {
+        match file::existing_private_dir(&held) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", held.display()));
+            }
+            _ => {}
+        }
+    }
+    build::verify_recorded(dir, build)?;
     let state =
         state::stored(dir)?.ok_or_else(|| format!("{} is missing", state::path(dir).display()))?;
     let digest = state
@@ -64,7 +78,6 @@ fn moved(dir: &Path, build: &str, instance: &str) -> Result<Moved, String> {
             "the copy in force names build {build}: the host has not moved to another build"
         ));
     }
-    build::verify_recorded(dir, build)?;
     Ok(Moved {
         dir: dir.to_owned(),
         state,

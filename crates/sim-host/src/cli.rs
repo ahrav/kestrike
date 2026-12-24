@@ -99,10 +99,11 @@ publisher. A usage error exits 64.
 retire lists or resolves the findings of the roots of build ID that
 this instance created, other than the current root and a root marked
 deleting, while the runner keeps running. Both forms take no lock of
-the state directory. They check that the state directory is private to
-this user, read the instance id, state.json and the
-stored copy of the assignment that state.json names, and check the
-build's record, archive and binary; they exit 2, with one line on
+the state directory. They check that the state directory, and each of its
+builds, builds/ID, assignments and roots that stands, is private to
+this user, read the instance id, check the build's record, archive and
+binary, and read state.json and the stored copy of the assignment that
+state.json names; they exit 2, with one line on
 standard error and no disposition written, when one of these fails, when
 state.json names no copy, or when the copy names build ID, so the host
 has not moved to another build. Without --root, retire prints those

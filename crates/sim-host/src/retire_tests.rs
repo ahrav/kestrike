@@ -257,7 +257,15 @@ fn a_root_of_another_instance_is_neither_listed_nor_disposed() {
 #[test]
 fn a_build_that_fails_its_record_check_is_refused_in_both_forms_and_starts_no_child() {
     type Damage = fn(&Fixture);
-    let damages: [(&str, Damage, &str); 5] = [
+    let damages: [(&str, Damage, &str); 6] = [
+        (
+            "build-absent",
+            |fixture| {
+                std::fs::remove_dir_all(build::dir(&fixture.state, &fixture.build))
+                    .expect("the build's directory is removed");
+            },
+            "is not on disk",
+        ),
         (
             "binary",
             |fixture| {
@@ -390,6 +398,13 @@ fn a_copy_that_does_not_parse_or_is_missing_is_refused() {
             "the call goes on without the build that the copy in force names",
         );
     }
+    std::fs::remove_dir_all(fixture.state.join("assignments")).expect("the copies leave");
+    refused(
+        &fixture,
+        &campaign,
+        &format!("{} is missing", absent.display()),
+        "a state with no directory of copies is refused in other words than a missing copy",
+    );
     assert_eq!(fixture.started(), Vec::<String>::new());
     fixture.remove();
 }
@@ -688,17 +703,18 @@ fn a_root_whose_confirmed_lines_have_no_confirm_state_is_named_with_the_count() 
 
 #[test]
 fn a_listing_without_its_two_arrays_is_an_error_of_its_root() {
-    let (bare, null) = ("1".repeat(32), "2".repeat(32));
+    let (bare, null, lone) = ("1".repeat(32), "2".repeat(32), "3".repeat(32));
     let listing = r#"{"findings":[{"id":"f1","resolved":true}],"release_blockers":[]}"#;
     let body = format!(
         "case \"$3\" in *{bare}*) echo '{{}}';; \
          *{null}*) echo '{{\"findings\":null,\"release_blockers\":[]}}';; \
+         *{lone}*) echo '{{\"findings\":[]}}';; \
          *) echo '{listing}';; esac"
     );
     let fixture = Fixture::new("retire-shape", &body);
-    let roots = ['1', '2', '3'].map(|digit| root(digit, INSTANCE, &fixture.build));
+    let roots = ['1', '2', '3', '4'].map(|digit| root(digit, INSTANCE, &fixture.build));
     fixture.record(Some(&fixture.copy), None, &roots);
-    for digit in ['1', '2', '3'] {
+    for digit in ['1', '2', '3', '4'] {
         fixture.confirm_state(&key(digit, INSTANCE));
     }
     let (ended, out, _) = fixture.run(None);
@@ -710,11 +726,16 @@ fn a_listing_without_its_two_arrays_is_an_error_of_its_root() {
     let document: Value = serde_json::from_str(&out).expect("the document parses");
     let error = "campaign findings printed no findings and release_blockers arrays";
     let row = |digit: char| json!({"campaign": key(digit, INSTANCE), "confirmation": "idle", "pending": false});
-    let (mut first, mut second, mut third) = (row('1'), row('2'), row('3'));
+    let (mut first, mut second, mut third, mut fourth) = (row('1'), row('2'), row('3'), row('4'));
     first["error"] = json!(error);
     second["error"] = json!(error);
-    third["listing"] = serde_json::from_str(listing).expect("the valid listing");
-    assert_eq!(document["roots"], json!([first, second, third]));
+    third["error"] = json!(error);
+    fourth["listing"] = serde_json::from_str(listing).expect("the valid listing");
+    assert_eq!(
+        document["roots"],
+        json!([first, second, third, fourth]),
+        "a listing that holds its findings and lacks its release blockers is no listing"
+    );
     fixture.remove();
 }
 
@@ -731,6 +752,22 @@ fn a_state_directory_that_others_can_write_is_refused_and_starts_no_child() {
     let (ended, _, _) = fixture.run(None);
     assert_eq!(ended, Ok(0), "the fixture passes every other check");
     let listed = fixture.started();
+    let absent = Fixture {
+        state: fixture.state.join("absent"),
+        build: fixture.build.clone(),
+        assigned: fixture.assigned.clone(),
+        copy: fixture.copy.clone(),
+    };
+    refused(
+        &absent,
+        &campaign,
+        &absent.state.display().to_string(),
+        "a state directory that does not exist passes the private-directory check",
+    );
+    assert!(
+        !crate::file::exists(&absent.state).expect("the path is read"),
+        "a check that creates the state directory would leave one behind a mistyped path"
+    );
     std::fs::set_permissions(&fixture.state, std::fs::Permissions::from_mode(0o770))
         .expect("a group-writable state directory");
     refused(
@@ -748,6 +785,56 @@ fn a_state_directory_that_others_can_write_is_refused_and_starts_no_child() {
 }
 
 #[test]
+fn a_directory_of_the_state_that_its_group_can_write_is_refused_and_starts_no_child() {
+    type Named = fn(&Fixture) -> PathBuf;
+    let rows: [(&str, Named); 4] = [
+        ("builds", |fixture| build::builds(&fixture.state)),
+        ("build", |fixture| {
+            build::dir(&fixture.state, &fixture.build)
+        }),
+        ("assignments", |fixture| state::assignments(&fixture.state)),
+        ("roots", |fixture| state::roots(&fixture.state)),
+    ];
+    let mut used = Vec::new();
+    for (name, named) in rows {
+        let fixture = Fixture::new(&format!("retire-shared-{name}"), NO_FINDINGS);
+        let campaign = key('1', INSTANCE);
+        fixture.record(
+            Some(&fixture.copy),
+            None,
+            &[root('1', INSTANCE, &fixture.build)],
+        );
+        fixture.confirm_state(&campaign);
+        let (ended, _, _) = fixture.run(None);
+        assert_eq!(ended, Ok(0), "{name}: the fixture passes every check");
+        let listed = fixture.started();
+        let shared = named(&fixture);
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770))
+            .expect("a group-writable directory");
+        let cause = format!(
+            "{} is writable by its group or other users",
+            shared.display()
+        );
+        for disposal in [None, Some((campaign.as_str(), "f1"))] {
+            let (ended, out, err) = fixture.run(disposal);
+            let refused = matches!(&ended, Err(refusal) if refusal.contains(&cause));
+            if !(refused && out.is_empty() && err.is_empty()) {
+                used.push(format!("{name}, {disposal:?}: {ended:?}"));
+            }
+        }
+        if fixture.started() != listed {
+            used.push(format!("{name}: a child started"));
+        }
+        fixture.remove();
+    }
+    assert_eq!(
+        used,
+        Vec::<String>::new(),
+        "a build, a copy or a root under a directory that another user can write is used"
+    );
+}
+
+#[test]
 fn a_directory_without_state_json_is_refused_by_the_files_path() {
     let fixture = Fixture::new("retire-no-state", NO_FINDINGS);
     let missing = format!("{} is missing", fixture.state.join("state.json").display());
@@ -758,5 +845,14 @@ fn a_directory_without_state_json_is_refused_by_the_files_path() {
         "a directory that is no runner's state reads as a host with no copy in force",
     );
     assert_eq!(fixture.started(), Vec::<String>::new());
+    std::fs::remove_file(build::record(&fixture.state, &fixture.build))
+        .expect("the commit record is removed");
+    refused(
+        &fixture,
+        &key('1', INSTANCE),
+        "is not on disk",
+        "the build is checked behind the read of state.json, so the hash of its binary \
+         stands between the read of the copy in force and the write",
+    );
     fixture.remove();
 }
