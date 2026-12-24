@@ -354,12 +354,48 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         );
         json::parse(&text).expect("a receipt")
     };
-    let attributed = Tlc.search(&scratch.0, &receipt(true), false);
+    let ended = |exit: Option<&str>, failure: Option<&str>| {
+        for (name, text) in [("exit.txt", exit), ("failure.txt", failure)] {
+            let path = scratch.0.join(name);
+            match text {
+                Some(text) => fs::write(path, text).expect("the lane's record"),
+                None => drop(fs::remove_file(path)),
+            }
+        }
+        let stated = Tlc.search(&scratch.0, &receipt(true), false);
+        stated.map_err(|refused| refused.reason().to_string())
+    };
     assert_eq!(
-        attributed.ok(),
-        Some(None),
-        "a credited profile states nothing more"
+        ended(Some("0\n"), None),
+        Ok(None),
+        "a credited profile of a lane that ended on its judge's credit states nothing more"
     );
+    let stopped =
+        "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: ";
+    let failed = "the evidence holds failure.txt, which the lane writes where it fails";
+    let unended = "the evidence holds no exit.txt, which the lane writes behind its judge";
+    let other = |exit: &str| {
+        format!(
+            "exit.txt holds \"{exit}\", where a lane that ends behind its judge's credit records 0"
+        )
+    };
+    for (exit, failure, why) in [
+        (None, None, unended.to_owned()),
+        (Some("143\n"), None, other("143\\n")),
+        (Some("0"), None, other("0")),
+        (Some("0\n0\n"), None, other("0\\n0\\n")),
+        (Some(""), None, other("")),
+        (
+            Some("0\n"),
+            Some("Cargo.lock changed during the lane\n"),
+            failed.to_owned(),
+        ),
+        (Some("0\n"), Some(""), failed.to_owned()),
+    ] {
+        let reason = format!("{stopped}{why}");
+        assert_eq!(ended(exit, failure), Err(reason), "{exit:?} {failure:?}");
+    }
+    assert_eq!(ended(Some("0\n"), None), Ok(None));
     for unattributed in [receipt(false), Value::Null] {
         let refused = Tlc.search(&scratch.0, &unattributed, false);
         let reason = refused.expect_err("no verdict").reason().to_string();
@@ -495,7 +531,10 @@ fn a_model_that_the_judged_commit_does_not_hold_is_refused_ahead_of_the_lane_and
     fs::remove_dir_all(top.join("tla")).expect("the models' directory goes");
     for held in held(&run) {
         let reason = held.expect_err("a checkout with no directory of models");
-        assert!(reason.starts_with("unreadable directory \"tla\": "), "{reason}");
+        assert!(
+            reason.starts_with("unreadable directory \"tla\": "),
+            "{reason}"
+        );
     }
 }
 
