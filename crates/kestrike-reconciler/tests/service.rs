@@ -1135,6 +1135,7 @@ mod runs {
                 "{line}"
             );
             assert!(line.ends_with("client=Admitted"), "{line}");
+            assert!(line.contains(" owed=0 "), "{line}");
         }
         let state = scratch.path().join("state");
         let key = StatusKey::derive(&[0x99; 32]);
@@ -1152,7 +1153,12 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(5));
+            assert_eq!(document["format"], json!(6));
+            assert_eq!(
+                document["owed"],
+                json!(0),
+                "a loop that runs the survey alone holds no abandon: {document}"
+            );
             assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));

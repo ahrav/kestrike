@@ -2823,7 +2823,7 @@
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "crates/kestrike-reconciler/src/status.rs",
    "region": [],
-   "count": {"        set(&[\n            (\"reports\", complete.reports),": 1, "cap={} inflight={} holds={} complete={} client={store_client}\",": 1}},
+   "count": {"        set(&[\n            (\"reports\", complete.reports),": 1, "cap={} inflight={} owed={} holds={} complete={} client={store_client}\",": 1}},
   {"case": "the_committed_retirement_procedure_reads_no_class_of_the_volume_record_from_a_foreign_label",
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"step": "3", "field": "Action"}],

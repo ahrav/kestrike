@@ -452,7 +452,7 @@ and prints one status line, as
 [the reconciler guide](../../agents/reconciler.md#status-output) states. The
 document holds the zone's fields, among them `tick`, `observed_us`,
 `observed_at_us`, `directory_version`, `client`,
-`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `holds`, `verdicts`,
+`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
 `exposure_us`, `overdue`, `class`). The state and blocker names are those of
@@ -463,7 +463,11 @@ serving class its tick counted for the shard: `Served`, `Recovering`,
 number what the same tick's sealed status holds for that class under
 `zones.classes`, the count the alarm `shard-blocked` reads for `blocked`. A
 document carries `class` from `"format": 4` on; a document of a lower format
-prints none. `status.json` prints variant names
+prints none. `owed` is the number of abandons the zone loop owes when the
+tick's survey runs, the loop's own count and no read of the store; the
+reconciler service of this tree actuates no step and prints 0 on every tick
+([the reconciler guide](../../agents/reconciler.md#status-output) states the
+count). A document carries `owed` from `"format": 6` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
@@ -508,9 +512,9 @@ tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
 still writes `status.json` with its `part`. An absent or `null` member of
 `part` does not mean its condition ended. Three rules bound what a member
 shows. A document that prints no `part`, on a zone that runs an earlier
-executable or whose unit stopped before its first publish of format 5 as
+executable or whose unit stopped before its first publish of format 5 or above as
 well as in the upgrade gap, leaves the member unread: where no document of
-format 5 arrives inside the step's timeout, record the member as unread,
+format 5 or above arrives inside the step's timeout, record the member as unread,
 and never as zero or unchanged. A member that reads zero, lower or `null`
 beside `complete.store` false in the same document is no end of a condition
 whose alarm row guards on `zones.flags.store`: such a record is held, so

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -967,6 +967,13 @@
   attachment listing before they ask again (`crates/kestrike-aws/src/ec2/actions.rs`,
   `failover/zone_loop/actuate.rs`, RECORD-SETTLED). On this tree the service sends no mutating call, so nothing is
   left unknown; the step applies once the production gate opens.
+  Read the document's `owed` beside the rows: the number of abandons the loop owes when the tick's survey runs
+  ([the reconciler guide](../../agents/reconciler.md#status-output)). An abandon retires a created replacement
+  volume and then moves the shard's replacement receipt to its next attempt, and the loop keeps an entry for it in
+  its memory from the write it spends on it until that receipt write commits or the entry ends in another way
+  that ABANDON-OWED states ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 reads that rule). On this tree the service actuates no step, so `owed` reads 0 on every tick. A
+  restarted loop starts at 0 as well: it holds no entry of an earlier run, and it reads a receipt whose abandon
+  that run owed as a rejection, which waits for the operator ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2).
 - **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until the settle time passed and each source
   read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host
   in the zone.
@@ -979,6 +986,19 @@
   (`crates/kestrike-aws/src/ec2/actions.rs`), and the read of the provider's create errors is
   `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_provider}` and to `{escalation_owner}` with the rows, and
   stop.
+  `owed` stays above 0 over many ticks: on each of those ticks the loop held at least one abandon whose receipt
+  write had not committed, one entry that stays or one entry behind another. For an entry that stays, the
+  retirement or the receipt write keeps failing or returning an unknown
+  outcome at the store, the shard's replace step waits behind the receipt's hold, a due latch or a tick's spent
+  write budget, or the surveys leave the shard's records unread. The count names no shard and no cause, and at 64
+  (`OWED_MAX`) the loop refuses the abandon of a further shard ahead of its writes. Read next the rows that can
+  be the shard of such an abandon, which holds a receipt at `Created`: a row whose state reads `Replacing` with
+  `phase` `Created`, or reads `ReplacementHeld`, `RetirementRequested` or `Unobserved`. Read each such row's volume as step 5's
+  Deviation of [RB-correlated-hold](RB-correlated-hold.md) and step 2 of
+  [RB-orphan-cleanup](RB-orphan-cleanup.md) read a retired volume under its receipt, and read the journal's
+  `tick <n>: store:` lines and `complete.store` of the same ticks
+  ([RB-store-degraded](RB-store-degraded.md) for a store that fails). The count gives no act of its own: record it
+  with each document's `format`, `tick` and `observed_at_us`, and go by what the rows and the lines show.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents.
