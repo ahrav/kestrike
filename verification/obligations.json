@@ -25490,6 +25490,27 @@
       "reference": "oracles::successive_verdict and hosts::expected read the built report's deposed log and its scenario; the deposed log's values are those the live cell's run logs on roots 1 and 2"
     },
     {
+      "id": "the-pointer-rule-admits-a-link-that-resolves-and-refuses-the-others-by-name",
+      "property": "the-pointer-rule-admits-a-link-that-resolves-and-refuses-the-others-by-name",
+      "transition": "bash scripts/tool.sh verify-receipts admit over the verification ledgers and formal ledgers it is given, named with --ledger, with a base and without one: a row whose judge names its ledger, its own id, a lane and a record of the catalog, a lane-backed property whose intent.ref names a record of the catalog, and an entry that reads credited or held at the base",
+      "invariant": "the admission passes a ledger whose every link resolves and refuses the others by the entry's name: a row whose judge names a record the catalog lacks, or another lane than its record's, is refused as ledger-link; and against a base, an entry under a standing credit whose obligation record or whose case's expected outcome differs from the base's, or whose row the head no longer holds, is refused as ledger-change; a judge and an intent.ref are read as a link in their one form alone, and two lists of compared items differ at the first place that holds another item; a run that names no ledger reads none and so refuses no entry of one",
+      "job": "workspace",
+      "tests": [
+        "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name",
+        "verify_receipts::pointer_tests::a_judge_is_read_in_its_forms_alone",
+        "verify_receipts::pointer_tests::a_property_links_a_record_by_the_one_form_of_its_intent_ref",
+        "verify_receipts::pointer_tests::a_row_is_compared_whole_without_its_status_member_by_member",
+        "verify_receipts::pointer_tests::two_lists_of_items_differ_at_the_first_place_that_holds_another_item"
+      ],
+      "controls": [
+        {
+          "test": "verify_receipts_replay::pointer::negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_link",
+          "violation": "a row names a record the catalog lacks: exit 0"
+        }
+      ],
+      "reference": "the table of the replay case, which states for each history the run's refusals by code, entry and reason, held against the built tool's exit status, report and notices over a repository that the case makes; the literal judges, intent references and rows of the library cases; the control runs the built tool over the history of the row that names a record the catalog lacks with no ledger named, so that the admission reads no ledger and the rule checks no link, and holds that run to the row's own statement; LIMITS: the control leaves the rule out by the run's arguments and changes no line of the rule, and it stands on one row of the table"
+    },
+    {
       "id": "thp-fallback-requires-absent-control",
       "property": "thp-fallback-requires-absent-control",
       "transition": "both LinuxPlatform advice methods over a live mapping",

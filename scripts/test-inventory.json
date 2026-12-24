@@ -6766,7 +6766,8 @@
           "modules": [
             "tools::measure_pair::gate::tests",
             "tools::measure_pair::rows::tests",
-            "tools::measure_pair::schedule::tests"
+            "tools::measure_pair::schedule::tests",
+            "verify_receipts::pointer_tests"
           ],
           "tests": [
             "tools::measure_pair::gate::tests::each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it",
@@ -6774,16 +6775,23 @@
             "tools::measure_pair::rows::tests::negative_control_a_floor_rank_stands_at_another_value",
             "tools::measure_pair::schedule::tests::a_row_off_its_intended_send_prints_no_line",
             "tools::measure_pair::schedule::tests::each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it",
-            "tools::measure_pair::schedule::tests::negative_control_an_intended_send_left_unchecked_prints_lines"
+            "tools::measure_pair::schedule::tests::negative_control_an_intended_send_left_unchecked_prints_lines",
+            "verify_receipts::pointer_tests::a_judge_is_read_in_its_forms_alone",
+            "verify_receipts::pointer_tests::a_property_links_a_record_by_the_one_form_of_its_intent_ref",
+            "verify_receipts::pointer_tests::a_row_is_compared_whole_without_its_status_member_by_member",
+            "verify_receipts::pointer_tests::two_lists_of_items_differ_at_the_first_place_that_holds_another_item"
           ]
         },
         "tools": {
           "modules": [
-            "runbook_commands"
+            "runbook_commands",
+            "verify_receipts_replay::pointer"
           ],
           "tests": [
             "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
-            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step"
+            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
+            "verify_receipts_replay::pointer::negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_link",
+            "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name"
           ]
         }
       }

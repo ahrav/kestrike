@@ -488,7 +488,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 8] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 14] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "tools::measure_pair::schedule::tests::each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it",
@@ -497,6 +497,12 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 8] = [
     "tools::measure_pair::schedule::tests::negative_control_an_intended_send_left_unchecked_prints_lines",
     "tools::measure_pair::rows::tests::each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks",
     "tools::measure_pair::rows::tests::negative_control_a_floor_rank_stands_at_another_value",
+    "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name",
+    "verify_receipts::pointer_tests::a_judge_is_read_in_its_forms_alone",
+    "verify_receipts::pointer_tests::a_property_links_a_record_by_the_one_form_of_its_intent_ref",
+    "verify_receipts::pointer_tests::a_row_is_compared_whole_without_its_status_member_by_member",
+    "verify_receipts::pointer_tests::two_lists_of_items_differ_at_the_first_place_that_holds_another_item",
+    "verify_receipts_replay::pointer::negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_link",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
