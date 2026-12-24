@@ -576,7 +576,7 @@ enum Dwell {
 }
 
 impl Dwell {
-    fn next(self, seen: Option<&Instance>, now_us: u64, repeat: bool) -> Self {
+    fn next(self, seen: Option<&Instance>, dwelt_us: u64, repeat: bool) -> Self {
         let Some(seen) = seen else {
             return match self {
                 Self::Absent(ticks) if repeat => Self::Absent(ticks),
@@ -602,9 +602,9 @@ impl Dwell {
         Self::Listed {
             state: seen.state,
             checks,
-            stopped_since_us: stopping(seen.state).then(|| stopped_before.unwrap_or(now_us)),
+            stopped_since_us: stopping(seen.state).then(|| stopped_before.unwrap_or(dwelt_us)),
             impaired_since_us: (checks == StatusCheck::Impaired)
-                .then(|| impaired_before.unwrap_or(now_us)),
+                .then(|| impaired_before.unwrap_or(dwelt_us)),
         }
     }
 }
