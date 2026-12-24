@@ -376,7 +376,7 @@ pub(crate) struct Listings {
     output6: Option<String>,
     netdev: String,
     link_local: Option<Ipv6Addr>,
-    addressed6: bool,
+    listed6: bool,
 }
 
 impl Listings {
@@ -413,24 +413,29 @@ impl Listings {
             }
         }
         let (mut link, mut rules6, mut routes6) = (None, Vec::new(), Vec::new());
+        let mut links = 0usize;
         let mut shown = self.output6.is_some();
         let text6 = self.output6.as_deref().unwrap_or_default();
         let plain6 = text6.is_ascii() && !text6.as_bytes().contains(&0x0b);
         for line in text6.lines().filter(|line| !line.trim().is_empty()) {
             let indexed = line.split_whitespace().next().is_some_and(priority);
             match (indexed, link_line(line, netdev)) {
-                (true, true) => shown &= link.replace(line).is_none(),
+                (true, true) => {
+                    links += 1;
+                    link.get_or_insert(line);
+                }
                 (true, false) if link.is_some() => shown = false,
                 (true, false) => rules6.push(line),
                 (false, _) if link.is_some() || !rules6.is_empty() => shown = false,
                 (false, _) => routes6.push(line),
             }
         }
-        let witness6 = self.addressed6 || !routes6.is_empty();
+        let witness6 = self.listed6 || !routes6.is_empty();
         let routes6 = routes6.into_iter();
         whole &= self.routes(&mut classes, routes6, plain6, None, witness6);
         whole &= self.output6.is_some();
-        let link: Vec<&str> = link.unwrap_or_default().split_whitespace().collect();
+        let link = link.filter(|_| links == 1).unwrap_or_default();
+        let link: Vec<&str> = link.split_whitespace().collect();
         shown &= !link.is_empty();
         let mut names = vec![netdev];
         names.extend(altnames(&link));
@@ -449,7 +454,7 @@ impl Listings {
                 .filter(|rule| names_device(rule, &names, local)),
         );
         classes.rules.listed = naming
-            .map(|rule| rule.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(|rule| rule.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
         classes.rules.whole = led && shown;
         (classes.defaults.whole, classes.tables.whole) = (whole, whole);
@@ -478,8 +483,21 @@ impl Listings {
                 .flatten();
             let Some(route) = route.filter(|route| !route.annotated) else {
                 whole = false;
-                continue;
+                break;
             };
+            let destined = match (route.destination, assigned) {
+                ("default", _) => true,
+                (prefix, Some(_)) => network(prefix).is_some(),
+                (prefix, None) => {
+                    let (address, length) = prefix.split_once('/').unwrap_or((prefix, "128"));
+                    address.parse::<Ipv6Addr>().is_ok()
+                        && length.parse::<u8>().is_ok_and(|length| length <= 128)
+                }
+            };
+            if !destined {
+                whole = false;
+                continue;
+            }
             witnessed |= route.witnesses();
             if assigned.is_some() && DEVICE_LESS.contains(&listed[0]) {
                 whole &= !(route.object && route.device.is_none_or(|device| device == netdev));
@@ -543,13 +561,13 @@ fn cut(output: &str) -> (bool, Vec<&str>, usize) {
 }
 
 fn altnames<'l>(link: &[&'l str]) -> impl Iterator<Item = &'l str> {
-    (link.windows(2).enumerate())
-        .filter(|(_, pair)| pair[0] == "altname")
-        .map(|(at, pair)| altname(pair[1], at + 2 < link.len()))
+    (link.windows(3).enumerate())
+        .filter(|(_, field)| field[0].ends_with('\\') && field[1] == "altname")
+        .map(|(at, field)| altname(field[2], at + 3 < link.len()))
 }
 
 fn names_device(rule: &str, names: &[&str], holds: impl Fn(&str) -> bool) -> bool {
-    (rule.split_whitespace().skip(1))
+    (rule.split_ascii_whitespace().skip(1))
         .any(|word| names.contains(&word) || word.split('/').next().is_some_and(&holds))
 }
 
@@ -1397,7 +1415,7 @@ impl Host {
             output6: output6.ok(),
             netdev: netdev.to_owned(),
             link_local,
-            addressed6,
+            listed6: ipv6,
         };
         let output = (kept.output.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
         let (mut addresses, mut rules) = (Vec::new(), Vec::new());

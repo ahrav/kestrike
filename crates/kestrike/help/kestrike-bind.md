@@ -534,8 +534,8 @@ part; `none` where the run read it whole and found no entry; and
 escalation, which RB-bind-volume step 3 states for a bind of an `ebs`
 volume: a bind takes the ENI only while no class holds an entry, and
 what keeps a network service from writing the routes and the rule again
-is not yet shown. Where all three classes read `none`, no class explains
-the refusal, and the act is the same escalation.
+is not yet shown. Where all three classes read `none`, the listings of
+that run held no entry of them, and the act is the same escalation.
 
 Release replays the recorded MTU, link state, addresses and main-table
 routes. Between the addresses and the routes it reads the host's IPv4

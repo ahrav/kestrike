@@ -449,7 +449,15 @@ fn a_route_line_the_reader_cannot_place_leaves_the_route_classes_short_and_the_r
     let policy = "10.8.0.0/16 via 10.0.1.1 table 7";
     let beyond = "10.9.0.0/16 via 10.0.1.1 table 8";
     type Row<'a> = (&'a str, &'a str, String, &'a str, EniClass, EniClass);
-    let rows: [Row<'_>; 12] = [
+    let rows: [Row<'_>; 13] = [
+        (
+            "a line whose first word is no destination",
+            ROUTES,
+            format!("{OWN}words of a text\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
         (
             "a route of one table read whole",
             ROUTES,
@@ -464,7 +472,7 @@ fn a_route_line_the_reader_cannot_place_leaves_the_route_classes_short_and_the_r
             format!("{OWN}{policy}\n10.7.0.0/16 encap bpf in prog x\n{beyond}\n"),
             "routes",
             short(&[]),
-            short(&[policy, beyond]),
+            short(&[policy]),
         ),
         (
             "an annotated route",
@@ -703,7 +711,15 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
     let policy6 = "2001:db8::/64 table 10001 proto static metric 1024 pref medium";
     let link = ENS6_LINK.trim_end();
     type Row<'a> = (&'a str, &'a str, String, &'a str, bool, bool);
-    let rows: [Row<'_>; 7] = [
+    let rows: [Row<'_>; 8] = [
+        (
+            "a line whose first word is no destination",
+            ROUTES6,
+            format!("{DERIVED6}words of a text\n"),
+            "routes",
+            false,
+            true,
+        ),
         (
             "a route with no value behind via",
             ROUTES6,
@@ -837,25 +853,34 @@ fn management_over_a_route_to_0_0_0_0_that_is_no_default_route_lists_no_default(
 #[test]
 fn ipv6_routes_in_a_namespace_with_no_ipv6_address_need_their_table_witness() {
     let default6 = "default via fe80::1 metric 5 pref medium";
-    for (routes6, expected) in [
-        (format!("{default6}\n"), short(&[])),
-        (String::new(), whole(&[])),
-    ] {
+    let tables = Err(EniError::Unverifiable("tables"));
+    let rows = [
+        (
+            "a route with no table",
+            "",
+            format!("{default6}\n"),
+            Err(EniError::Unverifiable("routes")),
+        ),
+        ("no route and no address", "", String::new(), Ok(())),
+        (
+            "no route beside an address",
+            LINK_LOCAL6,
+            String::new(),
+            tables,
+        ),
+    ];
+    for (name, inet6, routes6, refusal) in rows {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
-        fixture.file("proc/thread-self/net/if_inet6", "");
-        let refusal = match routes6.is_empty() {
-            true => Ok(()),
-            false => Err(EniError::Unverifiable("routes")),
-        };
+        fixture.file("proc/thread-self/net/if_inet6", inet6);
         set(&kernel, ROUTES6, Some(routes6));
         set(&kernel, COMPLETE6, Some(String::new()));
         let (state, classes) = read(&fixture, &kernel);
-        assert_eq!(state, refusal);
+        assert_eq!(state, refusal, "{name}");
         assert_eq!(
             (&classes.defaults, &classes.tables),
-            (&expected, &expected),
-            "{classes:?}"
+            (&short(&[]), &short(&[])),
+            "{name}: {classes:?}"
         );
     }
 }
@@ -965,4 +990,78 @@ fn the_capture_keeps_its_listings_only_while_the_name_carries_the_mac_it_was_fou
             false => assert_eq!(classes, EniClasses::default(), "{name}"),
         }
     }
+}
+
+const IP_LINK: &str = "2: ens6: <BROADCAST,NOARP,UP,LOWER_UP> mtu 1500 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\\    alias x altname foo\\    altname enp0s6\\    altname eni0\n";
+
+#[test]
+fn a_name_is_an_altname_field_s_and_a_word_ends_at_ascii_white_space() {
+    let rows = [
+        (
+            "an altname ahead of another field",
+            "32765:\tfrom all iif enp0s6 lookup 7",
+            true,
+        ),
+        (
+            "the line's last altname",
+            "32765:\tfrom all iif eni0 lookup 7",
+            true,
+        ),
+        (
+            "a word behind `altname` inside the alias",
+            "32765:\tfrom all iif foo lookup 7",
+            false,
+        ),
+        (
+            "a device name that holds the interface's name ahead of a no-break space",
+            "32765:\tfrom all iif ens6\u{a0}x lookup 7",
+            false,
+        ),
+    ];
+    for (name, rule, names) in rows {
+        for family in [RULES, RULES6] {
+            let (fixture, kernel) = with_ipv6();
+            set(&kernel, LINK6, Some(IP_LINK.into()));
+            let host = match family == RULES {
+                true => HOST_RULES,
+                false => "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n",
+            };
+            set(&kernel, family, Some(format!("{host}{rule}\n")));
+            let (state, classes) = read(&fixture, &kernel);
+            let listed: Vec<&str> = classes.rules.listed.iter().map(String::as_str).collect();
+            match names {
+                true => {
+                    assert_eq!(
+                        state,
+                        Err(EniError::Unverifiable("rules")),
+                        "{name}, {family}"
+                    );
+                    assert_eq!(listed, [rule.replacen('\t', " ", 1)], "{name}, {family}");
+                }
+                false => {
+                    assert_eq!(state, Ok(()), "{name}, {family}");
+                    assert_eq!(classes.rules, whole(&[]), "{name}, {family}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_link_read_twice_gives_the_rules_class_no_name() {
+    let (fixture, kernel) = with_ipv6();
+    let link = ENS6_LINK.trim_end();
+    set(
+        &kernel,
+        LINK6,
+        Some(format!(
+            "{link}\\    altname enp0s6\n{link}\\    altname eni0\n"
+        )),
+    );
+    let rules6 = "0:\tfrom all lookup local\n32764:\tfrom all iif enp0s6 lookup 7\n\
+                  32765:\tfrom all iif eni0 lookup 7\n32766:\tfrom all lookup main\n";
+    set(&kernel, RULES6, Some(rules6.into()));
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("ip")));
+    assert_eq!(classes.rules, short(&[]), "{classes:?}");
 }

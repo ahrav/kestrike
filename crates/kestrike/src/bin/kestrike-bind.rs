@@ -663,8 +663,8 @@ fn classes_slip(condition: &str, classes: &EniClasses) -> Option<Slip> {
         .all(|class| class.whole && class.listed.is_empty())
     {
         true => format!(
-            "{ESCALATE}: none of the three classes holds an entry that explains the refusal, \
-             and kestrike-bind --help states what a bind admits of an ENI's routes and rules"
+            "{ESCALATE}: the ip listings of this run held no entry of the three classes, and \
+             kestrike-bind --help states what a bind admits of an ENI's routes and rules"
         ),
         false => format!(
             "{ESCALATE}: a bind takes the interface only while none of the three classes holds \
@@ -765,8 +765,8 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
         ),
         EniError::Unverifiable("rules") => classes_slip(
             &format!(
-                "a word of an IPv4 or IPv6 rule is the name of the interface of --eni {eni}, \
-                 one of its altnames or one of its addresses"
+                "a word of a line that the capture read as an IPv4 or IPv6 rule is the name \
+                 of the interface of --eni {eni}, one of its altnames or one of its addresses"
             ),
             classes,
         ),
@@ -3309,9 +3309,9 @@ mod tests {
             (
                 EniError::Unverifiable("rules"),
                 "kestrike-bind: Eni(Unverifiable(\"rules\"))",
-                "a word of an IPv4 or IPv6 rule is the name of the interface of --eni \
-                 eni-0123456789abcdef0, one of its altnames or one of its addresses; of that \
-                 interface",
+                "a word of a line that the capture read as an IPv4 or IPv6 rule is the name of \
+                 the interface of --eni eni-0123456789abcdef0, one of its altnames or one of its \
+                 addresses; of that interface",
             ),
         ];
         let empty = EniClasses {
@@ -3347,7 +3347,7 @@ mod tests {
                 ],
                 &[
                     "escalate with this output to the owner of the host's bindings",
-                    "none of the three classes holds an entry that explains the refusal",
+                    "the ip listings of this run held no entry of the three classes",
                 ],
             );
             assert!(!none[2].contains("network service"), "{none:#?}");

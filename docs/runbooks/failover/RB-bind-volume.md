@@ -2049,8 +2049,8 @@ What the read does not see:
       Remove no route and no rule. Where `--eni` named another interface than the operator file gives for
       `{bind_host}`, give that one with the `--peer` values the file gives for it. Otherwise escalate to
       `{escalation_owner}` with the output: the tool takes the interface only while no class holds an entry, and
-      no run shows what keeps the entries away (What has been run). Where all three classes read `none`, no class
-      explains the refusal, and the escalation is the same.
+      no run shows what keeps the entries away (What has been run). Where all three read `none`, this run's
+      listings held no entry of them; the escalation is the same.
     - `kestrike-bind: Eni(Unverifiable("<what>"))` with any other word: the cause names the condition the word
       stands for. Where `--eni` named another interface than the operator file gives, give that one with the
       `--peer` values the file gives for it; otherwise escalate to `{escalation_owner}` with the output.
