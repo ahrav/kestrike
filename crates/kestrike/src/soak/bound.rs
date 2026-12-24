@@ -280,7 +280,7 @@ const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
 const DRAIN_PASSES: usize = 64;
 /// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
-pub(super) const OBJECT_RIGHTS: usize = 13;
+pub(super) const OBJECT_RIGHTS: usize = 45;
 const _: () = assert!(OBJECT_RIGHTS > SMOKE.pressure + SHAPE.read_ops as usize);
 
 /// Refuses a configuration no run can carry out: a zero run closes before
@@ -404,9 +404,10 @@ pub(super) fn arena_with<P: Platform>(
     reservations: Option<ReservationLimits>,
 ) -> Result<BufferArena<P>, String> {
     let mut pools = vec![
+        // Two response buffers for each of the shape's read operations.
         PoolSpec {
             kind: PoolKind::ReadResponse,
-            count: 16,
+            count: 2 * SHAPE.read_ops,
             buffer_len: SHAPE.buffer_bytes,
         },
         PoolSpec {
@@ -604,7 +605,7 @@ pub(super) fn storage_indexed<P: Platform>(
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach against `SHAPE` ([`AttachShape::EBS`]). On refusal, the run returns an error prefixed with `attach shape: `.
 /// After `receipted` succeeds, `storage` calls `admit`, which requires `config.capacity > config.pressure + SHAPE.read_ops + 1`.
-/// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
+/// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 23,093,248 bytes with a reservation pool of two 4 KiB buffers, which rounds up to twelve hugepages.
 pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,

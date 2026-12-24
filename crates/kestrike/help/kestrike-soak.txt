@@ -77,7 +77,7 @@ receipt.
 
 `kestrike-soak` checks `AttachShape::EBS` before volume attach. The check
 returns `Table(DepthExceedsDevice { .. })` for an effective queue depth below
-16, then `Transfer { .. }` for a usable largest transfer below 262,144 bytes
+40, then `Transfer { .. }` for a usable largest transfer below 262,144 bytes
 if the depth check passes. After a proven controller stop, `kestrike-soak`
 reports the refusal on a line that starts `kestrike-soak: attach shape: `
 and exits 2. A stop error takes precedence; an unproven stop parks the
@@ -156,11 +156,11 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on
+With 4 KiB reservation buffers, the soak run maps twelve 2 MiB hugepages on
 NUMA node 0 for its DMA arena. DPDK's own allocations draw from the same
 hugepage pool. Larger buffers require additional hugepages
-when the arena exceeds 8 MiB. In IOMMU mode the arena's registration
-requires a memlock limit of at least the arena's extent, 8 MiB for four
+when the arena exceeds 24 MiB. In IOMMU mode the arena's registration
+requires a memlock limit of at least the arena's extent, 24 MiB for twelve
 hugepages.
 
 The device acceptance mode:

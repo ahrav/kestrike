@@ -235,17 +235,17 @@ fn the_serving_gate_carries_an_ebs_shaped_composition_from_its_fencer_to_its_tea
 fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
     let gate = HostGate::serving();
     let registry = shared_table(Vec::new());
-    let (disk, control) = device(&registry, 16, 262_144);
-    let arena = arena(262_144, 262_144);
+    let (disk, control) = device(&registry, 40, 262_144);
+    let arena = arena_of((80, 9), (262_144, 262_144));
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, &arena, &clock);
     let storage = storage_of(EBS);
     let wire = Wire::new();
     let receive = wire.pool();
-    // Of eleven request slots the PUT cap of two leaves nine for reads to back, one more than the eight read operations, so the owner's start refuses and returns the volume.
+    // Of 43 request slots the PUT cap of two leaves 41 for reads to back, one more than the 40 read operations, which the arena's 80 response buffers back at two a read, so the owner's start refuses and returns the volume.
     let refusing = Endpoint {
         config: crate::net::OwnerConfig {
-            request_slots: 11,
+            request_slots: 43,
             ..OWNER
         },
         ..endpoint(&wire, &receive)
@@ -253,31 +253,31 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
     let started = start_up(
         &gate,
         tenure,
-        attachment(&storage, 16),
+        attachment(&storage, 40),
         refusing,
         &mut EngineBudget::new(1 << 26),
         None,
     );
     let Err(unbrought) = started else {
-        panic!("nine slots past the PUT cap started over eight read operations");
+        panic!("41 slots past the PUT cap started over 40 read operations");
     };
     let Exit::Fault(text) = &unbrought.exit else {
         panic!("the start ended {:?}", unbrought.exit);
     };
     assert!(
-        text.starts_with("owner start: Capacity { slots: 11, puts: 2, read_ops: 8"),
+        text.starts_with("owner start: Capacity { slots: 43, puts: 2, read_ops: 40, buffers: 80"),
         "{text}"
     );
     let Custody::Volume { volume, .. } = &unbrought.custody else {
         panic!("a refused owner start returns the volume");
     };
-    assert_eq!(volume.table_report().depth, 16);
+    assert_eq!(volume.table_report().depth, 40);
     assert_eq!(volume.write_share(), 5);
     assert_eq!(volume.segment_len(), 262_144);
     let read = volume.read_shape();
     assert_eq!(
         (read.read_ops, read.read_ahead, read.response_buffer_len),
-        (8, 0, 262_144)
+        (40, 0, 262_144)
     );
     assert_eq!(read.max_transfer, 262_144);
     assert_eq!(
@@ -288,7 +288,7 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
     drop(release(unbrought.custody, &control));
 }
 
-/// Under the shape's eight read operations an owner starts with a table of 40 request slots whose PUT cap is 32: a PUT's record holds no read operation record, so the eight slots the cap leaves are the ones a read backs, and the arena's 16 response buffers hold two for each. The three start checks that read the fixture hold with both sides stated: 32 PUTs of window 4 against the pool's 128 data packets, 32 PUTs against a fill capacity of 32, and the floor of 32 promises against the low mark.
+/// Over an arena of 16 response buffers, which back eight GETs at two a read, an owner starts with a table of 40 request slots whose PUT cap is 32: a PUT's record holds no read operation record, so the eight slots the cap leaves are the ones a read backs, within the shape's 40 read operations. The three start checks that read the fixture hold with both sides stated: 32 PUTs of window 4 against the pool's 128 data packets, 32 PUTs against a fill capacity of 32, and the floor of 32 promises against the low mark.
 #[test]
 fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots()
  {
@@ -572,7 +572,7 @@ fn refused_before_the_attach((queue_depth, max_transfer): (u32, u32), refusal: S
     drop(release(unbrought.custody, &control));
 
     let registry = shared_table(Vec::new());
-    let (disk, control) = device(&registry, 16, 262_144);
+    let (disk, control) = device(&registry, 40, 262_144);
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, &arena, &clock);
     let started = start_up(
@@ -595,10 +595,10 @@ fn refused_before_the_attach((queue_depth, max_transfer): (u32, u32), refusal: S
 #[test]
 fn a_device_whose_queue_grants_fewer_commands_than_the_table_is_refused_before_the_attach() {
     let refusal = ShapeRefusal::Table(TableError::DepthExceedsDevice {
-        depth: 16,
-        queue_depth: 15,
+        depth: 40,
+        queue_depth: 39,
     });
-    refused_before_the_attach((15, 262_144), refusal);
+    refused_before_the_attach((39, 262_144), refusal);
 }
 
 #[test]
@@ -607,15 +607,15 @@ fn a_device_whose_largest_transfer_is_below_one_buffer_is_refused_before_the_att
         granted: 131_072,
         buffer: 262_144,
     };
-    refused_before_the_attach((16, 131_072), refusal);
+    refused_before_the_attach((40, 131_072), refusal);
 }
 
 #[test]
 fn the_serving_gate_refuses_each_input_that_departs_from_the_shape() {
     let gate = HostGate::serving();
     let registry = shared_table(Vec::new());
-    let (disk, _control) = device(&registry, 16, 262_144);
-    let (storage, arena, depth) = (storage_of(EBS), arena(262_144, 262_144), 16);
+    let (disk, _control) = device(&registry, 40, 262_144);
+    let (storage, arena, depth) = (storage_of(EBS), arena(262_144, 262_144), 40);
     assert_eq!(gate.admit(&storage, &arena, &disk, depth), Ok(()));
 
     let departs = |member, held, shape| {
@@ -625,9 +625,12 @@ fn the_serving_gate_refuses_each_input_that_departs_from_the_shape() {
             shape,
         })
     };
-    let more_ops = storage_of(AttachShape { read_ops: 9, ..EBS });
+    let more_ops = storage_of(AttachShape {
+        read_ops: 41,
+        ..EBS
+    });
     let fewer_commands = storage_of(AttachShape {
-        read_commands: 7,
+        read_commands: 31,
         ..EBS
     });
     let ahead = storage_of(AttachShape {
@@ -643,8 +646,8 @@ fn the_serving_gate_refuses_each_input_that_departs_from_the_shape() {
         ..EBS
     });
     for (storage, member, held, shape) in [
-        (&more_ops, ShapeMember::ReadOps, 9, 8),
-        (&fewer_commands, ShapeMember::ReadCommands, 7, 8),
+        (&more_ops, ShapeMember::ReadOps, 41, 40),
+        (&fewer_commands, ShapeMember::ReadCommands, 31, 32),
         (&ahead, ShapeMember::ReadAhead, 1, 0),
         (&two_metadata, ShapeMember::MetadataCommands, 2, 1),
         (&joined, ShapeMember::WriteJoin, 262_144, 0),
@@ -662,16 +665,63 @@ fn the_serving_gate_refuses_each_input_that_departs_from_the_shape() {
         gate.admit(&storage, &self::arena(262_144, 131_072), &disk, depth),
         departs(ShapeMember::ReceiveBuffer, 131_072, 262_144)
     );
-    for depth in [15, 17] {
+    for depth in [39, 41] {
         assert_eq!(
             gate.admit(&storage, &arena, &disk, depth),
-            departs(ShapeMember::TableDepth, u32::from(depth), 16)
+            departs(ShapeMember::TableDepth, u32::from(depth), 40)
         );
     }
     assert_eq!(
-        gate.admit(&more_ops, &arena, &disk, 15),
-        departs(ShapeMember::ReadOps, 9, 8)
+        gate.admit(&more_ops, &arena, &disk, 39),
+        departs(ShapeMember::ReadOps, 41, 40)
     );
+}
+
+/// The control of the shape's 40 read operations. A composition that holds the members the shape held before them, eight read operations and eight read commands under a table of 16 over a device of that grant, is refused by the serving gate's exact match at the first member that departs, its read operations: the start ends with the driver returned and no volume attached.
+#[test]
+fn a_composition_of_eight_read_operations_is_refused_under_the_serving_gate_at_its_first_departing_member()
+ {
+    let eight = AttachShape {
+        read_ops: 8,
+        read_commands: 8,
+        table_depth: 16,
+        ..EBS
+    };
+    let gate = HostGate::serving();
+    let registry = shared_table(Vec::new());
+    let (disk, control) = device(&registry, u32::from(eight.table_depth), eight.buffer_bytes);
+    let arena = arena(eight.buffer_bytes, eight.buffer_bytes);
+    let clock = Driving::new(&control, []);
+    let tenure = acquired(&gate, disk, &arena, &clock);
+    let storage = storage_of(eight);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage, eight.table_depth),
+        endpoint(&wire, &receive),
+        &mut EngineBudget::new(1 << 26),
+        None,
+    );
+    let Err(unbrought) = started else {
+        panic!("a composition of eight read operations started under the serving gate");
+    };
+    let departs = ShapeRefusal::Departs {
+        member: ShapeMember::ReadOps,
+        held: 8,
+        shape: 40,
+    };
+    assert_eq!(
+        unbrought.exit,
+        Exit::Fault(format!("attach shape: {departs:?}"))
+    );
+    assert!(
+        matches!(unbrought.custody, Custody::Driver { .. }),
+        "the driver comes back"
+    );
+    assert!(!storage.is_issued(), "no volume attached");
+    drop(release(unbrought.custody, &control));
 }
 
 #[test]
@@ -688,7 +738,7 @@ fn a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses()
         Err(ShapeRefusal::Departs {
             member: ShapeMember::ReadOps,
             held: 4,
-            shape: 8,
+            shape: 40,
         })
     );
 }
