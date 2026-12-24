@@ -1154,9 +1154,10 @@ The files:
   on. Three states meet a reader of `part`:
   - Between a start of a build that writes format 5 or above and that
     run's first publish, the document in the state directory is the last
-    one the earlier build wrote; where that build wrote a format below 5,
-    the document holds no `part`. A reader that requires `part` refuses
-    it by its `format` and reads the next tick's document.
+    one an earlier run wrote. A document that a build of a format below 5
+    wrote holds no `part`. A reader
+    that requires `part` refuses it by its `format` and reads the next
+    tick's document.
   - A tick whose seal failed removes `status.sealed` and still writes
     `status.json`, whose `part` is the part that tick built.
   - A tick that admitted no directory, or that read no zone listing,
