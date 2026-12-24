@@ -260,6 +260,8 @@ impl Fleet<'_> {
                 pair: serving.own,
             };
             table.entries.push(entry);
+            drop(table);
+            serving.detaches = false;
             self.planted = true;
         }
         if self.config.planted(Plant::StaleDeviceEffect) {
