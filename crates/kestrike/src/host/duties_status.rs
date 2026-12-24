@@ -230,8 +230,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Publishes the owner's status when the status period passed or the phase changed, and on the turn that ends
     /// the tenure, whatever the period. `last` says the duties return an exit on this turn; the turn also ends the
     /// tenure when the owner's state names an exit ([`serve::ended`](super::super::serve::ended)), as the serving
-    /// loop reads it after the duties. The period, phase and exit test reads the turn's time, the serving machine's
-    /// state and the owner's loss and poison flags, so a turn between statuses returns from it. A turn that builds a
+    /// loop reads it after the duties. Between statuses, the turn evaluates the period, phase and exit test and returns
+    /// before building a status. The test reads the turn's time, the serving machine's state, the owner's loss and
+    /// poison flags, and the volume's metadata outcome. A turn that builds a
     /// status takes one serving-clock reading, which dates the status's ages and its entry. When the held cell
     /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
     /// [`Duties::take_unpublished`].
