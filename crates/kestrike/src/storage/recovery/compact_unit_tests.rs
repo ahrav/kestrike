@@ -138,11 +138,11 @@ fn data_payload(rows: &[Row], mask: u8) -> Vec<u8> {
     payload
 }
 
-fn unit_0(rows: usize, entries: usize, units: usize) -> Vec<u8> {
+pub(crate) fn unit_0(form: u32, rows: usize, entries: usize, units: usize) -> Vec<u8> {
     let mut payload = (rows as u64).to_le_bytes().to_vec();
     payload.extend_from_slice(&(entries as u64).to_le_bytes());
     payload.extend_from_slice(&(units as u32).to_le_bytes());
-    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&form.to_le_bytes());
     payload
 }
 
@@ -195,7 +195,7 @@ fn payloads(
 ) -> (Vec<Vec<u8>>, Vec<std::ops::Range<usize>>) {
     let rows = rows_of(entries);
     assert_eq!(plan.iter().map(|(_, held)| held).sum::<usize>(), rows.len());
-    let mut payloads = vec![unit_0(rows.len(), entries.len(), plan.len() + 1)];
+    let mut payloads = vec![unit_0(1, rows.len(), entries.len(), plan.len() + 1)];
     let (mut spans, mut at) = (Vec::new(), 0);
     for &(mask, held) in plan {
         assert!(
@@ -289,7 +289,7 @@ impl Slot {
     }
 }
 
-fn twin(write: BlockWrite, entries: &[CaptureEntry]) -> Units {
+pub(crate) fn twin(write: BlockWrite, entries: &[CaptureEntry]) -> Units {
     let members = (entries, Counted::of(entries));
     let crc = (Crc32c::detect(), write);
     encode_counted(crc, checkpoint(CAPTURE), members, u32::MAX, &mut Vec::new()).unwrap()
@@ -299,7 +299,7 @@ fn twin_load(write: BlockWrite, entries: &[CaptureEntry], units: &Units) -> Slot
     read(write, (CAPTURE, units_of_rows(entries)), &every(units), 1)
 }
 
-fn read(
+pub(crate) fn read(
     write: BlockWrite,
     (capture, slot_units): (u32, u32),
     units: &[Option<&[u8]>],
@@ -1554,7 +1554,7 @@ fn a_compact_unit_past_a_window_s_room_whose_42nd_row_is_malformed_adds_none_of_
 
 /// Entry `i` has `counts[i]` extents. All entries share one tenure, and extent locators remain consecutive across entry
 /// boundaries.
-fn long_entries(counts: &[usize]) -> Vec<CaptureEntry> {
+pub(crate) fn long_entries(counts: &[usize]) -> Vec<CaptureEntry> {
     let mut row = 0;
     let entries = counts.iter().enumerate().map(|(at, &count)| {
         let mut entry = entry(at, SESSION, 60_000, 2048);
@@ -2091,7 +2091,7 @@ fn read_tail(slot: &Slot, named: usize, failed: bool, one: bool) -> SlotLoad {
     let unit = |at: usize| match at {
         0 | 1 => slot.units[at].clone(),
         _ => {
-            let mut torn = sealed(slot.write, slot.capture, at, &unit_0(0, 0, named));
+            let mut torn = sealed(slot.write, slot.capture, at, &unit_0(1, 0, 0, named));
             torn[UNIT_LEN - 1] ^= 1;
             torn
         }
@@ -2139,7 +2139,7 @@ fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_t
             let entries = one_tenure(least, sized);
             let mut slot = Slot::of((write, CAPTURE), &entries, &[(0, least)], |at, payload| {
                 if at == 0 {
-                    *payload = unit_0(stated, least, named);
+                    *payload = unit_0(1, stated, least, named);
                 } else {
                     let count = 8 + (least - 1) * row_len(0) + 80;
                     payload[count..count + 2].copy_from_slice(&(rest as u16 + 1).to_le_bytes());

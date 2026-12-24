@@ -884,6 +884,17 @@ fn a_failed_record_check_names_the_blocks_it_read_and_a_block_that_classes_a_hol
         (&[content(1)][..], &[(0, 1)][..]),
         "the insert past the limits has its first part in block 0 and completes in block 1"
     );
+    medium.write(2, packed_at(block(2), [(3, &remove(&a, Cause::Evict))]));
+    let (report, checked) = medium.checked(0, &[suffix(0, 0, 3)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..], &report.excluded[..]),
+        (
+            &[content(1)][..],
+            &[(0, 1)][..],
+            &ids(std::slice::from_ref(&a))[..]
+        ),
+        "block 2 opens behind the failed record check, whose blocks stay named"
+    );
 
     let mut medium = Medium::default();
     medium.write(0, packed(0, &[Record::Insert(a.clone())]));
@@ -1759,7 +1770,7 @@ fn a_hole_of_an_insert_past_only_the_limits_is_counted_limited_and_every_other_d
         let load = medium.replay(&[], 0, &[suffix(3, head, head)]);
         assert_eq!(load.report.damage, hole(3), "case {at}");
         assert_eq!(load.report.limited.len(), limited, "case {at}");
-        let cause = [LoadCause::Saved, LoadCause::Limit][limited as usize];
+        let cause = [LoadCause::Saved, LoadCause::Limit][limited];
         assert_eq!(load.report.damage_cause(), Some(cause), "case {at}");
     }
     let mut medium = Medium::default();
@@ -2167,16 +2178,20 @@ fn the_damage_cause_is_limit_only_when_every_damage_hole_is_counted_limited() {
 #[test]
 fn a_withheld_damage_hole_leaves_the_limited_holes_and_the_unread_lsns_stay_sorted() {
     let past = Record::Insert(wide(limits().slot_count, 0, 1));
+    let ahead = Record::Insert(wide(2, 16, 1));
+    let behind = Record::Insert(wide(3, 24, 1));
     let mut medium = Medium::default();
     medium.write(0, packed(0, std::slice::from_ref(&past)));
-    medium.write(4, packed_as(block(4), &[past]));
-    let chain = [suffix(0, 1, 1), suffix(4, 5, 5)];
+    medium.write(3, packed_at(block(3), [(0, &ahead)]));
+    medium.write(4, packed_at(block(4), [(1, &past)]));
+    medium.write(5, packed_at(block(5), [(2, &behind)]));
+    let chain = [suffix(0, 1, 1), suffix(3, 6, 6)];
     let mut both = medium.replay(&[], 0, &chain).report;
     assert_eq!(
         (&both.limited, both.damage_cause()),
         (&vec![0, 4], Some(LoadCause::Limit))
     );
-    both.withhold(&[(4, true)]);
+    both.withhold([(4, true)]);
     assert_eq!(
         (&both.limited, both.damage_cause()),
         (&vec![0], Some(LoadCause::Limit)),
@@ -2188,7 +2203,9 @@ fn a_withheld_damage_hole_leaves_the_limited_holes_and_the_unread_lsns_stay_sort
         (&mixed.limited, mixed.damage_cause()),
         (&vec![0], Some(LoadCause::Saved))
     );
-    mixed.withhold(&[(7, false), (0, true), (5, true)]);
+    let chunk = mixed.damage[1];
+    assert_eq!((chunk.lsn, chunk.cause), (4, BlockHole::Chunk));
+    mixed.withhold([(7, false), (0, true), (5, true)]);
     assert_eq!(
         (&mixed.limited, mixed.damage_cause()),
         (&vec![], Some(LoadCause::Saved)),
@@ -2197,6 +2214,25 @@ fn a_withheld_damage_hole_leaves_the_limited_holes_and_the_unread_lsns_stay_sort
     assert_eq!(
         (&mixed.unread, &mixed.disputed, mixed.missed),
         (&vec![0, 5, 7], &vec![0, 5], 3)
+    );
+    let other = SuffixReport {
+        damage: vec![chunk],
+        limited: vec![0],
+        ..SuffixReport::default()
+    };
+    assert_eq!(
+        other.damage_cause(),
+        Some(LoadCause::Saved),
+        "the list names one LSN, and it is another than the read hole's"
+    );
+    let unread = SuffixReport {
+        damage: mixed.damage[..1].to_vec(),
+        limited: vec![9],
+        ..SuffixReport::default()
+    };
+    assert_eq!(
+        (unread.damage[0].cause, unread.damage_cause()),
+        (BlockHole::Unread, None)
     );
 }
 

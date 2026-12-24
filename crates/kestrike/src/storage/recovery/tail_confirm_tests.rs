@@ -253,18 +253,28 @@ fn choices<T: Copy>(values: &[T]) -> Vec<[T; 3]> {
         .collect()
 }
 
-fn reissued(reads: &[(u64, u64)], opens: &[bool], certified: u64) -> Vec<bool> {
+fn read_of(reads: &[(u64, u64)], lsn: usize) -> usize {
+    let holds = |&(first, count): &(u64, u64)| (first..first + count).contains(&(lsn as u64));
+    let read = reads.iter().position(holds);
+    read.expect("each block has a read")
+}
+
+fn issues_by_rule(reads: &[(u64, u64)], opens: &[bool], certified: u64) -> Vec<usize> {
     let hole = opens.iter().position(|opens| !opens);
     let shown = hole.and_then(|hole| (hole + 1..opens.len()).find(|&lsn| opens[lsn]));
     let above = hole.is_some_and(|hole| hole as u64 >= certified);
-    let holds =
-        |&(first, count): &(u64, u64), lsn: usize| (first..first + count).contains(&(lsn as u64));
-    let again = |read: &(u64, u64)| match (hole, shown) {
+    let again = |at: usize| match (hole, shown) {
         (None, _) => false,
-        (Some(hole), Some(shown)) => holds(read, hole) || (above && holds(read, shown)),
-        (Some(hole), None) => holds(read, hole) || (above && read.0 + read.1 > hole as u64 + 1),
+        (Some(hole), Some(shown)) => {
+            read_of(reads, hole) == at || (above && read_of(reads, shown) == at)
+        }
+        (Some(hole), None) => {
+            let behind = reads[at].0 + reads[at].1 > hole as u64 + 1;
+            read_of(reads, hole) == at || (above && behind)
+        }
     };
-    reads.iter().map(again).collect()
+    let issues = (0..reads.len()).map(|at| 1 + usize::from(again(at)));
+    issues.collect()
 }
 
 #[test]
@@ -286,17 +296,10 @@ fn a_load_over_one_misread_a_block_installs_only_what_its_first_reads_give_over_
                 let lie = |lsn: u64, issue: usize| wrong[lsn as usize] == Some(issue);
                 let (load, issues) = journal.load(journal.decode(certified), reads, lie);
                 let opens = |lsn: usize| blocks[lsn] == Whole && wrong[lsn] != Some(0);
-                let twice = reissued(reads, &[opens(0), opens(1), opens(2)], certified);
-                let expected: Vec<usize> =
-                    twice.iter().map(|&again| 1 + usize::from(again)).collect();
+                let expected = issues_by_rule(reads, &[opens(0), opens(1), opens(2)], certified);
                 assert_eq!(issues, expected, "{what}: the issues of each read");
-                let read = |lsn: usize| {
-                    let held = |&(first, count): &(u64, u64)| {
-                        (first..first + count).contains(&(lsn as u64))
-                    };
-                    reads.iter().position(held).expect("each block has a read")
-                };
-                let differs = |lsn: &usize| wrong[*lsn].is_some() && twice[read(*lsn)];
+                let differs =
+                    |lsn: &usize| wrong[*lsn].is_some() && expected[read_of(reads, *lsn)] == 2;
                 let unread: Vec<u64> = (0..3).filter(differs).map(|lsn| lsn as u64).collect();
                 let hole = (0..3).find(|&lsn| !opens(lsn));
                 let damaged = hole.is_some_and(|at| (at as u64) < certified || (at..3).any(opens));

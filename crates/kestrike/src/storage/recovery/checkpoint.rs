@@ -1031,8 +1031,8 @@ pub enum UnitDamage {
     /// The payload's chunk crc differs from the header's.
     Chunk { unit: u32 },
     /// A count, a reserved byte or a row is malformed, a data unit before the last is short, two intact units name
-    /// different forms, the slot's minimum row count exceeds its charged capacity, or the row grouping conflicts with
-    /// the counted entries.
+    /// different forms, the slot's minimum row count exceeds its charged capacity, or the decoded rows conflict with
+    /// unit 0's counted rows or counted entries.
     Content { unit: u32 },
     /// The unit count unit 0 records differs from the count the store names.
     Units { recorded: u32, named: u32 },
@@ -2143,8 +2143,9 @@ impl ReplayJob {
             .chain(report.other.iter().copied())
             .chain(ranges);
         let holding = |lsn: u64| {
-            let (&first, &(count, _)) = self.blocks.range(..=lsn).next_back()?;
-            (lsn - first < count).then_some(first)
+            let (&first, (count, bytes)) = self.blocks.range(..=lsn).next_back()?;
+            let whole = bytes.len() / UNIT_LEN == *count as usize;
+            (lsn - first < *count && whole).then_some(first)
         };
         let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
         for tail in report.tails.iter().filter(|_| report.missed == 0) {
@@ -2400,7 +2401,8 @@ pub struct SlotDecode {
     unread: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
-    /// Rereads that [`take_reread`](Self::take_reread) returned and whose second read has yet to arrive.
+    /// Rereads that [`take_reread`](Self::take_reread) returned and whose second read has yet to arrive. A completion
+    /// matches one by its kind and range, so a caller delivers each issued read's completion once.
     issued: Vec<Reread>,
     firsts: Reads,
     disputed: u32,
@@ -2637,6 +2639,8 @@ impl SlotDecode {
     /// The decode job of units `[first, first + count)`, clipped to the named units, from `bytes`, the whole units a
     /// read returned in a buffer the job takes; the units past them count as unread. The job classifies its entries
     /// under the patch once the replay landed.
+    /// Only the job that consumes the issued reread of the same first unit and count carries the stored results for
+    /// `first`.
     pub(in crate::storage) fn window(
         &mut self,
         first: u32,
@@ -2646,8 +2650,7 @@ impl SlotDecode {
         let count = count.min(self.context.named.saturating_sub(first));
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
-        let second = self
-            .second(|reread| matches!(*reread, Reread::Units { first: unit, .. } if unit == first));
+        let second = self.take_issued(Reread::Units { first, count });
         Work::Window(Box::new(Window {
             context: Arc::clone(&self.context),
             first,
@@ -2661,23 +2664,24 @@ impl SlotDecode {
         }))
     }
 
-    fn second(&mut self, wanted: impl Fn(&Reread) -> bool) -> bool {
-        let at = self.issued.iter().position(wanted);
+    fn take_issued(&mut self, reread: Reread) -> bool {
+        let at = self.issued.iter().position(|issued| *issued == reread);
         at.map(|at| self.issued.swap_remove(at)).is_some()
     }
 
     /// Takes `bytes`, a read of the `count` suffix LSNs from `lsn`, empty when the read failed; the replay reads a
     /// unit the bytes do not hold whole as unread.
-    /// After the replay, `blocks` compares `bytes` as the second read of `lsn` only when it consumes that LSN's
-    /// issued reread.
+    /// While the replay waits, `blocks` keeps the count and bytes from the first read at each `lsn`. After the replay,
+    /// the bytes count as the second read only when this call consumes the issued reread of the same LSN and count.
     pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, mut bytes: Vec<u8>) {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         if let Some(replay) = &mut self.replay {
+            if replay.blocks.contains_key(&lsn) {
+                return;
+            }
             bytes.shrink_to_fit();
             replay.blocks.insert(lsn, (count, bytes));
-        } else if self
-            .second(|reread| matches!(*reread, Reread::Blocks { lsn: read, .. } if read == lsn))
-        {
+        } else if self.take_issued(Reread::Blocks { lsn, count }) {
             self.compare(lsn, &bytes);
         } else {
             return;
@@ -2697,15 +2701,14 @@ impl SlotDecode {
         if KEEP_DISPUTED.with(std::cell::Cell::get) {
             return;
         }
-        let mut differing = Vec::new();
-        for place in 0..count {
+        let differing = (0..count).filter_map(|place| {
             let (first, second) = (image(&first, place), image(second, place));
             if first.is_none() || first != second {
-                let disputed = first.is_some() && second.is_some();
-                differing.push((read + place, disputed));
+                return Some((read + place, first.is_some() && second.is_some()));
             }
-        }
-        replayed.report.withhold(&differing);
+            None
+        });
+        replayed.report.withhold(differing);
     }
 
     /// The next job, none once a helper failed a job ([`fail`](Self::fail)) or the decode failed as
@@ -2754,12 +2757,13 @@ impl SlotDecode {
         let ours = |context: &Arc<Context>| Arc::ptr_eq(context, &self.context);
         match done {
             Done::Window(mut out) if out.first >= self.next && ours(&out.context) => {
-                self.helper_failed |= out.refused;
+                let deferred = self.confirming.contains_key(&out.first);
+                let repeat = !out.confirms && (deferred || self.landed.contains_key(&out.first));
+                self.helper_failed |= out.refused && !repeat;
                 if out.rest.is_none() && self.spares.len() < SPARES {
                     self.spares.push(std::mem::take(&mut out.bytes));
                 }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
-                let deferred = self.confirming.contains_key(&out.first);
                 match (out.confirms, deferred) {
                     (false, false) if failed && !self.landed.contains_key(&out.first) => {
                         let (first, count) = (out.first, out.count);
@@ -2893,7 +2897,8 @@ impl SlotDecode {
 
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
     /// window. A suffix reread takes a window and names a device range, so it stays queued unless `suffix` admits
-    /// its first LSN and block count.
+    /// its first LSN and block count. The caller delivers one completion for the returned range, with empty bytes when
+    /// its read failed.
     pub(in crate::storage) fn take_reread(
         &mut self,
         suffix: impl Fn(u64, u64) -> bool,
@@ -3179,6 +3184,7 @@ impl SlotDecode {
             hidden,
             proven: (above, below),
             witnessed,
+            lone,
             ..
         } = self.regroup;
         let Replayed {
@@ -3204,12 +3210,13 @@ impl SlotDecode {
                 high.saturating_add(most as u64),
             )
         });
-        // The `cut` entry needs `rest` more rows from the trailing hidden units; the rows beyond those units' minimum
-        // raise `low`.
+        // The trailing hidden units hold at least `tail` rows. The `cut` entry needs `rest` rows from them, and the
+        // rows of `rest` beyond `tail` raise `low`.
         let rest = cut.map_or(0, |(_, _, next, count)| {
             u64::from(count.saturating_sub(next))
         });
-        let trail = rest.saturating_sub((hidden as u64).saturating_sub(1) * fewest as u64 + 1);
+        let tail = (hidden as u64).saturating_sub(1) * fewest as u64 + u64::from(hidden > 0);
+        let trail = rest.saturating_sub(tail);
         let (low, high) = (
             low.saturating_add(above).saturating_add(trail),
             high.saturating_sub(below),
@@ -3218,8 +3225,16 @@ impl SlotDecode {
             // The slot holds its decoded rows, the `witnessed` and `rest` rows of started entries on undecoded units,
             // and at least one row for each counted entry that no decoded row started.
             let started = rows.saturating_add(witnessed).saturating_add(rest);
-            let low = low.max(started.saturating_add(whole.saturating_sub(starts)));
-            starts > whole || !(low..=high).contains(&counted)
+            let unseen = whole.saturating_sub(starts);
+            let floor = low.max(started.saturating_add(unseen));
+            // Each gap counted by `lone` requires at least one entry starting on a hidden unit. The trailing hidden
+            // units require one when their form or the counted rows give them more than `rest` rows, and counted
+            // rows beyond `started` require one.
+            let inner = high.saturating_sub(hidden as u64 * most as u64);
+            let tail = tail.max(counted.saturating_sub(inner));
+            let needed = lone.saturating_add(u64::from(tail > rest));
+            let needed = needed.max(u64::from(counted > started));
+            starts > whole || unseen < needed || !(floor..=high).contains(&counted)
         });
         let past_room = low > self.context.charged_rows;
         let inconsistent =
@@ -3316,6 +3331,9 @@ struct Regroup {
     /// The rows of started entries that the judged gaps hold: an exact gap's rows, or the rest of the cut entry and the
     /// rows before the resuming row.
     witnessed: u64,
+    /// `lone` counts gaps where `continues` is false and `rows < fewest`. Each such gap holds at least one entry that
+    /// starts on a hidden unit.
+    lone: u64,
     /// `counts[form as usize]` holds the [`Counts`] of that form under the slot's block-write encoding.
     counts: [Counts; 2],
     starts: u64,
@@ -3444,6 +3462,7 @@ impl Regroup {
         }
         let rows = gap.unwrap_or(rest.saturating_add(index));
         self.witnessed = self.witnessed.saturating_add(rows as u64);
+        self.lone += u64::from(!continues && fewest > rows);
         self.proven.0 = (self.proven.0).saturating_add(rows.saturating_sub(fewest) as u64);
         if continues {
             self.proven.1 = (self.proven.1).saturating_add(widest.saturating_sub(rows) as u64);
@@ -3476,6 +3495,7 @@ impl Regroup {
             (self.proven.1).saturating_add(later.proven.1),
         );
         self.witnessed = self.witnessed.saturating_add(later.witnessed);
+        self.lone = self.lone.saturating_add(later.lone);
         (self.open, self.orphan) = (later.open, later.orphan);
         (self.cut, self.hidden) = (later.cut, later.hidden);
     }

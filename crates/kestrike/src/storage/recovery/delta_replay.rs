@@ -95,8 +95,9 @@ impl SuffixReport {
         self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
     }
 
-    pub(super) fn withhold(&mut self, blocks: &[(u64, bool)]) {
-        for &(lsn, disputed) in blocks {
+    pub(super) fn withhold(&mut self, blocks: impl IntoIterator<Item = (u64, bool)>) {
+        let listed = self.unread.len();
+        for (lsn, disputed) in blocks {
             self.disputed.extend(disputed.then_some(lsn));
             self.other.retain(|&held| held != lsn);
             self.limited.retain(|&held| held != lsn);
@@ -109,17 +110,20 @@ impl SuffixReport {
                 hole.cause = BlockHole::Unread;
             }
         }
-        self.unread.sort_unstable();
+        if self.unread.len() > listed {
+            self.unread.sort_unstable();
+        }
     }
 
     /// The class of the damage holes whose block was read: `Limit` when `limited` lists each of them, `Saved` when
     /// it lists fewer, and `None` when the report has no such hole.
     pub fn damage_cause(&self) -> Option<LoadCause> {
-        let verified = |hole: &&Hole| hole.cause != BlockHole::Unread;
-        match self.damage.iter().filter(verified).count() {
-            0 => None,
-            holes if holes == self.limited.len() => Some(LoadCause::Limit),
-            _ => Some(LoadCause::Saved),
+        let read = |hole: &&Hole| hole.cause != BlockHole::Unread;
+        let mut read = self.damage.iter().filter(read).peekable();
+        read.peek()?;
+        match read.all(|hole| self.limited.contains(&hole.lsn)) {
+            true => Some(LoadCause::Limit),
+            false => Some(LoadCause::Saved),
         }
     }
 }
@@ -633,7 +637,11 @@ fn records(
             load.missed += u64::from(missed);
             load.unread.extend(missed.then_some(lsn));
             if let (Some(first), true) = (first.as_mut(), passed) {
-                if !first.damaged {
+                if !first.damaged && first.hole.cause != BlockHole::Unread {
+                    debug_assert!(
+                        range.is_none(),
+                        "an undamaged first hole has no checked range"
+                    );
                     range = Some((lsn, lsn));
                 }
                 first.damaged = true;
