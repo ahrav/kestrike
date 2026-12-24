@@ -253,9 +253,14 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
         }
         // The predicate ends ahead of the last character read: its closing parenthesis, or the
         // text's last character where the parenthesis never closes.
-        held = cfg_holds(&live[opened.end()..last], arch)? && held;
         rest.push_str(&searched[at..opened.start()]);
         at = end;
+        held = cfg_holds(&live[opened.end()..last], arch)?;
+        if !held {
+            // The build drops the item at its first `cfg` that fails, so the read ends there.
+            at = searched.len();
+            break;
+        }
     }
     rest.push_str(&searched[at..]);
     if rest.contains("target_arch") {
@@ -435,7 +440,10 @@ impl ScopeViews {
         let masked = self.items.masked();
         let whole = 0..masked.len();
         let mut found = Vec::new();
-        for item in self.items.listed_matches(&whole, kind, name, false) {
+        let mut items = self.items.listed_matches(&whole, kind, name, false);
+        items.extend(self.items.listed_matches(&whole, kind, name, true));
+        items.sort_by_key(|item| item.span().start);
+        for item in items {
             if !self.outside_groups(item.span().start) {
                 continue;
             }

@@ -1196,6 +1196,85 @@ fn a_scope_that_opens_with_an_inner_path_attribute_is_a_fault_for_a_module_below
     }
 }
 
+const FIRST_FALSE: &str = "\
+mod inline {
+    #![cfg(any())]
+    #![cfg(feature = \"wide\")]
+    #[test]
+    fn t() {}
+}
+mod noted {
+    #![cfg(windows)]
+    #![doc = \"target_arch\"]
+    #[test]
+    fn t() {}
+}
+#[cfg(any())]
+#[cfg(feature = \"wide\")]
+mod outer {
+    #[test]
+    fn t() {}
+}
+#[cfg(any())]
+mod never {
+    #[test]
+    fn t() {}
+}
+mod leaves {
+    #[cfg(any())]
+    #[cfg(feature = \"wide\")]
+    #[test]
+    fn t() {}
+    #[test]
+    fn kept() {}
+}
+";
+
+#[test]
+fn a_run_is_weighed_up_to_its_first_cfg_that_fails() {
+    let scratch = Scratch::new("lane-first-false");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(FIRST_FALSE, &scratch.0, &source);
+    let asked = [
+        ("inline", true),
+        ("inline::t", false),
+        ("noted", true),
+        ("noted::t", false),
+        ("outer", true),
+        ("outer::t", false),
+        ("never", true),
+        ("never::t", false),
+        ("leaves::t", false),
+    ];
+    let answers = asked.map(|(test, module)| {
+        let [x86_64, aarch64] = Arch::LANE.map(|arch| {
+            let answer = root.lane_compiles(test, arch, module);
+            answer.map_err(|fault| told(&fault).1.to_owned())
+        });
+        (test, x86_64, aarch64)
+    });
+    let left_out = asked.map(|(test, _)| (test, Ok(false), Ok(false)));
+    assert_eq!(answers, left_out);
+    let kept = both(|arch| root.lane_compiles("leaves::kept", arch, false));
+    assert_eq!(kept, (true, true));
+    for module in ["inline", "noted", "outer", "never"] {
+        assert_eq!(both(|arch| root.lane_witness(module, arch)), (None, None));
+    }
+    let witness = Some("leaves::kept".to_owned());
+    let found = both(|arch| root.lane_witness("leaves", arch));
+    assert_eq!(found, (witness.clone(), witness));
+    for arch in Arch::LANE {
+        for run in [
+            "#![cfg(feature = \"wide\")]\n#![cfg(any())]",
+            "#![doc = \"target_arch\"]\n#![cfg(any())]",
+            "#[cfg_attr(test, cfg(unix))]\n#[cfg(false)]",
+        ] {
+            let fault = attributes_hold(run, arch).unwrap_err();
+            assert!(unweighed(&fault), "{run}: {fault}");
+        }
+    }
+}
+
 #[test]
 fn a_module_tree_that_includes_itself_ends_at_a_bound() {
     let scratch = Scratch::new("lane-bounds");
