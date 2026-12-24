@@ -158,30 +158,37 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
 }
 
 /// The leader ignores TERM ahead of its fork, so its member ignores the drain's TERM and the grace
-/// holds a running member. The first pause behind the TERM records a stop, as a signal that
-/// interrupts that pause does. Each later pause ahead of the KILL counts as a further pause of the
-/// grace, and a pass behind one answers that no member runs: a supervisor that waits the grace out
-/// behind the stop reaches its KILL and fails the count at once. The shell's job control is off,
-/// so that a shell which would give a background start a group of its own keeps the member in the
-/// leader's group. The member writes to the null device, so one that a failed run leaves holds no
-/// stream of the test executable.
+/// holds a running member. The first pass over the group behind the TERM records a stop: the
+/// grace's wait makes that pass ahead of its first reading of the stop, whatever its clock reads.
+/// Each later pass and each pause ahead of the KILL counts as a further step of the grace and
+/// returns at once, the pass with the answer that no member runs: a supervisor that goes on with
+/// the grace behind the stop, in one pause or in many or in passes with no pause, reaches its
+/// KILL and fails the count with no wait for the grace's end. The count holds the supervisor's
+/// calls of the kernel's `live` and `pause` and no wait made past them, and the probe, the launch
+/// and the command's wait ahead of the drain keep their own clocks. The shell's job control is
+/// off, so that a shell which would give a background start a group of its own keeps the member
+/// in the leader's group. The member writes to the null device, so one that a failed run leaves
+/// holds no stream of the test executable.
 #[test]
 fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause() {
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let (group, further, at_kill) = (Cell::new(0), Cell::new(0), Cell::new(None));
+    let in_grace = || *sends.borrow() == [libc::SIGTERM];
     let pause = |time: Duration| {
-        if *sends.borrow() == [libc::SIGTERM] {
-            if interrupt.recorded().is_some() {
-                further.set(further.get() + 1);
-            }
-            interrupt.record(libc::SIGTERM);
+        if in_grace() && interrupt.recorded().is_some() {
+            further.set(further.get() + 1);
+            return Ok(());
         }
         (Kernel::REAL.pause)(time)
     };
     let live = |leader: u32| {
-        if further.get() > 0 {
-            return Ok(false);
+        if in_grace() {
+            if interrupt.recorded().is_some() {
+                further.set(further.get() + 1);
+                return Ok(false);
+            }
+            interrupt.record(libc::SIGTERM);
         }
         (Kernel::REAL.live)(leader)
     };
@@ -218,12 +225,12 @@ fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause(
     assert_eq!(
         interrupt.recorded(),
         Some(libc::SIGTERM),
-        "no pause of the grace recorded the stop"
+        "no pass of the grace recorded the stop"
     );
     assert_eq!(
         further.get(),
         0,
-        "pauses of the grace between the recorded stop and the KILL"
+        "passes and pauses of the grace between the recorded stop and the KILL"
     );
     assert_eq!(
         at_kill.get(),
