@@ -2147,10 +2147,13 @@ impl<'a> Zone<'a> {
             self.nominated.push((shard, owner));
         }
         let listed = || view.directory.host(owner);
-        let binds = event.instance.is_some()
-            || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
-        let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
+        let free = |row: InstanceId| {
+            !reconcile::bound(volume, row)
+                && !reconcile::of_another(volume, peers, listing, owner, row)
+        };
+        let binds = event.instance.is_some() || listed().is_some_and(|row| free(row.instance));
+        let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let full = || !reconcile::mark_room(volume, owner, own, peers, listing);
         let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
         match event.kind {

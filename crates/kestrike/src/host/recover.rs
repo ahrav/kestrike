@@ -73,9 +73,9 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
-    RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry,
-    held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
+    VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -1392,6 +1392,34 @@ pub(super) fn fresh_rerun_status(
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
 }
 
+pub(super) fn unheld_status(
+    (holder, shard, run): (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+) -> Option<Status> {
+    let Exit::Refused(Refusal::Restart(Check::Unheld)) = exit else {
+        return None;
+    };
+    let part = RecoveryPart {
+        age_us: None,
+        ..recovery.recovery(0)
+    };
+    let refused =
+        (part.outcome, part.check) == (Some(RecoveryOutcome::Refused), Some(RecoveryCheck::Unheld));
+    refused.then(|| {
+        let entry = VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            recovery: part,
+            ..VolumeEntry::unobserved(holder.volume, shard)
+        };
+        let starting = Status {
+            entry: Some(entry),
+            ..Status::idle(shard, holder.volume, run, Phase::Starting)
+        };
+        starting.parked(exit)
+    })
+}
+
 /// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):
 /// `exit` is the [`Exit::Fault`] of a setup step that refused. The status has the phase `Starting` and no target,
 /// whichever sequence acquired the tenure: a restart, a fresh first acquisition or a standby's takeover, behind
@@ -1622,7 +1650,7 @@ fn split(refused: &restart::Refused) -> Exit {
 }
 
 /// The one [`Exit`] of a refused fresh first acquisition. A refusal with a retirement request parks as `Retire`.
-/// Otherwise a refusal whose retention release failed takes the exit of the refusal it wraps, through every wrapper,
+/// Otherwise a refusal whose retention failed takes the exit of the refusal it wraps, through every wrapper,
 /// and `Refused` keeps the whole outer check:
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
@@ -1668,13 +1696,11 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         | F::Acquire(_)
         | F::Report(_)
         | F::NotSole(_)
-        | F::Hold(_)
         | F::Write(_)
         | F::Read(_)
         | F::Activation(_)
         | F::Confirm(_)
-        | F::Named
-        | F::Release(_) => Exit::Rerun(Rerun::Unactivated),
+        | F::Named => Exit::Rerun(Rerun::Unactivated),
     }
 }
 

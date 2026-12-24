@@ -283,7 +283,7 @@ fn standby_unavailable() -> (HostState, Vec<VolumeEntry>) {
     (host, vec![entry])
 }
 
-fn replacement_restarting() -> (HostState, Vec<VolumeEntry>) {
+pub(crate) fn replacement_restarting() -> (HostState, Vec<VolumeEntry>) {
     let (host, _) = standby_unavailable();
     let entry = VolumeEntry {
         serving: Some(serving::State::Withdrawn),

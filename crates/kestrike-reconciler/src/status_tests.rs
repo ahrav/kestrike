@@ -193,10 +193,10 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 5, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 6, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
-            "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
+            "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1, "owed": 0,
             "holds": { "warm_up": true, "zone_host": true, "operator": false },
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
             "complete": { "reports": false, "instances": true, "volumes": false, "store": true },
@@ -652,7 +652,7 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=6 states=Enrolling:1,NoCandidate:1,Replacing:1,Unobserved:3 \
-         blockers=CensusFull:1 census=2 cap=4 inflight=1 holds=warm_up,zone_host complete=instances,store \
+         blockers=CensusFull:1 census=2 cap=4 inflight=1 owed=0 holds=warm_up,zone_host complete=instances,store \
          client=Admitted"
     );
     let mut empty = status;
@@ -664,8 +664,59 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     empty.complete = Completeness::default();
     assert_eq!(
         line(&empty, &context(StoreAlarm::Log)),
-        "tick=5 zone=1 shards=0 states=- blockers=- census=- cap=4 inflight=unread holds=- complete=- \
+        "tick=5 zone=1 shards=0 states=- blockers=- census=- cap=4 inflight=unread owed=0 holds=- complete=- \
          client=ClientWithdrawn(Log)"
+    );
+}
+
+#[test]
+fn a_tick_with_an_owed_abandon_prints_one_and_the_next_tick_with_none_prints_zero() {
+    let printed = |tick: u64, owed: usize| {
+        let base = status();
+        let status = ZoneStatus { tick, owed, ..base };
+        let part = ZonePart { tick, ..part() };
+        let context = context(StoreAlarm::Clear);
+        let document = document(&status, &part, &context);
+        let line = line(&status, &context);
+        let fields: Vec<String> = (line.split(' '))
+            .filter_map(|field| field.strip_prefix("owed="))
+            .map(str::to_owned)
+            .collect();
+        (document["owed"].clone(), fields)
+    };
+    assert_eq!(printed(5, 1), (json!(1), vec!["1".to_owned()]));
+    assert_eq!(printed(6, 0), (json!(0), vec!["0".to_owned()]));
+}
+
+#[test]
+fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds() {
+    let base = status();
+    let status = ZoneStatus {
+        shards: vec![
+            row(4, ShardState::Unobserved(Source::Directory), None),
+            row(5, ShardState::Unobserved(Source::Directory), None),
+        ],
+        census: None,
+        inflight: None,
+        verdicts: None,
+        complete: Completeness::default(),
+        owed: 2,
+        ..base
+    };
+    let context = Context {
+        directory: None,
+        classes: &ROWS[3..5],
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &part(), &context);
+    for unread in ["census", "inflight", "verdicts", "directory_version"] {
+        assert_eq!(rendered[unread], Value::Null, "{unread}");
+    }
+    assert_eq!(rendered["owed"], json!(2));
+    let line = line(&status, &context);
+    assert!(
+        line.contains(" census=- cap=4 inflight=unread owed=2 holds="),
+        "{line}"
     );
 }
 
@@ -690,7 +741,7 @@ fn the_line_counts_each_blocker_and_names_every_hold_and_source() {
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=4 states=NoCandidate:2,OwnerUnknown:1,Protected:1 \
-         blockers=CensusFull:2,OwnerNotReady:1 census=2 cap=4 inflight=1 holds=warm_up,zone_host,operator \
+         blockers=CensusFull:2,OwnerNotReady:1 census=2 cap=4 inflight=1 owed=0 holds=warm_up,zone_host,operator \
          complete=reports,instances,volumes,store client=Admitted"
     );
 }

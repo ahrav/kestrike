@@ -2701,6 +2701,7 @@ enum Cause {
     BoundElsewhere,
     SharedInstance,
     ListingUnread,
+    GoneRelisted,
 }
 
 impl Cause {
@@ -2708,7 +2709,9 @@ impl Cause {
         match self {
             Self::StandbyUnlisted | Self::ListingUnread => None,
             Self::FullRecord => Some(Reason::EntryCap),
-            Self::BoundElsewhere | Self::SharedInstance => Some(Reason::Binding),
+            Self::BoundElsewhere | Self::SharedInstance | Self::GoneRelisted => {
+                Some(Reason::Binding)
+            }
         }
     }
 
@@ -2743,6 +2746,23 @@ impl Cause {
                     entry.unwrap().instance = Some(instance(owner.get()));
                 }
             }),
+            Self::GoneRelisted => {
+                let listed = instance(owner.get());
+                if held {
+                    plant_volume(cell, 1, |volume| {
+                        volume.events.retain(|event| event.host != third);
+                        bind(volume, owner, None);
+                        let era = crate::failover::records::ERA;
+                        volume.push(EventKind::Gone, third, era).unwrap();
+                        volume.events.last_mut().unwrap().instance = Some(listed);
+                    });
+                }
+                let listed = listed.as_str().to_owned();
+                attachments(cell).retain(|id| *id != listed);
+                if held {
+                    attachments(cell).push(listed);
+                }
+            }
             Self::SharedInstance => plant_volume(cell, 1, |volume| {
                 let bound = if held { standby } else { owner };
                 bind(volume, owner, Some(instance(bound.get())));
@@ -2832,6 +2852,8 @@ fn a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_
         (Owner::Lost, Cause::SharedInstance),
         (Owner::Lost, Cause::ListingUnread),
         (Owner::Serving, Cause::ListingUnread),
+        (Owner::Lost, Cause::GoneRelisted),
+        (Owner::Serving, Cause::GoneRelisted),
     ];
     for (is, cause) in table {
         let row = format!("{is:?} {cause:?}");
@@ -2936,4 +2958,46 @@ fn the_fence_of_an_ended_entry_counts_from_its_own_start_behind_a_long_held_end(
         "the alarm at {alarm}, sent at {sent}"
     );
     held.cell.clean();
+}
+
+/// BIND-LISTED at the fenced End's write. The owner's entry binds no instance and the listing shows the owner's
+/// directory instance, so the survey plans the End. Behind the survey a third host's gone entry binds that
+/// instance. The End step reads the moved record, alarms `Binding` and writes nothing, no detach request goes
+/// to the listed instance, and the next survey reports the End with the same alarm.
+#[test]
+fn an_end_whose_record_takes_a_gone_entry_of_its_instance_behind_its_survey_alarms_binding() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let third = bystander(&cell);
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(owner).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = None;
+    });
+    assert!(
+        listed(&cell, owner),
+        "the listing shows the owner's instance"
+    );
+    let entry = nomination(&cell, FRESH_US);
+    let survey = cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    assert!(plans_end(&survey, owner), "the survey plans the End");
+    plant_volume(&cell, 1, |held| {
+        plant_gone(held, third, instance(owner.get()))
+    });
+    let before = cell.volume(1);
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    let alarm = end_alarmed(owner, Reason::Binding);
+    assert!(outcomes.iter().any(&alarm), "{outcomes:?}");
+    assert_eq!(cell.volume(1), before, "the End wrote nothing");
+    assert_eq!(detach_calls(&cell, owner), 0);
+    let (next, reported) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert!(!plans_end(&next, owner), "the next survey plans no End");
+    assert!(reported.iter().any(&alarm), "{reported:?}");
+    assert_eq!(cell.volume(1), before);
+    assert_eq!(detach_calls(&cell, owner), 0);
+    cell.clean();
 }
