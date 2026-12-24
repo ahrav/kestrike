@@ -124,8 +124,13 @@ fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
 fn the_tenure_writer_s_document_holds_the_text_of_the_blob_the_traces_recording_names() {
     let path = "quint/tenure_fixtures.py";
     let traces = json::parse_unique(TRACES).unwrap();
-    let again = get(get(&traces, "recorded"), "again");
-    let named = text(get(get(again, "blobs"), path));
+    let again = array(get(get(&traces, "recorded"), "again"));
+    let named: Vec<&str> = (again.iter())
+        .filter_map(|entry| object(get(entry, "blobs")).get(path).map(text))
+        .collect();
+    let [named] = named[..] else {
+        panic!("one entry of the recording names the writer: {named:?}");
+    };
     let base = (WRITER_COMMIT, frozen_blob(path));
     holds_its_program(TENURE_WRITER, path, base, named);
 }
