@@ -279,12 +279,16 @@ Where the
 write or its sync fails no entry is made, and where an entry stands at that name in the held
 directory when the link is
 made, that entry stays as it is and the command exits 1: the command removes no entry by its
-path at any point. A link can make its entry and still return an error: where the link returns
-one, the command reads FILE's last name once in the held directory, with no link followed. The
-record's own file there is a record written; another file or no entry is a record not written;
+path at any point. Behind the link, whatever it returned, the command reads FILE's last name
+once in the held directory, with no link followed. The record's own file there, with a name
+of its own, is a record written. Behind a link that returned no error, another file or no
+entry there, or a name that does not read, is a record whose writing is unknown: exit 1. A
+link can also make its entry and still return an error: behind a link that returned one,
+another file or no entry is a record not written;
 and where the name does not read, the command says that whether the record is written is
 unknown and exits 1; so it says where the name is not the record's own and the file it wrote
-holds a link all the same. A FILE that names a directory, one that ends in a slash or whose
+holds a link all the same, and where the name was the record's own and the file it wrote
+holds no link behind the look. A FILE that names a directory, one that ends in a slash or whose
 last name is . or .., is
 refused, and so is a FILE of 4,096 bytes or more, which with its ending NUL passes the system's
 bound for a path, with the system's words for a name too long, also where its directory and its
@@ -294,8 +298,10 @@ FILE's directory must stand on a file system that takes a file with no name
 names the held directory and the open file by the calling thread's descriptors; where either
 is missing the record is not written, with the system's text, and the
 command takes no other road to FILE. The command does not hold /proc to the system's process
-file system: a stand-in for it, another tree at that path, is not detected, and the command
-then opens and links what the names under that tree give.
+file system: a stand-in for it, another tree at that path, is not detected as one, and the
+command then opens and links what the names under that tree give. The look behind the link
+holds FILE's name to the file the command wrote, so a link that such a tree turns to another
+file is exit 1 with the record's writing unknown; what else the tree's names give is not held.
 The sync covers the record's bytes and not the directory
 entry that the link makes, so a host crash behind the command's end can leave no entry at FILE.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, for a record not
@@ -713,12 +719,17 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// Behind a link that is made `synced` runs once more, on the file under its name, since a file
 /// system may log no sync of a file with no name; where that sync fails the entry stands.
 ///
-/// A link can make its entry and still report an error. Where `link` returns one, the last
-/// name of `path` is read once in the held directory, with no link followed, and its device
-/// and inode numbers are held to those of the file, which stays open through the look: the
-/// file itself there is a record written, and another file or no entry is a record not
-/// written, with the link's error. A name that the system takes as no name, one too long,
-/// reads as no entry. Where the file holds a link all the same, the outcome is unknown.
+/// Behind the link, whatever it returned, the last name of `path` is read once in the held
+/// directory, with no link followed, and its device and inode numbers are held to those of
+/// the file, which stays open through the look. The file itself there, with a name of its
+/// own, is the record written. Behind a link that returned no error, another file, no entry
+/// or a name that does not read leaves the outcome unknown: a link through a stand-in for
+/// the descriptors' directory can set another file at the name. A link can also make its
+/// entry and still report an error: behind a link that returned one, another file or no entry
+/// is a record not written, with the link's error. A name that the system takes as no name,
+/// one too long,
+/// reads as no entry. Where the file holds a link all the same, the outcome is unknown, and
+/// so it is where the name was the file's at the look and the file holds no link behind it.
 ///
 /// The directory is opened with `O_PATH` by [`open_followed`], the tools crate's direct call
 /// of `openat` that is repeated where a signal interrupts it and hands the flag to the kernel
@@ -732,7 +743,10 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels. So the
 /// directory of `path` stands on a file system that takes a file with no name, and the host
 /// mounts `/proc`, which nothing here holds to a process file system: a stand-in at that
-/// path is not detected. The constants and the two calls are `libc`'s, named by their paths here
+/// path is not detected as one. The look behind the link holds the name to the file that was
+/// written, so a link that such a tree turns to another file is not taken for the record;
+/// what else the tree's names give, the open of the file with no name among it, is not held.
+/// The constants and the two calls are `libc`'s, named by their paths here
 /// and in [`linked`] and nowhere else in the tool: they place the record's bytes and compute
 /// none of them.
 ///
@@ -791,21 +805,33 @@ fn created(
         format!("{path:?}: the record is linked, and its sync behind the link failed: {error}")
     };
     let mut resynced = || synced(&file).map_err(unsynced);
-    let Err(error) = link(&file, &held, &to) else {
-        return resynced();
+    let linked = link(&file, &held, &to);
+    // The look at the record's name stands behind every link, whatever it returned.
+    // SAFETY: zeroed bytes are a `stat`.
+    let mut found: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstatat` reads `to`, a NUL-terminated string that lives through the call, and
+    // writes one `stat` into `found`; `held`, whose descriptor it takes, stays open through it.
+    let looked = unsafe {
+        libc::fstatat(
+            held.as_raw_fd(),
+            to.as_ptr(),
+            &mut found,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
     };
-    // SAFETY: zeroed bytes are a `stat`; `fstatat` reads `to`, NUL-terminated, and writes `found`.
-    let (mut found, flag) = (unsafe { std::mem::zeroed() }, libc::AT_SYMLINK_NOFOLLOW);
-    let looked = unsafe { libc::fstatat(held.as_raw_fd(), to.as_ptr(), &mut found, flag) };
     let look = (looked != 0).then(io::Error::last_os_error);
     // A missing entry and a name that the system takes as no name both read as no entry:
     // a directory holds nothing under a name longer than the system takes.
     let none =
         |look: &io::Error| matches!(look.raw_os_error(), Some(libc::ENOENT | libc::ENAMETOOLONG));
+    let returned = match &linked {
+        Ok(()) => "no error".to_owned(),
+        Err(error) => format!("an error ({error})"),
+    };
     let unknown = |look: io::Error| {
         format!(
-            "{path:?}: whether the record is written is unknown: its link returned an error \
-             ({error}), and its name is not held to the file that was written ({look})"
+            "{path:?}: whether the record is written is unknown: its link returned {returned}, \
+             and its name is not held to the file that was written ({look})"
         )
     };
     let wrote = file.metadata().map_err(unknown)?;
@@ -814,11 +840,15 @@ fn created(
     // is narrower than the standard library's on a target of 32 bits.
     let named = (u128::from(found.st_dev), u128::from(found.st_ino));
     let own = (u128::from(wrote.dev()), u128::from(wrote.ino()));
-    match look {
-        None if named == own => resynced(),
-        Some(look) if !none(&look) => Err(unknown(look)),
-        _ if wrote.nlink() == 0 => Err(unwritten(error)),
-        _ => Err(unknown(links)),
+    match (linked, look) {
+        (_, None) if named == own && wrote.nlink() > 0 => resynced(),
+        // The name was the file's at the look, and the file holds no name behind it.
+        (_, None) if named == own => Err(unknown(links)),
+        (Ok(()), None) => Err(unknown(io::Error::other("another file stands at its name"))),
+        (Ok(()), Some(look)) => Err(unknown(look)),
+        (Err(_), Some(look)) if !none(&look) => Err(unknown(look)),
+        (Err(error), _) if wrote.nlink() == 0 => Err(unwritten(error)),
+        (Err(_), _) => Err(unknown(links)),
     }
 }
 

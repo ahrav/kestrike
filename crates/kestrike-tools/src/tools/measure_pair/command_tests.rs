@@ -2072,6 +2072,47 @@ fn a_link_made_under_another_name_leaves_the_outcome_unknown() {
     assert_eq!(stands, "{}\n");
 }
 
+/// Behind a link that returned no error the record's name is held to the file that was
+/// written as well. A link that sets another file at the record's name, as a link through a
+/// stand-in for the descriptors' directory can, and a link that sets no entry there, each
+/// return no error: the publication says that whether the record is written is unknown,
+/// with what the look found, and syncs nothing behind such a link. The other file stands as
+/// it was.
+///
+/// The case rejects a publication that takes a link's return alone for the record written,
+/// which syncs the file once more and returns no error.
+#[test]
+fn a_link_that_returns_no_error_is_held_to_the_file_that_was_written() {
+    let desk = Desk::new();
+    let path = desk.path("record.json");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
+    let syncs = RefCell::new(0);
+    let synced = |file: &File| {
+        *syncs.borrow_mut() += 1;
+        file.sync_all()
+    };
+    let unknown = |found: &str| {
+        format!(
+            "{path:?}: whether the record is written is unknown: its link returned no error, \
+             and its name is not held to the file that was written ({found})"
+        )
+    };
+    let other = |_: &File, _: &File, _: &CStr| fs::write(&path, "another\n");
+    let held = created(&path, whole, synced, other);
+    assert_eq!(held, Err(unknown("another file stands at its name")));
+    let stands = fs::read_to_string(&path).expect("the other file reads");
+    assert_eq!(stands, "another\n", "the other file stands");
+    assert_eq!(*syncs.borrow(), 1, "no sync behind such a link");
+    fs::remove_file(&path).expect("the other file is removed");
+    let nothing = |_: &File, _: &File, _: &CStr| Ok(());
+    let held = created(&path, whole, synced, nothing);
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(held, Err(unknown(&absent.to_string())));
+    let entry = fs::symlink_metadata(&path).expect_err("no entry stands at the record's name");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    assert_eq!(*syncs.borrow(), 2, "no sync behind such a link");
+}
+
 /// Behind a link that is made the record's file is synced once more, under its name: the
 /// steps run in the order of the write, the sync, the link and the sync. At the first sync
 /// the file holds the record whole under no name of any directory, and the record's name
