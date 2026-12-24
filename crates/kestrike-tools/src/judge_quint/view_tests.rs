@@ -172,7 +172,11 @@ fn made_view(words: &str, witnesses: usize) -> (Scratch, PathBuf, NativeView) {
 fn sentence(copied: Result<Vec<String>, Error>) -> Result<usize, String> {
     match copied {
         Ok(names) => Ok(names.len()),
-        Err(Error::Value(sentence)) => Err(sentence),
+        Err(Error::Os(error)) => {
+            let class = (error.kind(), error.raw_os_error());
+            assert_eq!(class, (std::io::ErrorKind::OutOfMemory, None));
+            Err(error.to_string())
+        }
         Err(other) => panic!("another class: {other:?}"),
     }
 }
@@ -196,4 +200,6 @@ fn the_view_reports_a_refused_reservation_for_its_copy_of_a_list_or_of_a_name() 
     assert_eq!(sentence(view.replay_actions()), Ok(2));
     let copied = crate::heap::limited(long / 2, || view.replay_actions());
     assert_eq!(sentence(copied), refused(&path, "actions"));
+    let unworded = crate::heap::limited(0, || view.replay_actions());
+    assert_eq!(sentence(unworded), Err("out of memory".to_owned()));
 }

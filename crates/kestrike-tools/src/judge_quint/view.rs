@@ -1,5 +1,7 @@
 //! `NativeView` adapts case declarations and verdicts to receipt judgment.
 
+use std::collections::TryReserveError;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::result::RunnerView;
@@ -9,7 +11,7 @@ use crate::quint_check::{
     Case, DISPATCH, LoadedCases, REPLAY_TRACES, Refusal, Refused, SessionModel, judge, read_model,
     session, session_argv,
 };
-use crate::text::Text;
+use crate::text::{Text, try_format};
 
 pub(super) struct NativeView {
     source: PathBuf,
@@ -62,19 +64,23 @@ impl NativeView {
     }
 
     fn held(&self, what: &str, names: &[String]) -> Result<Vec<String>, Error> {
-        let refused = |_| {
-            let path = self.model.display();
-            Error::Value(format!("{path}: out of memory for the model's {what}"))
+        let copied = || -> Result<Vec<String>, TryReserveError> {
+            let mut held = Vec::new();
+            held.try_reserve_exact(names.len())?;
+            for name in names {
+                let mut copy = String::new();
+                copy.try_reserve_exact(name.len())?;
+                copy.push_str(name);
+                held.push(copy);
+            }
+            Ok(held)
         };
-        let mut held = Vec::new();
-        held.try_reserve_exact(names.len()).map_err(refused)?;
-        for name in names {
-            let mut copy = String::new();
-            copy.try_reserve_exact(name.len()).map_err(refused)?;
-            copy.push_str(name);
-            held.push(copy);
-        }
-        Ok(held)
+        copied().map_err(|_| {
+            let path = self.model.display();
+            let kind = io::ErrorKind::OutOfMemory;
+            let named = try_format(format_args!("{path}: out of memory for the model's {what}"));
+            Error::Os(named.map_or_else(|_| kind.into(), |named| io::Error::new(kind, named)))
+        })
     }
 }
 
