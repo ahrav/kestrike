@@ -765,3 +765,28 @@ fn an_unknown_fence_leaves_a_receipt_under_its_name_as_it_stands() {
     assert_eq!(kept(&tree.0, OTHER_PLACE).as_deref(), Some("{}\n"));
     assert_eq!(made(&tree.0), NONE);
 }
+
+/// The tool judges the place of the receipts' directory a second time, ahead of its write. The
+/// stand-in probe removes the fences' directory, which the tool's removal left empty, puts a
+/// link to a directory outside the tree in its place, writes the row's expected text and exits
+/// 3. The tool ends with status 2 and one line; the link stands, and the directory behind it
+/// holds no entry. A tool that judges the place ahead of its removal alone writes the receipt
+/// behind the link and ends with status 0.
+#[test]
+fn a_fences_directory_put_behind_a_link_while_the_probe_runs_takes_no_receipt() {
+    let outside = Scratch::within(scratch_root(), "probe-fence-outside");
+    let tree = tree(IDENTITY, "/bin/sh  moving.sh", EXPECT);
+    let fences = "chaos/receipts/fences";
+    let script = format!(
+        "/bin/rmdir {fences} && /bin/ln -s {} {fences} || exit 9\n\
+         echo 'stand-in: the caller {EXPECT}' >&2\nexit 3\n",
+        shell_word(&outside.0)
+    );
+    stand_in(&tree.0, "moving.sh", &script);
+    earlier(&tree.0);
+    let name = "a link put at the fences' directory while the probe runs";
+    stopped(&probed(&tree.0, FENCE), 2, name);
+    let linked = fs::symlink_metadata(tree.0.join(fences)).is_ok_and(|entry| entry.is_symlink());
+    assert!(linked, "the stand-in put the link in place");
+    assert_eq!(listing_top(&outside.0), NONE);
+}
