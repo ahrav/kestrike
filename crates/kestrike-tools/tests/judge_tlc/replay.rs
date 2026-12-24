@@ -55,6 +55,7 @@ const DIGESTED: [&str; 3] = [
 const WITHIN: Duration = Duration::from_secs(120);
 /// The names of the six commands the launcher replays, in the document's order: a starter's call
 /// and a generated refusal of `identity` and of `judge`, and the self-test's two calls of `pins`.
+/// Each name is `command: ` followed by a case's name.
 const COMMANDS: [&str; 6] = [
     "command: lane: identity with the pinned JDK's java and the jar",
     "command: generated: identity with a jar that is no zip",
@@ -455,7 +456,8 @@ struct Document {
 
 /// `admitted` reads a document and refuses one whose provenance names another commit or blob, whose
 /// count differs from its cases, that holds no case, whose commands are not the six of
-/// [`COMMANDS`] by name, that repeats a name, or whose case lacks a field or a chunk.
+/// [`COMMANDS`] by name, that repeats a name, whose command differs in words or tree from the case
+/// it is named for or names no case, or whose case lacks a field or a chunk.
 fn admitted(document: &Value) -> Result<Document, String> {
     let Value::Object(document) = document else {
         return Err("the document is no object".to_owned());
@@ -528,6 +530,19 @@ fn admitted(document: &Value) -> Result<Document, String> {
         .find(|case| !names.insert(case.name.clone()))
     {
         return Err(format!("the name {} repeats", case.name));
+    }
+    for command in &commands {
+        let row = command
+            .name
+            .strip_prefix("command: ")
+            .and_then(|name| cases.iter().find(|case| case.name == name));
+        let refusal = match row {
+            None => "is named for no case",
+            Some(row) if row.words != command.words => "holds other words than its case",
+            Some(row) if row.tree != command.tree => "holds another tree than its case",
+            Some(_) => continue,
+        };
+        return Err(format!("the command {:?} {refusal}", command.name));
     }
     Ok(Document {
         recorded: recorded.clone(),
@@ -787,9 +802,10 @@ fn a_changed_verdict_or_a_removed_refusal_fails_the_replay() {
     }
 }
 
-/// The last row drops both commands of `pins` and lowers the recorded count of commands from six
-/// to four, a document whose counts agree and whose names do not repeat: the check of the
-/// commands' names alone refuses it.
+/// `no command of pins` leaves four commands and records a count of four. The command-name check
+/// detects the missing commands despite the matching count. The next three edits keep every
+/// count, and the edits that copy `tree` or `words` preserve every name. The check of each command
+/// against its case refuses those three documents.
 #[test]
 fn the_document_is_refused_without_a_row_an_output_its_provenance_or_a_case() {
     let document = &shared().parsed;
@@ -808,8 +824,21 @@ fn the_document_is_refused_without_a_row_an_output_its_provenance_or_a_case() {
             _ => panic!("the cases are a list"),
         }
     };
+    let taking = |object: &mut Object, key: &str, from: usize, to: usize| {
+        let Some(Value::Array(commands)) = object.get_mut("commands") else {
+            panic!("the commands are a list");
+        };
+        let Value::Object(giver) = &commands[from] else {
+            panic!("a command is an object");
+        };
+        let taken = member(giver, key).clone();
+        let Value::Object(taker) = &mut commands[to] else {
+            panic!("a command is an object");
+        };
+        taker.insert(key, taken);
+    };
     type Edit<'a> = &'a dyn Fn(&mut Object);
-    let rows: [(&str, Edit<'_>, &str); 6] = [
+    let rows: [(&str, Edit<'_>, &str); 9] = [
         (
             "a missing row",
             &|object| {
@@ -883,6 +912,33 @@ fn the_document_is_refused_without_a_row_an_output_its_provenance_or_a_case() {
                 }
             },
             "the commands are not the six the launcher replays",
+        ),
+        (
+            "a command of pins with the other's tree",
+            &|object| taking(object, "tree", 5, 4),
+            "holds another tree than its case",
+        ),
+        (
+            "a command of judge with the other's words",
+            &|object| taking(object, "words", 3, 2),
+            "holds other words than its case",
+        ),
+        (
+            "a command whose case has another name",
+            &|object| {
+                let mut items = cases(object);
+                let name = Value::String(Text::from(&COMMANDS[0]["command: ".len()..]));
+                let case = items
+                    .iter_mut()
+                    .find_map(|case| match case {
+                        Value::Object(case) if case.get("name") == Some(&name) => Some(case),
+                        _ => None,
+                    })
+                    .expect("the first command's case");
+                case.insert("name", Value::String(Text::from("a case of another name")));
+                object.insert("cases", Value::Array(items));
+            },
+            "is named for no case",
         ),
     ];
     for (label, edit, words) in rows {
