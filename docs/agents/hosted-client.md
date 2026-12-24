@@ -421,7 +421,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 - "a status is the engine's retained reason and can be local, as on a failed get with no endpoint, and a failed put's status is the owner's."
 - Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry a status. A `Missing` get carries none, whichever status the owner gave. An `Unknown` put carries neither a status nor an endpoint, also where the owner's own reply said it could not tell, and its publication is unresolved.
 - Absence is `None` and never the number 0. It means that the driver did not observe the fact, never that the owner gave no status or sent no reply. A reader infers nothing from an absent endpoint.
-- The endpoint is present where a reply of the owner decided the request: a `Complete` or `Missing` get, a `Pressure` get, a get the owner's own error failed, an object above the get's limits among them, a `Published` or `Failed` put, an `Acknowledged` invalidate. It is absent where the deadline, a cancel, an admission refusal, the stop or the engine itself decided: a spent retry ladder, an ended session, a route that stopped admitting the session, an oversized START that the client itself refused.
+- The endpoint is present where a reply of the owner decided the request: a `Complete` or `Missing` get, a `Pressure` get, a get the owner's own error failed, an object above the get's limits among them, a `Published` or `Failed` put, an `Acknowledged` invalidate. It is absent where the deadline, a cancel, an admission refusal, the stop or the engine itself decided: a spent retry ladder, an ended session, a route that stopped admitting the session, an oversized START or a START of bytes under the allocation 0 that the client itself refused.
 
 | Status | Name | Where this guide names it |
 | --- | --- | --- |
@@ -440,7 +440,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 
 ### Allocation
 
-`allocation()` is the manifest's allocation of a `Complete` get, where the driver observed it.
+`allocation()` is the manifest's allocation of a `Complete` get, where the driver observed it. A present allocation is never 0: no owner issues the allocation 0, and the client itself refuses a START that names bytes under it. That get ends `Failed` with status 16 (`IntegrityError`) and no bytes, lengths, allocation or endpoint, and its caller refills it as for a miss.
 
 - "Compare two present `Complete` allocations only if both gets name one endpoint and you know its owner served both without restarting. Equal allocations there name one object and its bytes."
 - "Another endpoint or a restarted owner may reuse the number for different bytes, warm or cold on the same or another volume. The completion proves neither continuity nor freshness."

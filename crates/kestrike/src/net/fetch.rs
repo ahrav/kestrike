@@ -6,7 +6,7 @@
 //! - A request reserves its initial grant's receive boxes from the core's `boxes` when it starts and returns them when it closes; leases the application still holds from a closed request stay reserved until dropped, so every granted fragment has a box, given a pool sized as [`FetchConfig::boxes`] requires.
 //! - [`ClientRequests`] issues each request's wire ID. A received frame reaches a request only when its wire ID, peer and operation match the request's, and the request acts on it only when its session epoch and key match too.
 //! - The cumulative grant starts at the request's initial grant and grows by one for each fragment lease the application drops, counted by [`Releases`]; receipt, duplicates, replays and stale frames add nothing.
-//! - DATA that arrives before a matching START is held without exposure or acknowledgement; START binds the manifest, and a held or later fragment naming another manifest is dropped; [`parse`](super::parse) already matched each fragment's index, offset and length to the manifest it names.
+//! - DATA that arrives before a matching START is held without exposure or acknowledgement; START binds the manifest, and a held or later fragment naming another manifest is dropped; [`parse`](super::parse) already matched each fragment's index, offset and length to the manifest it names. A START that names bytes under the allocation 0, which no owner issues, binds nothing and ends the request `IntegrityError`, so the manifest of every fragment lease names an allocation above 0. A START of no bytes binds under any allocation, since an object with no byte has no fragment.
 //! - The receipt base is the count of contiguous fragments received under the bound manifest, and every ACK names it; only fragments below the base are handed to the application, in order.
 //! - Success requires START, every DATA fragment and COMPLETE. An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
 //! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. Fragments the network reorders within the wait fill their gap before any ACK names it, a lost fragment is named within the wait and filled a round trip later, and the deadline and the retry count bound a gap the owner never fills.
@@ -638,8 +638,8 @@ pub enum Decider {
     Owner,
     /// The client's wait passed or its attempts ran out; the client sends CANCEL `TimedOut`.
     Wait,
-    /// The application cancelled, or the manifest exceeded the request's caps; the client sends CANCEL
-    /// `Cancelled`.
+    /// The application cancelled, or the client refused the START's manifest, for exceeding the request's caps or for
+    /// naming bytes under the allocation 0; the client sends CANCEL `Cancelled`.
     Cancel,
     /// The request's session ended, or the client's shard route stopped admitting the session's tenure; the client
     /// sends no CANCEL.
@@ -657,7 +657,7 @@ pub struct OutcomeCounts {
     pub incomplete: u64,
     /// Requests whose client wait passed or whose attempts ran out.
     pub timed_out: u64,
-    /// Requests the application or the client's cap check cancelled.
+    /// Requests the application cancelled or whose START's manifest the client refused.
     pub cancelled: u64,
     /// Requests their session's end, or the shard route's refusal of their session's tenure, decided.
     pub session_ended: u64,
@@ -933,7 +933,7 @@ impl<'p> FetchCore<'p> {
         Ok(id)
     }
 
-    /// Takes an admitted START: binds the manifest, refusing one above the GET's caps, and exposes held fragments that match it.
+    /// Takes an admitted START: binds the manifest and exposes held fragments that match it. A manifest that names bytes under the allocation 0 ends the request `IntegrityError` and one above the GET's caps ends it `TooLarge`; either binds nothing, and the client decides it and queues CANCEL `Cancelled`.
     pub fn start(
         &mut self,
         requests: &mut ClientRequests<'p>,
@@ -963,6 +963,11 @@ impl<'p> FetchCore<'p> {
                 return;
             }
             None => {
+                // An owner numbers every allocation above 0, so no owner's manifest names bytes under the allocation 0. Bound, it would reach the application with a fragment lease as the allocation of an object.
+                if manifest.allocation == 0 && manifest.total() > 0 {
+                    self.finish(requests, id, Status::IntegrityError, Decider::Cancel);
+                    return;
+                }
                 if manifest.metadata_len > fetch.metadata_cap || manifest.body_len > fetch.body_cap
                 {
                     self.finish(requests, id, Status::TooLarge, Decider::Cancel);

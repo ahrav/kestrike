@@ -163,7 +163,7 @@ pub struct OperationId {
 pub struct Object {
     pub metadata_len: u32,
     pub body_len: u32,
-    /// The manifest's allocation. The engine hands a manifest out with a fragment lease alone, and an object with no byte has no fragment, so `None` says the driver did not observe the allocation, never that the owner allocated nothing.
+    /// The manifest's allocation. The engine hands a manifest out with a fragment lease alone, and an object with no byte has no fragment, so `None` says the driver did not observe the allocation, never that the owner allocated nothing. A present allocation is above 0: the engine binds no manifest that names bytes under the allocation 0.
     pub allocation: Option<u64>,
 }
 
@@ -174,7 +174,7 @@ pub struct Terminal {
     pub outcome: Outcome,
     /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
     pub status: Option<Status>,
-    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
+    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of a START, for an object above the get's caps or for bytes under the allocation 0, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
     /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver or the completion table writes.
     pub object: Option<Object>,
