@@ -179,7 +179,10 @@ fn an_empty_or_relative_temporary_directory_names_the_binary_an_absolute_file() 
     let mut cmd = command(&dir.0, &["run", "net_unit-0123abcd"]);
     cmd.env("TMPDIR", "scratch");
     outcome(&run(cmd), 0, b"");
+    let mut cmd = command(&dir.0, &["run", "net_unit-0123abcd"]);
+    cmd.env("TMPDIR", "");
+    outcome(&run(cmd), 0, b"");
     let rows = own_record(&dir.0);
-    assert!(rows[0].3.is_some(), "{rows:?}");
+    assert!(rows[0].3.is_some() && rows[1].3.is_some(), "{rows:?}");
     assert_eq!(fs::read_dir(dir.0.join("scratch")).unwrap().count(), 0);
 }
