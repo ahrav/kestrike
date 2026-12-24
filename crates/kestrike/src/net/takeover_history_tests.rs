@@ -126,8 +126,9 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::write_guard::{self, Guarded};
 use crate::storage::{
-    CacheVersion, CommandToken, DeviceStatus, EngineBudget, IO_UNIT, LoadRefusal, MetadataOutcome,
-    Operation, Readiness, ServingAuthority, Storage, WorkBudget,
+    CacheVersion, CommandToken, DELTA_REPLAY_PLANT, DeltaReplayPlant, DeviceStatus, EngineBudget,
+    IO_UNIT, LoadRefusal, MetadataOutcome, Operation, Readiness, ServingAuthority, Storage,
+    WorkBudget,
 };
 
 use super::ShardRoutes;
@@ -140,8 +141,10 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, entries};
 use super::requests::RequestId;
 
 mod alarm_histories;
+mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
+mod failed_tail;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
 mod gameday_export;
@@ -149,6 +152,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod readmitted;
 mod report_match;
 mod second_load;
 mod stale_owner;
@@ -177,6 +181,38 @@ fn content(n: u8, label: Label) -> Vec<u8> {
 /// The label the capturing tenure published object `n` under.
 fn first(n: u8) -> Label {
     Label(u64::from(n))
+}
+
+/// `fence_ahead` models the owner fence that precedes `standby`'s takeover of `shard`. Its guard reads the store's
+/// current items directly, preserving the scheduled arm queue when `fence_ahead` returns `false`.
+pub(crate) fn fence_ahead(
+    records: &Shared,
+    shard: crate::net::ownership::Shard,
+    standby: Host,
+) -> bool {
+    use crate::failover::records::{Reach, VolumeRecord, VolumeState};
+    use crate::storage::store::Key;
+    let current = |key: Key| (records.0.borrow().current(&key)).map(|item| item.value.clone());
+    let Some(record) =
+        current(Key::Shard(shard)).and_then(|bytes| ShardRecord::decode(&bytes).ok())
+    else {
+        return false;
+    };
+    let named = record.standby == Some(standby) && record.owner != standby;
+    if !named || record.attempts == 0 || record.reach != Reach::Shared {
+        return false;
+    }
+    let volume = current(Key::Volume(record.active));
+    let Some(volume) = volume.and_then(|bytes| VolumeRecord::decode(&bytes).ok()) else {
+        return false;
+    };
+    let enrolled = (volume.live(standby)).and_then(|seq| volume.pinned(standby, seq));
+    let live = volume.live(record.owner).is_some();
+    if enrolled.is_none() || !live || volume.state >= VolumeState::Retired {
+        return false;
+    }
+    crate::failover::takeover::tests::fence_of(records, shard);
+    true
 }
 
 fn high_water(routes: &ShardRoutes, shard: crate::net::ownership::Shard) -> Option<Tenure> {
@@ -1481,6 +1517,7 @@ impl World {
     /// emits nothing.
     fn takeover(&self, host: Host) -> (Result<Restarted, Refused>, Vec<&'static str>) {
         let (mut card, local) = self.host(host);
+        fence_ahead(&self.records, self.shard, host);
         let path = takeover_of(&self.records, host);
         let taken = path.run(&mut store_client(&self.records), &local, &mut card);
         if let Ok(taken) = &taken {
@@ -3104,6 +3141,29 @@ impl<'w> Serving<'w> {
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
     ) -> bool {
+        self.open_suffix_over(records, bounds, &[])
+    }
+
+    fn open_certifying(&self, records: &Shared, ends: &[(u64, u64)]) -> bool {
+        self.open_suffix_over(records, suffix_bounds(), ends)
+    }
+
+    fn open_suffix_over(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> bool {
+        let opened = self.open_suffix_refusal(records, bounds, ends);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
+    fn open_suffix_refusal(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused, open_suffix};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
@@ -3118,17 +3178,17 @@ impl<'w> Serving<'w> {
             &mut host,
             &mut possible,
             (read, own),
-            (self.storage, &[]),
+            (self.storage, ends),
             bounds,
         )
         .0;
         match opened {
             Ok((_, opened)) => {
                 assert!(opened, "a recorded suffix opens the tenure's log");
-                true
+                Ok(true)
             }
-            Err(WriteRefused::Chain) => false,
-            Err(refused) => panic!("the suffix reservation: {refused:?}"),
+            Err(WriteRefused::Chain) => Ok(false),
+            Err(refused) => Err(refused),
         }
     }
 
@@ -4088,6 +4148,7 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
 fn a_warm_load_names_the_checkpoint_of_its_warm_source_not_the_one_the_fence_read() {
     let mut world = World::new(4, false);
     let (mut card, local) = world.host(c_host());
+    fence_ahead(&world.records, world.shard, c_host());
     let path = takeover_of(&world.records, c_host());
     let taken = path.run(&mut store_client(&world.records), &local, &mut card);
     let taken = taken.expect("the takeover");
@@ -4318,6 +4379,7 @@ fn owner_and_standby_loss_and_a_successor_lost_around_its_preempt_recover_by_the
         if lost == Lost::SuccessorBeforePreempt {
             let (mut card, local) = world.host(c_host());
             card.stop_at = Some(3);
+            fence_ahead(&world.records, world.shard, c_host());
             let refused = takeover_of(&world.records, c_host())
                 .run(&mut store_client(&world.records), &local, &mut card)
                 .unwrap_err();
@@ -4428,6 +4490,7 @@ fn a_stale_designation_an_unnamed_host_and_an_unknown_takeover_write_mint_no_ses
     let local = hooked(stored_c(), move || {
         *designated.borrow_mut() = Some(designate_fresh_host(&records));
     });
+    fence_ahead(&world.records, world.shard, c_host());
     let refused = takeover_of(&world.records, c_host())
         .run(&mut store_client(&world.records), &local, &mut card)
         .unwrap_err();
@@ -4462,6 +4525,7 @@ fn a_stale_designation_an_unnamed_host_and_an_unknown_takeover_write_mint_no_ses
     let mut world = World::new(4, false);
     let before = world.evidence();
     let (mut card, local) = world.host(c_host());
+    fence_ahead(&world.records, world.shard, c_host());
     let path = takeover_of(&world.records, c_host());
     for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }] {
         world.records.schedule(arm);
@@ -6691,6 +6755,28 @@ fn refusal(run: impl FnOnce()) -> String {
         Ok(message) => *message,
         Err(payload) => (*payload.downcast::<&str>().expect("a message")).to_owned(),
     }
+}
+
+/// The message of the failure that `run` ends in while the replay's planted defect `plant` is armed on this thread,
+/// where every warm load of this harness replays; a `run` that returns gives the message that it passed. The plant
+/// is cleared when `run` ends, by its failure as by its return.
+///
+/// # Panics
+///
+/// When the panic of `run` carries no message.
+fn failure_under(plant: DeltaReplayPlant, run: impl FnOnce()) -> String {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+        }
+    }
+    refusal(|| {
+        let _cleared = Cleared;
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(Some(plant)));
+        run();
+        panic!("the history passes under the replay's plant {plant:?}");
+    })
 }
 
 /// [`check_moving`] refuses a `Slow` divisor of 0 or 1, an `Honest` error of 19 µs (above `tau`, granule 20 µs) and an

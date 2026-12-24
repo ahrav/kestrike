@@ -73,7 +73,7 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_stamped};
 use super::recovery::delta::blocks as delta_blocks;
-use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
+use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
 pub use super::recovery::suffix::SuffixLimits;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
@@ -858,6 +858,12 @@ pub fn suffix_start(record: &ShardRecord) -> u64 {
         .map_or(record.cut, |last| last.end)
 }
 
+/// `suffix_spent` returns `true` when `record` leaves no LSN for a suffix of the tenure of `session`: its last suffix
+/// is absent or of another session, and its [`suffix_start`] exceeds `LSN_LIMIT`.
+pub fn suffix_spent(record: &ShardRecord, session: u64) -> bool {
+    own_last(record, session).is_none() && suffix_start(record) > super::LSN_LIMIT
+}
+
 /// The delta blocks `record`'s replay still requires, from its floor to the end of its last suffix, and the `J`
 /// blocks of `layout`'s delta region.
 pub fn required_history(record: &ShardRecord, layout: &Layout) -> (u64, u64) {
@@ -891,6 +897,11 @@ fn inherited(record: &ShardRecord, session: u64) -> bool {
         .checkpoint
         .is_some_and(|named| named.session != session)
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
+}
+
+fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
+    let last = record.ancestry.as_slice().last().copied();
+    last.filter(|last| last.session == session)
 }
 
 /// The floor the store names once `committed`, an own write's result, settled `possible` to its checkpoint alone:
@@ -1067,16 +1078,15 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
     // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
     // lies within those blocks.
-    let own_last = read.value().ancestry.as_slice().last();
-    let own_last = own_last.filter(|last| last.session == session);
-    if own_last.is_some_and(|own| own.end > region_end(own, possible.layout())) {
+    let recorded = own_last(read.value(), session);
+    if recorded.is_some_and(|suffix| suffix.end > region_end(&suffix, possible.layout())) {
         return (Err(WriteRefused::Manifest), false);
     }
     // A new suffix starts at `suffix_start`, and the journal's LSNs end at `LSN_LIMIT`, so past it the open refuses
     // before placement and reservation. The decision reads the record ahead of the certification write. That write
     // raises certified ends alone and leaves every suffix's session and reserved end, so the decision stands behind
     // it, whatever the write returns.
-    let spent = own_last.is_none() && suffix_start(read.value()) > super::LSN_LIMIT;
+    let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
     let opened = open_checked(
@@ -1100,17 +1110,13 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
     (bounds, spent): (SuffixBounds, bool),
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
     let (shard, session) = possible.tenure;
-    let own_last = |read: &Read<ShardRecord>| {
-        let last = read.value().ancestry.as_slice().last().copied();
-        last.filter(|last| last.session == session)
-    };
     // Certify predecessor ends before returning `WriteRefused::Spent` because replay treats a hole below a certified
     // end as damage.
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     if spent {
         return Err(WriteRefused::Spent);
     }
-    if own_last(&read).is_none() {
+    if own_last(read.value(), session).is_none() {
         let start = suffix_start(read.value());
         // `PlacedBeforeReserved`: the reservation starts where this call placed the log.
         if storage.with_suffix(|log| log.place(start)) != Ok(true) {
@@ -1124,7 +1130,7 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
         };
         read = reserve_suffix(client, possible, (&read, own), suffix)?;
     }
-    let last = own_last(&read);
+    let last = own_last(read.value(), session);
     let opened = match (settled_floor(possible, read.value()), last) {
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
@@ -1485,8 +1491,7 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         read_len: u64,
     ) -> Result<usize, ReaderRefusal> {
-        let blocks = (ancestry.iter())
-            .map(|suffix| lsns(suffix, cut, layout))
+        let blocks = replayed(ancestry, cut, layout)
             .try_fold(0u64, |sum, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
             })
@@ -1588,9 +1593,7 @@ impl SlotReader {
             .and_then(|end| end.checked_mul(unit))
             .filter(|end| end.checked_add(READ_LEN).is_some())
             .ok_or(ReaderRefusal::Slot)?;
-        let runs: Vec<(u64, u64)> = ancestry
-            .iter()
-            .map(|suffix| lsns(suffix, cut, layout))
+        let runs: Vec<(u64, u64)> = replayed(ancestry, cut, layout)
             .filter(|lsns| lsns.start < lsns.end)
             .map(|lsns| (lsns.start, lsns.end))
             .rev()

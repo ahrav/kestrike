@@ -43,15 +43,46 @@ const ID_SHOWN: usize = 256;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
+static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$"));
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
+static LISTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*'[^']+'(?:\s+'[^']+')*\s*$"));
+const SETTINGS: [&str; 4] = [
+    "CONTRACT_CASE",
+    "LIBRARY_PEAK_MIB",
+    "LIBRARY_TREE_PEAK_MIB",
+    "UNIT_TEST_PROCESSES",
+];
+
+fn assigned(script: &str, name: &str) -> usize {
+    let words = ["export", "readonly", "declare", "local", "typeset"];
+    script
+        .lines()
+        .filter(|line| {
+            let mut rest = line.trim_start_matches([' ', '\t']);
+            while let Some(behind) = words.iter().find_map(|word| rest.strip_prefix(word)) {
+                let Some(next) = behind.strip_prefix([' ', '\t']) else {
+                    break;
+                };
+                rest = next.trim_start_matches([' ', '\t']);
+                while let Some(option) = rest.strip_prefix('-') {
+                    let end = option.find([' ', '\t']).unwrap_or(option.len());
+                    rest = option[end..].trim_start_matches([' ', '\t']);
+                }
+            }
+            rest.strip_prefix(name)
+                .is_some_and(|behind| behind.starts_with('=') || behind.starts_with("+="))
+        })
+        .count()
+}
 
 /// The workspace lane's protocol contract case, its bound on a library test process's peak and
 /// the patterns of those processes, as `scripts/rust-lane.sh` declares them.
 struct Bounds {
     contract_case: String,
     peak_mib: Integer,
+    tree_mib: Option<Integer>,
     processes: Vec<OsString>,
     script: String,
 }
@@ -70,6 +101,15 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
             format!("{LANE_SCRIPT} declares no {name}"),
         )
     };
+    for name in SETTINGS {
+        let lines = assigned(&script, name);
+        if lines > 1 {
+            return Err(Fault::new(
+                "AttributeError",
+                format!("{LANE_SCRIPT} assigns {name} on {lines} lines"),
+            ));
+        }
+    }
     let contract_case = CONTRACT_CASE
         .captures(&script)
         .ok_or_else(|| missing("CONTRACT_CASE"))?[1]
@@ -78,9 +118,23 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         .captures(&script)
         .ok_or_else(|| missing("LIBRARY_PEAK_MIB"))?;
     let peak_mib = python::decimal(&peak[1]).map_err(|reason| Fault::new("ValueError", reason))?;
+    let tree_mib = TREE_MIB
+        .captures(&script)
+        .map(|tree| python::decimal(&tree[1]))
+        .transpose()
+        .map_err(|reason| Fault::new("ValueError", reason))?;
     let listed = PROCESSES
         .captures(&script)
         .ok_or_else(|| missing("UNIT_TEST_PROCESSES"))?;
+    if !LISTED.is_match(&listed[1]) {
+        return Err(Fault::new(
+            "ValueError",
+            format!(
+                "{LANE_SCRIPT} lists UNIT_TEST_PROCESSES in another form than patterns in single \
+                 quotes parted by white space"
+            ),
+        ));
+    }
     let processes = QUOTED
         .captures_iter(&listed[1])
         .map(|found| OsString::from(&found[1]))
@@ -88,6 +142,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
     Ok(Bounds {
         contract_case,
         peak_mib,
+        tree_mib,
         processes,
         script,
     })
@@ -532,6 +587,7 @@ fn credited(
             contract_case: &bounds.contract_case,
             processes: &processes,
             peak_mib: &bounds.peak_mib,
+            tree_mib: bounds.tree_mib.as_ref(),
             unheld_gap: &gap,
         },
     };

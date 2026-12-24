@@ -382,6 +382,7 @@ fn the_takeover_rows_agree_between_the_card_and_the_fencer() {
     ];
     for (row, entries, record) in rows {
         let scripted = records(takeover_tests::shard_record(), record());
+        takeover_tests::fence_owner(&scripted);
         let reservation = Rc::new(RefCell::new(Reservation {
             entries: entries.clone(),
             rtype: 2,
@@ -393,6 +394,7 @@ fn the_takeover_rows_agree_between_the_card_and_the_fencer() {
             .map(|restarted| restarted.session().target());
 
         let fenced = records(takeover_tests::shard_record(), record());
+        takeover_tests::fence_owner(&fenced);
         let registry = shared_table(entries);
         let (disk, _control) = host(&registry, c_pair(), 9);
         let arena = reserving_arena();
@@ -519,6 +521,40 @@ fn c_registers_and_fails_its_preempt(store: &Shared, registry: &Control) -> take
     refused
 }
 
+/// A transfers the shard to C, and C's standby registration raises the full table's count to `N_reg + 1`. C's
+/// same-host restart through the fencer takes the lineage arm, and the device fails its preempt of A's key, so A
+/// still holds and the shard record names C owner with no standby.
+fn c_handed_over_fails_its_preempt(store: &Shared, registry: &Control) {
+    use crate::storage::Session;
+    use crate::storage::store::Outgoing;
+    let mut owner = client(store);
+    let read = owner.read::<crate::failover::records::ShardRecord>(Key::Shard(
+        crate::storage::store_tests::shard(),
+    ));
+    let session = Session::activate(owner.bump(&read.unwrap()).unwrap()).unwrap();
+    let read = owner.read(Key::Shard(crate::storage::store_tests::shard()));
+    let gate = crate::failover::reconcile::StandbyGate::qualified();
+    let outgoing = Outgoing::of(&session);
+    owner
+        .transfer(&gate, &read.unwrap(), &outgoing, c_host())
+        .unwrap();
+    registry
+        .borrow_mut()
+        .entries
+        .push(registrant(c_pair(), 9, false));
+    registry.borrow_mut().fail_after = Some((1, conflict()));
+    let (restarted, issued) = restarts(store, registry, c_host(), &takeover_tests::c_record());
+    registry.borrow_mut().fail_after = None;
+    let held = restarted.expect_err("C's restart holds at its failed preempt");
+    assert_eq!(
+        held.check,
+        Check::Lineage(Lineage::Preempt(Failed(Some(conflict()))))
+    );
+    assert_eq!(issued, ["report", "lineage"]);
+    let record = shard_now(store);
+    assert_eq!((record.owner, record.standby), (c_host(), None));
+}
+
 /// A takeover's Register into a full table through the fencer. A holds beside `N_reg - 1` registrations under ended
 /// attaches' keys. C's takeover commits its CAS, reads Report #1 at `N_reg`, registers, and the device fails its
 /// preempt, so the table stands at `N_reg + 1` and the takeover names C's restart. The driver's identity check
@@ -529,6 +565,7 @@ fn c_registers_and_fails_its_preempt(store: &Shared, registry: &Control) -> take
 fn a_takeover_into_a_full_table_that_fails_its_preempt_completes_on_its_restart_through_the_fencer()
 {
     let (store, registry, n_reg) = a_full_table();
+    takeover_tests::fence_owner(&store);
     c_registers_and_fails_its_preempt(&store, &registry);
     let committed = takeover_tests::taken(&takeover_tests::shard_record(), c_host());
 
@@ -568,6 +605,7 @@ fn a_takeover_into_a_full_table_that_fails_its_preempt_completes_on_its_restart_
 fn a_takeover_over_its_own_register_beside_a_full_table_refuses_at_report_1_and_its_restart_completes()
  {
     let (scripted, table, n_reg) = a_full_table();
+    takeover_tests::fence_owner(&scripted);
     let mut rows = table.borrow().entries.clone();
     rows.push(registrant(c_pair(), 2, false));
     let committed = takeover_tests::taken(&takeover_tests::shard_record(), c_host());
@@ -593,6 +631,7 @@ fn a_takeover_over_its_own_register_beside_a_full_table_refuses_at_report_1_and_
     assert_eq!(reservation.borrow().entries, rows);
 
     let (fenced, _, _) = a_full_table();
+    takeover_tests::fence_owner(&fenced);
     let registry = shared_table(rows.clone());
     let (disk, _control) = host(&registry, c_pair(), 9);
     let arena = reserving_arena();
@@ -643,11 +682,13 @@ fn a_takeover_over_its_own_register_beside_a_full_table_refuses_at_report_1_and_
 fn a_fresh_host_over_a_table_above_the_bound_refuses_at_report_1_and_its_restart_holds_with_no_flip()
  {
     let (store, registry, _) = a_full_table();
+    takeover_tests::fence_owner(&store);
     c_registers_and_fails_its_preempt(&store, &registry);
     let left = registry.borrow().entries.clone();
 
     takeover_tests::fence_page_zero(&store);
     let d_record = takeover_tests::designate_fresh_host(&store);
+    takeover_tests::fence_owner(&store);
     let d_target = Target::of(&takeover_tests::taken(&shard_now(&store), d_host()));
     let before = commands(&registry).len();
     let (disk, _control) = host(&registry, d_record.pair(), 11);
@@ -727,13 +768,15 @@ fn a_fresh_host_over_a_table_above_the_bound_refuses_at_report_1_and_its_restart
 /// restart reads the refused bytes, A's own pair holding beside C's recorded registration and the ended attaches'
 /// registrations, and refuses `Unobserved` before its bump with no flip request and A's tenure as the recovery hint,
 /// on each of two runs, with the table and the shard record as they stood. With C's stale registration gone from
-/// the table, A's rerun takes the self preempt after its own bump and ends as the one holder at `N_reg`.
+/// the table, A's rerun takes the self preempt after its own bump and ends as the one holder at `N_reg`. C's tenure
+/// starts with A's transfer.
 #[test]
 fn the_predecessor_over_a_table_above_the_bound_holds_unobserved_and_serves_once_a_registration_leaves()
  {
     let (store, registry, n_reg) = a_full_table();
-    c_registers_and_fails_its_preempt(&store, &registry);
+    c_handed_over_fails_its_preempt(&store, &registry);
     let left = registry.borrow().entries.clone();
+    assert_eq!(left.len(), n_reg + 1);
     assert!(
         left.iter()
             .all(|entry| entry.holder == (entry.pair == own())),
@@ -743,6 +786,7 @@ fn the_predecessor_over_a_table_above_the_bound_holds_unobserved_and_serves_once
     let a_host = restart_tests::host();
     let a_record = crate::failover::assignment_tests::record();
     takeover_tests::designate(&store, Some(a_host));
+    takeover_tests::fence_owner(&store);
     let a_target = Target::of(&takeover_tests::taken(&shard_now(&store), a_host));
     let before = commands(&registry).len();
     let (disk, _control) = host(&registry, own(), 11);
@@ -919,6 +963,7 @@ fn a_serving_owner_over_a_table_above_the_bound_retires_on_excess_and_its_restar
 #[test]
 fn two_hosts_share_one_reservation_table() {
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let a = restart_tests::own();
     let registry = shared_table(vec![registrant(a, 1, true)]);
     let (c_disk, _c_control) = host(&registry, c_pair(), 9);
@@ -949,6 +994,7 @@ fn two_hosts_share_one_reservation_table() {
 #[test]
 fn a_report_after_a_preempt_shows_only_the_remaining_rows() {
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let a = restart_tests::own();
     let registry = shared_table(vec![registrant(a, 1, true), registrant(c_pair(), 9, false)]);
     let (c_disk, _c_control) = host(&registry, c_pair(), 9);
@@ -1118,6 +1164,7 @@ fn a_mutation_that_never_completes_holds_pending_with_admission_closed() {
     stop(table, &control);
 
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let registry = shared_table(vec![registrant(own(), 1, true)]);
     registry.borrow_mut().budget = Some(1);
     let (disk, control) = host(&registry, c_pair(), 9);
@@ -1149,6 +1196,7 @@ fn a_mutation_that_never_completes_holds_pending_with_admission_closed() {
     stop(table, &control);
 
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let registry = shared_table(vec![
         registrant(own(), 1, true),
         registrant(c_pair(), 9, false),
@@ -1245,6 +1293,7 @@ fn an_unreadable_or_regressing_clock_holds() {
     assert!(matches!(fencer.release(), Release::Driver(_)));
 
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let registry = shared_table(vec![registrant(own(), 1, true)]);
     let (disk, _control) = host(&registry, c_pair(), 9);
     let arena = reserving_arena();
@@ -1333,6 +1382,7 @@ fn a_command_that_completes_with_a_failing_status_holds() {
     assert!(matches!(fencer.release(), Release::Driver(_)));
 
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let registry = shared_table(vec![registrant(own(), 1, true)]);
     registry.borrow_mut().mutation_status = Some(conflict());
     let (disk, _control) = host(&registry, c_pair(), 9);
@@ -1681,6 +1731,7 @@ fn a_command_for_a_pair_other_than_the_connected_one_refuses_before_its_submit()
     assert!(matches!(fencer.release(), Release::Driver(_)));
 
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let registry = shared_table(vec![registrant(own(), 1, true)]);
     let (disk, _control) = host(&registry, c_pair(), 9);
     let arena = reserving_arena();
@@ -1867,6 +1918,7 @@ fn connect_and_submit_failures_hold() {
 #[test]
 fn a_takeover_over_a_controller_with_another_host_id_holds() {
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let registry = shared_table(vec![registrant(own(), 1, true)]);
     let (disk, _control) = host(&registry, c_pair(), 9);
     let arena = reserving_arena();
@@ -1963,6 +2015,7 @@ fn a_sequence_that_refuses_before_its_start_runs_no_connect() {
     assert!(matches!(fencer.release(), Release::Unconnected));
 
     let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
     let before = shard_now(&store);
     let (disk, _control) = host(&registry, c_pair(), 9);
     let ran = Cell::new(false);
@@ -2052,6 +2105,7 @@ fn a_write_of_unknown_outcome_is_followed_by_no_connect_and_no_fencing_command()
             &clock,
         );
         let store = records(takeover_tests::shard_record(), with_c());
+        takeover_tests::fence_owner(&store);
         let nominated = takeover_of(&store, c_host());
         for arm in [Arm::Pass, Arm::Pass, unknown] {
             store.schedule(arm);
@@ -2394,6 +2448,7 @@ fn a_driver_reporting_other_limits_refuses_ready() {
         assert!(matches!(fencer.release(), Release::Driver(_)), "{case}");
 
         let store = records(takeover_tests::shard_record(), with_c());
+        takeover_tests::fence_owner(&store);
         let registry = shared_table(vec![registrant(own(), 1, true)]);
         let (disk, _control) = host(&registry, c_pair(), 9);
         let mut fencer = Fencer::new(
@@ -2492,6 +2547,7 @@ fn a_lineage_preempt_refused_or_failed_holds() {
         ),
     ] {
         let store = records(takeover_tests::shard_record(), with_c());
+        takeover_tests::fence_owner(&store);
         let registry = shared_table(seeded.clone());
         registry.borrow_mut().mutation_status = status;
         let (disk, _control) = host(&registry, c_pair(), 9);

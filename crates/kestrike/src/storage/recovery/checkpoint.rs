@@ -81,7 +81,7 @@ use super::super::record::{
 };
 use super::capture::CaptureEntry;
 use super::delta::{Block, BlockHole, Identity, identity_of, stamp as suffix_stamp};
-use super::delta_replay::{Checked, Fate, Hole, Patch, Seek, SuffixReport, lsns, patch};
+use super::delta_replay::{Checked, Fate, Hole, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
     fingerprint, key_high, last_fits, shared_key,
@@ -104,11 +104,15 @@ const STAMP_AT: usize = 24;
 
 const _: () = assert!(ROWS_AT + ROWS * ROW_LEN <= UNIT_LEN - UNIT_OVERHEAD);
 
+const KEY_PREFIX: [u8; 8] = *b"IMGCKCK1";
+const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKCS1";
+pub(crate) const KEY_PREFIXES: [[u8; 8]; 2] = [KEY_PREFIX, SECTORED_KEY_PREFIX];
+
 /// The checkpoint key of `shard`: `"IMGCKCK1"`, then the shard big-endian, then zeros. Object keys are content
 /// hashes of 32 bytes, so a checkpoint key names no object.
 pub fn key(shard: Shard) -> [u8; 32] {
     let mut key = [0; 32];
-    key[..8].copy_from_slice(b"IMGCKCK1");
+    key[..8].copy_from_slice(&KEY_PREFIX);
     key[8..12].copy_from_slice(&shard.get().to_be_bytes());
     key
 }
@@ -116,7 +120,7 @@ pub fn key(shard: Shard) -> [u8; 32] {
 /// For the same `shard`, [`sectored_key`] and [`key`] differ only in their eight-byte prefix.
 pub fn sectored_key(shard: Shard) -> [u8; 32] {
     let mut key = key(shard);
-    key[..8].copy_from_slice(b"IMGCKCS1");
+    key[..8].copy_from_slice(&SECTORED_KEY_PREFIX);
     key
 }
 
@@ -2256,8 +2260,7 @@ impl ReplayJob {
         };
         let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
         for tail in report.tails.iter().filter(|_| report.unread.is_empty()) {
-            let suffixes = self.ancestry.iter();
-            let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
+            let mut suffixes = replayed(&self.ancestry, self.cut, &self.prefix);
             let Some(suffix) = suffixes.find(|lsns| lsns.contains(&tail.lsn)) else {
                 continue;
             };
@@ -2579,8 +2582,7 @@ impl Stamps {
             len: 0,
             past: false,
         };
-        for suffix in ancestry {
-            let range = lsns(suffix, cut, prefix);
+        for (suffix, range) in ancestry.iter().zip(replayed(ancestry, cut, prefix)) {
             if range.is_empty() {
                 continue;
             }
@@ -2679,7 +2681,7 @@ impl SlotDecode {
             counts: Counts::of(write),
             ..Regroup::default()
         };
-        let mut lsns = ancestry.iter().map(|suffix| lsns(suffix, cut, &prefix));
+        let mut lsns = replayed(ancestry, cut, &prefix);
         let (mut homes, mut queues) = (Vec::new(), Vec::new());
         homes.try_reserve_exact(destinations).ok()?;
         queues.try_reserve_exact(destinations).ok()?;
