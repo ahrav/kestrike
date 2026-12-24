@@ -26,13 +26,16 @@ use super::rule::{
 /// The port list's path from the top of a tree.
 pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
 
-/// `GIT_NO_REPLACE_OBJECTS` makes Git read each object as the repository stores it.
+/// `GIT_NO_REPLACE_OBJECTS` makes Git read each object as the repository stores it. The empty
+/// `GIT_GRAFT_FILE` names no file, so Git reads the parents of each commit as the commit stores
+/// them, also in a repository that holds a graft file.
 /// `GIT_NO_LAZY_FETCH` disables the fetch of an object that a partial clone lacks, and the
 /// empty `GIT_ALLOW_PROTOCOL` denies every transport to a Git that starts that fetch anyway.
 /// The four pathspec variables keep `:/` matching all paths from the repository root, and
 /// `LC_ALL` keeps Git's `error:` and `fatal:` prefixes in English.
-pub const SETS: [(&str, &str); 8] = [
+pub const SETS: [(&str, &str); 9] = [
     ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("GIT_GRAFT_FILE", ""),
     ("GIT_NO_LAZY_FETCH", "1"),
     ("GIT_ALLOW_PROTOCOL", ""),
     ("GIT_LITERAL_PATHSPECS", "0"),

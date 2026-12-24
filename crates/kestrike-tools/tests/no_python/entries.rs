@@ -1082,6 +1082,30 @@ fn a_python_file_added_and_deleted_within_a_push_fails_the_hosted_step() {
     );
 }
 
+/// A graft file gives Git other parents for a commit than the commit stores. The tip here
+/// deletes a Python file that its parent added, and a graft names the base as the tip's
+/// parent, so Git's own walk from the tip lists the tip alone, whose tree passes. The tool
+/// starts Git with no graft file: the range holds the commit between the two and draws its
+/// fault at exit 1, as it does before the graft is written. A reader whose Git children read
+/// the repository's graft file judges the tip alone and passes the range at exit 0.
+#[test]
+fn a_graft_file_hides_no_commit_of_a_range() {
+    let repo = passing("no-python-range-graft");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    added(&repo, "tools/new.py", "x = 1\n");
+    let held = repo.commit(NOTHING);
+    repo.git(&["rm", "-q", "--", "tools/new.py"]);
+    let tip = repo.commit(NOTHING);
+    let fault = "tools/new.py: the file's name is a Python file's";
+    let judged = (Some(1), String::new(), lines(&held, &[fault]));
+    assert_eq!(read(step(&repo, &base)), judged);
+    let info = repo.repo.join(".git/info");
+    fs::create_dir_all(&info).expect("the directory of the graft file is made");
+    fs::write(info.join("grafts"), format!("{tip} {base}\n")).expect("the graft file is written");
+    assert_eq!(repo.git(&["rev-list", &tip, &format!("^{base}")]), tip);
+    assert_eq!(read(step(&repo, &base)), judged);
+}
+
 fn gained(path: &str, line: &str) -> String {
     format!("{path}: the port list holds a row that the first parent's list lacks: {line}")
 }
