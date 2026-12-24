@@ -1165,9 +1165,18 @@ const RETURNED: Duration = Duration::from_secs(600);
 
 /// A stalled step's signal is recorded once its stand-in's `java.pid` stands, or [`STARTED`] behind
 /// the case's start. The stand-in sleeps an hour, and the case requires the run to return within
-/// [`RETURNED`] of the record.
+/// [`RETURNED`] of the record. Each step's limit is that hour as well: a run that ends a stalled
+/// step only at its limit returns an hour behind that step's start, past [`RETURNED`] of a record
+/// that stands at most [`STARTED`] behind the case's start. Under the ordinary limit of
+/// `tla2sany.SANY`, which equals [`RETURNED`], such a run would return inside the bound.
 #[test]
 fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
+    let hour = Duration::from_secs(3600);
+    let limits = Limits {
+        sany: hour,
+        tlc: hour,
+        ..LIMITS
+    };
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-interrupt");
         let (source, output) = made_source(&scratch.0);
@@ -1208,7 +1217,7 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
                 &Integer::from(1_u64),
                 &java(&scratch.0, &program),
                 &mut out,
-                LIMITS,
+                limits,
                 Some(&interrupt),
             );
             let recorded = recording.map_or(began, |recording| recording.join().unwrap());
