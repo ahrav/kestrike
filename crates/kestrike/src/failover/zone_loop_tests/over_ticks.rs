@@ -411,6 +411,117 @@ fn a_new_loop_behind_one_that_stopped_inside_its_tick_takes_its_first_report_as_
     cell.clean();
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Succession {
+    reserved: Option<usize>,
+    named: Option<usize>,
+    steps: usize,
+    labels: BTreeMap<String, usize>,
+    verdicts: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standby {
+    Stopped,
+    Lost,
+    Retired,
+}
+
+fn succession(spacing_us: u64, standby_is: Standby) -> Succession {
+    let mut cell = Cell::new(12, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let standby = cell.shard(1).standby.unwrap();
+    for at in 0..WARM {
+        let (survey, outcomes) = spaced(&mut cell, spacing_us, Cell::tick);
+        assert!(survey.plan().steps.is_empty(), "warm survey {at}");
+        assert_eq!(outcomes.len(), 0, "warm survey {at}");
+        assert_eq!(cell.shard(1).standby, Some(standby), "warm survey {at}");
+    }
+    match standby_is {
+        Standby::Stopped => {
+            cell.fixture.stopped.insert((standby.get(), 1));
+        }
+        Standby::Lost => cell.lose(standby.get()),
+        Standby::Retired => {
+            cell.lose(standby.get());
+            retire(&mut cell, standby);
+        }
+    }
+    let mut seen = Succession::default();
+    for at in 1..=60 {
+        let (survey, _) = spaced(&mut cell, spacing_us, Cell::tick);
+        let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host != standby);
+        let reserved = survey.plan().steps.iter().any(reserves);
+        note(&mut seen.reserved, at, reserved);
+        note(&mut seen.named, at, cell.shard(1).standby != Some(standby));
+        seen.steps += survey.plan().steps.len();
+        let label = format!("{:?}", state_of(survey.plan(), 1));
+        *seen.labels.entry(label).or_default() += 1;
+        let verdict = format!("{:?}", view_of(&survey, standby).verdict);
+        *seen.verdicts.entry(verdict).or_default() += 1;
+    }
+    cell.clean();
+    seen
+}
+
+fn succeeded(spacing_us: u64, standby: Standby) -> (Option<usize>, Option<usize>, Succession) {
+    let seen = succession(spacing_us, standby);
+    (seen.reserved, seen.named, seen)
+}
+
+#[test]
+fn a_standby_with_no_process_gets_a_successor_up_to_the_fresh_window_between_surveys_and_none_past_it()
+ {
+    let named = [
+        (10 * S, 10, 13),
+        (15 * S, 7, 10),
+        (20 * S, 5, 8),
+        (20 * S + 1, 5, 8),
+        (LONG, 5, 8),
+        (25 * S, 4, 7),
+        (30 * S, 4, 7),
+    ];
+    for (spacing_us, reserved, designated) in named {
+        let (first, last, seen) = succeeded(spacing_us, Standby::Stopped);
+        assert_eq!(
+            (first, last),
+            (Some(reserved), Some(designated)),
+            "{spacing_us}"
+        );
+        assert_eq!(seen.verdicts.get("Live"), Some(&60), "{spacing_us}");
+    }
+    let protected = BTreeMap::from([("(Protected, None)".to_owned(), 60)]);
+    for spacing_us in [30 * S + 1, 31 * S, 40 * S, 60 * S] {
+        let (first, last, seen) = succeeded(spacing_us, Standby::Stopped);
+        assert_eq!((first, last, seen.steps), (None, None, 0), "{spacing_us}");
+        assert_eq!(seen.labels, protected, "{spacing_us}");
+        assert_eq!(seen.verdicts.get("Live"), Some(&60), "{spacing_us}");
+    }
+}
+
+#[test]
+fn a_lost_standby_gets_a_successor_up_to_two_tick_periods_and_past_them_behind_its_retirement_alone()
+ {
+    for (spacing_us, reserved, designated) in [(10 * S, 7, 10), (15 * S, 5, 8), (20 * S, 4, 7)] {
+        let (first, last, _) = succeeded(spacing_us, Standby::Lost);
+        assert_eq!(
+            (first, last),
+            (Some(reserved), Some(designated)),
+            "{spacing_us}"
+        );
+    }
+    let unknown = "(StandbyUnknown, Some(LossUnconfirmed))".to_owned();
+    let unknown = BTreeMap::from([(unknown, 60)]);
+    for spacing_us in [20 * S + 1, 21 * S, LONG, 25 * S, 30 * S, 40 * S, 60 * S] {
+        let (first, last, seen) = succeeded(spacing_us, Standby::Lost);
+        assert_eq!((first, last, seen.steps), (None, None, 0), "{spacing_us}");
+        assert_eq!(seen.labels, unknown, "{spacing_us}");
+        let (first, last, _) = succeeded(spacing_us, Standby::Retired);
+        assert_eq!((first, last), (Some(1), Some(4)), "retired, {spacing_us}");
+    }
+}
+
 fn cell_at(tick_us: u64) -> (Cell, Host) {
     let mut config = super::config::config_of(8);
     config.tick_us = tick_us;
