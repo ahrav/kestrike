@@ -2608,7 +2608,18 @@ impl Gate {
             }
         }
         let raised = observation.shards.get(consumed).filter(|_| taken);
-        raised.map(|fact| fact.shard)
+        let graded = || {
+            let taken_over = |admitted: &&Admitted| {
+                let read = grade(&admitted.action, observation, &self.bounds);
+                read == Grade::Unhealthy(Reason::Takeover)
+            };
+            let row = self.watched(observation).find(taken_over)?;
+            Some(row.action.shard.0)
+        };
+        match (compared, reason) {
+            (0, Some(Reason::Takeover)) => graded(),
+            _ => raised.map(|fact| fact.shard),
+        }
     }
 
     fn consume(&mut self, shard: Shard) -> bool {
