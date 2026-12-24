@@ -3693,10 +3693,7 @@ fn two_shared_clients_of_a_directory_raise_different_keys_into_one_watermark_log
     let (mut two, _) = gated_client(&lock).unwrap();
     let shards = [2, 3].map(|shard| Shard::new(shard).unwrap());
     let created = [(&mut one, shards[0]), (&mut two, shards[1])].map(|(client, shard)| {
-        let record = ShardRecord {
-            shard,
-            ..record.clone()
-        };
+        let record = ShardRecord { shard, ..record };
         client.create_shard(record).map(|read| read.version())
     });
     drop((one, two));

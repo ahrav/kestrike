@@ -1265,4 +1265,45 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop()
     assert!(turns.get() < 32, "the loop ended at turn {}", turns.get());
     assert!(!sim.attached(), "the driver is stopped");
 }
+
+#[test]
+fn a_publish_whose_look_and_directory_sync_both_fail_does_not_read_as_an_installed_file_left_unsynced()
+ {
+    let mut seen = Vec::new();
+    for interrupted in [0, crate::bind::OPEN_RETRIES + 1] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
+        let observe = Box::new(move |step| {
+            if step == RecordStep::Rename {
+                crate::bind::INTERRUPTED.set(interrupted);
+            }
+        });
+        let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+        let (published, reached) = scripted(vec![failed], observe, || {
+            state::publish(dir, "record", b"two\n")
+        });
+        let left = crate::bind::INTERRUPTED.replace(0);
+        let refused = published.expect_err("the scripted sync fails");
+        assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))));
+        seen.push((
+            interrupted,
+            left,
+            refused.kind(),
+            super::super::binding::installed_unsynced(&refused),
+            state::read(dir, "record").unwrap(),
+        ));
+    }
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let two = Some("two\n".to_owned());
+    assert_eq!(
+        seen,
+        [
+            (0, 0, eio, true, two.clone()),
+            (crate::bind::OPEN_RETRIES + 1, 0, eio, false, two),
+        ],
+        "(the opens interrupted behind the rename; those left unused; the sync's error kind; whether the \
+         cause reads as an installed file left unsynced; the record)"
+    );
+}
 }
