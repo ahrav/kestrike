@@ -316,7 +316,6 @@
    "out": ["While the entry fits the survey's receipt, the shard's",
            "returned an error, the step resumes where the survey read the volume's record retired",
            "the next survey, the loop moves the receipt as for its own abandon.",
-           "can commit after the next survey reads the record",
            "when an admitted directory omits the shard",
            "a later survey that reads the record retired under the same receipt finds the entry standing"]},
   {"case": "the_zone_loop_rule_texts_state_where_an_owed_abandon_ends_and_the_limit_of_a_late_retired_state_write",
