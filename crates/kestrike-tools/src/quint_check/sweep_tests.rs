@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -308,6 +308,22 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
         unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
     });
     assert_eq!(late, Err("fifo.qnt is no regular file".into()));
+    // A reader that reads ahead of its kind test takes the queued byte.
+    let mut queue = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .unwrap();
+    queue.write_all(b"q").unwrap();
+    let top = scratch.0.clone();
+    let queued = answered_within(&path, case, move || {
+        unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
+    });
+    assert_eq!(queued, Err("fifo.qnt is no regular file".into()));
+    let mut kept = [0; 2];
+    let read = queue.read(&mut kept).map(|count| kept[..count].to_vec());
+    assert_eq!(read.map_err(|error| error.kind()), Ok(b"q".to_vec()));
 }
 
 /// After the `FIFO_READS` timeout, `FIFO_RELEASE` sets the deadline for release attempts.
