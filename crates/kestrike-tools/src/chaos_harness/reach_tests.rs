@@ -770,6 +770,7 @@ fn a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2() {
         (code, err.as_str()),
         (2, "reach: id ran past the probe's 2 s\n")
     );
+    assert!(childless(), "the probe left a command unreaped");
     let sleeper = stand.file("pid");
     assert!(
         wait_gone(&sleeper),
