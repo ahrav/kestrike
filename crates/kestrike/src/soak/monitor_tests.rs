@@ -914,6 +914,20 @@ fn the_read_back_submits_no_read_behind_the_failure_it_records() {
         failed.1, clean.1,
         "the failing close submits the reads of the passing one, and none behind its failure"
     );
+    let (storage, arena) = fixture();
+    let (soak, control) = read_back_soak(&storage, &arena, 2);
+    let generation = soak.published[0].as_ref().map(|held| held.generation);
+    storage
+        .invalidate(&super::key(0), super::TRIES, &mut super::budget())
+        .unwrap();
+    let before = control.accepted(Operation::Read);
+    let ended = soak.close();
+    let missing = generation.map(|generation| SoakFailure::Missing { key: 0, generation });
+    assert_eq!(
+        (ended.failure, control.accepted(Operation::Read) - before),
+        (missing, 0),
+        "(the failure the read of key 0 records at its lookup, the reads the close submits behind it)"
+    );
 }
 
 #[test]

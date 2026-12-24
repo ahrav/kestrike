@@ -122,6 +122,7 @@ thread_local! {
     pub(crate) static AT_FLUSH: std::cell::RefCell<Option<Box<dyn FnMut() -> bool>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AT_READ_BACK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AT_QUIESCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AT_EXPIRY: std::cell::RefCell<Option<Box<dyn FnMut(bool)>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
     pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -1540,6 +1541,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.settled += 1;
     }
 
+    fn spent(&self, first: Option<Instant>, #[cfg(test)] head: bool) -> bool {
+        #[cfg(test)]
+        AT_EXPIRY.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(head);
+            }
+        });
+        first.is_some_and(|first| first.elapsed() >= self.config.patience)
+    }
+
     /// `read_back` issues one read at a time for each published key until a complete read has matched its bytes
     /// since the call began, and returns the instant of its first submit attempt.
     fn read_back(&mut self) -> Option<Instant> {
@@ -1559,13 +1570,18 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 return first;
             }
             owed.retain(|(id, _)| self.reads.iter().any(|read| read.id == *id));
-            let expired = first.is_some_and(|first| first.elapsed() >= self.config.patience);
+            let mut expired = self.spent(
+                first,
+                #[cfg(test)]
+                true,
+            );
             if let Some((_, limit)) = begun
                 && expired
                 && !owed.is_empty()
             {
+                self.collect(None, false);
                 self.overdue(limit);
-                return first;
+                continue;
             }
             let mut blocked = false;
             for n in 0..self.config.keys.get() {
@@ -1574,6 +1590,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 if self.published[at].is_none() || self.whole[at] || reading {
                     continue;
                 }
+                expired = expired
+                    || self.spent(
+                        begun.map(|(first, _)| first),
+                        #[cfg(test)]
+                        false,
+                    );
                 if expired {
                     blocked = true;
                     break;

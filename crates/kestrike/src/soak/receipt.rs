@@ -471,8 +471,8 @@ const ROOM: u64 = 4096;
 /// For a staged file, `room` attempts to write [`ROOM`] zero bytes at offset 0, then attempts to truncate the file
 /// to length 0, whether or not the write succeeded. For a standing file, `room` requests a reservation of
 /// [`ROOM`] bytes starting at the file's end with `FALLOC_FL_KEEP_SIZE`, which preserves the file's contents and
-/// length. After a reservation, `room` restores the file's saved access and modification times where the caller may
-/// set them.
+/// length. After every reservation attempt, `room` tries to restore the file's saved access and modification
+/// times.
 ///
 /// # Errors
 ///
@@ -516,13 +516,16 @@ fn room(file: &File, staged: bool) -> io::Result<()> {
     // SAFETY: `file` keeps its descriptor open throughout the `fallocate` call.
     let reserved = unsafe { libc::fallocate(file.as_raw_fd(), keep, offset, ROOM.cast_signed()) };
     let error = io::Error::last_os_error();
+    #[cfg(test)]
+    let (reserved, error) = match BEHIND_RESERVATION.take() {
+        Some(refused) => (-1, refused(file)),
+        None => (reserved, error),
+    };
+    // A file system can set the modification time before its allocation fails. `futimens` requires file
+    // ownership or appropriate privilege to set explicit timestamps.
+    let _ = file.set_times(times);
     match (reserved, error.raw_os_error()) {
-        (0, _) => {
-            // `futimens` refuses explicit times to a caller that can write the receipt and does not own it.
-            let _ = file.set_times(times);
-            Ok(())
-        }
-        (_, Some(libc::EOPNOTSUPP)) => Ok(()),
+        (0, _) | (_, Some(libc::EOPNOTSUPP)) => Ok(()),
         _ => Err(error),
     }
 }
@@ -1098,7 +1101,13 @@ thread_local! {
     static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_STILL_STORE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_END: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// After the calling thread's next `fallocate`, `room` uses the stored callback's error as the reservation
+    /// failure and treats `EOPNOTSUPP` as success.
+    static BEHIND_RESERVATION: std::cell::Cell<Option<Refused>> = const { std::cell::Cell::new(None) };
 }
+
+#[cfg(test)]
+type Refused = Box<dyn FnOnce(&File) -> io::Error>;
 
 #[cfg(test)]
 type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;

@@ -5228,3 +5228,43 @@ fn a_standing_receipt_that_a_run_opens_and_does_not_write_keeps_its_modification
          wrote no byte"
     );
 }
+
+#[test]
+fn a_standing_receipt_whose_reservation_fails_behind_a_moved_time_keeps_its_modification_time() {
+    let state = state("receipt-refused-time");
+    let receipt = state.join("receipt");
+    fs::write(&receipt, b"the previous run's receipt lines\n").unwrap();
+    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_501_600);
+    fs::File::options()
+        .write(true)
+        .open(&receipt)
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
+    let before = fs::metadata(&receipt).unwrap();
+    let seen = [libc::ENOSPC, libc::EOPNOTSUPP].map(|code| {
+        BEHIND_RESERVATION.set(Some(Box::new(move |file: &File| {
+            file.set_modified(earlier + Duration::from_secs(86_400))
+                .unwrap();
+            io::Error::from_raw_os_error(code)
+        })));
+        let opened = open(&receipt, &state).map(drop);
+        let reserved = BEHIND_RESERVATION.take().is_none();
+        let behind = fs::metadata(&receipt).unwrap();
+        (
+            reserved,
+            opened,
+            (behind.len(), behind.mtime(), behind.mtime_nsec()),
+        )
+    });
+    remove(&state);
+    let full = io::Error::from_raw_os_error(libc::ENOSPC);
+    let refused = format!("{} has no room for a first line: {full}", receipt.display());
+    let stood = (before.len(), before.mtime(), before.mtime_nsec());
+    assert_eq!(
+        seen,
+        [(true, Err(refused), stood), (true, Ok(()), stood)],
+        "(the open reached its reservation, the open's result, the receipt's length and modification time) \
+         for a reservation that moved the time by a day and then failed with ENOSPC, and with EOPNOTSUPP"
+    );
+}

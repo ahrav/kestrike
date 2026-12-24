@@ -8,7 +8,7 @@ use crate::soak::{
 use crate::storage::owner_fixture::{
     Device, QuiesceMode, SESSION, SimControl, SimDisk, TestPlatform, arena_on,
     heap_storage_limited_on, heap_storage_on, last_read, poison_maintenance, poison_shard,
-    set_clock, write_tokens,
+    read_tokens, set_clock, write_tokens,
 };
 use crate::storage::{
     BeginError, BufferArena, Disk, InvalidateError, LookupError, ReadRefusal, RefusalReason,
@@ -803,6 +803,93 @@ fn a_published_key_the_close_finds_no_way_to_read_back_within_its_patience_ends_
     );
     assert!(began.elapsed() >= patience, "{:?}", began.elapsed());
     drop(leases);
+}
+
+#[test]
+fn a_read_back_pass_delayed_past_its_patience_between_two_keys_submits_no_read_for_the_later_key() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (storage, arena) = fixture();
+    let patience = Duration::from_millis(200);
+    let config = SoakConfig {
+        patience,
+        body_cap: 1,
+        ..CONFIG
+    };
+    let (mut soak, control) = soak(&storage, &arena, config);
+    filled_alone(&mut soak, 0);
+    filled_alone(&mut soak, 1);
+    assert!(soak.witnesses().served, "premise: the volume served");
+    let before = read_tokens(&control).len();
+    let checks = Rc::new(Cell::new(0_u32));
+    let seen = Rc::clone(&checks);
+    crate::soak::AT_EXPIRY.set(Some(Box::new(move |head| {
+        if !head {
+            seen.set(seen.get() + 1);
+            if seen.get() == 2 {
+                std::thread::sleep(patience);
+            }
+        }
+    })));
+    let ended = soak.close();
+    crate::soak::AT_EXPIRY.take();
+    let reads = read_tokens(&control).len() - before;
+    assert!(
+        checks.get() >= 2,
+        "premise: the pass reached its second key, where the hook slept for the patience"
+    );
+    assert_eq!(
+        (reads, ended.failure),
+        (1, Some(SoakFailure::Inconclusive)),
+        "(the reads the close submitted, its failure): {}",
+        lifecycle(&ended)
+    );
+}
+
+#[test]
+fn a_read_back_read_whose_completion_waits_at_the_device_as_the_patience_passes_is_credited() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (storage, arena) = fixture();
+    let patience = Duration::from_millis(200);
+    let config = SoakConfig {
+        patience,
+        body_cap: 1,
+        ..CONFIG
+    };
+    let (mut soak, control) = soak(&storage, &arena, config);
+    filled_alone(&mut soak, 0);
+    assert!(soak.witnesses().served, "premise: the volume served");
+    let held = Rc::new(Cell::new(None));
+    let (holds, device) = (Rc::clone(&held), control.clone());
+    crate::soak::AT_READ_BACK.set(Some(Box::new(move || {
+        if holds.get().is_none() {
+            let token = last_read(&device).expect("premise: the read-back submitted its read");
+            device
+                .try_hold(token)
+                .expect("premise: the read is at the device");
+            holds.set(Some(token));
+        }
+    })));
+    let released = Rc::new(Cell::new(false));
+    let (holds, frees, device) = (Rc::clone(&held), Rc::clone(&released), control.clone());
+    crate::soak::AT_EXPIRY.set(Some(Box::new(move |head| {
+        if let (true, Some(token), false) = (head, holds.get(), frees.get()) {
+            device.release(token);
+            std::thread::sleep(patience);
+            frees.set(true);
+        }
+    })));
+    let ended = soak.close();
+    crate::soak::AT_READ_BACK.take();
+    crate::soak::AT_EXPIRY.take();
+    let line = lifecycle(&ended);
+    assert!(
+        released.get(),
+        "premise: the device released the read at a pass's head and the patience passed there: {line}"
+    );
+    assert_eq!(ended.failure, None, "{line}");
+    assert!(matches!(ended.closed, Closed::Drained(_)), "{line}");
 }
 
 #[test]

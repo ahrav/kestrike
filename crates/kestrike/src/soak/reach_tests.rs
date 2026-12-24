@@ -4184,6 +4184,22 @@ fn a_report_basis_close_behind_a_withdrawal_fails_withdrawn_with_no_record_to_re
 }
 
 #[test]
+fn a_report_basis_read_back_with_no_record_held_records_the_withdrawal_itself() {
+    report_basis(|mut soak, _| {
+        refused_write(&mut soak, None, AbortSite::Entry);
+        let held = soak.published.iter().flatten().count();
+        assert_eq!(held, 0, "premise: the run holds no record to read back");
+        assert!(soak.witnesses.served, "premise: the volume served");
+        assert_eq!(soak.failure(), None, "premise: no failure recorded yet");
+        let _ = soak.read_back();
+        let withdrawn = Some(SoakFailure::Withdrawn {
+            cause: Cause::Planned,
+        });
+        assert_eq!(soak.failure(), withdrawn);
+    });
+}
+
+#[test]
 fn a_report_basis_close_whose_poll_applies_a_write_a_withdrawal_refuses_fails_withdrawn_and_aborts_the_fill()
  {
     a_report_basis_close_behind_a_refused_write(AbortSite::Poll);
