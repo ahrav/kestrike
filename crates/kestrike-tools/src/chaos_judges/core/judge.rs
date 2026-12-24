@@ -867,7 +867,8 @@ fn judged(
     );
     // The script files the receipt of a judge fault and reports its verdict. With a receipt
     // requested and `arming.is_some()`, the allocator holds a reserve through the stage and
-    // releases it at the first refused allocation; `short()` reports that refusal after
+    // releases it at the first refused allocation on a thread outside `unyielding`; `short()`
+    // reports that refusal after
     // `decided` returns. During this decision a reservation receives the retry's error
     // and can return a judge fault with the evidence already read.
     let reserving = arming.is_some() && folder.is_some();
