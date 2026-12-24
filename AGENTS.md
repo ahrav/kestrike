@@ -264,6 +264,14 @@ Beside the section, three rules hold:
   The pre-push hook runs those cases on the pushed tips that need them; the
   `workspace` job runs them with every case of the crate once its workflow is
   enabled, and no CI job runs them until then.
+- Before pushing a change to the TLC runner's or judge's Rust modules under
+  `crates/kestrike-tools/src/tla_check/` and
+  `crates/kestrike-tools/src/judge_tlc/`, their tool roots, their cases, a
+  model or a base configuration under `tla/`, `verification/tlc/expected.json`
+  or another file they read
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
+  `cargo test -p kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::`.
+  The pre-push hook runs those cases on the pushed tips that need them.
 - Before pushing a change to the host stop controller's Rust modules, its cases,
   a file under `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, or
   another file they read ([the pre-push checks](docs/agents/ci.md#pre-push-checks)
