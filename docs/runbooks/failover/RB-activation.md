@@ -780,16 +780,13 @@ the deployment runs on AArch64.
     at a check of the metadata step in a drained tick, a tick whose pick ran with room, returned no completion and
     whose driver stated its queue empty (`Disk::drained`), on a valid sample of the platform's monotonic clock
     strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
-    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding. An accepted submit
-    leaves its command without a stamp, and the command takes as its stamp, once, the first valid sample at or
-    above the highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick
-    behind that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK
-    driver rings the doorbell of each queue entry written before it: it omits the awake time between the acceptance
-    and the stamp, a stall of the owner ahead of that poll included, can run short of the command's awake age and
-    never over it, and is no admission age. A failed sample, and a sample below that highest one, starts no count
-    and shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an
-    expiry and no finite time to a held exit holds, while the count of a stamped command is the next valid sample
-    less its stamp, so the time across failed samples counts in full at that check. The bound
+    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding. An accepted submit leaves its command without a stamp, and the
+    command takes as its stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step takes
+    in a drained tick behind that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK driver rings the doorbell
+    of each queue entry written before it: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can
+    run short of the command's awake age and never over it, and is no admission age. A failed sample, and a sample below that highest one, starts no count and
+    shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an expiry and no finite time to a held exit holds,
+    while the count of a stamped command is the next valid sample less its stamp, so the time across failed samples counts in full at that check. The bound
     assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
     reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
