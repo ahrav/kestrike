@@ -178,3 +178,39 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
         );
     }
 }
+
+#[test]
+fn the_soak_admits_no_mapping_of_a_single_reach_row_while_the_recovery_block_writes_the_atomic_root_alone()
+ {
+    use crate::failover::rollout::{Family, FormatSet};
+    let setup = Setup::new();
+    let single = [
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01), Reach::Instance),
+        (DeviceKind::Hdd, (0x1d0f, 0x8061), Reach::Attached),
+        (DeviceKind::Hdd, (0x1d0f, 0xcd02), Reach::Instance),
+    ];
+    let mut refused = Vec::new();
+    let mut opened = Vec::new();
+    for (kind, _, pci) in crate::bind::identities() {
+        let nvme = mapped(&setup, kind, pci);
+        match admitted(&nvme, crate::soak::store::reach(&nvme)) {
+            Ok(()) => opened.push((kind, pci)),
+            Err(Refused {
+                code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+                ..
+            }) => refused.push((kind, pci, reach)),
+            Err(other) => panic!("{kind} at {pci:04x?}: {other}"),
+        }
+    }
+    assert_eq!(
+        opened,
+        [(DeviceKind::Ebs, (0x1d0f, 0x8061))],
+        "outside the test entry the soak opens its store for the shared `ebs` row alone"
+    );
+    assert_eq!(
+        refused, single,
+        "a soak run over a single-reach row attaches a device whose root can take the sealed version, which the recovery block's write range does not declare"
+    );
+    let versions = FormatSet::current().versions(Family::RecoveryBlock);
+    assert_eq!(versions.writes, (0x8004, 0x8004));
+}
