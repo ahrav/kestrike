@@ -1161,12 +1161,18 @@ impl<'a> Zone<'a> {
         let wait = |entry: &VolumeEntry| {
             waits(entry) && (entry.shard, entry.volume) == (record.shard, record.active)
         };
-        let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
-        let displaces = (record.standby)
-            .is_some_and(|named| named != host && self.verdict(named) == HostEvidence::Live);
-        !displaces
-            || records.active.enrolled(host).is_none()
-            || report.is_some_and(|report| report.entries.iter().any(wait))
+        let entries = |host: Host| {
+            let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
+            report.map_or(&[][..], |report| &report.entries[..])
+        };
+        let waiting = |named: Host| {
+            let named_wait = |entry: &VolumeEntry| wait(entry) && entry.named == Some(true);
+            entries(named).iter().any(named_wait)
+        };
+        let displaces = (record.standby).is_some_and(|named| {
+            named != host && self.verdict(named) == HostEvidence::Live && !waiting(named)
+        });
+        !displaces || records.active.enrolled(host).is_none() || entries(host).iter().any(wait)
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
