@@ -98,21 +98,23 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
         let own = own_kib();
         exact_child::report(&format!("{OWN}{own}"));
         drop(std::hint::black_box(held));
-        if std::env::var_os(LARGER).is_some() {
+        let on = |mode: &str| std::env::var_os(mode).is_some_and(|value| value == "1");
+        if on(LARGER) {
             hold_in_a_child(own + 2 * WINDOW);
             let waited = peak_kib(libc::RUSAGE_CHILDREN);
             exact_child::report(&format!("{WAITED}{waited}"));
         }
-        if std::env::var_os(LIMITED).is_some() {
-            let none = libc::rlimit {
+        if on(LIMITED) {
+            let mut limit = libc::rlimit {
                 rlim_cur: 0,
-                rlim_max: libc::RLIM_INFINITY,
+                rlim_max: 0,
             };
-            // SAFETY: `setrlimit` reads one `rlimit` through a pointer to `none`.
-            assert_eq!(
-                unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const none) },
-                0
-            );
+            // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` fills before `setrlimit` reads it.
+            unsafe {
+                assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit), 0);
+                limit.rlim_cur = 0;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
+            }
         }
         return;
     }
@@ -126,6 +128,7 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
             ("PEAK_RSS_OWN", place.as_os_str()),
             ("PEAK_RSS_RUNNER", OsStr::new(runner)),
             (LARGER, OsStr::new("1")),
+            (LIMITED, OsStr::new("0")),
         ];
         let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
         let outcome = child.finish(Instant::now() + DEADLINE);
@@ -164,6 +167,8 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
     let variables = [
         ("PEAK_RSS_OWN", pipe.as_os_str()),
         ("PEAK_RSS_RUNNER", OsStr::new(&parent)),
+        (LARGER, OsStr::new("0")),
+        (LIMITED, OsStr::new("0")),
     ];
     let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
     let outcome = child.finish(Instant::now() + DEADLINE);
@@ -173,7 +178,8 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
     let variables = [
         ("PEAK_RSS_OWN", limited.as_os_str()),
         ("PEAK_RSS_RUNNER", OsStr::new(&parent)),
-        (LIMITED, OsStr::new("0")),
+        (LARGER, OsStr::new("0")),
+        (LIMITED, OsStr::new("1")),
     ];
     let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
     let outcome = child.finish(Instant::now() + DEADLINE);

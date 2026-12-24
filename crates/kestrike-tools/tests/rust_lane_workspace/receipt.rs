@@ -101,6 +101,50 @@ fn tree_row(process: &str, tree: i64, own: i64) -> String {
 }
 
 #[test]
+fn the_peak_bound_fails_on_an_empty_list_of_processes_where_the_script_s_list_passes() {
+    let Some(host) = tool::host() else { return };
+    let script = lane_script();
+    let bound = cut(&script, &["peak_bound"]);
+    let listed = &first(r"(?m)^UNIT_TEST_PROCESSES=\([^()]+\)$", &script)[0];
+    let record = [
+        "kestrike-0a1b",
+        "net_unit-6a7b",
+        "failover_unit-8c9d",
+        "storage_unit-0e1f",
+        "cell_unit-2a3b",
+    ]
+    .map(|process| row(process, 1024))
+    .concat();
+    for (processes, code, said) in [
+        (listed, 0, None),
+        (
+            "UNIT_TEST_PROCESSES=()",
+            1,
+            Some("scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES\n"),
+        ),
+    ] {
+        let lane = Lane::new();
+        made(&lane.path("evidence"));
+        new_file(&lane.path("evidence/peak-rss.txt"), record.as_bytes());
+        let fixture = lane.path("workspace");
+        tool::stand_in_peak(&fixture, &host, None);
+        let mut bash = lane.command("bash");
+        bash.current_dir(fixture).args(["-c", &format!(
+            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ :; }}\nLIBRARY_PEAK_MIB=64\nLIBRARY_TREE_PEAK_MIB=128\n{processes}\n{bound}\npeak_bound\n"
+        )]);
+        let judged = lane.run(bash);
+        assert_eq!(
+            (judged.code, judged.stderr.as_str()),
+            (Some(code), ""),
+            "{processes}: {judged:?}"
+        );
+        if let Some(said) = said {
+            assert_eq!(judged.stdout, said, "{processes}");
+        }
+    }
+}
+
+#[test]
 fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
     let Some(host) = tool::host() else { return };
     let script = lane_script();
@@ -155,6 +199,11 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         (
             "an own peak above its tree's",
             Some((tree_row("kestrike-0a1b", half, half + 1) + &within).into_bytes()),
+            1,
+        ),
+        (
+            "an own peak beside a signal's end",
+            Some((format!("kestrike-0a1b\tsignal 9\t{half}\t{half}\n") + &within).into_bytes()),
             1,
         ),
         (

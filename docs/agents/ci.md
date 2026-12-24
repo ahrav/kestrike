@@ -74,9 +74,12 @@ Pull requests and pushes to `main` run, in dependency order:
    A test executable of the `kestrike` crate that the runner started
    fixes glibc's trim threshold at 128 KiB at its start, behind which
    the process of `net_unit` read 2,257 and 2,357 MiB in two runs of
-   the whole executable and 2,517 MiB in one whole run of the lane on
-   2026-12-23, 1,579 MiB under the bound; the entry of the same date
-   under "Tests" holds that measurement.
+   the whole executable, which the entry of 2026-12-23 under "Tests"
+   holds, and 2,518 MiB, 1,578 MiB under the bound, in one whole run
+   of the lane on the same day. That run of the lane used four Cargo
+   jobs at the commit that added the setting, its record's row of
+   `net_unit` holds 2,577,500 KiB as the process's own peak, and it
+   ended at exit 1 on two other suites.
    Where
    `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain

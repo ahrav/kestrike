@@ -47,7 +47,10 @@ static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
-static LISTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*'[^']+'(?:\s+'[^']+')*\s*$"));
+static LISTED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"^[ \t\n]*'[^']+'(?:[ \t\n]+'[^']+')*[ \t\n]*$"));
+static RETURNED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?:^|[\r\n])UNIT_TEST_PROCESSES=\([^()]*\r[^()]*\)"));
 const SETTINGS: [&str; 4] = [
     "CONTRACT_CASE",
     "LIBRARY_PEAK_MIB",
@@ -89,12 +92,12 @@ struct Bounds {
 
 fn bounds(top: &Path) -> Result<Bounds, Fault> {
     let path = spelled(&top.join(LANE_SCRIPT));
-    let script = read_committed(&path, READ_LIMIT)
-        .and_then(|bytes| {
-            String::from_utf8(bytes)
-                .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
-        })
-        .map(crate::text::newlines)?;
+    let read = read_committed(&path, READ_LIMIT).and_then(|bytes| {
+        String::from_utf8(bytes)
+            .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
+    })?;
+    let returned = RETURNED.is_match(&read);
+    let script = crate::text::newlines(read);
     let missing = |name: &str| {
         Fault::new(
             "AttributeError",
@@ -126,12 +129,12 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
     let listed = PROCESSES
         .captures(&script)
         .ok_or_else(|| missing("UNIT_TEST_PROCESSES"))?;
-    if !LISTED.is_match(&listed[1]) {
+    if returned || !LISTED.is_match(&listed[1]) {
         return Err(Fault::new(
             "ValueError",
             format!(
                 "{LANE_SCRIPT} lists UNIT_TEST_PROCESSES in another form than patterns in single \
-                 quotes parted by white space"
+                 quotes parted by spaces, tabs or line feeds"
             ),
         ));
     }

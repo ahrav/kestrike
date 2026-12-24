@@ -277,7 +277,7 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
 #[test]
 fn a_process_list_in_another_form_than_single_quoted_patterns_is_a_fault() {
     let fault = "ValueError: scripts/rust-lane.sh lists UNIT_TEST_PROCESSES in another form than \
-                 patterns in single quotes parted by white space";
+                 patterns in single quotes parted by spaces, tabs or line feeds";
     let listed = "('replay-[0-9a-f]+' 'other-[0-9a-f]+')";
     assert_eq!(LANE.matches(listed).count(), 1);
     for other in [
@@ -286,8 +286,24 @@ fn a_process_list_in_another_form_than_single_quoted_patterns_is_a_fault() {
         "('replay-[0-9a-f]+' other-[0-9a-f]+)",
         "('replay-[0-9a-f]+''other-[0-9a-f]+')",
         "(replay)",
+        "('replay-[0-9a-f]+'\u{a0}'other-[0-9a-f]+')",
+        "('replay-[0-9a-f]+'\r'other-[0-9a-f]+')",
+        "('replay-[0-9a-f]+'\r\n'other-[0-9a-f]+')",
+        "('replay-[0-9a-f]+'\u{b}'other-[0-9a-f]+')",
     ] {
         let refused = declared("bounds-list", &LANE.replace(listed, other)).map(|_| ());
-        assert_eq!(refused, Err(fault.to_owned()), "{other}");
+        assert_eq!(refused, Err(fault.to_owned()), "{other:?}");
+    }
+    for parted in [
+        "('replay-[0-9a-f]+'\t'other-[0-9a-f]+')",
+        "(\n  'replay-[0-9a-f]+'\n  'other-[0-9a-f]+'\n)",
+    ] {
+        let bounds = declared("bounds-list", &LANE.replace(listed, parted))
+            .unwrap_or_else(|fault| panic!("{parted:?}: {fault}"));
+        assert_eq!(
+            bounds.processes,
+            ["replay-[0-9a-f]+", "other-[0-9a-f]+"],
+            "{parted:?}"
+        );
     }
 }
