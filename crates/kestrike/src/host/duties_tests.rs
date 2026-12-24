@@ -822,16 +822,24 @@ fn a_view_that_contradicts_the_tenure_stops_the_open_with_no_write() {
 }
 
 #[test]
-fn unbounded_suffix_limits_stop_the_open_before_any_request() {
-    for case in ["no queue", "no step"] {
+fn suffix_bounds_that_admit_no_log_stop_the_open_before_any_write() {
+    let region = crate::storage::warm_sim::region();
+    let cases = [
+        "no queue",
+        "no step",
+        "a margin below the widest span",
+        "a margin at the delta region",
+    ];
+    for case in cases {
         staged(|mut stage| {
-            let mut unbounded = bounds();
+            let mut refused = bounds();
             match case {
-                "no queue" => unbounded.limits.queue_blocks = 0,
-                _ => unbounded.step = 0,
+                "no queue" => refused.limits.queue_blocks = 0,
+                "no step" => refused.step = 0,
+                "a margin below the widest span" => refused.margin = 4,
+                _ => refused.margin = region,
             }
-            let (mut duties, calls) =
-                duties_with(&stage, MemLog::default(), volume_id(), unbounded);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), refused);
             let exit = serve_turns(&mut stage, 100, |owner, now| duties.turn(owner, now));
             assert_eq!(exit, Exit::Stopped);
             assert_eq!(duties.open, Open::Stopped, "{case}");
