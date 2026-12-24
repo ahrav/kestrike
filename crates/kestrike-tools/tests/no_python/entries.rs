@@ -1362,6 +1362,67 @@ fn a_range_above_the_cut_of_a_shallow_base_keeps_its_verdict() {
     assert_eq!(read(cloned(&repo, "above", &depth, &depth, &range)), judged);
 }
 
+/// A base's history may be cut at more than one commit, and a commit may then descend from
+/// one cut and stand below another. The base here joins `late`, the last commit of a line,
+/// with `early`, a commit of the same line below it; the commit between the two holds the
+/// file `old.py`, which `late` removes. The tip `below` is a child of that commit and removes
+/// the file as well, beside a note, so with the histories whole its range holds the tip alone
+/// and passes. A
+/// clone that fetches the base at depth two is cut at `late` and at `early`. Git then lists
+/// the commit between them in the range of `below`: it descends from `early`, and the whole
+/// history holds it below `late`. The range has no verdict, in the line that names that
+/// commit. A reader that takes a commit which descends from one cut commit for one above the
+/// cut reads it by its tree and reports `old.py` as this range's fault. The tip `above`, a
+/// child of the base, descends from both cut commits and keeps the verdict of the whole
+/// history, the line of its shell file: a reader that refuses each base which is cut at more
+/// than one commit gives it none.
+#[test]
+fn a_range_has_a_verdict_above_each_cut_of_its_base_and_none_below_one_of_them() {
+    let repo = passing("no-python-range-two-cuts");
+    repo.git(&["checkout", "-q", "--orphan", "line"]);
+    repo.commit(&[("notes.txt", "a\n")]);
+    let early = repo.commit(&[("notes.txt", "b\n")]);
+    let between = repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let late = repo.commit(NOTHING);
+    let tree = repo.git(&["rev-parse", &format!("{late}^{{tree}}")]);
+    let base = repo.git(&[
+        "commit-tree",
+        "-p",
+        &late,
+        "-p",
+        &early,
+        "-m",
+        "join",
+        &tree,
+    ]);
+    repo.git(&["branch", "base", &base]);
+    repo.git(&["checkout", "-q", "-b", "above", &base]);
+    let above = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    repo.git(&["checkout", "-q", "-b", "below", &between]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let below = repo.commit(&[("notes.txt", "c\n")]);
+    let depth = ["--depth", "2"];
+    let range = ["--commit", "below", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), passed(&below));
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {between} may stand below the cut, so the range has no verdict: fetch the base's \
+         history and run again\n"
+    );
+    let range = ["--commit", "origin/below", "--since", "base"];
+    assert_eq!(
+        read(cloned(&repo, "below", &[], &depth, &range)),
+        (Some(2), String::new(), refusal)
+    );
+    let fault = lines(&above, &["tools/helper.sh: the commit adds a shell file"]);
+    let judged = (Some(1), String::new(), fault);
+    let range = ["--commit", "above", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), judged);
+    let range = ["--commit", "origin/above", "--since", "base"];
+    assert_eq!(read(cloned(&repo, "above", &[], &depth, &range)), judged);
+}
+
 #[test]
 fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     let repo = passing("no-python-range-shell");
