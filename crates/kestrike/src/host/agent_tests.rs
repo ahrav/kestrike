@@ -5720,16 +5720,51 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
         tenure: tenured.tenure,
         ..own
     });
-    for (name, parked) in [
+    let retire = Status {
+        ended: Some(Ended::Retire),
+        ..unheld
+    };
+    let replacement = of(VolumeEntry {
+        role: Some(RecordedRole::Replacement),
+        ..own
+    });
+    let shape = crate::failover::report::tests::replacement_restarting().1[0];
+    assert_eq!(
+        (shape.role, shape.phase, shape.ended, shape.tenure),
+        (
+            Some(RecordedRole::Replacement),
+            Some(Phase::Parked),
+            Some(Ended::Retire),
+            None
+        )
+    );
+    assert_eq!(shape.recovery.outcome, own.recovery.outcome);
+    assert_eq!(shape.recovery.check, own.recovery.check);
+    let restarting = Status {
+        ended: shape.ended,
+        entry: Some(VolumeEntry {
+            volume: own.volume,
+            shard: own.shard,
+            ..shape
+        }),
+        ..unheld
+    };
+    let rows = [
         ("entryless", entryless),
         ("suffix-only", suffix_only),
         ("tenured", tenured),
         ("another volume's entry", another_volume),
         ("another shard's entry", another_shard),
         ("an entry that keeps a tenure", entry_tenured),
-    ] {
-        assert!(health(&named, &[parked], 10 * grace), "{name}: exempt");
-    }
+        ("the label retire", retire),
+        ("a replacement's entry", replacement),
+        ("the report's replacement-restarting shape", restarting),
+    ];
+    let silent: Vec<&str> = (rows.iter())
+        .filter(|(_, parked)| !health(&named, &[*parked], 10 * grace))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(silent, [""; 0], "each row is exempt at ten graces");
     let mut agent = synced(&named, &[unheld]);
     let mut now = 0;
     while now <= 2 * grace {
