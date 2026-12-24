@@ -8,7 +8,8 @@ use std::path::Path;
 use super::records::read_json_bounded;
 use super::steps::{STEPS, step_minutes};
 use super::{
-    Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, envelope, envelope_text,
+    Accel, ArchiveRows, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, envelope,
+    envelope_text,
 };
 use crate::args::{
     Commands, Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, Word, any, integer,
@@ -27,10 +28,13 @@ const HELP: Opt = Opt {
 };
 macro_rules! option {
     ($name:literal, $check:ident) => {
+        option!($name, $check, true)
+    };
+    ($name:literal, $check:ident, $required:literal) => {
         Opt {
             names: &[$name],
             kind: Kind::Value {
-                required: true,
+                required: $required,
                 check: $check,
             },
         }
@@ -52,6 +56,8 @@ const ASAN: &[Opt] = &[
     option!("--llvm", any),
     option!("--build-minutes", integer_check),
     option!("--run-minutes", integer_check),
+    option!("--archive-rows", any, false),
+    option!("--archive-rows-sha256", any, false),
 ];
 const QEMU: &[Opt] = &[
     HELP,
@@ -71,6 +77,8 @@ const QEMU: &[Opt] = &[
     option!("--backing-mib", integer_check),
     option!("--handshake-minutes", integer_check),
     option!("--run-minutes", integer_check),
+    option!("--archive-rows", any, false),
+    option!("--archive-rows-sha256", any, false),
 ];
 
 fn accel(value: &Text) -> Result<(), String> {
@@ -87,10 +95,25 @@ fn accel(value: &Text) -> Result<(), String> {
         })
 }
 
-fn arguments(domain: Domain, values: Values) -> Args {
+fn arguments(domain: Domain, values: Values) -> Result<Args, Refusal> {
     let field = |name| Text::from_os(values.get(name).expect("each envelope option is required"));
     let number = |name| integer(&field(name)).expect("the option reader checked the integer");
-    match domain {
+    let archive_rows = match (
+        values.get("--archive-rows"),
+        values.get("--archive-rows-sha256"),
+    ) {
+        (Some(path), Some(measured)) => Some(ArchiveRows {
+            path: Text::from_os(path),
+            measured: Text::from_os(measured),
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(Refusal::Sentence(Text::from(
+                "a run names --archive-rows and --archive-rows-sha256 together, and this run names one",
+            )));
+        }
+    };
+    Ok(match domain {
         Domain::Asan => Args::Asan(AsanArgs {
             record: field("--record"),
             bindings: field("--bindings"),
@@ -100,6 +123,7 @@ fn arguments(domain: Domain, values: Values) -> Args {
             compilers: field("--compilers"),
             configure: field("--configure"),
             archives: field("--archives"),
+            archive_rows,
             lineage: field("--lineage"),
             runtime: field("--runtime"),
             rustc: field("--rustc"),
@@ -109,6 +133,7 @@ fn arguments(domain: Domain, values: Values) -> Args {
         }),
         Domain::Qemu => Args::Qemu(QemuArgs {
             artifact: field("--artifact"),
+            archive_rows,
             compilers: field("--compilers"),
             configure: field("--configure"),
             lineage: field("--lineage"),
@@ -128,7 +153,7 @@ fn arguments(domain: Domain, values: Values) -> Args {
             handshake_minutes: number("--handshake-minutes"),
             run_minutes: number("--run-minutes"),
         }),
-    }
+    })
 }
 
 fn measurement(top: &Path, lane: Domain) -> Text {
@@ -142,9 +167,9 @@ fn measurement(top: &Path, lane: Domain) -> Text {
 fn usage(word: &str, options: &[Opt]) -> String {
     let mut usage = format!("usage: {TOOL} {word} [-h]");
     for opt in &options[1..] {
-        usage.push(' ');
-        usage.push_str(opt.names[0]);
-        usage.push_str(" VALUE");
+        let required = matches!(opt.kind, Kind::Value { required: true, .. });
+        let (open, close) = if required { ("", "") } else { ("[", "]") };
+        usage.push_str(&format!(" {open}{} VALUE{close}", opt.names[0]));
     }
     usage
 }
@@ -263,7 +288,7 @@ fn execute(argv: &[OsString], top: &Path, run: &Run) -> Parsed<Result<Value, Ref
         .map(|(index, values)| {
             let domain = Domain::from_name(words[index].word).expect("minutes has its own reader");
             let path = measurement(top, domain);
-            envelope(&arguments(domain, values), top, run, &path)
+            envelope(&arguments(domain, values)?, top, run, &path)
         })
 }
 
