@@ -13,7 +13,7 @@ use crate::classes;
 use crate::paths;
 use crate::python;
 use crate::quint_check::case::property_repr;
-use crate::quint_check::dispatch::read_opened;
+use crate::quint_check::dispatch::{no_room, read_opened};
 use crate::quint_check::forms::mutated;
 use crate::quint_check::{Case, Command, FIXTURE_LIMIT, Refusal};
 use crate::text::strip_str;
@@ -126,17 +126,24 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
 /// before storing the first excess slice. It returns `<case>: out of memory for the model's lines`
 /// if the line table cannot reserve space for another slice.
 fn table<'t>(text: &'t str, case: &str) -> Result<Vec<&'t str>, Refusal> {
-    let refused = |reason: &str| Refusal(format!("{case}: {reason}"));
-    let mut lines = Vec::new();
-    for line in text.split('\n') {
-        if lines.len() == LINES {
-            return Err(refused(&format!("the model holds more than {LINES} lines")));
+    let filled = || {
+        let mut lines = Vec::new();
+        for line in text.split('\n') {
+            if lines.len() == LINES {
+                return Err(true);
+            }
+            lines.try_reserve(1).map_err(|_| false)?;
+            lines.push(line);
         }
-        let reserved = lines.try_reserve(1);
-        reserved.map_err(|_| refused("out of memory for the model's lines"))?;
-        lines.push(line);
-    }
-    Ok(lines)
+        Ok(lines)
+    };
+    filled().map_err(|long| {
+        if long {
+            return Refusal(format!("{case}: the model holds more than {LINES} lines"));
+        }
+        no_room();
+        Refusal(format!("{case}: out of memory for the model's lines"))
+    })
 }
 
 pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal> {

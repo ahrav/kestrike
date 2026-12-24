@@ -350,3 +350,36 @@ fn a_model_read_that_finds_no_room_ends_the_listing_with_a_status_of_its_own() {
     std::fs::remove_file(joins).expect("the model is removed");
     assert_eq!(run(&scratch.0, &named), 2);
 }
+
+#[test]
+fn a_line_table_that_finds_no_room_ends_the_listing_with_the_no_room_status() {
+    use crate::heap::{limited, refusals};
+    use crate::paths::tests::Scratch;
+    const ROOM: usize = 3 << 20;
+    let scratch = Scratch::new("listing-no-table");
+    let models = scratch.0.join("quint");
+    std::fs::create_dir(&models).expect("the models' directory is made");
+    let padded = |name: &str, lines: usize| {
+        let text = std::fs::read_to_string(top().join("quint").join(name));
+        let text = text.expect("the model reads") + &"\n".repeat(lines);
+        std::fs::write(models.join(name), text).expect("the model is written");
+    };
+    for entry in std::fs::read_dir(top().join("quint")).expect("the models list") {
+        let name = entry.expect("the models list").file_name();
+        padded(name.to_str().expect("a model's name is UTF-8"), 0);
+    }
+    let families = [
+        ("standbys.qnt", "standbys-safety"),
+        ("tenure.qnt", "tenure-safety"),
+    ];
+    for (model, case) in families {
+        let named = words(&["--case", case]);
+        padded(model, 140_000);
+        let unroomed = refusals(|| limited(ROOM, || run(&scratch.0, &named)));
+        assert_eq!(unroomed, (NO_ROOM, 1), "{case}");
+        padded(model, 300_000);
+        crate::quint_check::dispatch::no_room();
+        assert_eq!(run(&scratch.0, &named), 2, "{case}: a model past the bound");
+        padded(model, 0);
+    }
+}
