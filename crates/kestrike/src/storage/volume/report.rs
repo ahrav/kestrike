@@ -112,6 +112,7 @@ pub struct WarmReport {
     pub cause: Option<LoadCause>,
     /// `reason` can hold a `ClockReason` only when `cause` is `Some(LoadCause::Clock)`.
     pub reason: Option<ClockReason>,
+    /// `cold_root` records the cold attach decision and can be `false` even when the warm root gate passes.
     pub cold_root: bool,
 }
 

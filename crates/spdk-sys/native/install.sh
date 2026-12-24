@@ -92,7 +92,10 @@
 # accepts the DPDKBUILD_FLAGS line with ` -Dplatform=v2` appended), `Compilers` (the
 # `.comment` entries of every static archive in LIBDIR), `Configure` (the
 # configure text's sha256) and one `Archive` line per static archive in
-# LIBDIR.
+# LIBDIR. It also writes DIR/native-archive-rows.txt, the `Archive` lines in
+# output order with one line feed after each line. The SHA-256 of that file
+# is the `archives_sha256` of an artifact reference (docs/agents/ci.md, the
+# QEMU lane).
 #
 # `normalize` prints each target LINE with its first `-I` token other than
 # `-Inative` replaced by `-I<includedir>`, one per line.
@@ -177,7 +180,7 @@ build_inputs() {
 }
 
 measure() (
-  local libdir=$1 includedir=$2 dir=$3 patchset inputs configure archives compilers
+  local libdir=$1 includedir=$2 dir=$3 patchset inputs configure archives compilers rows staged
   { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
       && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
     > "$dir/native-configure.txt" || die "the install records no configure settings"
@@ -192,8 +195,13 @@ measure() (
   compilers=$( (cd -P -- "$libdir" && readelf -p .comment ./*.a 2>/dev/null) | sed -n 's/^ *\[ *[0-9]*\] *//p' \
     | LC_ALL=C sort -u | paste -sd';') || die "measuring the static archives in $libdir"
   [ -n "$compilers" ] || die "the native archives name no compiler"
-  printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure"
-  sed 's/^/Archive: /' <<<"$archives"
+  rows=$(sed 's/^/Archive: /' <<<"$archives") || die "composing the archive rows of $libdir failed"
+  # If native-archive-rows.txt is a symlink, the rename replaces the symlink and preserves the target's contents.
+  staged=$dir/native-archive-rows.txt.staged
+  { rm -f -- "$staged" && (set -o noclobber && printf '%s\n' "$rows" > "$staged") \
+    && mv -fT -- "$staged" "$dir/native-archive-rows.txt"; } \
+    || { rm -f -- "$staged"; die "writing $dir/native-archive-rows.txt failed"; }
+  printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure" "$rows"
 )
 
 normalize_include_root() {
