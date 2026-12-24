@@ -47,9 +47,9 @@ pub(crate) fn spawned(command: &mut Command) -> io::Result<Output> {
 }
 
 /// [`spawned`], calling `waiting` once ahead of its first wait: for `SPAWNING`, which another spawn or a
-/// `Counted::new` in progress holds, or for a held scratch directory. `waiting` runs with `SPAWNING` free ahead of
-/// the first and held ahead of the second, so it returns at once: it takes no [`Counted`], starts no spawn and
-/// waits for no thread that does.
+/// `Counted::new` in progress holds, or for a held scratch directory. `waiting` runs with `SPAWNING` not held by
+/// this call ahead of the first and held by it ahead of the second, so it returns at once: it takes no
+/// [`Counted`], starts no spawn and waits for no thread that does.
 fn spawned_noting(command: &mut Command, waiting: impl FnOnce()) -> io::Result<Output> {
     use std::time::{Duration, Instant};
     let mut waiting = Some(waiting);
