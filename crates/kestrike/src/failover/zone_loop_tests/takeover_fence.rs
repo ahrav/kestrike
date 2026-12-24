@@ -1977,8 +1977,8 @@ fn a_standby_bound_through_the_directory_to_the_owner_s_instance_takes_no_fence(
 /// A bystander's recorded attach pair keeps it eligible for lookup after `EventKind::Detach` or
 /// `EventKind::Force`, and the directory names its instance. When the owner entry binds the bystander's instance,
 /// the nominated fence returns `Alarm(Binding)` for `Step::End`, the owner entry stays live at `seq`, and the
-/// bystander's detach call count stays at zero. When the entry binds the owner's own instance, `Step::End`
-/// advances.
+/// bystander's detach call count stays at zero. When the entry binds the owner's own instance, the owner entry
+/// stays live at `seq` and the bystander's `ReleaseAttach` returns `Alarm(Fence)`.
 #[test]
 fn an_owner_instance_a_paired_bystander_holds_through_the_directory_behind_its_marker_takes_no_fence()
  {
@@ -2017,7 +2017,13 @@ fn an_owner_instance_a_paired_bystander_holds_through_the_directory_behind_its_m
                 outcomes.extend(nominated_tick(&mut cell, standby, FRESH_US).1);
             }
             let ended = outcomes.iter().any(advanced_end(owner));
-            assert_eq!(ended, !shares, "{marker:?}, shares {shares}: {outcomes:?}");
+            assert!(!ended, "{marker:?}, shares {shares}: {outcomes:?}");
+            assert_eq!(cell.volume(1).live(owner), Some(seq));
+            let unmarked = |outcome: &Outcome| {
+                matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == third)
+                    && outcome.verdict == Verdict::Alarm(Reason::Fence)
+            };
+            assert!(outcomes.iter().any(unmarked), "{marker:?}: {outcomes:?}");
             if shares {
                 let refused = |outcome: &Outcome| {
                     matches!(outcome.step, Step::End { host, .. } if host == owner)

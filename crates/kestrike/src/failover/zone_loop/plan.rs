@@ -1864,17 +1864,38 @@ impl<'a> Zone<'a> {
         let others = others
             .into_iter()
             .filter(|&host| runs && host != owner && host != standby);
-        let hosts = core::iter::once(owner).chain(others);
+        let hosts: Vec<Host> = core::iter::once(owner).chain(others).collect();
+        let held = hosts.iter().any(|&host| self.unmarkable(records, host));
         hosts
-            .filter_map(|host| self.fence(records, (standby, host), deposes))
+            .into_iter()
+            .filter_map(|host| self.fence(records, (standby, host), (deposes, held)))
             .collect()
+    }
+
+    fn unmarkable(&self, records: &ShardRecords, host: Host) -> bool {
+        let volume = &records.active;
+        let Some((_, event)) = volume.latest(host) else {
+            return false;
+        };
+        let shared = || reconcile::owner_shares_instance(volume, host, &self.peers);
+        let listed = || self.view.directory.host(host);
+        match event.kind {
+            EventKind::Attach => {
+                let binds = event.instance.is_some()
+                    || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
+                !binds || shared()
+            }
+            EventKind::Ended => event.instance.is_none() || shared(),
+            EventKind::Detach | EventKind::Force => !volume.fenced(host),
+            EventKind::Gone => false,
+        }
     }
 
     fn fence(
         &mut self,
         records: &ShardRecords,
         (standby, host): (Host, Host),
-        deposes: bool,
+        (deposes, held): (bool, bool),
     ) -> Option<Step> {
         let record = &records.record;
         let volume = &records.active;
@@ -1901,7 +1922,8 @@ impl<'a> Zone<'a> {
         let full = || !reconcile::mark_room(volume, (standby, host), own, peers, listing);
         let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
         let lapsed = self.lapsed.contains(&shard) && marked(records).is_none();
-        let awaits = flip_awaits(records) && !lapsed;
+        let behind = host != record.owner && volume.deposed(record.owner).is_some();
+        let awaits = flip_awaits(records) && !lapsed && !behind;
         match event.kind {
             EventKind::Attach if awaits => {
                 if deposes && self.stalled.contains(&shard) {
@@ -1918,6 +1940,7 @@ impl<'a> Zone<'a> {
                 None
             }
             EventKind::Attach if deposes && !attached() => None,
+            EventKind::Attach if deposes && binds && held => None,
             EventKind::Attach if deposes && binds => Some(Step::End { shard, host }),
             EventKind::Attach if deposes => {
                 self.refused.push(Step::End { shard, host });

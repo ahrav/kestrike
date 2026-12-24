@@ -142,6 +142,12 @@ fn the_fence_marks_the_owner_an_ended_holder_and_an_attached_standby_before_the_
     let done = take_over(&cell, &table, (standby, c_pair), &local).expect("C's takeover");
     assert_eq!(cell.shard(1).owner, standby);
     assert_eq!(holders(&table), [c_pair], "the preempt named X's key");
+    let registered: Vec<Pair> = table.borrow().entries.iter().map(|e| e.pair).collect();
+    assert_eq!(
+        registered,
+        [a_pair, c_pair, y_pair],
+        "the preempt removed X's registration alone"
+    );
     assert!(invalidate(&cell, done), "C's INVALIDATE is acknowledged");
     table
         .borrow_mut()
@@ -191,6 +197,7 @@ fn behind_a_successor_that_stops_after_its_cas_the_loop_designates_a_fresh_host_
         owner,
         standby,
         volume,
+        c_pair,
         ..
     } = roles;
     let third = free_host(&cell, &[]);
@@ -236,6 +243,12 @@ fn behind_a_successor_that_stops_after_its_cas_the_loop_designates_a_fresh_host_
         take_over(&cell, &table, (fresh, d_pair), &local).expect("the fresh host's takeover");
     assert_eq!(cell.shard(1).owner, fresh);
     assert_eq!(holders(&table), [d_pair], "the preempt named A's key");
+    let registered: Vec<Pair> = table.borrow().entries.iter().map(|e| e.pair).collect();
+    assert_eq!(
+        registered,
+        [c_pair, b_pair, d_pair],
+        "the preempt removed A's registration alone"
+    );
     assert!(
         invalidate(&cell, done),
         "the fresh host's INVALIDATE is acknowledged"
@@ -287,11 +300,17 @@ fn a_displaced_host_on_the_standby_s_instance_alarms_binding_and_fence_from_the_
     assert_eq!(cell.volume(1).live(third), Some(seq));
     assert_eq!(detach_calls(&cell, standby), 0);
     assert!(
-        cell.volume(1).fenced(owner),
-        "the owner's fence ran beside it"
+        cell.volume(1).live(owner).is_some() && detach_calls(&cell, owner) == 0,
+        "the owner stays attached beside a host the fence cannot end"
     );
-    let unmarked = cell.volume(1).fenced_beside(standby);
-    assert_eq!(unmarked, Err(Unmarked::Host(third)));
+    plant_volume(&cell, 1, |held| {
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = Some(instance(third.get()));
+    });
+    attachments(&mut cell).push(instance(third.get()).as_str().to_owned());
+    let both = |cell: &Cell| cell.volume(1).fenced(owner) && cell.volume(1).fenced(third);
+    run(&mut cell, Some(standby), TICKS, both);
+    assert!(both(&cell), "the fence ends both once the binding is clear");
     cell.clean();
 }
 
@@ -303,10 +322,12 @@ fn a_displaced_host_whose_end_has_no_instance_to_bind_alarms_binding_and_fence_f
     let fourth = free_host(&cell, &[third]);
     let seq = planted(&cell, third, EventKind::Attach, None);
     planted(&cell, fourth, EventKind::Ended, Some(third));
+    let owner = cell.shard(1).owner;
     let seen = past_the_bound(&mut cell, standby);
     binding_then_fence(&cell, &seen, third);
     assert_eq!(cell.volume(1).live(third), Some(seq));
     assert_eq!(detach_calls(&cell, third), 0);
+    assert!(cell.volume(1).live(owner).is_some() && detach_calls(&cell, owner) == 0);
     cell.clean();
 }
 
@@ -341,9 +362,11 @@ fn an_entry_that_takes_no_mark_alarms_fence_by_its_host_while_the_fence_runs() {
             seen.iter().any(|(_, outcomes)| outcomes.iter().any(of))
         };
         assert!(!stepped(&quiet), "{row}: {quiet:?}");
-        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
-            cell.volume(1).fenced(owner)
-        });
+        let seen = run(&mut cell, Some(standby), 40, |_| false);
+        assert!(
+            cell.volume(1).live(owner).is_some() && detach_calls(&cell, owner) == 0,
+            "{row}: the owner stays attached beside an entry that takes no mark"
+        );
         let release = |outcome: &Outcome| {
             matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == third)
                 && outcome.verdict == Verdict::Alarm(Reason::Fence)
@@ -363,9 +386,10 @@ fn an_entry_that_takes_no_mark_alarms_fence_by_its_host_while_the_fence_runs() {
         };
         assert_eq!(own(&held), own(&before), "{row}");
         assert_eq!(detach_calls(&cell, third), 0, "{row}");
+        assert!(!held.fenced(third), "{row}");
         assert_eq!(
             held.fenced_beside(standby),
-            Err(Unmarked::Host(third)),
+            Err(Unmarked::Host(owner)),
             "{row}"
         );
         cell.clean();
@@ -711,5 +735,58 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
         ([(true, false); 2], [true; 2]),
         "the survey behind the abandon ends both attaches: {rows:?}"
     );
+    cell.clean();
+}
+
+#[test]
+fn behind_the_owner_s_mark_a_named_spare_defers_no_mark_of_a_second_displaced_host() {
+    use super::replace::{lost_zone, named};
+    use super::takeover_fence::{awaits_flip, fence_steps};
+    let (mut cell, _) = lost_zone();
+    let owner = cell.shard(1).owner;
+    let standby = cell.shard(1).standby.unwrap();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    cell.drops = false;
+    named(&mut cell);
+    for marked in [false, true] {
+        plant_volume(&cell, 1, |held| {
+            for host in [owner, third] {
+                let entry = held
+                    .events
+                    .iter_mut()
+                    .rfind(|entry| entry.host == host && entry.kind != EventKind::Detach);
+                let entry = entry.unwrap();
+                entry.kind = EventKind::Ended;
+                entry.instance = Some(instance(host.get()));
+            }
+            if marked {
+                held.push(EventKind::Detach, owner, ERA).unwrap();
+            }
+        });
+        attachments(&mut cell).retain(|row| {
+            row != instance(owner.get()).as_str() && row != instance(third.get()).as_str()
+        });
+        assert!(
+            awaits_flip(&cell),
+            "marked {marked}: the spare awaits its flip"
+        );
+        let entry = nomination(&cell, FRESH_US);
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert_eq!(
+            fence_steps(&survey, third),
+            (false, marked),
+            "marked {marked}: {:?}",
+            survey.plan()
+        );
+        assert_eq!(
+            fence_steps(&survey, owner),
+            (false, false),
+            "marked {marked}"
+        );
+    }
     cell.clean();
 }
