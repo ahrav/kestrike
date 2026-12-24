@@ -210,8 +210,8 @@ measure of a clean stop in runs: the start commit predates the merges of `main` 
 the start form against a run on the head form would measure those merges beside the join. That measure's base
 is the second parent of the head's last merge of the commit it lands on, `main` with the changes that land ahead
 of it, the commit that the head was last brought up
-to, built from its own tree. The
-command `git merge-base HEAD origin/main` names that commit ahead of the landing and behind a fetch of
+to, built from its own tree: `f9ce5c094a86f745ae672dae123e4a35089a66a4` at the head that holds this text. The
+command `git merge-base HEAD origin/main` names the same commit ahead of the landing and behind a fetch of
 `origin` whose `main` holds that commit: before such a fetch it can name an older commit of `main`, and behind the
 landing it names the head itself. The measure's stop time is the saturation's `end_us` to the restart's
 `begin_us` of the run's samples file, less
