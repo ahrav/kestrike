@@ -2354,7 +2354,9 @@ and closes on one line, and it refuses:
   it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
   marks and the quote marks among them, is empty, opens with `#` or is such a line of `=`, `-`,
   `*` or `_`, the next line that holds text opens one, since a page ends an empty list item,
-  an empty quote, a heading, a thematic break and a line under a heading with the line. Inside a link's parentheses it also
+  an empty quote, a heading, a thematic break and a line under a heading with the line. The
+  line below a thematic break that opens its line behind at most three spaces opens a text as
+  the line below a heading does, so a quote behind a list mark there keeps its link. Inside a link's parentheses it also
   refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
   parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
   `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a

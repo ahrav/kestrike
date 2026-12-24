@@ -753,6 +753,16 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "[]",
         ),
         (
+            "ruled-second.md",
+            "***\n2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "underlined-second.md",
+            "Title\n---\n2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
             "quoted-in-item.md",
             "> - > x\nSee [the\n> step](RB-x.md#the-gate-holds).\n",
             "[]",

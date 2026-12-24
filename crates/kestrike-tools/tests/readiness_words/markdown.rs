@@ -181,7 +181,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         let begins = begins(line);
         let ends = match begins {
             Some(Begins::Quote) => !brackets.quoted || marks_alone(line),
-            Some(Begins::Heading | Begins::Block) => true,
+            Some(Begins::Heading | Begins::Break | Begins::Item) => true,
             None => blank,
         };
         if ends {
@@ -213,7 +213,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
                 .into_iter()
                 .map(|found| offset + found.start..offset + found.end),
         );
-        if begins == Some(Begins::Heading) {
+        if matches!(begins, Some(Begins::Heading | Begins::Break)) {
             brackets = Brackets::default();
         } else if line.bytes().find(|byte| !CONTAINER.contains(byte)) == Some(b'#') {
             brackets.carried = brackets.open;
@@ -242,8 +242,10 @@ fn run(bytes: &[u8], mark: u8) -> usize {
 enum Begins {
     /// An ATX heading, whose own text ends with its line.
     Heading,
-    /// A thematic break, or a list item that can interrupt a paragraph.
-    Block,
+    /// A thematic break, which ends with its line.
+    Break,
+    /// A list item that can interrupt a paragraph.
+    Item,
     /// A quote mark. It ends the paragraph where no line of the paragraph above it opens with
     /// one, and a line behind it with no quote mark can continue the quote's paragraph.
     Quote,
@@ -263,14 +265,12 @@ fn begins(line: &str) -> Option<Begins> {
     if (1..=6).contains(&hashes) && (spaced(hashes) || hashes == bytes.len()) {
         return Some(Begins::Heading);
     }
-    let inked: Vec<u8> = bytes
-        .iter()
-        .copied()
-        .filter(|byte| !matches!(byte, b' ' | b'\t'))
-        .collect();
-    if inked.len() >= 3 && b"*-_".contains(&inked[0]) && inked.iter().all(|&byte| byte == inked[0])
+    let mut inked = bytes.iter().filter(|byte| !matches!(byte, b' ' | b'\t'));
+    if let Some(mark @ (b'*' | b'-' | b'_')) = inked.next()
+        && inked.clone().all(|byte| byte == mark)
+        && inked.count() >= 2
     {
-        return Some(Begins::Block);
+        return Some(Begins::Break);
     }
     let digits = bytes
         .iter()
@@ -287,7 +287,7 @@ fn begins(line: &str) -> Option<Begins> {
         _ => return None,
     };
     (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty())
-        .then_some(Begins::Block)
+        .then_some(Begins::Item)
 }
 
 /// `marks_alone` returns `true` where a page reads `line` as a blank line of a quote: quote
