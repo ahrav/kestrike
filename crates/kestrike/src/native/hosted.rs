@@ -1462,6 +1462,11 @@ impl Streams {
     }
 }
 
+pub(super) fn timely<T>(until: Instant, job: impl FnOnce() -> T) -> Option<T> {
+    let _ = until;
+    Some(job())
+}
+
 /// Runs `job` on a helper thread and waits at most `bound` for what it
 /// returns. A job that has not returned by then is left running and is
 /// never joined: it keeps what it was given, and the process's exit ends
@@ -1471,15 +1476,16 @@ fn within<T: Send + 'static>(
     bound: Duration,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
+    let until = Instant::now().checked_add(bound)?;
     let (done, returned) = mpsc::sync_channel(1);
     let helper = std::thread::Builder::new().name(format!("{PROGRAM}-lines"));
     let job = move || {
         // The waiting thread may have gone on: its end of the channel is closed then.
-        let _ = done.send(job());
+        let _ = done.send(timely(until, job));
     };
     // The thread's handle is dropped unjoined.
     helper.spawn(job).ok()?;
-    returned.recv_timeout(bound).ok()
+    returned.recv_timeout(bound).ok().flatten()
 }
 
 /// Writes `line`, which ends with its line feed, to the stream `slot`
