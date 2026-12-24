@@ -12,7 +12,7 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | review a change | [REVIEW.md](REVIEW.md) |
 | learn what a write keeps across a crash, a host loss and a handoff, and which storage assumptions that rests on | [docs/durability-guarantees.md](docs/durability-guarantees.md) and [docs/storage-assumptions.md](docs/storage-assumptions.md) |
 | operate a host | [docs/runbooks/failover/README.md](docs/runbooks/failover/README.md) |
-| run a client host's unit | [docs/client-host.md](docs/client-host.md), which gives the unit, its size words, hugepages and directories, and what each line of a start and of `check` asks |
+| run a client host's unit | [docs/client-host.md](docs/client-host.md), which gives the unit, its size words, hugepages and directories, and what the common lines of a start and of `check` ask |
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
@@ -85,9 +85,10 @@ The commands above give a build no source revision. Each of the five programs
 of the second command then answers `--version` with `unrecorded` in the
 revision's place, names `KESTRIKE_SOURCE_REVISION` on the error stream and
 exits 1. The help of `kestrike-bind`, `crates/kestrike/help/kestrike-bind.md`,
-gives the lines that read the checkout's revision and hand it to the build in
-that variable; behind them, the second command gives five programs that print
-the revision and exit 0.
+gives the lines that read the checkout's revision into the shell variable
+`revision`, and its own build command takes it as
+`KESTRIKE_SOURCE_REVISION="$revision"`. The second command above behind those
+lines and that prefix gives five programs that print the revision and exit 0.
 
 ## A first result without a device
 

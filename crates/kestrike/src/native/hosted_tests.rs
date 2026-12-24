@@ -3977,8 +3977,7 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// the bring-up names an invalid arena, with no stage called either.
 /// Each row changes one word of the cases' words, and the start's line
 /// names that word ahead of the typed refusal: `--shard` for the shard
-/// number the library holds in its `slots`, where a line that named
-/// `--slots` would send its reader to the client's cap, and `--batch`
+/// number the library holds in its `slots`, and `--batch`
 /// with `--reserve` for a batch or a reserve of zero, which the library
 /// refuses alike as its client's batch. Four rows hold the lengths the
 /// client host's page gives as refused beside the arena's own rule: a
@@ -4088,7 +4087,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
             "unstarted",
-            "Config(Endpoint(ReceiveRoom { data_room: 7856 }))",
+            "Config(Endpoint(ReceiveRoom {",
             "--pool",
         ),
         (

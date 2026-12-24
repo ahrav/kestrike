@@ -1766,7 +1766,7 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     })
 }
 
-/// The opening of the line of a start that the hosted configuration's checks refused: the word of the start whose value [`Start::hosted`] puts into the field the refusal names. The refusal names a field of the library's configuration, and two of those names read as another word of the program than the one at fault: the library's `slots` holds the shard number `--shard` gives, where `--slots` is the client's cap, and its client's batch is `--batch` held under `--reserve`, so a reserve of zero is refused as that batch. `None` for a start that was already up, for the mappings, whose refusal names its file, and for a field no word gives, whose value is the program's own.
+/// The opening of the line of a start that the hosted configuration's checks refused: the word of the start whose value [`Start::hosted`] puts into the field the refusal names. The refusal names a field of the library's configuration, and two of those names read as another word of the program than the one at fault: the library's `slots` holds the shard number `--shard` gives, where `--slots` is the client's cap, and its client's batch is `--batch` held under `--reserve`, so a reserve of zero is refused as that batch. `None` for a start that was already up, for the mappings, whose refusal names its file, and for a refusal no word's value reaches.
 fn worded(refused: &StartError) -> Option<String> {
     let StartError::Config(refused) = refused else {
         return None;

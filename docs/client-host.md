@@ -43,11 +43,10 @@ times 2,097,152. A case of the crate reads the `ExecStart` line of this page
 and holds its pools and their nine pages.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
-the page size. A start refuses any other length ahead of its first stage. The
-hosted configuration's checks, which a start runs ahead of that stage too,
-refuse three lengths that rule admits: a `read-response` buffer under 8,192
-bytes, a `packet-receive` buffer under 16,384 bytes and a packet buffer of
-either kind of 131,072 bytes or more.
+the page size. A start refuses any other length ahead of its first stage. It
+also refuses there lengths that rule admits: a `read-response` buffer under
+8,192 bytes, a `packet-receive` buffer under 16,384 bytes and a packet buffer
+of either kind of 131,072 bytes or more.
 
 ## Hugepages
 
@@ -157,7 +156,7 @@ ran.
 | `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. |
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
-| `the start failed: the configuration's checks refused <word>: <refusal>` | The start ended ahead of every stage: its `END` line reads `failed=unstarted`, or `failed=Arena` where the `--pool` words give the arena no valid configuration. Correct the value of the word the line names. `<refusal>` is the library's name for the check that refused it. "The size words" has the pools' lengths, and the head comment of `kestrike-client.rs` the other words' rules. |
+| `the start failed: the configuration's checks refused <word>: <refusal>` | The start ended ahead of every stage: its `END` line reads `failed=unstarted`, or `failed=Arena` where the `--pool` words give the arena no valid configuration. Correct the value of the word the line names. `<refusal>` is the library's name for the check that refused it, and `ConfigError` in `crates/kestrike/src/native/hosted/config.rs` states the checks by those names. "The size words" has the pools' lengths. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the record names another boot of this host than the present one ...` | The file records another boot than the present one, as a reboot behind the bind leaves it. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Words the program refuses are the exception: that `stop` ends at 2 with the usage and attempted no stop. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
