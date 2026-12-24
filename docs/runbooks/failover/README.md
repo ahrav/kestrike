@@ -220,7 +220,12 @@ as a limitation. That holds for a step, a part of this README, a source and
 such a file, and for any other change of the runbook, such as one of its
 `Global abort` row. This comparison is the recorder's and the reviewer's:
 `check` and `judge` hold the recorded digests to the tree they run in, and
-neither shows that those bytes are the ones the executor met. The entry then
+neither shows that those bytes are the ones the executor met. The recorded
+digests cover the runbook, the parts of this README it links with the sources
+they cite, and each action's source. The other files of the comparison stand
+outside them: a later change of a script, a unit file, a data file or a
+delegated runbook moves no digest and reads no entry `STALE`, so a new
+rehearsal follows such a change by the recorder's word alone. The entry then
 takes these members:
 
 - `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
@@ -260,17 +265,21 @@ mutating step unexercised records `VERIFIED WITH LIMITATIONS` and names each
 in `limitations`. `check` refuses an entry that reads `VERIFIED` while its
 `paths` leave out the anchor of a `### Step` heading of its file. The rule
 counts a step heading in one form: a line that opens, behind three spaces at
-most, with `### Step` and a label of letters, digits and hyphens that holds a
-digit, as `### Step G2: <name>` and `### Step P-2: <name>` do, and that
+most, with `### Step` and a label of ASCII letters, digits and hyphens that
+holds a digit, as `### Step G2: <name>` and `### Step P-2: <name>` do, and that
 stands outside the fenced blocks and comments `check`'s scan of the page
 reads. `check` also reads every line of the page as raw text, inside a fence,
-a comment, a quote and a list as well. A line that holds three or more `#` and
-then the word `step` in any case, with no letter and no digit between them,
-looks like a step heading. Each such line is a step heading the rule counts,
-or `check` refuses the plain `VERIFIED` entry and names the first such line by
-its number and its text. So a step written behind a quote or list marker,
-under emphasis marks, in lower case, with a label of no digit, under four or
-more `#`, or in a fence or a comment as the scan reads the page, holds the
+a comment, a quote and a list as well. A line that holds a run of `#` and then
+the word `step` in any case, with no letter and no digit between them, looks
+like a step heading. A run of one or two `#` needs at least one character
+between it and the word, so a link to a `#step-` anchor is no such line. A
+heading whose anchor opens with `step-` looks like a step heading too, so
+markup inside the word does not hide it. Each such line is a step heading the
+rule counts, or `check` refuses the plain `VERIFIED` entry and names the first
+such line by its number and its text. So a step written behind a quote or list
+marker, under emphasis marks, in lower case, with a label of no digit, under
+another count of `#` than three, or in a fence or a comment as the scan reads
+the page, holds the
 entry, and so do an example of a step heading inside a fence and a
 heading such as `### Step-down of a host`: write each step in the form above
 and reword any other line. A line whose word runs on, as `### Steps to take`
@@ -278,8 +287,8 @@ does, is no such line. An entry that reads `VERIFIED WITH LIMITATIONS` lists
 the paths its rehearsal exercised and is taken over such a page, so a runbook
 whose branches one rehearsal cannot all reach stays recordable. The rule runs
 on an entry whose recorded digests still cover its files: a step added after
-the rehearsal reads the entry `STALE`. The rule reads the recorder's list of
-paths and shows no execution.
+the digest was recorded reads the entry `STALE`. The rule reads the recorder's
+list of paths and shows no execution.
 
 The rungs differ in what the executor touches. At `tabletop` the executor
 walks each step against the runbook's text and the reports it names, says what
