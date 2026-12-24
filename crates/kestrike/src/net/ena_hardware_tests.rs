@@ -62,7 +62,8 @@
 //! its release, and behind an unwind the runner asks the stage's stop
 //! itself, ahead of the function's. Where no stop of that device is proven,
 //! by a stop that refused or unwound or with no driver left to ask, the
-//! case's thread parks as well, behind a line of its own.
+//! case's thread parks as well, behind a line of its own, and behind both
+//! lines where neither stop is shown.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
 //! [`IgnoredTerm`] ahead of its start: outside its serving loop the signal
@@ -765,7 +766,10 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// and a refusal or a stop that itself unwinds proves nothing. Both stops
 /// are asked before either holds, so a held process has stopped what it
 /// could. Where the stage's device is unstopped, the calling thread parks
-/// with [`HELD_UNSTOPPED`] as its notice. A stage that attaches a device
+/// with [`HELD_UNSTOPPED`] as its notice. Where neither stop is shown, the
+/// one park's notice holds both sentences, the device's and then the
+/// function's, each on a line of its own: a reader of one line alone would
+/// take the other function for stopped. A stage that attaches a device
 /// therefore keeps its driver in reach of its stop on every exit of the
 /// body, and refuses its stop where it holds none.
 ///
@@ -820,11 +824,12 @@ where
             (Stages::<P>::stop_function(stages).is_err(), device)
         }
     };
-    if function {
-        hold(HELD_IN_REACH);
-    }
-    if device {
-        hold(HELD_UNSTOPPED);
+    match (device, function) {
+        (false, false) => {}
+        (false, true) => hold(HELD_IN_REACH),
+        (true, false) => hold(HELD_UNSTOPPED),
+        // One park names each function in reach: the hold's one attempt writes both sentences, each on a line of its own.
+        (true, true) => hold(&format!("{HELD_UNSTOPPED}\nkestrike: {HELD_IN_REACH}")),
     }
     let Ended { body, release } = ended.unwrap_or_else(|panic| resume_unwind(panic));
     let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));
