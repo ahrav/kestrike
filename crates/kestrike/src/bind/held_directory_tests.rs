@@ -754,6 +754,13 @@ fn a_name_replaced_between_the_pin_and_the_placed_reopen_is_read_as_the_pinned_e
     a_replaced_name_reads_as_the_pin(HeldDirectory::regular_placed);
 }
 
+#[test]
+fn a_path_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_alone() {
+    a_replaced_name_reads_as_the_pin(|held, name, write| {
+        HeldDirectory::regular_at(&held.anchored().join(name), write)
+    });
+}
+
 fn a_replaced_name_reads_as_the_pin(open: Open) {
     use std::io::Read;
 

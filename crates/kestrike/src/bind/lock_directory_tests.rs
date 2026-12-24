@@ -759,6 +759,27 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
 }
 
 #[test]
+fn the_overflow_user_id_read_answers_the_pinned_file_where_another_is_renamed_onto_its_path() {
+    use super::held_directory::PINNED;
+    let base = scratch("lock-directory-overflow-pinned");
+    let (path, other) = (base.join("overflowuid"), base.join("other"));
+    fs::write(&path, "111\n").unwrap();
+    fs::write(&other, "222\n").unwrap();
+    let (from, to) = (other.clone(), path.clone());
+    PINNED.set(Some(Box::new(move || fs::rename(&from, &to).unwrap())));
+    let read = overflow_uid_at(&path).map_err(|error| error.kind());
+    let renamed = PINNED.take().is_none();
+    let named = overflow_uid_at(&path).map_err(|error| error.kind());
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (read, renamed, named),
+        (Ok(111), true, Ok(222)),
+        "(the read under which the rename ran behind the pin, the rename ran, a read of the path behind it): a \
+         read that opened the path a second time would answer 222"
+    );
+}
+
+#[test]
 fn the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_directory() {
     use crate::storage::SpdkAttachError;
     let _live = Live::enter();

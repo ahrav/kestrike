@@ -267,6 +267,10 @@ impl HeldDirectory {
         let named = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         let pinned = opened_at(None, &named, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        #[cfg(test)]
+        if let Some(act) = PINNED.take() {
+            act();
+        }
         reopened_regular(path.as_os_str(), &pinned, write)
     }
 
