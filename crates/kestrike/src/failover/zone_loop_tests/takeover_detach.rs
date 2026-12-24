@@ -54,7 +54,7 @@ pub(super) fn lands(
     lists(cell, volume, host) && admitted
 }
 
-struct Plane<'a> {
+pub(super) struct Plane<'a> {
     cell: &'a Cell,
     table: &'a RefCell<Table>,
     volume: VolumeId,
@@ -186,7 +186,11 @@ pub(super) fn restart_of(cell: &Cell, host: Host) -> Restart<'static> {
     }
 }
 
-fn plane<'a>(cell: &'a Cell, table: &'a RefCell<Table>, (host, own): (Host, Pair)) -> Plane<'a> {
+pub(super) fn plane<'a>(
+    cell: &'a Cell,
+    table: &'a RefCell<Table>,
+    (host, own): (Host, Pair),
+) -> Plane<'a> {
     Plane {
         cell,
         table,

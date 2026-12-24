@@ -22218,7 +22218,8 @@
         "failover::takeover::tests::a_record_format_2_expresses_refuses_unfenced_and_the_fence_s_end_writes_a_later_format",
         "failover::takeover::tests::a_holder_of_the_set_unmarked_at_report_1_refuses_unfenced_before_the_preempt",
         "failover::records::tests::fenced_beside_passes_a_gone_or_marked_latest_entry_of_every_other_host_and_names_the_first_that_fails",
-        "failover::takeover::tests::a_bystander_attached_during_report_2_refuses_unfenced_at_its_reread"
+        "failover::takeover::tests::a_bystander_attached_during_report_2_refuses_unfenced_at_its_reread",
+        "failover::zone_loop::tests::takeover_set::a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeover_until_its_mark"
       ],
       "controls": [
         {

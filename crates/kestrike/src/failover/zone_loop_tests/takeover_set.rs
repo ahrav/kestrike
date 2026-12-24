@@ -19,7 +19,7 @@ use crate::storage::store::sim::MemLog;
 use super::actuate::{Cell, plant_volume, shard};
 use super::directory::instance;
 use super::takeover_detach::{
-    Roles, Table, invalidate, lands, lists, local_of, restart_of, seeded, take_over,
+    Roles, Table, invalidate, lands, lists, local_of, plane, restart_of, seeded, take_over,
 };
 use super::takeover_fence::{
     FRESH_US, TICKS, advanced_end, alarmed, attachments, detach_calls, fenced_cell, fill_to,
@@ -1156,4 +1156,106 @@ fn an_attach_that_would_take_the_row_of_an_owed_mark_is_refused_until_every_disp
         assert!(both(&cell), "{row}: no marks within {TICKS} ticks");
         cell.clean();
     }
+}
+
+#[test]
+fn a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeover_until_its_mark() {
+    use super::actuate::owner as host_client;
+    use crate::failover::reconcile::StandbyGate;
+    use crate::failover::records::ShardRecord;
+    use crate::failover::restart;
+    use crate::storage::Session;
+    use crate::storage::store::{Key, Outgoing};
+    let (mut cell, roles, table, _) = seeded();
+    let Roles {
+        owner: a,
+        standby: b,
+        volume,
+        a_pair,
+        c_pair: b_pair,
+        ..
+    } = roles;
+    cell.drops = false;
+    super::takeover_fence::plant_shard(&cell, |record| {
+        record.checkpoint = crate::failover::takeover::tests::shard_record().checkpoint;
+        assert!(record.checkpoint.is_some());
+    });
+    let key = Key::Shard(shard(1));
+    let mut writer = host_client(cell.store());
+    let read = writer.read::<ShardRecord>(key).unwrap();
+    let session = Session::activate(writer.bump(&read).unwrap()).unwrap();
+    let read = writer.read::<ShardRecord>(key).unwrap();
+    let transfer = move || {
+        let outgoing = Outgoing::of(&session);
+        let sent = writer.transfer(&StandbyGate::qualified(), &read, &outgoing, b);
+        sent.map(drop).expect("the transfer commits");
+    };
+    *cell.hook.borrow_mut() = Some((key, Box::new(transfer)));
+    let (survey, outcomes) = nominated_tick(&mut cell, b, FRESH_US);
+    assert_eq!(ends(&survey), [end_of(a, true)]);
+    assert!(
+        cell.hook.borrow().is_none(),
+        "the transfer ran inside the End"
+    );
+    assert!(!outcomes.iter().any(advanced_end(a)), "{outcomes:?}");
+    let record = cell.shard(1);
+    assert_eq!((record.owner, record.standby), (b, None));
+    let held = cell.volume(1);
+    assert!(held.ended(a) && held.records_pair_of(a) && !held.fenced(a));
+    let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
+    let local = local_of(b, volume, b_pair);
+    let refused = (restart_of(&cell, b))
+        .run(&mut client, &local, &mut plane(&cell, &table, (b, b_pair)))
+        .unwrap_err();
+    assert_eq!(refused.check, restart::Check::Unfenced);
+    assert!(refused.flip.is_none());
+    let named = |cell: &Cell| {
+        let standby = cell.shard(1).standby;
+        standby.is_some_and(|host| cell.volume(1).enrolled(host).is_some())
+    };
+    run(&mut cell, None, TICKS, named);
+    let c = cell.shard(1).standby.expect("a standby of B's tenure");
+    assert!(![a, b].contains(&c));
+    assert_eq!(
+        detach_calls(&cell, a),
+        0,
+        "no nomination names B's tenure yet"
+    );
+    let record = cell.shard(1);
+    let c_pair = cell.volume(1).enrolled(c).unwrap();
+    let local = local_of(c, volume, c_pair);
+    cell.lose(b.get());
+    let lingers = vec![DetachFault::Lingers; 64];
+    cell.fixture.world.faults.detach.extend(lingers);
+    let mut alone = 0;
+    for _ in 0..TICKS {
+        let held = cell.volume(1);
+        if held.fenced(a) && held.fenced(b) {
+            break;
+        }
+        let refused = take_over(&cell, &table, (c, c_pair), &local).unwrap_err();
+        assert_eq!((refused.check, refused.recovery), (Check::Unfenced, None));
+        assert_eq!(cell.shard(1), record, "no compare-and-swap");
+        assert_eq!(holders(&table), [a_pair], "no preempt");
+        alone += usize::from(held.fenced(b));
+        for host in [a, b] {
+            if detach_calls(&cell, host) > 0 && (host == b || alone > 3) {
+                cell.fixture.world.detach(volume, instance(host.get()));
+            }
+        }
+        nominated_tick(&mut cell, c, FRESH_US);
+    }
+    assert!(alone > 3, "B's mark never stood alone");
+    assert!(
+        cell.volume(1).deposed(a).is_some(),
+        "A is marked with its pair"
+    );
+    let done = take_over(&cell, &table, (c, c_pair), &local).expect("C's takeover");
+    assert_eq!((cell.shard(1).owner, holders(&table)), (c, vec![c_pair]));
+    assert!(invalidate(&cell, done), "C's INVALIDATE is acknowledged");
+    assert!(
+        !lands(&cell, &table.borrow(), volume, (a, a_pair)),
+        "A's medium command lands"
+    );
+    cell.clean();
 }

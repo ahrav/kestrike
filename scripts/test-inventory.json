@@ -3497,7 +3497,8 @@
             "failover::zone_loop::tests::fence_waits::an_overdue_owner_holds_back_no_step_of_a_second_displaced_host",
             "failover::zone_loop::tests::fence_waits::an_owner_whose_live_attach_no_pair_pins_is_not_ended_and_alarms_fence_at_the_bound",
             "failover::zone_loop::tests::fence_waits::a_marked_host_that_lists_again_alarms_fence_also_where_its_detach_finds_no_budget",
-            "failover::zone_loop::tests::fence_waits::a_new_tenure_of_the_owner_on_the_same_attach_starts_the_held_end_s_clock_anew"
+            "failover::zone_loop::tests::fence_waits::a_new_tenure_of_the_owner_on_the_same_attach_starts_the_held_end_s_clock_anew",
+            "failover::zone_loop::tests::takeover_set::a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeover_until_its_mark"
           ]
         },
         "inspect_cli": {
