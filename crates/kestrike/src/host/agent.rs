@@ -725,8 +725,7 @@ impl Agent {
             .filter_map(|status| {
                 let mut own = Self::own_entry(status)?;
                 if own.waiting_takeover() {
-                    let received = self.statuses.iter().find(|kept| kept.status == *status);
-                    let waited = received.map(|kept| now.saturating_sub(kept.published_after));
+                    let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
                     let age = own.recovery.age_us.zip(waited);
                     own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
                 }

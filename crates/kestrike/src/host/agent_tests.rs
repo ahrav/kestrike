@@ -5770,7 +5770,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
 }
 
 #[test]
-fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
+fn a_waiting_standby_s_takeover_age_counts_from_the_clock_reading_it_was_sampled_at() {
     use crate::failover::report::{
         RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
     };
@@ -5793,15 +5793,42 @@ fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_publi
         ..status(1, Phase::Standby)
     };
     assert!(waiting.entry.unwrap().waiting_takeover());
-    let mut agent = synced(&records, &[waiting]);
-    let out = at(&mut agent, REPORT_US, &[]);
-    let report = Reader::default()
-        .accept(out.report.as_ref().unwrap(), reader_key)
-        .unwrap();
-    let ages: Vec<_> = (report.entries.iter())
-        .map(|entry| entry.recovery.age_us)
-        .collect();
-    assert_eq!(ages, [Some(1_000 + REPORT_US)]);
+    let sealed = |sampled_us: Option<u64>, turns: &[u64]| {
+        let mut agent = synced(&records, &[]);
+        for &turn in turns {
+            at(&mut agent, turn, &[]);
+        }
+        let status = Status {
+            sampled_us,
+            ..waiting
+        };
+        let out = agent.turn(
+            REPORT_US,
+            Inputs {
+                statuses: &[status],
+                clock: clock(REPORT_US),
+                ..Inputs::NONE
+            },
+        );
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let ages: Vec<_> = (report.entries.iter())
+            .map(|entry| entry.recovery.age_us)
+            .collect();
+        ages
+    };
+    const STALL_US: u64 = REPORT_US / 2;
+    assert_eq!(sealed(Some(0), &[]), [Some(1_000 + REPORT_US)]);
+    assert_eq!(
+        sealed(Some(0), &[STALL_US]),
+        [Some(1_000 + REPORT_US)],
+        "a turn between the sample and the publication shortens no age"
+    );
+    assert_eq!(sealed(Some(STALL_US), &[]), [Some(1_000 + STALL_US)]);
+    for unread in [None, Some(REPORT_US + 1)] {
+        assert_eq!(sealed(unread, &[]), [None], "sampled at {unread:?}");
+    }
 }
 
 pub(crate) fn unheld_parked(shard: u32) -> Status {

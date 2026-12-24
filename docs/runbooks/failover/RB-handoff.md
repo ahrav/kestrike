@@ -743,13 +743,15 @@
   one only to keep the standby role its record names (`DirectoryState::Draining`). Once the production gate opens,
   the loop ends the host's live attaches outside the owner and standby roles: `Zone::ends` reads a host that is not
   `active` as retiring and ends such an attach when it binds an instance and its recorded pair, if it has one,
-  holds the attach's own key or a spent one (`end_ready`). Every standby attach the reconciler records has that
+  holds the attach's own key or a spent one (`end_ready`). It ends one whose enrolled pair the record holds only once
+  the record's owner reads live and its report entry reads serving at the record's tenure (`end_deferred`): behind a
+  transfer the target's restart preempts the former owner's pair on that live attach. Every standby attach the reconciler records has that
   form (`Reconciler::record_standby` binds each live entry, and `VolumeRecord::enroll` takes a pair only under its
   attach's key). A tick later than the one that spans the edit gives the host no standby role (DRAIN-YIELDS in
   `failover/zone_loop/plan.rs`): a census entry's host that the directory lists `draining` and the shard record,
   at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and the
   plan ends its live attach of the active volume (`Zone::ends`). A draining slot host whose attach takes no end
-  yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
+  yields its slot: where that end waits for the owner's service, where the entry binds no instance, or its recorded pair is under a key that is neither the
   entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
   slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
   host, or for the live named standby alone where the loop does not read that standby silent; a named standby
