@@ -1290,7 +1290,7 @@ fn an_install_refuses_a_transfer_fact_that_changed_under_equal_derived_limits() 
     use crate::storage::IdentityPart;
     type Change = fn(&mut super::disk_tests::Script);
     let larger: Change = |script| script.facts.as_mut().unwrap().max_transfer = 1024 << 10;
-    let moved: Change = |script| script.facts.as_mut().unwrap().boundary = 513;
+    let moved: Change = |script| script.facts.as_mut().unwrap().boundary = 1024;
     let rows: [(&str, Change, bool); 4] = [
         ("0000:b8:0c.0", larger, false),
         ("0000:b8:11.0", moved, false),

@@ -1266,7 +1266,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .read::<ShardRecord>(Key::Shard(observed.shard))
         {
             Ok(read)
-                if held(read.value()) == held(observed) && read.value().reach == Reach::Shared =>
+                if held(read.value()) == held(observed)
+                    && read.value().reach == Reach::Shared
+                    && read.value().storable() =>
             {
                 Ok(())
             }
@@ -1655,7 +1657,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let listed = view.shards.iter().any(|held| held.shard == shard);
         let active = match records(view, shard) {
-            Some(records) => Some(records.record.active),
+            Some(records) => records.record.storable().then_some(records.record.active),
             None if listed => None,
             None => self.stored_active(shard),
         };
@@ -1678,7 +1680,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// read reaches the status events.
     fn stored_active(&mut self, shard: Shard) -> Option<VolumeId> {
         match self.reconciler.read::<ShardRecord>(Key::Shard(shard)) {
-            Ok(read) => Some(read.value().active),
+            Ok(read) => read.value().storable().then_some(read.value().active),
             Err(StoreError::Absent) => None,
             Err(error) => {
                 self.failed(error.into());
