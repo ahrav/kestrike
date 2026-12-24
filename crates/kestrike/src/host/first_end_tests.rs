@@ -13,6 +13,7 @@ use super::recover::{Role, Sources, recover, role};
 use super::recover_tests::{inputs, reached_over};
 use super::serve::loop_tests::{ROUND_START, Short, Stage, TRUSTED, staged_reading_by};
 use super::serve::tests::{content, host_over};
+use super::time_namespace::Source;
 use super::{Exit, HostGate};
 use crate::bind::authority_tests::{Setup, marker_path, owner_records, owner_setup};
 use crate::failover::evidence::Pair;
@@ -267,7 +268,7 @@ fn second_start<R>(
         move |disk, arena, fencing_clock, serving| {
             let mut attempts = RecoveryStatus::NO_ATTEMPT;
             let recovery = recover(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 (Role::Restart, reached_over(&store)),
                 (&inputs(), &[]),
                 Sources {
