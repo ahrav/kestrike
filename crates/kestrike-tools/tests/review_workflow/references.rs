@@ -1,6 +1,7 @@
-//! The reference check of the agent guides. [`unresolved`] reads a Markdown document's lines outside fenced
-//! blocks and returns each link, reference definition and backticked repository path that a clean clone of
-//! the root cannot follow. [`heading_anchors`] returns the anchors GitHub gives a document's ATX headings.
+//! The reference check of the agent guides and the front documents. [`unresolved`] reads a Markdown
+//! document's lines outside fenced blocks and returns each link, reference definition and backticked
+//! repository path that a clean clone of the root cannot follow. [`heading_anchors`] returns the anchors
+//! GitHub gives a document's ATX headings.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;

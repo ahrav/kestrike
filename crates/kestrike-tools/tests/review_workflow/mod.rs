@@ -205,8 +205,7 @@ fn guidance(root: &Path) -> Vec<PathBuf> {
 
 /// `front_documents` returns `README.md` first, `SECURITY.md` second, then [`markdown_below`]
 /// `docs/runbooks/failover/` of the working tree: the front page, the security policy and the failover
-/// runbooks. The two records that the tool `record-places` reads and `docs/DECISIONS.md`, whose entries
-/// name paths they removed, stand outside.
+/// runbooks.
 ///
 /// # Panics
 ///
@@ -2067,21 +2066,25 @@ fn each_line_of_the_agent_rules_fits_the_2000_characters_a_loader_keeps() {
     );
 }
 
+/// `unfollowed` pairs each of `docs`, by its path from `root`, with what [`unresolved`] returns for it, or
+/// with a line that says the check panicked.
+fn unfollowed(docs: Vec<PathBuf>, root: &Path) -> Vec<(PathBuf, Result<Vec<Text>, String>)> {
+    let read = |doc: PathBuf| {
+        let missing = std::panic::catch_unwind(|| unresolved(&doc, root));
+        let missing = missing.map_err(|_| "the check panicked".to_owned());
+        let shown = doc
+            .strip_prefix(root)
+            .expect("a document stands under the root");
+        (shown.to_path_buf(), missing)
+    };
+    docs.into_iter().map(read).collect()
+}
+
 #[test]
 fn guidance_references_resolve() {
     let root = root();
-    let broken: Vec<(PathBuf, Result<Vec<Text>, String>)> = guidance(&root)
-        .into_iter()
-        .map(|doc| {
-            let missing = std::panic::catch_unwind(|| unresolved(&doc, &root));
-            let missing = missing.map_err(|_| "the check panicked".to_owned());
-            let shown = doc
-                .strip_prefix(&root)
-                .expect("a guide stands under the root");
-            (shown.to_path_buf(), missing)
-        })
-        .filter(|(_, missing)| !missing.as_ref().is_ok_and(Vec::is_empty))
-        .collect();
+    let mut broken = unfollowed(guidance(&root), &root);
+    broken.retain(|(_, missing)| !missing.as_ref().is_ok_and(Vec::is_empty));
     assert!(broken.is_empty(), "{broken:?}");
 }
 
@@ -2100,27 +2103,25 @@ const SHOWN: [(&str, &[&str]); 2] = [
     ),
 ];
 
-/// A link of a runbook names its step by the anchor of the step's heading, so a heading that changes
-/// leaves each link written to its earlier words on the page's top with no step in view.
+/// Each front document leaves unfollowed what [`SHOWN`] lists for it, and nothing where the list does not
+/// name it. A runbook's link names a step by the anchor of the step's heading, so a link written to other
+/// words than the heading's opens the runbook at its top.
 #[test]
 fn front_document_references_resolve() {
     let root = root();
-    let broken: Vec<(PathBuf, Result<Vec<Text>, String>)> = front_documents(&root)
-        .into_iter()
-        .map(|doc| {
-            let missing = std::panic::catch_unwind(|| unresolved(&doc, &root));
-            let missing = missing.map_err(|_| "the check panicked".to_owned());
-            let shown = doc
-                .strip_prefix(&root)
-                .expect("a document stands under the root");
-            (shown.to_path_buf(), missing)
-        })
-        .filter(|(doc, missing)| {
-            let shown = SHOWN.iter().find(|(name, _)| Path::new(name) == doc);
-            let shown = shown.map_or(&[][..], |(_, texts)| *texts);
-            !missing.as_ref().is_ok_and(|missing| missing == shown)
-        })
-        .collect();
+    let documents = front_documents(&root);
+    for (name, _) in SHOWN {
+        assert!(
+            documents.contains(&root.join(name)),
+            "SHOWN names {name}, which is no front document"
+        );
+    }
+    let mut broken = unfollowed(documents, &root);
+    broken.retain(|(doc, missing)| {
+        let shown = SHOWN.iter().find(|(name, _)| Path::new(name) == doc);
+        let shown = shown.map_or(&[][..], |(_, texts)| *texts);
+        !missing.as_ref().is_ok_and(|missing| missing == shown)
+    });
     assert!(
         broken.is_empty(),
         "each document with what a clean clone cannot follow, where that is not what SHOWN holds for it: \
