@@ -3203,9 +3203,14 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   from ahead of this read to behind its last route command
 ///   (`RouteStepLock` in `lock.rs`). Its address batch runs ahead of that
 ///   lock, so a prefix route the kernel derives from one of its addresses
-///   can be such a gained route; where a replace writes over it, that
-///   owner's own route step, which follows this one, reads its recorded
-///   route as missing beside another device's and appends it.
+///   can be such a gained route. Where a replace writes over it and that
+///   owner's record holds the route, that owner's own route step, which
+///   follows this one, reads its recorded route as missing beside another
+///   device's and appends it. Where its record holds no such route, as a
+///   capture admits, no command of that owner puts the route back: a
+///   recorded route through a gateway that only the derived route reached
+///   then fails at its command, with the record kept, and where no
+///   recorded route needs it the derived route stays off the host.
 /// - A route that stood through the whole read and that its listing left
 ///   out. The kernel answers a listing in several replies once the routes
 ///   pass one reply's size, holds no lock between two replies and marks no

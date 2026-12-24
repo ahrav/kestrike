@@ -569,7 +569,11 @@ name, fails at its `network` step
 behind its addresses and before its route read, with the mappings file
 kept, and its line names `the route-step lock in <directory>` ahead of
 the error. What it can still write over, or fail on: a route
-gained between that read and a route's command; a route that stood
+gained between that read and a route's command, the prefix route that
+the kernel derives from an address another owner's release puts back
+ahead of its own hold of the lock among them (that owner's release
+appends it again where its record holds that route, and no command
+puts it back where its record holds none); a route that stood
 through the read while the kernel's listing left it out, as the listing
 of a route table that changes while it is listed can; and the route of a
 device whose routes `ip` printed under a name that the ENI holds once
