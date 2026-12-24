@@ -353,8 +353,14 @@ fn content(text: &str) -> Option<&str> {
 
 fn closed(text: &str) -> bool {
     let mut rest = text;
-    while let Some(inner) = content(rest) {
-        rest = inner;
+    loop {
+        if let Some(inner) = content(rest) {
+            rest = inner;
+        } else if let Some(inner) = rest.strip_prefix('>') {
+            rest = inner.trim_start_matches([' ', '\t']);
+        } else {
+            break;
+        }
     }
     let ruled = |mark: u8| {
         rest.bytes()
