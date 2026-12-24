@@ -428,6 +428,50 @@ before restarts it for every host. Under ticks longer than two tick periods
 it restarts on every tick with no gap line, and a host then reads lost by
 its directory retirement alone.
 
+The gap between two advances of a host's reports dates a standby's
+nomination for the takeover fence (REPORT-GAP in
+`crates/kestrike/src/failover/zone_loop/evidence.rs`, `nominated` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`). It counts from the
+origin a listing counts from. Behind a tick that ran over and reported
+its end, a tick that starts at most one tick period behind that end
+keeps each host's gap measured. The loop then admits a gap of one report
+period, one tick period and the time the tick ran past its period, and
+counts the part of the gap above one report period and one tick period
+as age of the nomination. That age, with the attempt's age at its seal
+and the time the loop has held the report, stays within the silent
+window, `silent=` of the run's first line and 60 s at the defaults. At
+ticks of 21.007 s the gap adds 1.007 s. A gap of at most one report
+period and one tick period adds nothing, so a zone whose ticks end
+inside their period reads a nomination as before. A gap is unmeasured,
+and the report behind it nominates nothing, where the next tick starts
+more than one tick period behind the reported end, where a tick longer
+than two tick periods reports no end or reports it behind the next
+tick's start, as a tick that stood still or a run that ended inside its
+tick gives, and behind a failed read, a refused duplicate and a host's
+first report, the first report a new run reads among them. A report that
+comes late for another reason than the tick's own length nominates
+nothing either: where a read between two advances showed the earlier
+report for longer than one report period, the gap is above what the
+tick's overrun admits. A zone whose ticks start more than
+`silent_us + report_period_us + tick_us` apart, 80 s at the defaults,
+reads no nomination and so ends no owner's attach for a takeover, and it
+says so by the overrun line,
+`tick <n> took <d> us, longer than tick_us (<t> us)`, on every tick
+([a late status](../runbooks/failover/RB-control-plane.md#a-late-status)).
+`status-late` fires on each status of such a zone where that sum is at
+least the row's window, as at the defaults. The sum is at least five
+tick periods, so for a zone whose sum is below 20 s, deploy the
+evaluator with the row's window at twice its `tick_us`.
+
+The silent standby's rule (SILENT-STANDBY in
+`crates/kestrike/src/failover/zone_loop/silent.rs`) keeps a run of
+surveys, and a survey more than the fresh window, `fresh=` of the run's
+first line and 30 s at the defaults, behind the run's latest starts a
+new run. Under ticks that start more than the fresh window apart the
+loop therefore reads no named standby silent: a standby whose host
+reports while its waiting process is gone keeps its designation, its
+shard reads `Protected`, and the plan reserves no successor.
+
 A dwell (`stopped_dwell_us`, `impaired_dwell_us`) grows by the time
 between two such listings, at most two tick periods a pair. Under ticks
 longer than two periods a dwell therefore takes longer than its configured
