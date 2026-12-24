@@ -171,9 +171,11 @@ fn a_volume_commit_acknowledged_at_the_marked_version_regresses() {
     let mut host = client(&store);
     let first = host.read::<VolumeRecord>(key()).unwrap();
     store.schedule(Arm::LostWrite);
+    let commits = |store: &Shared| store.0.borrow().commit_count(&key());
     let lost = host.replace(&first, first.value().clone()).unwrap();
-    assert_eq!(lost.version().get(), 2);
+    assert_eq!((lost.version().get(), commits(&store)), (2, 1));
     let again = host.replace(&first, first.value().clone());
+    assert_eq!(commits(&store), 2, "the store committed the second write");
     assert_eq!(again.map(|read| read.version().get()), regressed());
     assert_eq!(host.alarm(), Alarm::Regression);
     withdrawn(&mut host);
@@ -182,8 +184,9 @@ fn a_volume_commit_acknowledged_at_the_marked_version_regresses() {
     let mut host = client(&store);
     store.schedule(Arm::LostWrite);
     let lost = host.create(key(), volume(ERA)).unwrap();
-    assert_eq!(lost.version(), Version::FIRST);
+    assert_eq!((lost.version(), commits(&store)), (Version::FIRST, 0));
     let again = host.create(key(), volume(ERA));
+    assert_eq!(commits(&store), 1, "the store committed the second create");
     assert_eq!(again.map(|read| read.version().get()), regressed());
     withdrawn(&mut host);
 }

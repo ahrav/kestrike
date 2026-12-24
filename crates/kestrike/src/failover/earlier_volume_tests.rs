@@ -4,11 +4,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::failover::records::{Record, VolumeRecord};
+use crate::failover::records::{ERA, EventKind, Record, RecordedPair, VolumeRecord};
 use crate::failover::restart::tests::{self as restart_tests, shard_now, volume_id};
 use crate::failover::takeover::tests::{
-    Card, b_host, b_pair, c_host, c_pair, holder_of, holds_registered, lineage, marked_for,
-    shard_record, stored_c, takeover_of, with_c, with_c_and_b,
+    Card, b_host, b_pair, c_host, c_pair, holder_of, holds_registered, lineage, marked,
+    shard_record, stored_c, takeover_of,
 };
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
@@ -49,29 +49,27 @@ type Table = Rc<RefCell<crate::failover::takeover::tests::Reservation>>;
 /// otherwise B enrolled behind C and the earlier item holds C alone. With `registered`, the table lists C and B
 /// beside the holder A; otherwise it lists A alone.
 fn world(own_last: bool, registered: bool, fenced: bool) -> (Shared, Item, Table) {
-    let (first, both) = match own_last {
-        true => (
-            lineage(&[(b_host(), b_pair())]),
-            lineage(&[(b_host(), b_pair()), (c_host(), c_pair())]),
-        ),
-        false => (with_c(), with_c_and_b()),
+    let (earlier, later) = match own_last {
+        true => ((b_host(), b_pair()), (c_host(), c_pair())),
+        false => ((c_host(), c_pair()), (b_host(), b_pair())),
     };
-    let (first, both) = match fenced {
-        true => (
-            marked_for(first, restart_tests::host()),
-            marked_for(both, restart_tests::host()),
-        ),
-        false => (first, both),
+    let first = match fenced {
+        true => marked(lineage(&[earlier])),
+        false => lineage(&[earlier]),
     };
+    let mut both = first.clone();
+    let attach = both.push(EventKind::Attach, later.0, ERA).unwrap();
+    both.pairs.push(RecordedPair {
+        host: later.0,
+        pair: later.1,
+        attach,
+    });
     let store = restart_tests::store(shard_record(), first);
     let key = Key::Volume(volume_id());
     let before = store.0.borrow().current(&key).cloned().unwrap();
-    let next = Write::Exact {
-        expect: before.version,
-        value: both.encode(),
-    };
-    let written = store.clone().write(&key, &next);
-    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let mut writer = crate::storage::store_tests::client(&store);
+    let read = writer.read::<VolumeRecord>(key).unwrap();
+    writer.replace(&read, both.clone()).unwrap();
     assert_eq!(
         VolumeRecord::decode(&before.value).map(|record| record.pairs.len() + 1),
         Ok(both.pairs.len())
