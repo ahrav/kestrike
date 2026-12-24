@@ -1673,6 +1673,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             Some(at),
             held.clone(),
         ),
+        (Check::Unfenced, None, Some(at), held.clone()),
         (
             Check::Coverage(FenceRefused::Unresolved { page: 0 }),
             None,
@@ -1696,7 +1697,6 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
     }
     let restart_parks = [
         Check::Unheld,
-        Check::Unfenced,
         Check::Local(Local::Binding),
         // ENDED-GRANTS-NOTHING: a volume record that ends the own attach refuses with no flip and no recovery, and
         // the host requests nothing.
@@ -1862,7 +1862,6 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
     };
     let restart_rows = [
         (Check::Unheld, true),
-        (Check::Unfenced, true),
         (Check::Coverage(FenceRefused::Fence(malformed)), true),
         (Check::Coverage(FenceRefused::Fence(newer)), false),
     ];

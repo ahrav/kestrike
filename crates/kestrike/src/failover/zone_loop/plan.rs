@@ -568,7 +568,10 @@ fn requests_retirement(entry: &VolumeEntry, reach: Reach) -> bool {
 fn recorded_holder(entry: &VolumeEntry) -> bool {
     withdrawn(entry.withdrawal) == Withdrawn::RecordedHolder
         || (entry.phase == Some(OwnerPhase::Held)
-            && entry.recovery.check == Some(RecoveryCheck::RecordedHolder)
+            && matches!(
+                entry.recovery.check,
+                Some(RecoveryCheck::RecordedHolder | RecoveryCheck::Unfenced)
+            )
             && entry.recovery.kind != Some(RecoveryKind::Lineage))
 }
 

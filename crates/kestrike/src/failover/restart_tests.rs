@@ -4074,6 +4074,34 @@ fn a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it()
     assert_eq!(shard_now(&store).attempts, 5);
 }
 
+#[test]
+fn a_recorded_ended_holder_that_report_2_shows_refuses_recorded_holder_at_the_bumped_target() {
+    let (mut kept, late) = with_ended_late();
+    let holding = Host::new(host().get() + 7).unwrap();
+    kept.pairs.push(RecordedPair {
+        host: holding,
+        pair: late,
+        attach: 2,
+    });
+    let store = store(shard_record(4), kept);
+    let mut card = Card::new();
+    card.fault = Some(Fault::PreemptLeaves(|entries| {
+        let (_, late) = with_ended_late();
+        entries.iter_mut().for_each(|entry| entry.holder = false);
+        entries.push(holder(late, 2));
+    }));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    let bumped = Some(Target::of(&shard_now(&store)));
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::RecordedHolder, None, bumped)
+    );
+    assert_eq!(card.log, FULL);
+    assert_eq!(shard_now(&store).attempts, 5);
+}
+
 /// Under `N_reg` below the reservation limits, a Report #1 whose count the own pair and a late Register under an ended
 /// key account for is no observation with no flip and no bump; a registrant under a key past the record's next number
 /// in its place refuses `Excess` with the flip.

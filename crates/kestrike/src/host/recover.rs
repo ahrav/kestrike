@@ -1577,7 +1577,7 @@ pub(super) fn restart_exit(refused: &restart::Refused) -> Exit {
         Check::Records(_) | Check::Fresh | Check::Reach(_) | Check::Local(Local::Unreadable) => {
             Exit::Rerun(Rerun::Records)
         }
-        check @ (Check::Unheld | Check::Unfenced) => parked(check),
+        check @ Check::Unheld => parked(check),
         check @ Check::Coverage(fence) => match coverage(fence) {
             Coverage::Deposed => Exit::Deposed,
             Coverage::Parks => parked(check),

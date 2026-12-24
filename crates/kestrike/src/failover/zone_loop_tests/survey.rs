@@ -1695,6 +1695,14 @@ fn host_side_labels_give_their_shard_its_blocker() {
         protected(held_refused),
         at(Some(Blocker::RecordedHolderHold))
     );
+    let held_unfenced = |entry: &mut VolumeEntry| {
+        entry.phase = Some(OwnerPhase::Held);
+        entry.recovery = refusal(RecoveryCheck::Unfenced);
+    };
+    assert_eq!(
+        protected(held_unfenced),
+        at(Some(Blocker::RecordedHolderHold))
+    );
     let device = protected(|entry| entry.phase = Some(OwnerPhase::Held));
     assert_eq!(device, at(Some(Blocker::DeviceFailureHold)));
     let unheld = protected(|entry| {

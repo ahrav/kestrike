@@ -774,7 +774,10 @@ impl Restart<'_> {
                 (shard.value(), bumped_target),
                 Check::NotSole,
             )
-            .map_err(|check| refuse(confirm(check)))?;
+            .map_err(|check| match check {
+                Check::Unfenced => refuse(confirm(Check::RecordedHolder)),
+                check => refuse(confirm(check)),
+            })?;
         // Report #2 takes no lineage arm: a resolvable holder there refuses, and the rerun's Report #1 judges it.
         if holder.is_some() {
             return Err(refuse(confirm(Check::RecordedHolder)));
