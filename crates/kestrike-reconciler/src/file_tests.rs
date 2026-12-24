@@ -109,6 +109,15 @@ fn a_fifo_is_refused_with_no_data_open_so_a_waiting_writer_stays_blocked() {
         "{result:?}"
     );
     assert!(!opened, "the read opened the FIFO for data");
+    let mut walked = None;
+    let opened = data_opened(&path, || {
+        walked = Some(read_passed(&path, 4, Access::Readable).map(drop));
+    });
+    assert!(
+        matches!(walked, Some(Err(FileError::NotRegular))),
+        "{walked:?}"
+    );
+    assert!(!opened, "the walk's read opened the FIFO for data");
 }
 
 /// `read` must reopen the pin through the calling thread's descriptor table. The reader thread has a table of
