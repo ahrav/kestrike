@@ -6320,7 +6320,8 @@ fn the_owner_s_stop_with_and_without_the_latch() {
     }
 }
 
-/// Each source module of `mod.rs` is `pub(super)` and each test module private, and each item a sibling owner names
+/// Each source module of `mod.rs` is `pub(super)` and each test module private but `measure_tests`, which is open to
+/// the parent module for the two helpers the batch's cases call, and each item a sibling owner names
 /// stands `pub(crate)` once: the rig and every field of it, `Shape` and its four sizing methods, the command entry
 /// points with `Var`, `Owner` and `Kind`, and the `measure` and `ops` items a sibling's steps call.
 #[test]
@@ -6329,7 +6330,9 @@ fn the_cell_opens_each_source_module_and_each_item_a_sibling_owner_reads() {
     let mut sources = 0;
     for line in modules.lines().filter(|line| line.contains("mod ")) {
         let name = line.rsplit(' ').next().unwrap().trim_end_matches(';');
-        if name.ends_with("_tests") {
+        if name == "measure_tests" {
+            assert_eq!(line, "pub(super) mod measure_tests;", "{line}");
+        } else if name.ends_with("_tests") {
             assert_eq!(line, format!("mod {name};"), "{line}");
         } else {
             assert_eq!(line, format!("pub(super) mod {name};"), "{line}");

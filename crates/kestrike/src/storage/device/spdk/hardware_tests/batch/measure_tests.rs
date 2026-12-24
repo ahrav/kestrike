@@ -15,12 +15,13 @@ use super::super::cell::device::{Bound, Sessions, no_iommu_allowed};
 use super::super::cell::measure::{
     Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir, tenures,
 };
+use super::super::cell::measure_tests::{on_low_cpus, unread_affinity};
 use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
 use super::given::given;
-use super::given_tests::{Inputs, on_a_thread, on_low_cpus, pair, unread_affinity};
+use super::given_tests::{Inputs, on_a_thread, pair};
 use super::judged_tests::{self, opened};
 use super::measure::{Admission, Closing, REFUSAL, bound, measured, recorded, sealed, sealed_dir};
 use super::record;
@@ -41,7 +42,7 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command on a thread of two low CPUs: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
+/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command through the cell's `on_low_cpus`, on a thread of the three lowest permitted CPUs below the driver's lcore bound, or of both where two qualify: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     let id = concat!(

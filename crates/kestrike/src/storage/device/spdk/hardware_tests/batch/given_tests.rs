@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::measure::clock_us;
+use super::super::cell::measure_tests::unread_affinity;
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{Cpus, cpus_of};
 use super::super::cell::pattern::Pattern;
@@ -93,50 +94,6 @@ pub(super) fn on_a_thread<T: Send>(run: impl FnOnce() -> T + Send) -> T {
         let ended = scope.spawn(run).join();
         ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
-}
-
-/// `on_low_cpus` runs `run` on a thread of its own that may use the caller's two lowest permitted CPUs alone, both below the driver's lcore bound, so a command that reads its thread's CPUs there reads a pair it can start on.
-///
-/// # Panics
-///
-/// Where fewer than two of the caller's permitted CPUs stand below the bound, with the bound and the permitted set.
-pub(super) fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
-    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
-    let permitted = CpuSet::current().unwrap();
-    let low: Vec<usize> = (permitted.cpus().filter(|&cpu| cpu < bound))
-        .take(2)
-        .collect();
-    assert_eq!(
-        low.len(),
-        2,
-        "premise: two permitted CPUs below the driver's lcore bound {bound}: {permitted:?}"
-    );
-    on_a_thread(move || {
-        CpuSet::from_cpus(&low).unwrap().apply_current().unwrap();
-        run()
-    })
-}
-
-/// `unread_affinity` installs on the calling thread a seccomp filter that answers `sched_getaffinity` with `EINVAL` and admits every other call, and returns the error number of the thread's next read of its permitted CPUs. The filter stays in force for the rest of the thread's life.
-pub(super) fn unread_affinity() -> Option<i32> {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-        code: u16::try_from(code).unwrap(),
-        jt,
-        jf: 0,
-        k,
-    };
-    let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
-    let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).unwrap();
-    // The system call's number is the first word of `seccomp_data`. A matching call jumps over the admitting statement.
-    let filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, invalid),
-    ];
-    crate::seccomp::install(&filter, 0);
-    let unread = CpuSet::current().err();
-    unread.and_then(|error| error.raw_os_error())
 }
 
 /// `given` takes the row, the seed and the two counts as stated, and of the workload file the classes, the weights, the population and the concurrency, with the file's kind word and SHA-256. The seed is any 64-bit number, in the file's seed list or not. The pattern is the cell's pattern of the seed over the fills, the file's classes and the file's weights. The limit is the clock's reading at the call and `KESTRIKE_CELL_LIMIT_S` seconds. The shape holds the pair the call was handed.
