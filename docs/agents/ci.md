@@ -5297,6 +5297,13 @@ that row's output and ends the push with exit 120 once
 the row's `cargo` has exited. A process of the row that outlives the row's
 `cargo` and writes to standard output afterwards writes to a pipe with no
 reader.
+The hook reads a row's pipe, and closes its read end once the row's wait
+has returned, on the thread that reads the signal record. It reads only
+where a poll finds a byte, so no read waits for one. A read and that close
+still take the kernel's lock of the pipe. While a process of the row holds
+that lock, as Linux holds it for a `splice` into the pipe whose source has
+no byte yet, the read or the close waits until the `splice` returns, and a
+signal sent meanwhile ends the push only then.
 For the judges' row that adds a failure, and for a contract row that adds a
 failure while its output is no complete report, the hook writes the tip's captured
 output to its own standard output. A refused contract row whose report is
