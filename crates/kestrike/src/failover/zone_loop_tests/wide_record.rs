@@ -6,24 +6,32 @@ use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::{CLASSES, Class};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{Members, RecordedRole, VolumeEntry};
+use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::plan::{Survey, Unit};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::host::duties::tests::rewrite;
 use crate::net::ownership::session_of;
 use crate::storage::store::Key;
+use crate::storage::store::sim::Shared;
 
 use super::actuate::{Cell, census_of};
 use super::config::config_of;
-use super::observe::{condition, error, id, volume};
+use super::observe::{S, condition, error, id, volume};
+use super::silent::{NAMED, tick as silent_tick, zone as waiting_zone};
 use super::slot_host::part_tick;
+use super::survey::designate_all;
 
 const HOSTS: u64 = 6;
 const TICKS: usize = 40;
 pub(super) const NARROW_END: u64 = 0xFFFF_FFFF;
 
 pub(super) fn chain_ending_at(cell: &Cell, end: u64) {
-    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| {
+    chain_of(cell.store(), end);
+}
+
+fn chain_of(store: &Shared, end: u64) {
+    rewrite::<ShardRecord>(store, Key::Shard(id(1)), |record| {
         let generation = u32::try_from(record.generation.get()).unwrap();
         let session = session_of(generation, 2);
         let suffix = Suffix {
@@ -314,4 +322,107 @@ fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_s
         assert_eq!(fired_on_parts("budget-lsn", &parts), 1, "{owed:?}");
         cell.clean();
     }
+}
+
+#[test]
+fn a_wide_shard_s_row_and_exposure_clock_stand_from_its_first_wide_survey_and_take_nothing_from_a_silent_standby()
+ {
+    use crate::failover::report::Phase::Standby as Waiting;
+    let mut fixture = waiting_zone(1);
+    designate_all(&fixture);
+    let read = |tick: &Tick| {
+        let rows = &tick.survey.status().shards;
+        let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
+        ((row.state, row.blocker), row.exposure_us, row.overdue)
+    };
+    let narrow = silent_tick(&mut fixture, &[], NAMED);
+    assert_eq!(read(&narrow), ((ShardState::Protected, None), None, false));
+    assert!(!narrow.survey.silent().contains(&id(1)));
+
+    chain_of(&fixture.store, NARROW_END + 1);
+    let stored = {
+        let held = fixture.store.0.borrow();
+        held.current(&Key::Shard(id(1))).unwrap().value.clone()
+    };
+    assert_eq!(u16::from_be_bytes([stored[4], stored[5]]), 6);
+    let standby = ShardRecord::decode(&stored).unwrap().standby.unwrap();
+    let sealed: Vec<_> = (fixture.waits(standby.get()).iter())
+        .map(|entry| (entry.shard, entry.phase, entry.role))
+        .collect();
+    let unrecorded = (id(1), Some(Waiting), Some(RecordedRole::Unrecorded));
+    assert_eq!(sealed, [unrecorded], "what the waiting host seals");
+
+    let before = fixture.commits();
+    let target_us = fixture.zone.bounds.config().standby_target_us;
+    assert_eq!(target_us, 600 * S);
+    for at in 1..=70 {
+        let tick = silent_tick(&mut fixture, &[], NAMED + at * 10 * S);
+        let silent = tick.survey.silent().contains(&id(1));
+        assert_eq!(silent, at >= 10, "{at}0 s: the survey's silent set");
+        let open_us = (at - 1) * 10 * S;
+        let row = ((ShardState::NoCandidate, None), Some(open_us), at >= 62);
+        assert_eq!(read(&tick), row, "{at}0 s");
+        let named = tick.part.blockers[Blocker::StandbySilent.position()];
+        assert_eq!(named, 0, "{at}0 s: the part's silent standbys");
+        let plan = tick.survey.plan();
+        let unit = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+        assert_eq!(unit.unit, Unit::Absent, "{at}0 s");
+        assert_eq!(plan.inflight, 0, "{at}0 s");
+        assert!(plan.steps.is_empty(), "{at}0 s: {:?}", plan.steps);
+        assert!(plan.refused.is_empty(), "{at}0 s: {:?}", plan.refused);
+    }
+    assert_eq!(fixture.commits(), before);
+}
+
+#[test]
+fn a_wide_shard_whose_standby_lists_the_role_from_no_waiting_process_reads_protected_inside_the_silent_bound_alone()
+ {
+    let mut fixture = waiting_zone(1);
+    designate_all(&fixture);
+    let read = |tick: &Tick| {
+        let rows = &tick.survey.status().shards;
+        let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
+        ((row.state, row.blocker), row.exposure_us)
+    };
+    let narrow = silent_tick(&mut fixture, &[], NAMED);
+    assert_eq!(read(&narrow), ((ShardState::Protected, None), None));
+
+    chain_of(&fixture.store, NARROW_END + 1);
+    let record = {
+        let held = fixture.store.0.borrow();
+        ShardRecord::decode(&held.current(&Key::Shard(id(1))).unwrap().value).unwrap()
+    };
+    let standby = record.standby.unwrap().get();
+    fixture.stopped.insert((standby, 1));
+    assert_eq!(
+        fixture.waits(standby),
+        [],
+        "no process of the standby waits"
+    );
+    let listed = VolumeEntry {
+        shard: id(1),
+        ..bare(record.active.as_str(), RecordedRole::Standby)
+    };
+    assert_eq!(listed.phase, None);
+
+    let before = fixture.commits();
+    for at in 1..=30 {
+        fixture.publish(standby, &[listed]);
+        let tick = silent_tick(&mut fixture, &[standby], NAMED + at * 10 * S);
+        let silent = tick.survey.silent().contains(&id(1));
+        assert_eq!(silent, at >= 10, "{at}0 s: the survey's silent set");
+        let row = match silent {
+            false => ((ShardState::Protected, None), None),
+            true => ((ShardState::NoCandidate, None), Some((at - 10) * 10 * S)),
+        };
+        assert_eq!(read(&tick), row, "{at}0 s");
+        let named = tick.part.blockers[Blocker::StandbySilent.position()];
+        assert_eq!(named, 0, "{at}0 s: the part's silent standbys");
+        let plan = tick.survey.plan();
+        let unit = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+        assert_eq!(unit.unit, Unit::Absent, "{at}0 s");
+        assert!(plan.steps.is_empty(), "{at}0 s: {:?}", plan.steps);
+        assert!(plan.refused.is_empty(), "{at}0 s: {:?}", plan.refused);
+    }
+    assert_eq!(fixture.commits(), before);
 }
