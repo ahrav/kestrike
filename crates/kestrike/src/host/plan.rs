@@ -72,12 +72,16 @@
 //! What the terms cost, and what stands open:
 //!
 //! - Maintenance evicts while more keys are resident than `keys_max` less the cap's PUTs, so an owner from the
-//!   plan keeps that many of its keys across its PUTs and no more. The index admits `keys_max` entries and the
-//!   storage holds a slot for each entry of the layout, two or more a key, so by themselves the free slots
-//!   never fall under the slots the keys cannot fill, and a floor of the cap's count alone is never short:
-//!   every new key is then refused once the keys are resident. The floor above that count has maintenance
-//!   evict until an index entry is free for each PUT of the cap. A sizing whose key count does not pass the
-//!   cap is refused by the storage's own validation of that floor.
+//!   plan keeps at most that many of its keys at rest, and fewer while a PUT holds a slot or where the units
+//!   bind first. The index admits `keys_max` entries and the storage holds a slot for each entry of the
+//!   layout, two or more a key. While no slot that a replacement or an invalidation retired waits for its
+//!   return, the free slots therefore never fall under the slots the keys cannot fill by themselves: an evicted
+//!   slot not yet returned counts as free, and one that such a retirement detached counts as used. A floor of
+//!   the cap's count alone is then never short, and once the keys are resident every PUT is refused, of a
+//!   resident key as of a new one, since a fill's claim counts against the key limit ahead of its look for an
+//!   incumbent. The floor above that count has maintenance evict until an index entry is free for each PUT of
+//!   the cap. A sizing whose key count does not pass the cap is refused by the storage's own validation of
+//!   that floor.
 //! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
 //!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
 //!   claim until its units return. A case holds that window: a PUT whose claim arrives beside one retired
@@ -333,12 +337,13 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over an index of `keys` keys,
 /// validated, and those watermarks. The two terms the storage leaves to its deployer are sized from the cap:
 ///
-/// - The retired allowance is `puts` charges of the largest object, so each PUT the cap admits can have one
-///   largest victim retired before a claim meets the allowance.
+/// - The retired allowance is `puts` charges of the largest object. The storage refuses every claim while the
+///   retired units stand at the allowance or above, so a claim passes beside one retired victim of the largest
+///   size fewer than the cap's PUTs.
 /// - The free-slot floor is the slots the keys cannot fill and `puts` more. The storage holds a slot for each
-///   entry of the layout and the index admits `keys` entries, so the free slots never fall under that
-///   difference by themselves; the floor above it has maintenance keep an index entry free for each PUT of
-///   the cap.
+///   entry of the layout and the index admits `keys` entries, so, while no slot that a replacement or an
+///   invalidation retired waits for its return, the free slots never fall under that difference by themselves;
+///   the floor above it has maintenance keep an index entry free for each PUT of the cap.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance
 /// ([`ValidatedConfig::structural_floor`]), found as the storage's text has a deployer find it: the
@@ -577,9 +582,10 @@ impl Plan {
     }
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
-    /// and PUT shares, and a maintenance work of that storage's minimum, so that each poll of a serving owner
-    /// funds one maintenance decision. The minimum is the storage's own and is never zero; it reads the
-    /// storage's index and pool, so it has no body ahead of the storage's initialization.
+    /// and PUT shares, and a maintenance work of that storage's minimum, which funds one maintenance decision
+    /// in each maintenance call of a serving owner, at most one call a poll. The minimum is the storage's own
+    /// and is never zero; it reads the storage's index and pool, so it has no body ahead of the storage's
+    /// initialization.
     ///
     /// # Errors
     ///

@@ -404,10 +404,11 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     let words = "storage config: MinFreeSlotsOutOfRange { min_free_slots: 12 }".to_owned();
     assert_eq!(refusal(&few), (sizing.clone(), words));
-    // A payload of 600 units behind the lab's prefix holds the largest object's 258 record units and the
-    // reserve, and not the structural floor of the cap: two such objects and an allowance of two charges
-    // pass 1,000 units. The floor and the ceiling are the storage's figures, so the case holds the words up
-    // to them.
+    // A payload of 600 units behind the lab's prefix holds the largest object's charge and the reserve, and
+    // not the structural floor of the cap. An object of 1 MiB with its metadata charges 261 units, four
+    // extents of 63 and one of 9; the reserve's unit, two such charges for the cap's PUTs and an allowance of
+    // two more come to 1,045. The floor and the ceiling are the storage's figures, so the case holds the
+    // words up to them.
     let shallow = Config {
         volume_bytes: (720 + 600) * IO_UNIT as u64,
         ..configured()
