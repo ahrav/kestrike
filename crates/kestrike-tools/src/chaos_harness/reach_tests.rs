@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use super::*;
-use crate::chaos_harness::tests::{absent, childless, wait_gone};
+use crate::chaos_harness::tests::{absent, childless, uptime, wait_gone};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -30,6 +30,17 @@ impl Stand {
 
     fn file(&self, name: &str) -> String {
         fs::read_to_string(self.0.0.join(name)).expect("the stand-in wrote its file")
+    }
+
+    fn stamped(&self, name: &str, body: &str) {
+        let stamp = format!(r#"read -r up idle < /proc/uptime; echo "$up" > "$STAND/{name}-up""#);
+        self.program(name, &format!("{stamp}\n{body}"));
+    }
+
+    fn stamp(&self, name: &str) -> Duration {
+        let line = self.file(&format!("{name}-up"));
+        let stamp = line.strip_suffix('\n').and_then(uptime);
+        stamp.unwrap_or_else(|| panic!("{name} wrote {line:?}, which is no uptime"))
     }
 
     fn environ(&self, more: &[(&str, &str)]) -> Environ {
@@ -974,8 +985,8 @@ fn the_commands_of_one_probe_share_its_deadline() {
         return;
     }
     let stand = Stand::new();
-    stand.program("id", "/usr/bin/sleep 2; echo tsw");
-    stand.program("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
+    stand.stamped("id", "/usr/bin/sleep 2; echo tsw");
+    stand.stamped("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
     let started = std::time::Instant::now();
     let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(3));
     let elapsed = started.elapsed();
@@ -988,6 +999,11 @@ fn the_commands_of_one_probe_share_its_deadline() {
         "the second command ended {elapsed:?} after the probe's start"
     );
     assert!(absent(&stand.file("pid")), "the command was reaped");
+    let held = stand.stamp("gh").checked_sub(stand.stamp("id"));
+    assert!(
+        held.is_some_and(|held| held >= Duration::from_secs(2)),
+        "gh started {held:?} of the kernel's uptime behind id, which holds 2 s of the probe's 3 s"
+    );
     let probe = Probe::new(&stand.environ(&[]), Duration::from_millis(50));
     std::thread::sleep(Duration::from_millis(60));
     stand.program("id", r#"echo ran > "$STAND/id-ran""#);

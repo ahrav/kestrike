@@ -54,6 +54,16 @@ pub(crate) fn childless() -> bool {
     matches!(any, Ok(Held::Gone))
 }
 
+pub(crate) fn uptime(text: &str) -> Option<Duration> {
+    let (whole, cents) = text.split_once('.')?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(whole) || !digits(cents) || cents.len() != 2 {
+        return None;
+    }
+    let cents: u32 = cents.parse().ok()?;
+    Some(Duration::new(whole.parse().ok()?, cents * 10_000_000))
+}
+
 /// `alone` returns true in the process that runs the case `name` of `module` alone, and starts that
 /// process otherwise. A case runs its body in a process with one thread to prevent a concurrent fork
 /// from inheriting a descriptor the body holds: a writable descriptor for an executable the body
