@@ -205,6 +205,48 @@ fn two_runs_on_the_made_workload_print_the_golden_tape_byte_for_byte() {
 }
 
 #[test]
+fn one_seed_of_the_ebs_workload_reads_its_pinned_digest_behind_the_header() {
+    let workload = package().join("../../verification/measurement/targets/workload-ebs.json");
+    let run = tape_of(&workload, "1");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let header = run.stdout.iter().position(|&byte| byte == b'\n');
+    let (first, rows) = run.stdout.split_at(header.expect("a header line") + 1);
+    let first = parse(first.strip_suffix(b"\n").unwrap()).expect("the header is JSON");
+    assert_eq!(integer(member(&first, "seed")), 1);
+    assert_eq!(
+        rows.iter().filter(|&&byte| byte == b'\n').count(),
+        1_560_003
+    );
+    assert_eq!(
+        hexdigest(rows),
+        "8a8db3ae6aa0bf6566a9f64e885a6936dde4609db0ce923e5da41d12d796ec26"
+    );
+}
+
+#[test]
+fn the_cell_s_composed_tape_is_the_writer_s_bytes_for_its_workload_and_holds_both_words() {
+    let fixtures =
+        package().join("../kestrike/src/storage/device/spdk/hardware_tests/cell/fixtures");
+    let run = tape_of(&fixtures.join("composed-workload.json"), "34");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, read(&fixtures.join("composed-tape.jsonl")));
+    let tape = String::from_utf8(run.stdout).expect("UTF-8");
+    for word in ["\"invalidate\"", "\"replace\"", "\"get\"", "\"fill\""] {
+        assert!(tape.contains(word), "{word}");
+    }
+}
+
+#[test]
 fn the_golden_tape_follows_the_schedule_and_misses_exactly_where_the_draw_says() {
     let made = read(&golden("workload.json"));
     let workload = Workload::read(&made).expect("the made file reads");
