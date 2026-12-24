@@ -128,6 +128,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   repeat step 2 before the next start or clearing.
   Before step 5 clears the hold or records completion, repeat that step's full precondition behind that sample,
   also where it had already passed.
+  For each deciding report that step 3's changed-owner reads, step 4 (also where step 3 orders it for hosts
+  already started) or step 5 takes behind that sample, whichever repeat of this step here or in step 5's Action,
+  directory repair or pause the sample followed, establish, by the evidence that step 5's precondition records
+  for a seal and with that step's stop at the blocked read, that its seal followed the read of that sample as
+  well as any start or verification that its step asks it to follow.
 - **Expected invariant:** a fresh admitted sample reads `holds.operator` true without calling for another read
   under the lock.
   After this run sets the hold, expect one repeat of this step on the first sample at the raised version.
