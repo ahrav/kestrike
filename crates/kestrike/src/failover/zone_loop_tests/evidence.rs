@@ -2383,6 +2383,12 @@ fn a_rekeyed_host_s_statement_is_carried_for_one_fresh_window_or_until_its_next_
     reports.forget(host(1));
     reports.track(&directory(1, 1), START + 10 * S);
     assert!(reports.latest(host(1)).is_none());
+    let once = reports.stated(host(1), START + 10 * S, fresh);
+    assert_eq!(once, Some(instance(7)));
+    // The first key change clears the held report. A second key change inside the fresh window keeps the
+    // carried statement.
+    reports.forget(host(1));
+    reports.track(&directory(1, 1), START + 10 * S);
     let carried = |at: u64| reports.stated(host(1), START + at * S, fresh);
     assert_eq!(
         [carried(10), carried(30), carried(31)],

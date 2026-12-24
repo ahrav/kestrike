@@ -579,6 +579,8 @@ impl ReportMemory {
         self.hosts.get(&host)?.preceded_us
     }
 
+    /// On a report-key change, `forget` drops the record for `host` and carries the statement of its held
+    /// report for [`ReportMemory::stated`]. A host with no held report keeps the statement already carried for it.
     pub fn forget(&mut self, host: Host) {
         let carried = self.hosts.remove(&host).and_then(|seen| {
             let instance = seen.latest.as_ref()?.host.instance?;
@@ -589,10 +591,9 @@ impl ReportMemory {
                 read_us,
             })
         });
-        match carried {
-            Some(carried) => self.carried.insert(host, carried),
-            None => self.carried.remove(&host),
-        };
+        if let Some(carried) = carried {
+            self.carried.insert(host, carried);
+        }
     }
 
     /// The loop time from the host's previous advance, or its baseline before the first advance, to the held
