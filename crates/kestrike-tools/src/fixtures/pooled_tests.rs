@@ -2486,3 +2486,66 @@ fn a_member_pin_refuses_a_token_carrier_outside_its_parents_group_and_leaves_it_
         "the refused process ended: {running:?}"
     );
 }
+
+/// The writer returns 1 when the install's `linkat` fails with `EIO` after the listener raises
+/// SIGTERM on its own thread.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_install_behind_a_recorded_signal_ends_the_writer_with_exit_1() {
+    use crate::process_support::{answering, failure};
+
+    let Some(directory) = signalled_role(
+        "a_failed_install_behind_a_recorded_signal_ends_the_writer_with_exit_1",
+        "KESTRIKE_POOL_INSTALL_START",
+    ) else {
+        return;
+    };
+    fs::create_dir(directory.join("quint")).unwrap();
+    fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
+    let quint = directory.join("stand-in");
+    standing(&quint, "stand-in");
+    let out = directory.join("out");
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Empty,
+        style: PoolStyle::Standard,
+    };
+    let args = [
+        OsStr::new("--quint"),
+        quint.as_os_str(),
+        OsStr::new("--output"),
+        out.as_os_str(),
+        OsStr::new("--jobs"),
+        OsStr::new("1"),
+    ]
+    .map(OsString::from);
+    let traces = || {
+        let case = |_, _: Option<&[&str]>| String::new();
+        Ok(vec![Trace::new("job".into(), 0, None, 0, case, Vec::new())])
+    };
+    let answers = answering(libc::SYS_linkat, |_| {
+        // SAFETY: `raise` takes one integer and touches no memory of the caller.
+        unsafe { libc::raise(libc::SIGTERM) };
+        failure(libc::EIO)
+    });
+    let code = write_pooled(&pool, &directory, &args, traces, accept);
+    let answered = answers.recv_timeout(Duration::from_secs(10));
+    let again = answers.try_recv();
+    assert!(
+        answered.is_ok(),
+        "premise: the listener answered the install's link"
+    );
+    assert!(again.is_err(), "premise: the run made one link");
+    assert_eq!(
+        super::super::quint::recorded(),
+        Some(libc::SIGTERM),
+        "premise: the signal is recorded"
+    );
+    assert_eq!(code, 1);
+    assert!(
+        out.join("job/quint.itf.json").is_file(),
+        "the job's Quint wrote its trace"
+    );
+    assert!(!out.join("job.itf.json").exists(), "the writer published");
+    assert!(!out.join("job/job.itf.json.new").exists());
+}
