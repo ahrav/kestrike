@@ -1,27 +1,27 @@
-//! An ended-key preempt can land during a restart or takeover of the same volume. These tests land one before each
-//! store request and device command of a lineage restart, and one behind a takeover write that displaces the
-//! restarting host.
+//! A stale takeover preempt unseats an owner whose ended-key preempt is outstanding. The first test lands that
+//! ended-key preempt before each store request and device command of the owner's next restart.
 //!
 //! Hosts A, C and B each have a live attach on the same retained volume. Each host enrolls under the key of its
-//! attach entry. Each schedule runs the production takeover, owner poll, reclaim decision, ended-key preempt
+//! attach entry. The schedule runs the production takeover, owner poll, reclaim decision, ended-key preempt
 //! resolution, attach end and same-host restart over one store double ([`Cutting`]) and one modeled reservation
-//! table ([`Nvme`]). [`RECIPE`] leaves A's preempt of C's ended key outstanding while C's ended key holds the
-//! reservation. [`World::stopped`] runs schedule steps immediately before a selected store request or device
-//! command of A's restart.
+//! table ([`Nvme`]). [`World::poll`] queues the preempt that `EndedPreempt::resolve` returns, and [`Act::Land`]
+//! delivers the oldest queued preempt to [`Nvme`]. The queue stands in for the submission of
+//! `Volume::owner_reclaim` through the volume's command table. [`Nvme`]'s ready step returns immediately, so a
+//! queued preempt can land after the restart's ready wait (READY-COVERS-RECLAIM in `quint/tenure.qnt`).
+//!
+//! TAKEOVER-FENCE refuses [`RECIPE`]'s first step, C's takeover of A's live attach, as the second test asserts.
+//! [`RECIPE`] runs with `takeover::tests::Unfenced` set, which supplies the mark that step 1 of the takeover reads.
+//! [`RECIPE`] leaves A's preempt of C's ended key outstanding while C's ended key holds the reservation.
+//! [`World::stopped`] runs schedule steps immediately before a selected store request or device command of A's
+//! restart.
 //!
 //! [`Nvme`] models one type-2 holder. Register adds the issuing host's pair. A Preempt-and-Abort by a registered
 //! host removes every other registration under the preempted key. The issuing host becomes the holder when the
-//! preempted key held the reservation. A preempt by an unregistered host ends with status `0x83`. A preempt of an
-//! absent key leaves the table unchanged. It returns success when `absent_succeeds` is true and status `0x83` when
-//! `absent_succeeds` is false.
+//! preempted key held the reservation. A preempt by an unregistered host ends with status `0x83`.
 //!
-//! A landing moves the reservation only between the Register of the restart's lineage arm and the lineage arm's
-//! preempt, and moves it to the host the shard record names owner. The restart then ends admitted, or refused with
-//! a `None` flip request, and the next restart is admitted.
-//!
-//! After a takeover write displaces the restarting host, a landing moves the reservation to the displaced host. The
-//! displaced host's restart refuses as superseded with a `None` flip request, and its last device command is the
-//! Register. The restart of the host the shard record names owner then takes the reservation.
+//! A's restart reads C's key as the holder, and C's entry is ended and unmarked. A's restart stops at
+//! `RecordedHolder` with a `None` flip request. The landing ends with status `0x83` at every cut, and the
+//! reservation stays with C's key.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -39,7 +39,7 @@ use crate::failover::records::{
     Host, Namespace, ShardRecord, VolumeRecord, attachment_key, attachment_seq,
 };
 use crate::failover::restart::tests::{self as restart_tests, Stored, shard_now};
-use crate::failover::restart::{self, Driver, Failed, Lineage};
+use crate::failover::restart::{self, Driver, Failed};
 use crate::failover::retire::Target;
 use crate::failover::takeover;
 use crate::failover::takeover::tests::{
@@ -110,9 +110,8 @@ impl Who {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
     Designate(Who),
+    /// The takeover's preempt lands at a later [`Act::Land`].
     Takeover(Who),
-    /// The takeover preempt lands at a later [`Act::Land`].
-    TakeoverLate(Who),
     Restart(Who),
     End(Who),
     /// On a continuing verdict, the ended-key preempt lands at a later [`Act::Land`].
@@ -127,10 +126,11 @@ enum LateKind {
     Ended,
 }
 
-/// An outstanding preempt of `key` by `issuer`.
+/// An outstanding preempt of `key` that `issuer` submitted under `pair`.
 #[derive(Debug, Clone, Copy)]
 struct Late {
     issuer: Who,
+    pair: Pair,
     key: identity::Key,
     kind: LateKind,
 }
@@ -167,6 +167,8 @@ enum Event {
         status: Result<(), Failed>,
         holder_before: Option<Who>,
         holder_after: Option<Who>,
+        registered_before: Vec<Who>,
+        registered_after: Vec<Who>,
         owner: Host,
     },
 }
@@ -230,8 +232,7 @@ struct Nvme {
     who: Who,
     reservation: Rc<RefCell<Reservation>>,
     tick: Option<Rc<Tick>>,
-    absent_succeeds: bool,
-    late: Option<Outstanding>,
+    late: Outstanding,
 }
 
 impl Nvme {
@@ -263,12 +264,6 @@ impl Nvme {
             return Err(Failed(Some(CONFLICT)));
         }
         let under = |entry: &Registrant| entry.pair.key == preempted;
-        if !reservation.entries.iter().any(under) {
-            return match self.absent_succeeds {
-                true => Ok(()),
-                false => Err(Failed(Some(CONFLICT))),
-            };
-        }
         let held = (reservation.entries.iter()).any(|entry| entry.holder && under(entry));
         assert!(
             held || preempted != own.key,
@@ -309,11 +304,10 @@ impl takeover::Device for Nvme {
     }
 
     fn preempt(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
-        let Some(late) = &self.late else {
-            return self.preempt_key(preempt.pair(), preempt.preempted());
-        };
-        late.borrow_mut().push_back(Late {
+        assert_eq!(preempt.pair(), self.who.pair(), "{:?}", self.who);
+        self.late.borrow_mut().push_back(Late {
             issuer: self.who,
+            pair: preempt.pair(),
             key: preempt.preempted(),
             kind: LateKind::Takeover,
         });
@@ -353,7 +347,7 @@ impl restart::Device for Nvme {
 }
 
 const RECIPE: [Act; 9] = [
-    Act::TakeoverLate(Who::C),
+    Act::Takeover(Who::C),
     Act::Poll(Who::A),
     Act::Designate(Who::A),
     Act::Takeover(Who::A),
@@ -367,7 +361,6 @@ const RECIPE: [Act; 9] = [
 struct World {
     store: Shared,
     reservation: Rc<RefCell<Reservation>>,
-    absent_succeeds: bool,
     admitted: RefCell<BTreeMap<Who, Target>>,
     late: Outstanding,
     events: RefCell<Vec<Event>>,
@@ -389,11 +382,10 @@ fn attached() -> VolumeRecord {
 }
 
 impl World {
-    fn new(absent_succeeds: bool) -> Rc<Self> {
+    fn new() -> Rc<Self> {
         let world = Rc::new(Self {
             store: restart_tests::store(shard_record(), attached()),
             reservation: holds_registered(Who::A.pair(), &[]),
-            absent_succeeds,
             admitted: RefCell::default(),
             late: Rc::default(),
             events: RefCell::default(),
@@ -402,8 +394,8 @@ impl World {
         world
     }
 
-    fn recipe(absent_succeeds: bool) -> Rc<Self> {
-        let world = Self::new(absent_succeeds);
+    fn recipe() -> Rc<Self> {
+        let world = Self::new();
         RECIPE.into_iter().for_each(|act| world.run(act));
         world
     }
@@ -418,9 +410,14 @@ impl World {
             who,
             reservation: self.reservation.clone(),
             tick,
-            absent_succeeds: self.absent_succeeds,
-            late: None,
+            late: self.late.clone(),
         }
+    }
+
+    fn registered(&self) -> Vec<Who> {
+        let reservation = self.reservation.borrow();
+        let held = |who: &Who| registered(&reservation, who.pair());
+        HOSTS.into_iter().filter(held).collect()
     }
 
     fn holder(&self) -> Option<Who> {
@@ -466,10 +463,10 @@ impl World {
         self.events.borrow_mut().push(Event::Designated(who));
     }
 
-    fn take_over(&self, act: Act, who: Who, late: bool) {
+    fn take_over(&self, act: Act, who: Who) {
         self.admitted.borrow_mut().remove(&who);
+        let _mark = takeover::tests::Unfenced::set();
         let mut device = self.nvme(who, None);
-        device.late = late.then(|| self.late.clone());
         let local = Stored(Ok(who.local()));
         let sequence = takeover_of(&self.store, who.host());
         match sequence.run(&mut self.client(None), &local, &mut device) {
@@ -562,8 +559,10 @@ impl World {
             && let Ok(preempt) = EndedPreempt::resolve(&report, &volume, key, own, &bounds)
         {
             let key = preempt.ended();
+            assert_eq!(preempt.pair(), own, "{who:?}");
             self.late.borrow_mut().push_back(Late {
                 issuer: who,
+                pair: preempt.pair(),
                 key,
                 kind: LateKind::Ended,
             });
@@ -575,14 +574,17 @@ impl World {
     fn land(&self) {
         let late = self.late.borrow_mut().pop_front().unwrap();
         let holder_before = self.holder();
+        let registered_before = self.registered();
         let device = self.nvme(late.issuer, None);
-        let status = device.preempt_key(late.issuer.pair(), late.key);
+        let status = device.preempt_key(late.pair, late.key);
         let event = Event::Landed {
             kind: late.kind,
             issuer: late.issuer,
             status,
             holder_before,
             holder_after: self.holder(),
+            registered_before,
+            registered_after: self.registered(),
             owner: shard_now(&self.store).owner,
         };
         self.events.borrow_mut().push(event);
@@ -591,8 +593,7 @@ impl World {
     fn run(&self, act: Act) {
         match act {
             Act::Designate(who) => self.designate(who),
-            Act::Takeover(who) => self.take_over(act, who, false),
-            Act::TakeoverLate(who) => self.take_over(act, who, true),
+            Act::Takeover(who) => self.take_over(act, who),
             Act::Restart(who) => self.restart(who, None),
             Act::End(who) => self.end(who),
             Act::Poll(who) => self.poll(who),
@@ -622,159 +623,122 @@ impl World {
     }
 }
 
-/// The landing moves the reservation only at the three cuts between the lineage arm's Register and preempt.
-#[test]
-fn a_late_ended_key_preempt_moves_the_reservation_behind_a_lineage_restart_s_register() {
-    use Who::{A, C};
-    let admitted = |e, lineage| Event::Admitted {
-        act: Act::Restart(A),
-        e,
-        lineage,
-        holds: true,
-    };
-    for absent_succeeds in [false, true] {
-        let world = World::recipe(absent_succeeds);
-        let expected = [
-            admitted(5, false),
-            Event::TakeoverRefused(Act::TakeoverLate(C), takeover::Check::Preempt(Failed(None))),
-            Event::Polled(A, Verdict::Deposed),
-            Event::Designated(A),
-            Event::TakeoverRefused(
-                Act::Takeover(A),
-                takeover::Check::Holder(HolderRefusal::Own),
-            ),
-            admitted(8, false),
-            Event::Ended {
-                who: C,
-                named: false,
-            },
-            Event::Polled(A, Verdict::Continue),
-            Event::Submitted {
-                who: A,
-                key: C.pair().key,
-            },
-            Event::Landed {
-                kind: LateKind::Takeover,
-                issuer: C,
-                status: Ok(()),
-                holder_before: Some(A),
-                holder_after: Some(C),
-                owner: A.host(),
-            },
-            Event::Polled(A, Verdict::Withdraw),
-        ];
-        assert_eq!(world.since(0), expected);
-        assert!(!registered(&world.reservation.borrow(), A.pair()));
-        assert_eq!(world.late.borrow().len(), 1);
-
-        let (steps, uncut) = world.stopped(usize::MAX, &[]);
-        assert_eq!(uncut, [admitted(9, true)]);
-        let at = |name| steps.iter().position(|step| *step == name);
-        assert_eq!(
-            (steps.len(), at("register"), at("preempt")),
-            (20, Some(9), Some(12))
-        );
-
-        let behind = match absent_succeeds {
-            true => admitted(9, true),
-            false => Event::RestartRefused {
-                who: A,
-                check: restart::Check::Lineage(Lineage::Preempt(Failed(Some(CONFLICT)))),
-                flip: None,
-            },
-        };
-        let mut moved = Vec::new();
-        for cut in 0..=steps.len() {
-            let world = World::recipe(absent_succeeds);
-            let (_, events) = world.stopped(cut, &[Act::Land]);
-            let [first, second] = &events[..] else {
-                panic!("{cut} {events:?}");
-            };
-            let (landing, restart) = match cut < steps.len() {
-                true => (first, second),
-                false => (second, first),
-            };
-            let Event::Landed {
-                kind: LateKind::Ended,
-                issuer: A,
-                status,
-                holder_before,
-                holder_after,
-                owner,
-            } = landing
-            else {
-                panic!("{cut} {events:?}");
-            };
-            assert_eq!(*owner, A.host(), "{cut}");
-            if holder_before == holder_after {
-                assert_eq!(*restart, admitted(9, true), "{cut}");
-            } else {
-                let landed = (*status, *holder_before, *holder_after);
-                assert_eq!(landed, (Ok(()), Some(C), Some(A)), "{cut}");
-                assert_eq!(*restart, behind, "{cut}");
-                moved.push(cut);
-            }
-            assert_eq!(world.holder(), Some(A), "{cut}");
-            let named = shard_now(&world.store);
-            assert_eq!((named.owner, named.attempts), (A.host(), 9), "{cut}");
-            let from = world.events.borrow().len();
-            world.run(Act::Restart(A));
-            assert_eq!(world.since(from), [admitted(10, false)], "{cut}");
-            assert_eq!(world.serves(), Some(A), "{cut}");
-        }
-        assert_eq!(moved, [10, 11, 12], "{absent_succeeds}");
+fn held_by_c() -> Event {
+    Event::RestartRefused {
+        who: Who::A,
+        check: restart::Check::RecordedHolder,
+        flip: None,
     }
 }
 
-/// B's takeover write displaces A before the landing gives A the reservation, so A serves nothing.
+/// [`RECIPE`] ends with A withdrawn, C's key the sole registration and holder, and A's preempt of C's key
+/// outstanding. A's next restart stops at `RecordedHolder` after its Report.
 #[test]
-fn a_late_ended_key_preempt_moves_the_reservation_to_a_host_a_takeover_write_displaced() {
-    use Who::{A, B, C};
-    let world = World::recipe(false);
-    let race = [Act::Designate(B), Act::TakeoverLate(B), Act::Land];
-    let (steps, events) = world.stopped(10, &race);
-    assert_eq!(steps[9..], ["register", "read", "read"]);
+fn the_recipe_leaves_an_ended_key_preempt_outstanding_under_the_ended_key_s_holding() {
+    use Who::{A, C};
+    let admitted = |e| Event::Admitted {
+        act: Act::Restart(A),
+        e,
+        lineage: false,
+        holds: true,
+    };
+    let world = World::recipe();
     let expected = [
-        Event::Designated(B),
-        Event::TakeoverRefused(Act::TakeoverLate(B), takeover::Check::Preempt(Failed(None))),
-        Event::Landed {
-            kind: LateKind::Ended,
-            issuer: A,
-            status: Ok(()),
-            holder_before: Some(C),
-            holder_after: Some(A),
-            owner: B.host(),
+        admitted(5),
+        Event::TakeoverRefused(Act::Takeover(C), takeover::Check::Preempt(Failed(None))),
+        Event::Polled(A, Verdict::Deposed),
+        Event::Designated(A),
+        Event::TakeoverRefused(
+            Act::Takeover(A),
+            takeover::Check::Holder(HolderRefusal::Own),
+        ),
+        admitted(8),
+        Event::Ended {
+            who: C,
+            named: false,
         },
-        Event::RestartRefused {
+        Event::Polled(A, Verdict::Continue),
+        Event::Submitted {
             who: A,
-            check: restart::Check::Lineage(Lineage::Superseded),
-            flip: None,
+            key: C.pair().key,
         },
-    ];
-    assert_eq!(events, expected);
-    assert_eq!(world.holder(), Some(A));
-    assert_eq!(shard_now(&world.store).owner, B.host());
-    assert_eq!(world.serves(), None);
-
-    let from = world.events.borrow().len();
-    world.run(Act::Land);
-    world.run(Act::Restart(B));
-    let expected = [
         Event::Landed {
             kind: LateKind::Takeover,
-            issuer: B,
-            status: Err(Failed(Some(CONFLICT))),
+            issuer: C,
+            status: Ok(()),
             holder_before: Some(A),
-            holder_after: Some(A),
-            owner: B.host(),
+            holder_after: Some(C),
+            registered_before: vec![A, C],
+            registered_after: vec![C],
+            owner: A.host(),
         },
-        Event::Admitted {
-            act: Act::Restart(B),
-            e: 11,
-            lineage: true,
-            holds: true,
-        },
+        Event::Polled(A, Verdict::Withdraw),
     ];
-    assert_eq!(world.since(from), expected);
-    assert_eq!(world.serves(), Some(B));
+    assert_eq!(world.since(0), expected);
+    assert_eq!(world.late.borrow().len(), 1);
+
+    let (steps, uncut) = world.stopped(usize::MAX, &[]);
+    assert_eq!(uncut, [held_by_c()]);
+    assert_eq!(steps.last(), Some(&"read"));
+    let device: Vec<_> = steps.iter().filter(|step| **step != "read").collect();
+    assert_eq!(device, [&"start", &"ready", &"host id", &"report"]);
+    let named = shard_now(&world.store);
+    assert_eq!((named.owner, named.attempts), (A.host(), 8));
+}
+
+/// At every restart cut, A's preempt returns `CONFLICT` because A's key is unregistered. C's key remains the sole
+/// registration and holder.
+#[test]
+fn a_late_ended_key_preempt_finds_its_issuer_unregistered_at_each_cut_of_the_next_restart() {
+    use Who::{A, C};
+    let (steps, _) = World::recipe().stopped(usize::MAX, &[]);
+    for cut in 0..=steps.len() {
+        let world = World::recipe();
+        let (_, events) = world.stopped(cut, &[Act::Land]);
+        let landing = Event::Landed {
+            kind: LateKind::Ended,
+            issuer: A,
+            status: Err(Failed(Some(CONFLICT))),
+            holder_before: Some(C),
+            holder_after: Some(C),
+            registered_before: vec![C],
+            registered_after: vec![C],
+            owner: A.host(),
+        };
+        let expected = match cut < steps.len() {
+            true => [landing, held_by_c()],
+            false => [held_by_c(), landing],
+        };
+        assert_eq!(events, expected, "{cut}");
+        assert!(world.late.borrow().is_empty(), "{cut}");
+        let named = shard_now(&world.store);
+        assert_eq!((named.owner, named.attempts), (A.host(), 8), "{cut}");
+        assert_eq!(world.serves(), None, "{cut}");
+    }
+}
+
+/// The takeover fence rejects C's takeover of A's live, unmarked attach with `Unfenced` before any store write or
+/// device command.
+#[test]
+fn the_takeover_fence_refuses_the_recipe_s_first_takeover() {
+    use Who::{A, C};
+    let world = World::new();
+    let tick = Rc::new(Tick {
+        seen: RefCell::default(),
+        at: usize::MAX,
+        race: RefCell::default(),
+    });
+    let mut device = world.nvme(C, Some(tick.clone()));
+    let local = Stored(Ok(C.local()));
+    let sequence = takeover_of(&world.store, C.host());
+    let ran = sequence.run(&mut world.client(None), &local, &mut device);
+    assert_eq!(
+        ran.err().map(|refused| refused.check),
+        Some(takeover::Check::Unfenced)
+    );
+    assert!(tick.seen.borrow().is_empty());
+    assert!(world.late.borrow().is_empty());
+    assert_eq!((world.holder(), world.registered()), (Some(A), vec![A]));
+    let named = shard_now(&world.store);
+    assert_eq!((named.owner, named.attempts), (A.host(), 5));
 }
