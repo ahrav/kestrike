@@ -3930,13 +3930,14 @@ fn a_row_that_sets_a_variable_of_the_start_is_refused() {
         ["ARGC", "ARG1", "DECLARED", "ROLE", "UNUSED"].map(|part| format!("{START}{part}"));
     let kept = ["PATH", "HOME", "LLVM_PROFILE_FILE"].map(str::to_owned);
     let (start, _) = judge_command(None, Path::new("laid"), &["shard".to_owned()]);
-    let set = start
+    let set: Vec<String> = start
         .get_envs()
-        .map(|(name, _)| name.to_str().expect("a UTF-8 name").to_owned());
+        .map(|(name, _)| name.to_str().expect("a UTF-8 name").to_owned())
+        .collect();
+    assert!(set.contains(&format!("{START}ARG1")), "{set:?}");
     let mut reserved: Vec<String> = prefixed.into_iter().chain(kept).chain(set).collect();
     reserved.sort_unstable();
     reserved.dedup();
-    assert!(reserved.contains(&format!("{START}ARG1")), "{reserved:?}");
     for reserved in reserved {
         let refusal = with(&[ordinary.clone(), reserved.clone()])
             .expect_err("a row that sets a variable of the start is refused");
