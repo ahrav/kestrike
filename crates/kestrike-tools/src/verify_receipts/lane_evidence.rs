@@ -57,7 +57,7 @@ fn fixed(job: &str, qualified: bool, fuzz: bool) -> Vec<&'static str> {
         "asan" => with(&with(&REPORTED, &["qualified.json"]), &SELECTED),
         _ if fuzz => FUZZ.to_vec(),
         _ if qualified => with(&REPORTED, &SELECTED),
-        "loom" => with(&REPORTED, &SELECTED),
+        "loom" => with(&with(&REPORTED, &["loom-env.txt"]), &SELECTED),
         "workspace" => with(
             &with(&REPORTED, &["unheld.txt", "contract.txt", "peak-rss.txt"]),
             &SELECTED,

@@ -26,6 +26,11 @@ const MODULE: &str = "route_model";
 const PASSING: &str = "net::route_model::a_read_takes_one_binding";
 const CONTROL: &str = "net::route_model::negative_control_a_read_tears";
 const SEARCH: &str = "search loom v0.7.2: no LOOM_ variable in the lane's environment";
+/// `EMPTY_RECORD` is the SHA-256 digest of an empty `loom-env.txt`.
+const EMPTY_RECORD: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const KEPT_VARIABLE: &str = "LOOM_MAX_PERMUTATIONS=1\n";
+/// `KEPT_RECORD` is the SHA-256 digest of [`KEPT_VARIABLE`].
+const KEPT_RECORD: &str = "167e19fc515ff65d72df0532cdb3e8be91a15575acce7e17c2134dce51388f6e";
 
 fn inventory() -> Value {
     let text = r#"{"loom": {"route_model": {"target": "replay"}, "twice_model": {"target": "shared"},
@@ -176,11 +181,15 @@ fn a_row_of_the_loom_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
 fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_no_verdict() {
     let scratch = Scratch::new("row-loom-search");
     let evidence = scratch.0.as_path();
-    let receipt = |pins: &str| {
-        let text = format!(r#"{{"tool": {{"name": "cargo test", "provenance": [{pins}]}}}}"#);
+    let bound = |pins: &str, digest: &str| {
+        let text = format!(
+            r#"{{"inputs": {{"loom-env.txt": "{digest}"}}, "tool": {{"name": "cargo test", "provenance": [{pins}]}}}}"#
+        );
         json::parse(&text).expect("a receipt")
     };
-    let pinned = receipt(r#""- rustc 1.99.0", "- loom v0.7.2", "- release codegen units 16""#);
+    let receipt = |pins: &str| bound(pins, EMPTY_RECORD);
+    let pins = r#""- rustc 1.99.0", "- loom v0.7.2", "- release codegen units 16""#;
+    let pinned = receipt(pins);
     let unstated = "the lane run states no effective search of Loom, so it gives no verdict: ";
     let refused = |receipt: &Value, why: &str| {
         let reason = reason(Loom.search(evidence, receipt, false));
@@ -189,9 +198,9 @@ fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_n
     let absent = "the evidence holds no loom-env.txt, in which the lane records the LOOM_ variables its environment kept";
     refused(&pinned, absent);
     let kept = evidence.join(LANE_ENVIRONMENT_RECORD);
-    fs::write(&kept, "LOOM_MAX_PERMUTATIONS=1\n").expect("the lane's record");
+    fs::write(&kept, KEPT_VARIABLE).expect("the lane's record");
     let overriding = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
-    refused(&pinned, overriding);
+    refused(&bound(pins, KEPT_RECORD), overriding);
     fs::write(&kept, "").expect("the lane's record");
     let stored = format!("{SEARCH}; Cargo's env table unread");
     let marker = evidence.join("loom-cargo-env.txt");
@@ -225,6 +234,53 @@ fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_n
     symlink(&marker, &kept).expect("a link at the lane's record");
     let linked = reason(Loom.search(evidence, &pinned, true));
     assert!(linked.ends_with("is a symbolic link"), "{linked}");
+}
+
+#[test]
+fn a_record_added_replaced_or_cut_short_behind_the_receipt_states_no_search() {
+    let scratch = Scratch::new("row-loom-record");
+    let evidence = scratch.0.as_path();
+    let receipt = |inputs: &str| {
+        let text = format!(
+            r#"{{"inputs": {inputs}, "tool": {{"name": "cargo test", "provenance": ["- loom v0.7.2"]}}}}"#
+        );
+        json::parse(&text).expect("a receipt")
+    };
+    let unstated = "the lane run states no effective search of Loom, so it gives no verdict: ";
+    let unbound = "the lane's receipt binds no digest of loom-env.txt, so the record that the evidence holds is none that the receipt's run is held to";
+    let changed = "loom-env.txt is not the file whose digest the lane's receipt binds: the record changed behind the receipt";
+    let refused = |shows: &str, receipt: &Value, why: &str| {
+        let reason = reason(Loom.search(evidence, receipt, false));
+        assert_eq!(reason, format!("{unstated}{why}"), "{shows}");
+    };
+    let kept = evidence.join(LANE_ENVIRONMENT_RECORD);
+    fs::write(&kept, "").expect("a record is added");
+    for inputs in [r#"{"pins.txt": "0"}"#, "null", r#"["loom-env.txt"]"#] {
+        refused("added", &receipt(inputs), unbound);
+    }
+    let held = receipt(&format!(r#"{{"loom-env.txt": "{KEPT_RECORD}"}}"#));
+    fs::write(&kept, KEPT_VARIABLE).expect("the lane's record");
+    let aside = evidence.join("aside");
+    fs::write(&aside, "").expect("another record");
+    fs::rename(&aside, &kept).expect("the record is replaced");
+    refused("replaced", &held, changed);
+    fs::write(&kept, KEPT_VARIABLE).expect("the lane's record");
+    let opened = fs::OpenOptions::new().write(true).open(&kept);
+    let cut = opened.and_then(|record| record.set_len(0));
+    cut.expect("the record is cut short");
+    refused("cut short", &held, changed);
+    for digest in [
+        "null",
+        "7",
+        r#""E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855""#,
+    ] {
+        let other = receipt(&format!(r#"{{"loom-env.txt": {digest}}}"#));
+        refused(digest, &other, changed);
+    }
+    let own = receipt(&format!(r#"{{"loom-env.txt": "{EMPTY_RECORD}"}}"#));
+    let stated = Loom.search(evidence, &own, false).expect("a stated search");
+    let stored = format!("{SEARCH}; Cargo's env table unread");
+    assert_eq!(stated.as_deref(), Some(stored.as_str()));
 }
 
 #[test]

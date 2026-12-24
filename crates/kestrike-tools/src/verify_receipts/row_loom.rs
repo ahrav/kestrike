@@ -18,6 +18,7 @@ use super::row_workspace::{
 };
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
+use crate::python::hexdigest;
 use crate::tools::cargo_config::{LIMIT, merged};
 use crate::tools::weaken_orderings::{TERM, loom_entries};
 
@@ -214,16 +215,28 @@ impl Arm for Loom {
             return Err(unstated(why));
         };
         let kept = recorded(evidence, LANE_ENVIRONMENT_RECORD)?;
-        match kept.map(|kept| kept.is_empty()) {
-            Some(true) => {}
-            Some(false) => {
-                let why = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
-                return Err(unstated(why));
-            }
-            None => {
+        let bound =
+            held(receipt, "inputs").and_then(|inputs| held(inputs, LANE_ENVIRONMENT_RECORD));
+        let kept = match (kept, bound) {
+            (None, _) => {
                 let why = "the evidence holds no loom-env.txt, in which the lane records the LOOM_ variables its environment kept";
                 return Err(unstated(why));
             }
+            (Some(_), None) => {
+                let why = "the lane's receipt binds no digest of loom-env.txt, so the record that the evidence holds is none that the receipt's run is held to";
+                return Err(unstated(why));
+            }
+            (Some(kept), Some(bound)) => match bound {
+                Value::String(digest) if *digest == hexdigest(&kept).as_str() => kept,
+                _ => {
+                    let why = "loom-env.txt is not the file whose digest the lane's receipt binds: the record changed behind the receipt";
+                    return Err(unstated(why));
+                }
+            },
+        };
+        if !kept.is_empty() {
+            let why = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
+            return Err(unstated(why));
         }
         let cargo = match clean_tree {
             true => ", and none in Cargo's env table ahead of and behind the lane's steps",

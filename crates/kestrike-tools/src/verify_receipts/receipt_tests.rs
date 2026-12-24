@@ -359,6 +359,25 @@ fn the_receipt_binds_the_digest_of_each_file_it_names_and_of_no_other() {
 }
 
 #[test]
+fn a_loom_lane_s_receipt_binds_the_record_of_the_loom_variables_its_environment_kept() {
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let kept = "167e19fc515ff65d72df0532cdb3e8be91a15575acce7e17c2134dce51388f6e";
+    for (record, digest) in [("", empty), ("LOOM_MAX_PERMUTATIONS=1\n", kept)] {
+        let planted = Planted::new(&[("loom-env.txt", record)]);
+        let receipt = planted.receipt("loom").unwrap();
+        assert_eq!(
+            line(&receipt, &["inputs", "loom-env.txt"]),
+            format!("\"{digest}\""),
+            "{record:?}"
+        );
+    }
+    let planted = Planted::new(&[]);
+    let receipt = planted.receipt("loom").unwrap();
+    assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
+        if inputs.get("loom-env.txt").is_none()));
+}
+
+#[test]
 fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
     for name in ["exit.txt", "failure.txt", "pins.txt", "run.txt"] {
         let planted = Planted::new(&[("report.json", CREDITED), ("elsewhere", "0")]);
