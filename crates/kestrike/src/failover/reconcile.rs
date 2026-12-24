@@ -1647,7 +1647,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .ok_or(ReconcileError::Conflict)?;
         match event.kind {
             EventKind::Attach => {
-                if names(tenure, host) && fenced.is_none_or(|fenced| host != fenced.witness.host) {
+                if names(tenure, host) && fenced.is_none() {
                     return Err(ReconcileError::Conflict);
                 }
                 // END-BINDS: the entry ends as it stands where it binds an instance, and with `lookup` bound in

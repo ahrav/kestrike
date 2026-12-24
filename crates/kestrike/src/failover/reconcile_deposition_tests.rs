@@ -1179,6 +1179,21 @@ fn a_second_displaced_host_ends_with_one_shard_write_back_and_its_retried_mark_w
 }
 
 #[test]
+fn a_deposition_of_the_named_standby_refuses_conflict_beside_a_witness_of_another_host() {
+    let store = world_with_b();
+    let mut steps = steps(&store);
+    let before = volume_now(&store);
+    assert!(before.enrolled(c_host()).is_some());
+    assert_eq!(
+        witness_of(&mut steps, &store, c_host()).err(),
+        Some(ReconcileError::Conflict)
+    );
+    let other = witness_of(&mut steps, &store, b_host()).expect("B's witness");
+    assert_eq!(other.host(), b_host());
+    assert_eq!(volume_now(&store), before);
+}
+
+#[test]
 fn a_moved_tenure_or_standby_refuses_a_second_host_s_end_and_mark_stale() {
     let gate = StandbyGate::qualified();
     type Move = fn(ShardRecord) -> ShardRecord;
