@@ -212,8 +212,11 @@ const WAIT_ROUNDS: u32 = 8_000;
 const FIRST_KEY_EPOCH: u64 = 16;
 const FIRST_HOST_ID: u8 = 0x40;
 pub(crate) const SHARE_BYTES: u64 = 1 << 22;
-/// The host share of [`Config::limited`], under which a takeover's recovery load meets its limiter.
-pub(crate) const LIMITED_SHARE_BYTES: u64 = 40_960;
+pub(crate) const BOOT_READ_BYTES: u64 = 4 * crate::storage::IO_UNIT as u64;
+pub(crate) const TAKEOVER_READ_BYTES: u64 =
+    BOOT_READ_BYTES + 2 * super::SUFFIX_STEP * crate::storage::IO_UNIT as u64;
+/// [`Config::limited`] sets the host share to half the combined read bytes of two takeovers and one boot.
+pub(crate) const LIMITED_SHARE_BYTES: u64 = (2 * TAKEOVER_READ_BYTES + BOOT_READ_BYTES) / 2;
 const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 /// The tenure slots each host holds beyond its seeded roles when reconcilers run, for loads of shards it was
 /// designated for during the run.
@@ -1531,7 +1534,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail";
+    b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -4483,7 +4486,7 @@ impl<'c> Fleet<'c> {
             fleet.planted = true;
         }
         let grounds: Vec<Grounds> = (schedule.iter())
-            .map(|&(at, _)| Grounds::over(storage_shared(1, fleet.share(at))))
+            .map(|&(at, _)| Grounds::shared(fleet.share(at)))
             .collect();
         let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
@@ -4577,7 +4580,7 @@ impl<'c> Fleet<'c> {
         bounds::tenures(planned).map_err(Stopped::Shape)?;
         members.extend(returns);
         let grounds: Vec<Grounds> = (members.iter())
-            .map(|&member| Grounds::over(storage_shared(1, fleet.share_on(member))))
+            .map(|&member| Grounds::shared(fleet.share_on(member)))
             .collect();
         let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
         let mut slots = Slots {
