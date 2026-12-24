@@ -3584,6 +3584,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 return self.parked.park(entry, |fill| put.produces(requests, fill));
             }
             Err(KeyReadError::Lookup(error)) => lookup_status(error),
+            // The client reads an early refusal as it reads an expiry: the key has no object for it.
+            Err(KeyReadError::Early) => Status::Expired,
             Err(KeyReadError::Join(JoinError::FollowerLimit)) => {
                 self.parked.saturated(cap);
                 Status::RequestPressure

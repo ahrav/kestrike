@@ -1053,7 +1053,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// As [`read_key`](Self::read_key); `ForeignRegistration`, before any step, when `registration` or `prepared` belongs to another storage; `Lookup(Expired)`, with the lookup's right released, where [`early`](Self::early) refuses the object.
+    /// As [`read_key`](Self::read_key); `ForeignRegistration`, before any step, when `registration` or `prepared` belongs to another storage; `Early`, with the lookup's right released, where [`early`](Self::early) refuses the object.
     pub(crate) fn read_key_prepared(
         &mut self,
         registration: &mut Registration<'s, P>,
@@ -1070,7 +1070,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .lookup_right_prepared(prepared, retries, budget)
             .map_err(KeyReadError::Lookup)?;
         if self.early(&right, lead) {
-            return Err(KeyReadError::Lookup(LookupError::Expired));
+            return Err(KeyReadError::Early);
         }
         self.read_right(prepared.key(), right, deadline)
             .map_err(KeyReadError::Read)
@@ -1078,7 +1078,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Whether the object `right` is counted on reads as expired to a clock set `lead` nanoseconds ahead: one monotonic sample taken here, plus `lead`, has reached the record's deadline seconds, by the rule the lookup applies to its own sample ([`expired`]).
     ///
-    /// EARLY-ONLY: the lookup that reserved `right` witnessed the object below its deadline, and this check serves nothing, so a caller that refuses on it refuses an object the lookup admitted and admits none the lookup refuses. The record and its deadline are unchanged: every lookup with no lead still finds the object until its deadline. A zero `lead` takes no sample and refuses nothing, and a positive one refuses nothing where the pool is closed or the clock gives no sample; the read's own checks answer those.
+    /// EARLY-ONLY: the lookup that reserved `right` witnessed the object below its deadline, and this check serves nothing, so a caller that refuses on it refuses an object the lookup admitted and admits none the lookup refuses. The record and its deadline are unchanged: every lookup with no lead still finds the object until its deadline. A zero `lead` takes no sample and refuses nothing. A positive one refuses nothing where the pool is closed, which the read's own check then answers, or where the clock gives no sample, where the lookup's verdict stands.
     fn early(&self, right: &ReadRight<'s, P>, lead: u64) -> bool {
         if lead == 0 {
             return false;
@@ -1130,9 +1130,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 SoughtError::Join(error) => KeyReadError::Join(error),
             })?;
         match sought {
-            Sought::Hit(right) if self.early(&right, lead) => {
-                Err(KeyReadError::Lookup(LookupError::Expired))
-            }
+            Sought::Hit(right) if self.early(&right, lead) => Err(KeyReadError::Early),
             Sought::Hit(right) => self
                 .read_right(prepared.key(), right, deadline)
                 .map(KeyRead::Started)

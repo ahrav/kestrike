@@ -76,6 +76,8 @@ pub enum KeyReadError {
     ForeignRegistration,
     /// The lookup's refusal. The lookup reserves only a right, so `LeaseLimit` is outside its outcomes.
     Lookup(super::super::lookup::LookupError),
+    /// The caller's lead refused the object the lookup found: a clock set that lead ahead has reached the object's deadline, which the lookup's own sample had not. From `Volume::read_key_prepared` and `Volume::read_or_join_prepared` alone, under a lead above zero.
+    Early,
     /// The read's refusal after its lookup.
     Read(ReadRefusal),
     /// The join's refusal after the lookup proved the key missing, from

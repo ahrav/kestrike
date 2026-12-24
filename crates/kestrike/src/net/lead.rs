@@ -1,17 +1,17 @@
 //! The early-expiry lead of one GET: how far ahead of the clock the GET's lookup judges its object's deadline.
 //!
-//! An object every client reads ends at one instant, its deadline, and from that instant each GET of its key ends `Missing` until a put of the key is under way. A client whose GET ends `Missing` fetches the object's bytes from their source and puts them, so one expiry costs as many fetches as GETs arrive in one fetch's time. A lead moves that cost ahead of the deadline and spreads it: each GET judges the deadline as if its clock ran ahead by a lead of its own, drawn from a distribution that follows the exponential one, so a GET close to the deadline is refused with a chance that rises as the deadline nears, and the first such GET fetches and puts while every other GET still reads the object that stands (Vattani, Chierichetti and Lowenstein, *Optimal Probabilistic Cache Stampede Prevention*, VLDB 2015; the mean here is the product of the paper's `delta` and `beta`).
+//! An object every client reads ends at one instant, its deadline, and from that instant each GET of its key ends `Missing` until a put of the key is under way. A client whose GET ends `Missing` fetches the object's bytes from their source and puts them, so one expiry costs as many fetches as GETs arrive in one fetch's time. A lead moves that cost ahead of the deadline and spreads it: each GET judges the deadline as if its clock ran ahead by a lead of its own, drawn from a distribution that follows the exponential one, so a GET close to the deadline is refused with a chance that rises as the deadline nears, and the few GETs so refused fetch and put while every other GET still reads the object that stands (Vattani, Chierichetti and Lowenstein, *Optimal Probabilistic Cache Stampede Prevention*, VLDB 2015; the mean here is the product of the paper's `delta` and `beta`).
 //!
 //! Invariants owned by this module:
 //!
 //! - PURE: [`draw`] and [`ahead`] read their arguments alone: no clock, no entropy and no state, so one request draws one lead wherever and however often it is computed, and a simulation replays it.
 //! - ZERO IS OFF: a zero mean gives a zero lead for every word, and a zero lead refuses nothing where it is judged.
-//! - THE SURVIVAL'S KNOTS ARE THE EXPONENTIAL'S: over uniform words, a lead exceeds `k × mean × ln 2` with chance `2^-k`, to within one part in `2^32`, for each whole `k` up to 63, as an exponential variable of that mean does, and between two knots the chance falls on a straight line. The lead's own mean is therefore `1.5 × ln 2`, about 1.04, times `mean`, and no lead exceeds `64 × mean × ln 2`.
+//! - THE SURVIVAL'S KNOTS ARE THE EXPONENTIAL'S: over uniform words, a lead exceeds `k × mean × ln 2` with chance `2^-k` for each whole `k` up to 63, as an exponential variable of that mean does, and between two knots the chance falls on a straight line; the arithmetic rounds a lead down, by less than a nanosecond and two parts in `10^8` of the mean. The lead's own mean is therefore `1.5 × ln 2`, about 1.04, times `mean`, and no lead exceeds `64 × mean × ln 2`.
 
 use crate::storage::seeded::SplitMix64;
 
-/// `ln 2` in units of `2^-32`, rounded to nearest.
-const LN2_Q32: u64 = 2_977_044_472;
+/// `ln 2` in units of `2^-32`, rounded down, so no product with it passes the true one.
+const LN2_Q32: u64 = 2_977_044_471;
 
 /// The uniform word of the GET that the owner's request `request` started at turn time `now_us` for `key`: one SplitMix64 step of the three combined, so two GETs that differ in the turn, in the request or in the key's first eight bytes alone draw different words.
 pub(super) fn draw(now_us: u64, request: u64, key: &[u8; 32]) -> u64 {
