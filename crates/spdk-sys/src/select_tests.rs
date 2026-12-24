@@ -5182,6 +5182,11 @@ fn the_patch_the_kept_controller_check_names_alone_defines_the_count() {
         }
     }
     assert_eq!(defining, [crate::metadata::KEPT_CONTROLLER_PATCH]);
+    let declared = include_str!("lib.rs");
+    assert!(
+        declared.contains("\n    pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;\n"),
+        "the crate declares the count as the patch defines it, with no argument and a 64-bit result"
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]
