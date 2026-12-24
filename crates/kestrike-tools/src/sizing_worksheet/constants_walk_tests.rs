@@ -1240,6 +1240,54 @@ fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup
     }
 }
 
+/// A lookup of a name through a link that leads outside the checkout is refused by the path's
+/// place ahead of the file's read and of the lister, whether or not the file declares the name.
+/// The file outside declares `B` and no `C`, holds more bytes than the blob limit of 128, and has
+/// a stand-in reply for its bytes: a lookup of `C` that read the file first would refuse its size
+/// under that limit, and one that listed it under the default limit would start the lister and
+/// answer no declaration. One `Constants` keeps the refusal behind a link retargeted to a Rust
+/// file of the checkout, where a fresh `Constants` lists that file and finds no `C`.
+#[test]
+fn a_lookup_through_a_link_to_a_file_outside_the_checkout_is_refused_ahead_of_the_read() {
+    let planted = checkout(&LINKED, &[]);
+    let outside = planted.cargo.with_file_name("outside.rs");
+    let link = planted.root.join("p/src/extra.rs");
+    fs::write(&outside, [LINKED[5].1, LONG].concat()).expect("the file outside is written");
+    symlink(&outside, &link).expect("the link is made");
+    let rows = planted
+        .log
+        .parent()
+        .expect("the log stands beside the rows");
+    replied(rows, &planted.root, "p/src/extra.rs", NINE);
+    let (asked, name) = (planted.path("p/src/extra.rs"), Text::from("C"));
+    let refused = format!("{LINKED_EXTRA}path <root>/p/src/extra.rs is outside the repository");
+    let (mut limited, mut constants) = (planted.sources().with_blob_limit(128), Constants::new());
+    let first = constant(&mut limited, &mut constants, &asked, &name);
+    assert_eq!(refused_source(&planted, first), refused);
+    let listed = constant(&mut planted.sources(), &mut Constants::new(), &asked, &name);
+    assert_eq!(
+        refused_source(&planted, listed),
+        refused,
+        "the default limit"
+    );
+    assert_eq!(planted.starts(), 0, "the refusals start no lister");
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &link).expect("the link is made again");
+    let second = constant(&mut limited, &mut constants, &asked, &name);
+    assert_eq!(
+        refused_source(&planted, second),
+        refused,
+        "behind the retargeted link"
+    );
+    assert_eq!(planted.starts(), 0, "the kept refusal starts no lister");
+    let fresh = constant(&mut limited, &mut Constants::new(), &asked, &name);
+    assert_eq!(fresh, Ok(None));
+    assert!(
+        planted.starts() > 0,
+        "the Rust file of the checkout is listed"
+    );
+}
+
 /// A direct lookup through a link whose target is no Rust file by its name is refused, and one
 /// `Constants` keeps that refusal behind a link retargeted to a Rust file: for the lookup, and for
 /// an anchor on the same path text, which gets the lookup's problem and starts no lister. A fresh

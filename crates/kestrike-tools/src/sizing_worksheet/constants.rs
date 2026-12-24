@@ -104,7 +104,8 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem
 /// `resolve` returns, the sentence of a refused read among them, and propagates the faults of
 /// `resolve`. `unlisted` holds, by the path text of a lookup of a file's constants, the problem of
-/// a path whose resolved name ends in anything other than `.rs`, from the first lookup of that
+/// a path that resolves outside the root or whose resolved name ends in anything other than `.rs`,
+/// from the first lookup of that
 /// path, where no table of `files` stood for it; an anchor on that path text for which `anchors`
 /// holds no answer gets the same problem. The first call binds the root and blob limit
 /// of its `Sources`. A call with a different root or blob limit returns a fault. Every `Sources`
@@ -176,8 +177,8 @@ pub(super) fn anchored(
 }
 
 /// `kept` classifies (`path`, `symbol`) as a producer anchor and caches the resulting [`Anchor`]
-/// in `constants`. Where `constants` holds no answer for the pair and holds the refusal of a
-/// lookup of the constants of `path` by its resolved name ([`unlisted`]), the anchor is refused
+/// in `constants`. Where `constants` holds no answer for the pair and holds the refusal that
+/// [`unlisted`] kept for a lookup of the constants of `path`, the anchor is refused
 /// with that problem, whatever `path` then resolves to.
 fn kept(
     sources: &mut Sources,
@@ -223,16 +224,22 @@ fn unrusted(path: &Text, target: &Text) -> Option<Text> {
     })
 }
 
-/// `unlisted` returns the problem [`unrusted`] gives for `path` as it resolves below the root of
-/// `sources`, and keeps it in `constants`, so a later lookup of `path` gets the first answer
-/// whatever the path then resolves to. A path that does not resolve has no problem here: the read
-/// of the file names its own.
+/// `unlisted` returns the problem of `path` as it resolves and keeps it in `constants`, so a later
+/// lookup of `path` gets the first answer whatever the path then resolves to: the problem
+/// `spelled_path` gives for a path that resolves outside the root of `sources`, or the problem
+/// [`unrusted`] gives for one that resolves below it. A path that `spelled_path` cannot resolve has
+/// no problem here: the read of the file names its own.
 fn unlisted(sources: &Sources, constants: &mut Constants, path: &Text) -> Option<Text> {
     if let Some(problem) = constants.unlisted.get(path) {
         return Some(problem.clone());
     }
-    let (_, target) = spelled_path(sources.root(), path).ok()?;
-    let problem = unrusted(path, &target)?;
+    let problem = match spelled_path(sources.root(), path) {
+        Ok((_, target)) => unrusted(path, &target)?,
+        // `spelled_path` gives both of its problems as text. The containment problem ends in these
+        // words; the problem of a path that does not resolve ends in its reason.
+        Err(outside) if outside.as_bytes().ends_with(b" is outside the repository") => outside,
+        Err(_) => return None,
+    };
     constants.unlisted.insert(path.clone(), problem.clone());
     Some(problem)
 }
@@ -323,7 +330,8 @@ fn rust_constants(
 /// value text is the
 /// text after ` = ` in the last production `value` row whose prefix before ` = ` equals the item's
 /// row text, or `None` without such a row. When a matching row exists, items with the same row text
-/// share the same `Arc<Text>`. `production` refuses a file whose path resolves to a name that ends
+/// share the same `Arc<Text>`. `production` refuses a file whose path resolves outside the root of
+/// `sources`, or to a name that ends
 /// in anything other than `.rs` by that name, with `Rust source <path>: <problem>` and the problem
 /// of [`unlisted`], ahead of the file's read and of the lister, unless `constants` holds the
 /// file's table from an earlier lookup.
@@ -387,6 +395,9 @@ fn production(
 /// `declared` refuses a file whose path resolves to a name that does not end in `.rs` with
 /// `Rust source <path>: source <path> resolves to <target>, which is no Rust file`, ahead of the
 /// file's read and of the lister.
+/// `declared` refuses a file whose path resolves outside the root of `sources` with
+/// `Rust source <path>: path <path> is outside the repository`, ahead of the file's read and of
+/// the lister.
 /// `declared` refuses on [`Anchor::Refused`] with its problem and skips on [`Anchor::Excluded`].
 pub fn declared(
     sources: &mut Sources,
@@ -1042,6 +1053,9 @@ fn value(
 /// `constant` refuses a file whose path resolves to a name that does not end in `.rs` with
 /// `Rust source <path>: source <path> resolves to <target>, which is no Rust file`, ahead of the
 /// file's read and of the lister.
+/// `constant` refuses a file whose path resolves outside the root of `sources` with
+/// `Rust source <path>: path <path> is outside the repository`, ahead of the file's read and of
+/// the lister.
 /// `constant` refuses on [`Anchor::Refused`] with its problem and skips on [`Anchor::Excluded`].
 pub fn constant(
     sources: &mut Sources,
