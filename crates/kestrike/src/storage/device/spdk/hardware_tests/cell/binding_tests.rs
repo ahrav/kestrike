@@ -11438,6 +11438,37 @@ fn a_record_at_the_discard_name_beside_a_mappings_file_stays_through_two_tenures
     stand("the release");
 }
 
+/// Operator input at `DISCARD` retains its inode and bytes across an owner-lock tenure while the `mappings` path is vacant. After `mappings` returns, `release` rejects the conflict and preserves both files.
+#[test]
+fn a_file_at_the_discard_name_that_is_no_record_stays_there_through_a_tenure_and_a_release() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let admitted = bound.record();
+    let (named, moved) = (mappings_path(&bound.state), bound.state.join(DISCARD));
+    let kept = bound.scratch.path().join("kept");
+    std::fs::rename(&named, &kept).unwrap();
+    std::fs::write(&moved, b"an operator's input\n").unwrap();
+    let identity = || {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(&moved).unwrap();
+        ((meta.dev(), meta.ino()), std::fs::read(&moved).unwrap())
+    };
+    let stood = identity();
+    drop(locked(&bound.state));
+    assert_eq!(listing(&bound.state), names(&["bind.lock", DISCARD]));
+    assert_eq!(identity(), stood);
+    std::fs::rename(&kept, &named).unwrap();
+    let released = freed(|| bound.binder().release(SERIAL, None, AMPLE));
+    let earlier = format!("an entry of an earlier discard stands at {DISCARD} beside the file");
+    assert_eq!(
+        released,
+        Err(format!("release: the mappings file: {earlier}"))
+    );
+    let both = names(&["bind.lock", DISCARD, "mappings"]);
+    assert_eq!(listing(&bound.state), both);
+    assert_eq!((identity(), bound.record()), (stood, admitted));
+}
+
 #[test]
 fn a_replaced_record_stays_at_the_discard_name_where_a_third_takes_the_mappings_name() {
     let _quiet = spawn_quiet();

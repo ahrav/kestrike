@@ -114,7 +114,7 @@ pub(crate) fn boot_id(text: &str) -> bool {
 }
 
 impl OwnerLock {
-    /// After locking `state`, `acquire` attempts to restore the entry at `DISCARD` to the mappings name. If both names are occupied, `acquire` preserves both entries.
+    /// While holding the lock on `state`, `acquire` attempts to restore `DISCARD` to the mappings name if `DISCARD` decodes as a mappings record. If both names are occupied, `acquire` preserves both entries.
     ///
     /// # Errors
     ///
@@ -122,7 +122,11 @@ impl OwnerLock {
     pub(crate) fn acquire(state: &Path) -> io::Result<Self> {
         let lock = bind::OwnerLock::acquire(state).map(Self)?;
         let dir = held_state(&lock);
-        match state::aside(&dir.join(DISCARD), &bind::mappings_path(&dir)) {
+        let moved = dir.join(DISCARD);
+        if Mappings::read_regular(&moved).is_err() {
+            return Ok(lock);
+        }
+        match state::aside(&moved, &bind::mappings_path(&dir)) {
             Ok(()) => Ok(lock),
             Err(error) => match error.kind() {
                 io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists => Ok(lock),
