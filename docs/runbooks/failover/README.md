@@ -990,7 +990,7 @@ The rules below state what each part shows and where the edit stops:
   `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`,
   naming `{directory_file}` and the error its journal names, stands in place
   of exit 0 for the repair that
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restore-the-reconciler-service)
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
   approves by a comparison of the two files; `$kept` is then the failing file.
   A start applies one check more than a tick or `check`: with no
   `population_cap` in `{config}` it refuses a file that lists no shard.
