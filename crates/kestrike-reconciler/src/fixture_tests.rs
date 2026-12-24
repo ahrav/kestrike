@@ -342,7 +342,8 @@ pub(crate) fn run_alone(command: &mut Command, case: &str) {
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && printed.contains("test result: ok. 1 passed"),
-        "{printed}{}",
+        "{}\n{printed}{}",
+        output.status,
         String::from_utf8_lossy(&output.stderr)
     );
 }
