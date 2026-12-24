@@ -4319,3 +4319,31 @@ fn a_refusal_cuts_each_number_name_and_label_of_the_log_at_200_characters() {
         )
     );
 }
+
+#[test]
+fn libtest_s_notice_of_a_slow_test_is_held_to_the_case_s_test() {
+    let session = recorded_session();
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let judged = |log: &str| judge(&DISPATCH, &case(core), log, get(core, "status"), &session);
+    let recorded = rejudged(core, text(get(core, "log")));
+    assert!(recorded.is_ok(), "{recorded:?}");
+    let own = "failover::tenure_replay_tests::generated_tenure_traces_replay";
+    let other = "failover::reconcile_tests::loss_replay::generated_loss_traces_replay";
+    let report = "core replay: traces=22 actions=226 agreement=all\n";
+    let named = format!("test {own} ... ok\n");
+    for held in [report, named.as_str()] {
+        assert_eq!(MANY_THREADS.matches(held).count(), 1, "{held}");
+    }
+    let notice = |name: &str| format!("test {name} has been running for over 60 seconds\n");
+    let foreign = Err(Refused::Mismatch(format!(
+        "tenure-replay: the log holds the line of the test '{other}', and the case's test is {own}"
+    )));
+    for written in [MANY_THREADS.to_owned(), MANY_THREADS.replace(&named, "")] {
+        let slow = written.replace(report, &format!("{}{report}", notice(own)));
+        assert_eq!(judged(&slow), recorded, "{slow}");
+        let late = written.replace(report, &format!("{report}{}", notice(own)));
+        assert_eq!(judged(&late), recorded, "{late}");
+        let swapped = written.replace(report, &format!("{}{report}", notice(other)));
+        assert_eq!(judged(&swapped), foreign, "{swapped}");
+    }
+}

@@ -150,6 +150,7 @@ patterns! {
     WITNESS = r"\A[^\s]+ was witnessed in";
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
     STARTED = r"\Atest ([^\s]+) \.\.\. ";
+    SLOW = r"\Atest ([^\s]+) has been running for over \d+ seconds\z";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
     SUMMARY = &format!(r"\A\s*{SUMMARY_OPENS}");
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
@@ -711,7 +712,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// For a violation trace, `judge` returns the first applicable refusal in this order: [`Refused::Mismatch`] for a `stray_header` match, an error from `blocks`, an error from `violated`, [`Refused::Mismatch`] for an unnumbered state header, or [`Refused::Mismatch`] for a state numbered 0.
 /// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
 /// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
-/// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` and `<name>` differs from the test of the case's command.
+/// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -729,7 +730,10 @@ pub fn judge(
     let steps = dispatch.replay_steps(case);
     let facts = verdict(case, log, status, family, steps, bound, session)?;
     if let Some(test) = dispatch.replay_test(case) {
-        let mut named = lines(log).filter_map(|line| STARTED.captures(line.text).map(first));
+        let mut named = lines(log).filter_map(|line| {
+            let named = STARTED.captures(line.text);
+            named.or_else(|| SLOW.captures(line.text)).map(first)
+        });
         if let Some(other) = named.find(|name| *name != test) {
             let other = quoted(other);
             refuse! { Mismatch, case.fields().name, "the log holds the line of the test {other}, and the case's test is {test}" }
