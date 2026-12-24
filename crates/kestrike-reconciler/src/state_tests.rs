@@ -39,9 +39,7 @@ impl Drop for Counted {
 }
 
 /// A spawn copies the descriptor table, and the copy holds each open state directory's `flock` until the child's exec.
-pub(crate) fn spawned(
-    command: &mut std::process::Command,
-) -> std::io::Result<std::process::Output> {
+pub(crate) fn spawned(command: &mut Command) -> io::Result<Output> {
     spawned_noting(command, || ())
 }
 
@@ -49,10 +47,7 @@ pub(crate) fn spawned(
 /// `Counted::new` in progress holds, or for a held scratch directory. `waiting` runs with `SPAWNING` free ahead of
 /// the first and held ahead of the second, so it returns at once: it takes no [`Counted`], starts no spawn and
 /// waits for no thread that does.
-fn spawned_noting(
-    command: &mut std::process::Command,
-    waiting: impl FnOnce(),
-) -> std::io::Result<std::process::Output> {
+fn spawned_noting(command: &mut Command, waiting: impl FnOnce()) -> io::Result<Output> {
     use std::time::{Duration, Instant};
     let mut waiting = Some(waiting);
     let mut note = || {
