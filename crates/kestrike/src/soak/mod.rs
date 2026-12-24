@@ -320,9 +320,11 @@ pub enum SoakFailure {
     /// A SIGTERM ended the run before its duration; the run proves nothing
     /// past that point.
     Interrupted,
-    /// `error` classifies the failure to write the receipt line.
+    /// `error` classifies the failure to write the receipt line. `withdrawn` holds the cause of an authority
+    /// withdrawal, when present.
     Receipt {
         error: ReceiptError,
+        withdrawn: Option<crate::failover::serving::Cause>,
     },
     /// `cause` identifies why the owner withdrew.
     Withdrawn {
@@ -647,14 +649,37 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    /// The first failure stands. A recorded `Receipt` with no withdrawal cause takes the cause of a later `Withdrawn`.
     fn fail(&mut self, failure: SoakFailure) {
-        let failure = match self.volume.authority_withdrawal() {
-            Some(cause) if self.witnesses.served && failure.follows_from_not_serving() => {
+        let withdrawal = self
+            .volume
+            .authority_withdrawal()
+            .filter(|_| self.witnesses.served);
+        let failure = match (failure, withdrawal) {
+            (failure, Some(cause)) if failure.follows_from_not_serving() => {
                 SoakFailure::Withdrawn { cause }
             }
-            _ => failure,
+            (
+                SoakFailure::Receipt {
+                    error,
+                    withdrawn: None,
+                },
+                withdrawn,
+            ) => SoakFailure::Receipt { error, withdrawn },
+            (failure, _) => failure,
         };
-        self.failure.get_or_insert(failure);
+        match (&mut self.failure, failure) {
+            (
+                Some(SoakFailure::Receipt {
+                    withdrawn: withdrawn @ None,
+                    ..
+                }),
+                SoakFailure::Withdrawn { cause },
+            ) => *withdrawn = Some(cause),
+            (recorded, failure) => {
+                recorded.get_or_insert(failure);
+            }
+        }
     }
 
     /// Records that a SIGTERM ended the run, so the run fails as
@@ -1437,7 +1462,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         if let Err(error) = written {
             let error = ReceiptError::of(&error);
-            self.fail(SoakFailure::Receipt { error });
+            self.fail(SoakFailure::Receipt {
+                error,
+                withdrawn: None,
+            });
         }
     }
 

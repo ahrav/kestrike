@@ -761,7 +761,10 @@ pub(super) fn concluded<W: Write>(
     match (written(&mut receipt.receipt, &line, patience), outcome) {
         (Err(error), Ok(None)) => {
             let error = ReceiptError::of(&error);
-            Ok(Some(SoakFailure::Receipt { error }))
+            Ok(Some(SoakFailure::Receipt {
+                error,
+                withdrawn: None,
+            }))
         }
         (_, outcome) => outcome,
     }

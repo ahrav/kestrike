@@ -148,8 +148,15 @@ impl fmt::Display for SoakFailure {
                 "maintenance met a poisoned or busy gate, a malformed table or a contended commit ({contended} counted), or its expiry sweep drew no clock sample (clock unavailable: {clock_unavailable})"
             ),
             Self::Interrupted => f.write_str("a SIGTERM ended the run before its duration"),
-            Self::Receipt { error } => {
-                write!(f, "a line of the receipt did not reach its file: {error}")
+            Self::Receipt { error, withdrawn } => {
+                write!(f, "a line of the receipt did not reach its file: {error}")?;
+                match withdrawn {
+                    Some(cause) => write!(
+                        f,
+                        ", and the volume's serving authority withdrew with cause {cause:?}"
+                    ),
+                    None => Ok(()),
+                }
             }
             Self::Withdrawn { cause } => write!(
                 f,
@@ -214,7 +221,9 @@ impl SoakFailure {
             Self::NeverServing => {
                 rerun!(", which admitted no fill and no read: run the soak again")
             }
-            Self::Receipt { .. } => RECEIPT,
+            Self::Receipt {
+                withdrawn: None, ..
+            } => RECEIPT,
             Self::Metadata { outcome } => match outcome {
                 MetadataOutcome::FormatMismatch if single => format_mismatch!(
                     ". On a single-reach device whose soak store holds a committed label, the zeroed volume then ends BlankDevice, whose step follows that refusal"
@@ -254,6 +263,9 @@ impl SoakFailure {
             | Self::Untracked
             | Self::Withheld
             | Self::Maintenance { .. }
+            | Self::Receipt {
+                withdrawn: Some(_), ..
+            }
             | Self::Withdrawn { .. }
             | Self::Records { .. }
             | Self::Unrenewed { .. }

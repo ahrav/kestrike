@@ -115,11 +115,17 @@ impl Write for Writer {
 }
 fn receipt_failed(kind: io::ErrorKind) -> SoakFailure {
     let error = ReceiptError::of(&io::Error::from(kind));
-    SoakFailure::Receipt { error }
+    SoakFailure::Receipt {
+        error,
+        withdrawn: None,
+    }
 }
 fn receipt_failed_with(code: i32) -> SoakFailure {
     let error = ReceiptError::of(&io::Error::from_raw_os_error(code));
-    SoakFailure::Receipt { error }
+    SoakFailure::Receipt {
+        error,
+        withdrawn: None,
+    }
 }
 fn prior(name: &str) -> Option<SoakFailure> {
     let op = ReadOp {
@@ -555,7 +561,7 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
         (
             1,
             Some(format!(
-                "kestrike-soak: Receipt {{ error: {refused} }}\n\
+                "kestrike-soak: Receipt {{ error: {refused}, withdrawn: None }}\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: {refused}\n\
                  kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the \
                  file, and the run ended at that line. Give the receipt's file system room, or make it writable, and \

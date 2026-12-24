@@ -520,6 +520,106 @@ fn a_report_answered_in_the_turn_of_the_device_s_stop_that_shows_another_holder_
     assert_eq!(ended.failure, withdrawn_by_another_holder(), "{line}");
 }
 
+const BRIEF: SoakConfig = SoakConfig {
+    patience: Duration::from_millis(300),
+    ..CONFIG
+};
+
+fn timed_out_beside(withdrawn: Option<crate::failover::serving::Cause>) -> Option<SoakFailure> {
+    let error = ReceiptError::of(&std::io::Error::from(std::io::ErrorKind::TimedOut));
+    Some(SoakFailure::Receipt { error, withdrawn })
+}
+
+fn printed(failure: Option<SoakFailure>) -> String {
+    let reach = crate::failover::records::Reach::Shared;
+    let failure = failure.map(|failure| (failure, reach));
+    let (status, lines) =
+        crate::soak::soak_status(Ok(failure), std::path::Path::new("receipts/soak"));
+    assert_eq!(status, 1);
+    lines.expect("a failure prints its lines")
+}
+
+const UNWRITTEN_BESIDE_ANOTHER_HOLDER: &str = "kestrike-soak: Receipt { error: timed out, withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
+     kestrike-soak: cause: a line of the receipt did not reach its file: timed out, and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
+     kestrike-soak: remedy: keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write\n\
+     kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's";
+
+#[test]
+fn a_receipt_line_that_fails_behind_a_withdrawal_in_its_wait_names_the_withdrawal_and_keeps_the_volume()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, _control, registry) = serving(&storage, &arena, BRIEF, Vec::new());
+    let flushes = Rc::new(Cell::new(0_u32));
+    let (seen, others) = (Rc::clone(&flushes), Rc::clone(&registry));
+    crate::soak::AT_FLUSH.set(Some(Box::new(move || {
+        if seen.get() == 0 {
+            another_host_holds(&others);
+        }
+        seen.set(seen.get() + 1);
+        true
+    })));
+    soak.checkpoint();
+    crate::soak::AT_FLUSH.take();
+    assert!(
+        flushes.get() > 2_000,
+        "premise: the cut polled 2,000 times behind the other host's hold: {}",
+        flushes.get()
+    );
+    assert_eq!(soak.failure(), timed_out_beside(Some(another_holder())));
+    assert_eq!(printed(soak.failure()), UNWRITTEN_BESIDE_ANOTHER_HOLDER);
+}
+
+struct Shut(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl std::io::Write for Shut {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self.0.get() {
+            true => Err(std::io::Error::from_raw_os_error(libc::ENOSPC)),
+            false => Ok(bytes.len()),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_withdrawal_the_close_reads_behind_a_failed_receipt_line_joins_it_and_keeps_the_volume() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let shut = Rc::new(Cell::new(false));
+    let (mut soak, _control, registry) = serving(&storage, &arena, CONFIG, Shut(Rc::clone(&shut)));
+    leave_a_report_out(&mut soak, &registry);
+    shut.set(true);
+    soak.checkpoint();
+    let error = ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC));
+    let unwritten = |withdrawn| Some(SoakFailure::Receipt { error, withdrawn });
+    assert_eq!(
+        soak.failure(),
+        unwritten(None),
+        "premise: the cut's line failed with no withdrawal"
+    );
+    another_host_holds(&registry);
+    let turns = answer_from_the_quiesce(&registry);
+    let ended = soak.close();
+    crate::soak::AT_QUIESCE.take();
+    assert!(turns.get() > 0, "premise: the quiesce took a turn");
+    assert_eq!(ended.failure, unwritten(Some(another_holder())));
+    assert_eq!(
+        printed(ended.failure),
+        "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
+         kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28), and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
+         kestrike-soak: remedy: keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write\n\
+         kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
+    );
+}
+
 fn held(storage: &Storage<TestPlatform>) -> Vec<u8> {
     let mut reader = storage.register().unwrap();
     let mut found = |n: u8| {
@@ -1408,6 +1508,7 @@ fn a_soak_s_receipt_opens_with_its_first_line_and_one_that_takes_no_byte_ends_th
             std::path::Path::new("/dev/full"),
             Some(SoakFailure::Receipt {
                 error: ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC)),
+                withdrawn: None,
             }),
         ),
     ] {
@@ -1945,8 +2046,16 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
         (
             SoakFailure::Receipt {
                 error: ReceiptError::of(&full),
+                withdrawn: None,
             },
             Act::Step("Give the receipt's file system room, or make it writable, and run again"),
+        ),
+        (
+            SoakFailure::Receipt {
+                error: ReceiptError::of(&full),
+                withdrawn: Some(crate::failover::serving::Cause::Unheld),
+            },
+            Act::Keep,
         ),
         (
             SoakFailure::Withdrawn {

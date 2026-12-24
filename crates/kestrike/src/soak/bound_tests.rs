@@ -3223,13 +3223,14 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
     let unwritten = SoakFailure::Receipt {
         error: super::ReceiptError::of(&full),
+        withdrawn: None,
     };
     assert_eq!(
         soak_status(Ok(Some((unwritten, Reach::Shared))), receipt),
         (
             1,
             Some(
-                "kestrike-soak: Receipt { error: No space left on device (os error 28) }\n\
+                "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: None }\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
                  kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again\n\
                  kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
@@ -3374,6 +3375,7 @@ fn no_space() -> SoakFailure {
     let error = std::io::Error::from_raw_os_error(libc::ENOSPC);
     SoakFailure::Receipt {
         error: super::ReceiptError::of(&error),
+        withdrawn: None,
     }
 }
 
@@ -3721,6 +3723,7 @@ fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_so
             let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
             let unwritten = SoakFailure::Receipt {
                 error: super::ReceiptError::of(&timed_out),
+                withdrawn: None,
             };
             assert_eq!(
                 (outcome, phase),
