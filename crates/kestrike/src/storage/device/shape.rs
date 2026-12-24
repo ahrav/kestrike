@@ -220,30 +220,21 @@ impl AttachShape {
 
 #[cfg(test)]
 mod tests {
-    use super::super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01};
+    use super::super::acceptance_tests::fields_of;
     use super::{AttachShape, ShapeRefusal};
     use crate::bind::{DeviceKind, identities};
 
     const CHUNK: u32 = 8192;
 
-    fn fixture(kind: DeviceKind, pci: (u16, u16)) -> Fields {
-        match (kind, pci) {
-            (DeviceKind::Ebs, (0x1d0f, 0x8061)) => EBS,
-            (DeviceKind::Nvme, (0x1d0f, 0xcd01)) => NVME_CD01,
-            (DeviceKind::Hdd, (0x1d0f, 0x8061)) => HDD_8061,
-            (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => HDD_CD02,
-            (kind, pci) => panic!("the identity row {kind} at {pci:04x?} has no Identify fixture"),
-        }
-    }
-
     #[test]
-    fn each_kind_s_expected_grant_is_the_largest_command_of_every_controller_the_kind_binds() {
+    fn each_kind_s_expected_grant_is_the_largest_command_of_the_identify_fixture_of_each_of_its_rows()
+     {
         let rows: Vec<_> = identities().collect();
         assert_eq!(rows.len(), 4, "premise: the identity table's rows");
         for (kind, _, pci) in rows {
             assert_eq!(
                 AttachShape::expected_grant(kind),
-                fixture(kind, pci).limits.command,
+                fields_of(kind, pci).limits.command,
                 "{kind} at {pci:04x?}"
             );
         }

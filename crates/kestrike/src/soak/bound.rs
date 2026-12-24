@@ -704,8 +704,7 @@ fn bound_run<W: Write>(
         built: (&config, bound, recovery),
         native: std::marker::PhantomData,
     };
-    let first = steps.first();
-    let (mut storage, arena) = steps.build(&first)?;
+    let (first_shape, mut storage, arena) = first_build(&mut steps)?;
     let env = match Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
@@ -726,7 +725,7 @@ fn bound_run<W: Write>(
     *guard = Some(announced(bound.run));
     let (outcome, watchdog, arena) = attach_and_drive(
         &env,
-        (storage, arena),
+        (first_shape, storage, arena),
         &mut steps,
         config,
         (serving, session, records.as_mut()),
@@ -806,7 +805,15 @@ pub(super) trait Attaching<'l, P: Platform, N: Native> {
     fn build(&mut self, shape: &AttachShape) -> Result<(Storage<P>, BufferArena<P>), String>;
 
     /// The caller must use this shape to build the storage and arena for [`attach_and_drive`].
-    fn first(&self) -> AttachShape;
+    fn first_shape(&self) -> AttachShape;
+}
+
+pub(super) fn first_build<'l, P: Platform, N: Native>(
+    steps: &mut impl Attaching<'l, P, N>,
+) -> Result<(AttachShape, Storage<P>, BufferArena<P>), String> {
+    let shape = steps.first_shape();
+    let (storage, arena) = steps.build(&shape)?;
+    Ok((shape, storage, arena))
 }
 
 /// Each call opens an instance metadata session. [`Shipped`] opens one per attach because a stop, drain, and
@@ -883,14 +890,14 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         }
     }
 
-    fn first(&self) -> AttachShape {
+    fn first_shape(&self) -> AttachShape {
         AttachShape::expected(self.nvme.kind, CHUNK)
     }
 }
 
 pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
     env: &Environment,
-    (mut storage, arena): (Storage<P>, BufferArena<P>),
+    (first_shape, mut storage, arena): (AttachShape, Storage<P>, BufferArena<P>),
     steps: &mut impl Attaching<'l, P, N>,
     config: SoakConfig,
     under: (Bounds, Session, Option<&mut Renewal<'_>>),
@@ -898,12 +905,11 @@ pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
     receipt: (&str, W),
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
-    let built = steps.first();
-    let disk = steps.attach(&mut registration, spdk_for(&built))?;
+    let disk = steps.attach(&mut registration, spdk_for(&first_shape))?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
-        Ok(selected) if selected != built => selected,
+        Ok(selected) if selected != first_shape => selected,
         _ => {
-            let first = (built, Ok(()));
+            let first = (first_shape, Ok(()));
             let (outcome, watchdog) = drive_under(
                 &mut storage,
                 &arena,
