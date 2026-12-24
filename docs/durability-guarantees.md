@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `b6dc9b3f22bd5035b2211219edddd0c165a8c165`, for the device kind `ebs`.
+The cited places were read at commit `7874f0c859d6b3d1d0eba467f6283c7f468edd63`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
@@ -899,12 +899,19 @@ documentation on FLIP-FENCE in `crates/kestrike/src/failover/reconcile.rs` and t
 in `crates/kestrike/src/failover/zone_loop/replace.rs`; and, in the section on the limit of a tenure's
 captures, the words of `Storage::cut_intact`'s documentation in `crates/kestrike/src/storage/capture.rs` on a
 storage with no attached volume.
-One group stands at the commit this record cites and not at `083e88a7a736bc3fb42fefe068a1090a154e2264`: in
+One group stands at `b6dc9b3f22bd5035b2211219edddd0c165a8c165` and not at
+`083e88a7a736bc3fb42fefe068a1090a154e2264`: in
 the loss row of a checkpoint unit that fails its check and in the point above on a target that holds fewer
 entries, the sentence of row `unit-0-counts` on a torn unit 0 and the words of row `slot-contradiction` on two
 forms, both of `crates/kestrike/src/storage/recovery/mod.rs`, and the two quotations of
 `crates/kestrike/src/storage/recovery/checkpoint.rs`, on the form tally and on the form the encode writes,
 with the case's name quoted from `crates/kestrike/src/storage/recovery/compact_unit_tests.rs`.
+One group stands at the commit this record cites and not at `b6dc9b3f22bd5035b2211219edddd0c165a8c165`: in
+the loss rows of a checkpoint unit that fails its check and of the unflushed tail of a suffix, the five
+quotations of `crates/kestrike/src/storage/recovery/checkpoint.rs` on a load's second read, from
+CONFIRM-BEFORE-COUNT, the type `Seen`, `ReplayJob::replay` and `SlotDecode::compare`, and the case's name
+quoted from `crates/kestrike/src/storage/volume/suffix_failed_tail_tests.rs`. That commit is a commit of the
+change that joins those two rows with this record's other rows, and no commit of the base branch.
 The guarantees keep that date unless amended by
 decision; the later wording of the close clause does not move it. At the end of 2026-12-15 (UTC), the date the
 decisions give for the guarantees and the recovery behavior retained by the 2026-12-16 decision in
@@ -914,7 +921,7 @@ admission closed under the gate, `reusable` in `crates/kestrike/src/storage/reco
 retired slot at any position exactly when it held no rights; on 2026-12-16 the base branch took the close
 clause that EXCLUSION-BEFORE-REUSE quotes from `crates/kestrike/src/storage/recovery/mod.rs` and later reached
 `399ab7e0`, `d0e27e47`, `a73f6c1373601927902bfb386286198f2488ef09`,
-`083e88a7a736bc3fb42fefe068a1090a154e2264` and the commit this record cites.
+`083e88a7a736bc3fb42fefe068a1090a154e2264` and `b6dc9b3f22bd5035b2211219edddd0c165a8c165`.
 Independently of the 2026-12-16 decision in `docs/DECISIONS.md` that opens "A recovery that meets damage", the
 completed, undamaged handoff load is compared with the withdrawal membership less live-only bindings, versions
 excluded by fenced coverage, and permanently expired pairs (a reading of the production source as test builds
