@@ -661,7 +661,7 @@
   {"case": "a_committed_handoff_names_a_new_admission_that_no_owner_receipt_matches",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn latch("}, {"before": "\n    }\n"}],
-   "count": {"if self.halt.is_some() || !self.seeded {": 1, ".displaced()": 1, ".or_else(|| self.action_halt(observation, bounded))": 1}},
+   "count": {"if self.halt.is_some() || !self.seeded {": 1, "match (self.displaced(), self.engaged()) {": 1, "(None, true) => match self.action_halt(observation, bounded) {": 1}},
   {"case": "a_committed_handoff_names_a_new_admission_that_no_owner_receipt_matches",
    "document": "crates/kestrike/src/failover/zone_loop/actuate.rs",
    "region": [{"after": "pub fn actuate("}, {"before": "\n    }\n"}],

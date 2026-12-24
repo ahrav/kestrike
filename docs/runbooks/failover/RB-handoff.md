@@ -651,8 +651,10 @@
   that restarted after its takeover and reports `restart` or `lineage`, halts nothing on that reading alone. In a
   report of schema 7 the gate also halts `takeover` once for the action, and keeps its slot, where the target's
   `lineage` entry reads `entries.ended` `takeover` or the outgoing owner's exit for the operation reads
-  `overtaken`. A further change under a standing `takeover` halt gives no second halt and stays silent, and one
-  `Resume` clears the halt however many shards changed. That restart reads `lineage` if it completed by
+  `overtaken`. A further change read under a standing `takeover` halt gives no second halt and stays silent for a
+  shard with no kept baseline, and one `Resume` clears the halt however many such shards changed. The tick that
+  reads the owner change a displaced handoff covers takes the owner it reads as that shard's baseline, so a later
+  owner there, a third host, halts `takeover` again unless a tick under the standing halt read it. That restart reads `lineage` if it completed by
   preempting the former owner's recorded holder, or `restart` if it completed with the target's own pair holding
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
