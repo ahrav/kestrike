@@ -197,6 +197,7 @@ fn later_starts(
     for round in 0..2 {
         let started = if plan.later == Later::StandbyTakeoverThenRestart && round == 0 {
             let third = restart_tests::host();
+            super::cycles::readmit(&mut world, third);
             crate::failover::takeover::tests::designate(&world.records, Some(third));
             let (taken, _) = world.takeover(third);
             taken.map_err(|refused| format!("{refused:?}"))

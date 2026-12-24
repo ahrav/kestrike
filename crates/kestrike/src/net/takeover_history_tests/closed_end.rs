@@ -358,6 +358,7 @@ fn judged_start(world: &mut World, path: Path, (at, state): (u64, State), buffer
         }
         (Path::Takeover, false) => {
             let host = restart_tests::host();
+            super::cycles::readmit(world, host);
             crate::failover::takeover::tests::designate(&world.records, Some(host));
             host
         }

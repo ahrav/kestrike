@@ -698,6 +698,7 @@ fn run(row: Row) -> Shown {
     let mut logs = Vec::new();
     for round in 0..2 {
         let (restarted, log) = if third && round == 0 {
+            super::cycles::readmit(&mut world, restart_tests::host());
             crate::failover::takeover::tests::designate(
                 &world.records,
                 Some(restart_tests::host()),
