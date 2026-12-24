@@ -1033,6 +1033,7 @@ fn pruned(runs: &Path) -> io::Result<()> {
 /// reads. A record states its `merge` as an object or `null`.
 #[derive(Deserialize)]
 struct Closed {
+    run: u64,
     ended: u64,
     ending: String,
     failed: u64,
@@ -1066,7 +1067,11 @@ fn summary(runs: &Path, number: u64) -> Value {
         Err(error) => Err(error.to_string()),
     };
     let closed = match closed {
-        Ok(closed) => closed,
+        Ok(closed) if closed.run == number => closed,
+        Ok(closed) => {
+            let reason = format!("the record names run {}", closed.run);
+            return json!({"run": number, "record": "unread", "reason": reason});
+        }
         Err(reason) => return json!({"run": number, "record": "unread", "reason": reason}),
     };
     let mut keys: BTreeMap<String, (u64, Option<String>)> = BTreeMap::new();
@@ -1159,16 +1164,17 @@ fn tail_of(opened: &crate::store::Opened) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// The first [`START`] bytes of the file `log`, read as text.
-fn opening(log: &crate::store::Opened) -> io::Result<String> {
-    let mut start = vec![0; log.len().min(START) as usize];
+/// `opening` decodes up to `bound` bytes from the start of `log` as UTF-8,
+/// replacing invalid sequences with U+FFFD.
+fn opening(log: &crate::store::Opened, bound: u64) -> io::Result<String> {
+    let mut start = vec![0; log.len().min(bound) as usize];
     log.read_exact_at(&mut start, 0)?;
     Ok(String::from_utf8_lossy(&start).into_owned())
 }
 
 /// Whether the first [`START`] bytes of the file `log` hold [`COUNTERS`].
 fn reports_counters(log: &crate::store::Opened) -> io::Result<bool> {
-    Ok(opening(log)?.contains(COUNTERS))
+    Ok(opening(log, START)?.contains(COUNTERS))
 }
 
 /// A gate failure before worker startup holds the run.
@@ -1177,7 +1183,7 @@ fn unstarted(log: &crate::store::Opened, named: &Path, ended: &Ended) -> io::Res
     if !crate::exit::gate_code(code) {
         return Ok(None);
     }
-    let text = opening(log)?;
+    let text = opening(log, START)?;
     let line = text.lines().next().unwrap_or_default();
     Ok(crate::exit::gate_failed(code, line).then(|| {
         Error::Held(format!(
