@@ -1624,6 +1624,41 @@ fn started(constant: &str, values: [&str; 2], text: &str, name: &str) -> (String
     started_under("$($use:ident),*", constant, values, text, name)
 }
 
+/// The forms of a macro's repetition that the reader does not read as one, each of which
+/// hides the start it stands in: the repetition in the generic list behind `new` and in a
+/// generic list of the argument's path, with the separator `>`, `<` or `=>`, and the
+/// repetition in the start itself, in the argument's path, in the receiver and around the
+/// list behind `new`. The constant and the literal name the interpreter, and no row draws a
+/// line. The case pins a limit and no goal: a reader that reads one of these forms draws
+/// its line, as one that reads a repetition which opens the argument by its first turn
+/// draws the seventh, and the sentence that names the form as passing then goes with its
+/// row. The last row is the control, the first list with a comma for its separator, which
+/// draws its line: a reader that reads no start behind a list that holds a parameter
+/// passes it.
+#[test]
+fn a_repetition_that_the_reader_does_not_read_as_one_hides_the_start_it_stands_in() {
+    for (start, drawn) in [
+        ("Command::new::<$($t)>*>(\"python3\");", false),
+        ("Command::new::<$($t)<*>(\"python3\");", false),
+        ("Command::new::<$($t)=>*>(\"python3\");", false),
+        ("Command::new(Runner::<$($t)>*>::P);", false),
+        ("Command::new(Runner::<$($t)<*>::P);", false),
+        ("Command::new(Runner::<$($t)=>*>::P);", false),
+        ("Command::new($($module::P)::+);", false),
+        (
+            "<$($module::)+Command>::new::<fn() -> u8>(\"python3\");",
+            false,
+        ),
+        ("Command::new$(::<$t>)?(\"python3\");", false),
+        ("Command::new::<$($t),*>(\"python3\");", true),
+    ] {
+        let start = format!("    {start}");
+        let source = format!("const P: &str = \"python3\";\nfn run() {{\n{start}\n}}\n");
+        let expected: Vec<String> = drawn.then_some(start).into_iter().collect();
+        assert_eq!(launched(&source), expected, "{source}");
+    }
+}
+
 /// A macro's parameter ahead of `as` brings no name behind the start of the first
 /// repetition of its `use`, and ahead of that start it brings its word, as in a `use` with
 /// no repetition. The two imports hold the same members in either order, beside a constant
@@ -1919,6 +1954,8 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         ("<&mut std::process::Command>", false),
         ("<*const Command>", false),
         ("<dyn Command>", false),
+        ("<fn() -> Command>", false),
+        ("<fn() -> std::process::Command>", false),
     ] {
         let start = format!("    {receiver}{list}");
         let expected = if drawn {
@@ -1931,9 +1968,11 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
     }
     let other = "    Factory::<Command>::new(\"python3\");";
     assert_eq!(launched(&format!("fn run() {{\n{other}\n}}\n")), [other]);
-    // The last four receivers are no path that ends in `Command`: a reference, a pointer and
-    // a type behind `dyn` name another type, whose `new` starts nothing, and a reader that
-    // takes any type in angle brackets that ends in the word for the receiver refuses them.
+    // The last six receivers are no path that ends in `Command`: a reference, a pointer, a
+    // type behind `dyn` and a function pointer that returns the type name another type, whose
+    // `new` starts nothing. A reader that takes any type in angle brackets that ends in the
+    // word for the receiver refuses them, and one that tells such a type by its first piece
+    // refuses the two function pointers.
     // With no list behind `new`, the count of `<` and `>` alone refuses such a call as it
     // did, and a reader that reads no start behind a reference loses that line.
     let borrowed = "    <&Command>::new(\"python3\");";
@@ -2294,17 +2333,21 @@ fn a_group_that_never_closes_draws_no_line_and_hides_no_start_beside_it() {
 /// `(` and a `<`: 96 pieces and no group that closes. The matching asks for a piece five times
 /// at the most, 480 calls here. A matcher that walks on from each `<` to the last piece asks,
 /// for the plain count alone, for the 3 pieces of each start behind it: 3 times 31 + 30 + ... +
-/// 1, which is 1,488 calls.
+/// 1, which is 1,488 calls. Each list holds every piece to its five: the `)` of the second
+/// is asked for five times. A matcher that asks for the piece ahead of each piece of a walk
+/// from a `<`, for the `-` of an arrow, and not behind a `>` alone, stays within the 480
+/// calls and asks for that `)` a sixth time.
 #[test]
 fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
     let matching = |marks: &[u8]| {
-        let mut calls = 0;
+        let mut asked = vec![0; marks.len()];
         let mark = |index: usize| {
-            calls += 1;
+            asked[index] += 1;
             marks[index]
         };
         let ends = matched(marks.len(), mark, &mut { usize::MAX }).expect("the room holds it");
-        (ends, calls)
+        assert!(asked.iter().all(|&times| times <= 5), "{asked:?}");
+        (ends, asked.iter().sum::<usize>())
     };
     let (ends, _) = matching(b"<{>}->>");
     assert_eq!(ends[..2], [[3, 7], [0, 4]]);

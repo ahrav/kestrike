@@ -1288,7 +1288,9 @@ fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -
 /// a boundary commit and, behind a fetch of the base with its history, the base whole. There
 /// the range has no verdict in one line that names the commit, whose stored header names its
 /// parent. A range that takes such a commit for a root reads it by its tree alone and passes
-/// it.
+/// it. With a commit above the tip, a clone of depth two holds a range of two commits whose
+/// older one stands at the boundary, and the range has no verdict in the same line: a range
+/// that reads the stored header of its newest commit alone passes both.
 #[test]
 fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     let repo = passing("no-python-range-shallow");
@@ -1307,6 +1309,12 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     let depth = ["--depth", "1"];
     assert_eq!(
         read(cloned(&repo, "shallow", &depth, &[], &range)),
+        (Some(2), String::new(), refusal.clone())
+    );
+    repo.commit(&[("notes.txt", "m\n")]);
+    let depth = ["--depth", "2"];
+    assert_eq!(
+        read(cloned(&repo, "older", &depth, &[], &range)),
         (Some(2), String::new(), refusal)
     );
 }
@@ -1319,7 +1327,10 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
 /// first commit in the range. The tool gives the range no verdict in one line that names the
 /// base and the first commit, the oldest listed, and asks for the base's history. A range
 /// that judges what Git lists reads the first commit by its tree alone, as a root, and
-/// reports `old.py` as a fault of this range at exit 1.
+/// reports `old.py` as a fault of this range at exit 1. Where the tip then joins the base as
+/// its second parent, the tip reaches the cut commit and the first commit still stands
+/// below the cut: the range keeps its line, and a range that asks the tip for descent in
+/// the place of its oldest commit judges the first commit.
 #[test]
 fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
     let repo = passing("no-python-range-base-cut");
@@ -1339,6 +1350,11 @@ fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
     );
     assert_eq!(
         read(cloned(&repo, "cut", &[], &["--depth", "1"], &range)),
+        (Some(2), String::new(), refusal.clone())
+    );
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "base"]);
+    assert_eq!(
+        read(cloned(&repo, "joined", &[], &["--depth", "1"], &range)),
         (Some(2), String::new(), refusal)
     );
 }

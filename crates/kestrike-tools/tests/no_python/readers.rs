@@ -1033,6 +1033,44 @@ fn a_history_that_deepens_behind_the_shallow_question_is_listed_as_it_then_stand
     );
 }
 
+/// The commits at which a shallow base's history ends are read as Git lists them and as the
+/// repository stores them. The stand-in answers that the repository is shallow and names
+/// the base, whose header names a parent, as the one such commit: the tip descends from it,
+/// and the range is listed. With a line of another form behind the base's the range has no
+/// verdict, where a reader that passes such a line by lists the range. With a commit of no
+/// bytes for the batch's reply it has none either, in the line that names the base, where a
+/// reader that takes a commit with no whole header for a root finds no cut.
+#[test]
+fn an_end_of_a_shallow_base_that_is_not_read_whole_gives_the_range_no_verdict() {
+    let repo = passing("no-python-range-ends");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let started = Cell::new(0);
+    let listed = |ends: &str, batch: &str| {
+        let script = format!(
+            r#"case "$1 $2" in
+        "rev-parse --is-shallow-repository") echo true;;
+        "rev-list --max-parents=0") printf '%s\n' {ends};;
+        "cat-file --batch") {batch};;
+        *) exec git "$@";;
+    esac"#
+        );
+        chain(&scripted(&repo, &script, &started), &tip, &base)
+    };
+    let git = r#"exec git "$@""#;
+    let range = vec![(tip.clone(), Some(base.clone()))];
+    assert_eq!(listed(&base, git), Ok(range));
+    let form = "git rev-list --max-parents=0: a line has another form";
+    let cut = format!("{base} {}", &base[..39]);
+    assert_eq!(listed(&cut, git), Err(form.to_owned()));
+    let headless = format!(
+        "the commit {base} is stored with no whole header, which shows no parent and no root, \
+         so the range has no verdict"
+    );
+    let empty = r#"read -r id; printf '%s commit 0\n\n' "$id""#;
+    assert_eq!(listed(&base, empty), Err(headless));
+}
+
 /// One child reads the commits of a shallow base's history that Git gives no parent. The
 /// base here joins two branches of one commit each, and the clone holds the tip at depth
 /// three, so it cuts both branches below their commits and Git names two commits without
