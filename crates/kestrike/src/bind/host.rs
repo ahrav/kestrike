@@ -648,8 +648,15 @@ impl Host {
     /// piece of at most [`CHUNK`] bytes in file order and retrying a read the
     /// kernel interrupts; `None` when opening or a read fails, after `sink`
     /// has seen every earlier piece.
-    pub(crate) fn stream(path: &Path, mut sink: impl FnMut(&[u8])) -> Option<()> {
-        let mut file = File::open(path).ok()?;
+    pub(crate) fn stream(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(File::open(path).ok()?, sink)
+    }
+
+    pub(crate) fn stream_regular(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(Self::regular(path).ok()?, sink)
+    }
+
+    fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
         let mut buffer = [0u8; CHUNK];
         loop {
             match file.read(&mut buffer) {
@@ -1170,8 +1177,10 @@ pub(super) fn device_number(text: &str) -> Option<(u32, u32)> {
 }
 
 /// The serial EBS reports for `volume`: `vol-0123` and `vol0123` both name
-/// the controller whose serial reads `vol0123`.
-pub(crate) fn serial_of(volume: &str) -> Option<String> {
+/// the controller whose serial reads `vol0123`. `serial_of` returns `Some`
+/// for `vol-` or `vol` followed by one or more ASCII hexadecimal digits, and
+/// `None` for all other inputs.
+pub fn serial_of(volume: &str) -> Option<String> {
     let digits = volume
         .strip_prefix("vol-")
         .or_else(|| volume.strip_prefix("vol"))?;

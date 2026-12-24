@@ -28,10 +28,11 @@
 //! port's attach refuses ends with its typed error and a complete release
 //! that holds no port's close: no port attached, so the release's stop
 //! stage clears the bus mastering of the function the environment probed,
-//! with its read-back, and the driver closes the stopped function at the
-//! process's exit. A start whose
+//! with its read-back. The driver's close, which runs at an exit through
+//! the C library's exit alone, frees the function's queues and neither
+//! resets the function nor clears its bus mastering. A start whose
 //! caller's check unwinds runs no release and leaves the port unclosed,
-//! which the driver closes at the exit as well. That process stops no
+//! and its function ends with that close alone. That process stops no
 //! function ahead of its exit. The release of each of the two others stops
 //! its function, the port where it attached and else the function the
 //! environment probed. A port's stop that gives no proof asks the case's
@@ -811,7 +812,8 @@ fn started<C: CallerStage<TestPlatform>>(
 /// The release stops the port where the port attached. Where the port's
 /// attach refuses, against this case's design, no port attached, and the
 /// release's stop stage clears the bus mastering of the function the
-/// environment probed, with its read-back. A port's stop that gives no
+/// environment probed, with its read-back; the driver's close at an exit
+/// through the C library's exit stops nothing. A port's stop that gives no
 /// proof asks the case's supervisor, which fails the run; a clear that
 /// gives no proof holds the release, and the case fails. Either way its
 /// process exits with no proof that the function stopped, and in no-IOMMU mode a
@@ -912,8 +914,9 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// the driver's null guards and without them.
 /// No port attached, so the release stops no port. Its stop stage clears
 /// the bus mastering of the function the environment probed, with its
-/// read-back, and the release names that stage; the driver closes the
-/// stopped function at the exit. A clear that gives no proof holds the
+/// read-back, and the release names that stage; the driver's close at an
+/// exit through the C library's exit frees the function's queues and stops
+/// nothing. A clear that gives no proof holds the
 /// release, and this case then fails with no proof that the function
 /// stopped: its
 /// process exits, and in no-IOMMU mode a process's exit is no

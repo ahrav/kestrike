@@ -4,6 +4,13 @@
 //!
 //! - [`allowed_devices`] lists the PCI devices the bind inventory recorded, the only
 //!   ones the environment may attach.
+//! - [`claim`] takes the recorded network function for a hosted start ahead of
+//!   its environment: the inventory is this host's, from this boot, the
+//!   function stands on `vfio-pci` and shows an ENA's PCI id, and its command
+//!   register opens.
+//!   [`Claimed::stop`] shows that function's bus mastering off where the start
+//!   ends with no stop of its port proven, and writes its register only
+//!   where a port of the start's environment holds the function.
 //! - [`attach_port`] refuses an inventory from another instance or boot or
 //!   without an ENI, then attaches the PMD's port at the recorded address,
 //!   which must report the recorded MAC, and leases it from the
@@ -16,10 +23,10 @@
 //! - [`stop_port`] proves the port's DMA off; its proof releases the packet
 //!   mempools and then retires the port's lease, so the registration may
 //!   undo.
-//! - [`stop_allowed`] is the stop of a start that attached no port: it
-//!   clears the bus mastering of each function the environment was
-//!   allowed that stands on `vfio-pci` or on no driver, and each clear's
-//!   read-back is that function's proof.
+//! - [`stop_allowed`] is the stop of a start that claimed no function and
+//!   attached no port: it clears the bus mastering of each function the
+//!   environment was allowed that stands on `vfio-pci` or on no driver,
+//!   and each clear's read-back is that function's proof.
 //! - [`PATCHES`] states two digests of the native patch set, as the binding
 //!   crate's library holds them: the one the linked install's build record
 //!   states and the one of the checkout the build read.
@@ -36,14 +43,14 @@ use std::sync::Arc;
 
 use super::burst::{Port, Unproven};
 use super::dma::DmaReport;
-use super::ena::{EnaConfig, EnaPort, PortError, PortReport};
+use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport};
 use super::env::{Environment, PciAddress};
 use super::mempool::PacketMempool;
-use super::pci::Function;
+use super::pci::{BUS_MASTER, Command};
 use super::registration::{ArenaRegistration, DeviceStopped};
 use super::watchdog::Supervisor;
 use super::wire::Station;
-use crate::bind::{EniBinding, Host, Mappings, MappingsError, VFIO, WcError, WcManifest};
+use crate::bind::{ENA_PCI, EniBinding, Host, Mappings, MappingsError, VFIO, WcError, WcManifest};
 
 /// Source ports per endpoint, from its base port.
 pub const SOURCE_PORTS: u16 = 8;
@@ -147,7 +154,7 @@ pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::
 /// Why the dataplane did not attach or start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataplaneError {
-    /// The inventory is from another instance or boot, the host's identity is unreadable, or it names another port.
+    /// The inventory is from another instance or boot, the host's identity is unreadable, it names another port, or, for a hosted start's claim, its ENI does not stand on `vfio-pci` (`binding`) or its function shows another device than an ENA (`device`).
     Inventory(&'static str),
     /// The inventory records no ENI.
     NoEni,
@@ -222,14 +229,14 @@ pub fn stations(
     Ok((local, peers))
 }
 
-/// Checks that the inventory is this host's, from this boot.
+/// Checks that the inventory is this host's, from this boot, by the instance and boot IDs the bind module stamps a record with and the storage controller's attach compares it by: each ID is the kernel's text only where no mount covers its file, by the calling thread's mount table. A record of another boot therefore does not pass on a host where a mount shows that boot's ID.
 ///
 /// # Errors
 ///
-/// `Inventory` naming the host, instance or boot check.
+/// `Inventory` naming the host, instance or boot check: the host's where an ID cannot be read, stands under a mount, or the mount table cannot be read.
 pub(crate) fn current(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
     let (instance, boot) = host
-        .instance_and_boot()
+        .shown_instance_and_boot()
         .ok_or(DataplaneError::Inventory("host"))?;
     mappings.check_current(&instance, &boot).map_err(|error| {
         DataplaneError::Inventory(match error {
@@ -252,7 +259,76 @@ pub(crate) fn current_eni<'m>(
     mappings.eni.as_ref().ok_or(DataplaneError::NoEni)
 }
 
-/// Checks the inventory against the running host, then attaches and leases the recorded ENA port.
+/// The recorded network function as a hosted start claims it ahead of its environment's native initialization: its address, the MAC the inventory records for it, and the checked access to its command register.
+///
+/// A claim is no control of the function. It shows that the inventory is this host's, from this boot, that the function stood on `vfio-pci` when its driver link was read and showed an ENA's PCI id, and that its `config` opened: enough to refuse a start over a record that no completed bind left, ahead of any native step, and to hold the access a later [`stop`](Self::stop) needs. Control is shown by a port of the start's own environment at this address, which `stop` is told.
+#[derive(Debug)]
+pub(crate) struct Claimed {
+    bdf: String,
+    mac: [u8; 6],
+    command: Command,
+}
+
+/// Claims the inventory's network function for a hosted start, with `open` as the opener of the function's command register: [`Command::open`] for the process's own stages. The inventory's freshness is read first, by [`current_eni`], then the function's driver link and its PCI id, by the bind module's own readings of them, and the register is opened last, so a stale inventory opens no function, and neither does an address that now shows another device than an ENA: the bring-up puts the recorded address on the native environment's probe list, and a refusal behind that probe cannot undo it.
+///
+/// # Errors
+///
+/// `Inventory` naming the host, instance or boot check, or `NoEni`; `Inventory("binding")` where the function's driver link does not read `vfio-pci`, the link a completed bind ends on, or cannot be read; `Inventory("device")` where the function's vendor and device IDs are not an ENA's, by the IDs the bind module binds, or cannot be read; and `Port` with the kind of the open's refusal, as the port's attach names a refused open of its function.
+pub(crate) fn claim(
+    host: &Host,
+    mappings: &Mappings,
+    open: impl FnOnce(&Host, &str) -> io::Result<Command>,
+) -> Result<Claimed, DataplaneError> {
+    let eni = &current_eni(host, mappings)?.eni;
+    if host.driver_link(&eni.bdf).flatten().as_deref() != Some(VFIO) {
+        return Err(DataplaneError::Inventory("binding"));
+    }
+    if !host
+        .pci_id(&eni.bdf)
+        .is_some_and(|id| ENA_PCI.contains(&id))
+    {
+        return Err(DataplaneError::Inventory("device"));
+    }
+    let command = open(host, &eni.bdf)
+        .map_err(|refused| DataplaneError::Port(PortError::Pci(refused.kind())))?;
+    Ok(Claimed {
+        bdf: eni.bdf.clone(),
+        mac: eni.mac,
+        command,
+    })
+}
+
+impl Claimed {
+    /// The function's PCI address.
+    pub(crate) fn bdf(&self) -> &str {
+        &self.bdf
+    }
+
+    /// The MAC the inventory records for the function.
+    pub(crate) fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+
+    /// Shows the function's bus mastering off for a start that ends with no stop of its port proven, or fails. `held` says whether a port of the start's environment holds the function, which alone shows the start to control it.
+    ///
+    /// Where `held`, this clears bus mastering and reads the clear back, as a port's stop does. Where not, the start is shown to control no function and this writes nothing: it reads the command register once and passes only where bus mastering reads off, so that a function another driver or another process holds takes no write of this start's.
+    ///
+    /// # Errors
+    ///
+    /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, and `Other` for a register that reads bus mastering on.
+    pub(crate) fn stop(&self, held: bool) -> io::Result<()> {
+        if held {
+            return self.command.set_bus_master(false);
+        }
+        if self.command.command()? & BUS_MASTER == 0 {
+            return Ok(());
+        }
+        let unheld = "bus mastering reads on, and no port of the start holds the function";
+        Err(io::Error::other(unheld))
+    }
+}
+
+/// Checks the inventory against the running host, then attaches and leases the recorded ENA port. `read` takes what the attach's own reading of that port shows, where the attach made it; a refusal ahead of that reading leaves `read` as it stood.
 ///
 /// # Errors
 ///
@@ -264,13 +340,14 @@ pub fn attach_port<'e>(
     mappings: &Mappings,
     rx_buffers: u32,
     supervisor: Arc<dyn Supervisor>,
+    read: &mut PortReading,
 ) -> Result<EnaPort<'e>, DataplaneError> {
     let eni = &current_eni(host, mappings)?.eni;
     let config = EnaConfig {
         mac: eni.mac,
         rx_buffers,
     };
-    EnaPort::attach(env, registration, host, &eni.bdf, config, supervisor)
+    EnaPort::attach(env, registration, host, &eni.bdf, config, supervisor, read)
         .map_err(DataplaneError::Port)
 }
 
@@ -319,13 +396,15 @@ pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
     port.stop_proof().ok_or(Unproven)
 }
 
-/// The stop of a start that attached no port, on `host`: clears the bus mastering of each function
-/// [`allowed_devices`] gave the environment that stands on `vfio-pci` or on no driver, with `open` as
-/// the opener of a function, [`Function::open`] for the process's own stages. It needs no port and no
-/// lease, so it stops a function behind a refused registration or a refused attach.
+/// The stop of a start that claimed no function and attached no port, on `host`: clears the bus
+/// mastering of each function [`allowed_devices`] gave the environment that stands on `vfio-pci` or on
+/// no driver, with `open` as the opener of a function's command register, [`Command::open`] for the
+/// process's own stages. It needs no port and no lease, so it stops a function behind a refused
+/// registration or a refused attach. A start that claimed its network function ([`claim`]) has that
+/// function shown stopped by its claim's own rule ([`Claimed::stop`]) and is given no stop here.
 ///
 /// Which recorded function takes the write turns on the bind module's judgment of its address and of
-/// its `config` and `reset` paths, and then on its driver link, each read here, at the stop:
+/// its `config` path, and then on its driver link, each read here, at the stop:
 ///
 /// - With an address or a path that judgment refuses, or a link that cannot be read: no write, and the
 ///   stop is unproven. The judgment comes first: an address that is not canonical can name another
@@ -340,20 +419,20 @@ pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
 ///   under its own live driver. A UIO driver reads so as well, though the probe can enable a function
 ///   on one: no bind leaves a function there.
 ///
-/// The stop asks no port and no holder of the function.
+/// The stop asks no port and no holder of the function, and nothing of the function's `reset`.
 ///
 /// # Errors
 ///
-/// [`Unproven`] where a recorded function's address or paths are refused or its driver link cannot be
-/// read, and as [`stop_functions`] over `open` of each function it clears.
+/// [`Unproven`] where a recorded function's address or `config` path is refused or its driver link
+/// cannot be read, and as [`stop_functions`] over `open` of each function it clears.
 pub(crate) fn stop_allowed(
     host: &Host,
     mappings: &Mappings,
-    open: impl Fn(&Host, &str) -> io::Result<Function>,
+    open: impl Fn(&Host, &str) -> io::Result<Command>,
 ) -> Result<(), Unproven> {
     let probed = allowed(mappings).filter_map(|(bdf, _)| {
         let unjudged = || Some(Err(io::Error::from(io::ErrorKind::Other)));
-        let Ok((config, _)) = host.function_attributes(bdf) else {
+        let Ok(config) = host.function_config(bdf) else {
             return unjudged();
         };
         match host.driver_link(bdf) {
@@ -373,7 +452,7 @@ fn absent(config: &Path) -> bool {
     matches!(config.symlink_metadata(), Err(gone) if gone.kind() == io::ErrorKind::NotFound)
 }
 
-/// Clears the bus mastering of each function of `functions` through [`Function::set_bus_master`], which
+/// Clears the bus mastering of each function of `functions` through [`Command::set_bus_master`], which
 /// refuses unless the clear reads back: the read-back is the proof that the function issues no further
 /// memory request. That rests on the premise of [`pci`](super::pci), that a cleared enable stops a
 /// function's memory requests: that module asks host evidence for it on receive buffers, and nothing
@@ -386,7 +465,7 @@ fn absent(config: &Path) -> bool {
 ///
 /// [`Unproven`] where a function did not open, or its clear failed or did not read back.
 pub(crate) fn stop_functions(
-    functions: impl IntoIterator<Item = io::Result<Function>>,
+    functions: impl IntoIterator<Item = io::Result<Command>>,
 ) -> Result<(), Unproven> {
     let mut proven = true;
     for function in functions {

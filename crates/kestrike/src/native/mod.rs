@@ -51,7 +51,8 @@
 //!   unproven or an
 //!   expired teardown watchdog returns once the supervisor's `contain`
 //!   returns, so under a supervisor that parks it does not return. One held
-//!   where a start that attached no port could not prove the stop of a
+//!   where a start that claimed no function and attached no port could not
+//!   prove the stop of a
 //!   function its environment was allowed asks nothing and returns. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
@@ -102,11 +103,40 @@
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]
 //!   to contain the devices and host, and every later step is skipped, so the
-//!   mapped memory stays held in the parked process. Process exit is not a
-//!   proof that DMA stopped: in no-IOMMU mode an abrupt death can release the
-//!   backing before VFIO's close disables bus mastering, and a later reset
-//!   does not undo that exposure. Hosts running in that mode accept this
-//!   limitation explicitly.
+//!   mapped memory stays held in the parked process.
+//! - The environment's probe of a network function turns its bus mastering
+//!   on and programs three pieces of the environment's own hugepage memory
+//!   into it that the device writes: the admin completion queue, the event
+//!   queue and the register-read response buffer. None is of the arena. The
+//!   bring-up's release clears that bus mastering through a port's stop,
+//!   or, for a start that claimed nothing and is refused behind its
+//!   environment with no port attached, through its stop of the allowed
+//!   functions; the environment's finish reaches no network function. For
+//!   a port that a refused attach left open, the driver's close, where the
+//!   environment's exit handler runs it at an exit through the C library's
+//!   exit, frees those queues. It is no verified clear of bus mastering,
+//!   and an orderly exit promises neither a reset nor a stop of the
+//!   device's writes. What stops
+//!   the device's writes is a clear of bus mastering: a port's stop, the
+//!   release's stop of the allowed functions, or
+//!   VFIO's close of the device at the process's end. Process exit is not a
+//!   proof that DMA stopped: in no-IOMMU mode an exit can release that
+//!   backing before VFIO's close disables bus mastering, an orderly exit
+//!   through the environment's cleanup as well as an abrupt death, and a
+//!   later reset does not undo that exposure. Hosts running in that mode
+//!   accept this limitation explicitly. The order at an exit is read in the
+//!   pinned native sources and in the kernel's stable tree at v6.12.120; the
+//!   distribution's kernel is not read. Where a hosted start's bring-up
+//!   returns at or behind its call's entry into native initialization with
+//!   no stop of its port proven, the start has the function's bus mastering
+//!   shown off, once: it clears it and reads the clear back where a port of
+//!   its environment shows it to control the function, and it reads the
+//!   function's command register, writing nothing, where none does. Where
+//!   that does not show bus mastering off, the start does not return
+//!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
+//!   registration, caller's attach or port's attach its release stops the
+//!   allowed functions itself, or is held there, and behind a failed
+//!   environment it gets no clear.
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
@@ -189,7 +219,7 @@ pub(crate) use dataplane::{StopFailure, watched};
 pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
-pub use ena::{ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReport};
+pub use ena::{ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport};
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
@@ -202,10 +232,10 @@ pub(crate) use mempool::{OpsState, Role};
 pub(crate) use pci::BUS_MASTER;
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
-    ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep, Retained,
-    Unregistered,
+    ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,
+    RegistrationStep, Retained, Unregistered,
 };
-pub(crate) use registration::{Readiness, RegistrationId};
+pub(crate) use registration::{Kept, Readiness, RegistrationId};
 pub(crate) use watchdog::{Disarm, Reserved};
 pub use watchdog::{Supervisor, Watchdog};
 pub use wire::{Refused, RxMeta, Station, Wire, WireError};
