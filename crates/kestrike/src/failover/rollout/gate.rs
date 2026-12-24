@@ -1071,7 +1071,8 @@ impl Admitted {
     fn countered(&self, before: &Self) -> bool {
         let clean = !matches!(before.latched, Latched::Taken | Latched::Refused)
             && before.resumed_us.is_none();
-        clean && (self.latched == Latched::Refused || self.resumed_us.is_some())
+        let against = matches!(self.latched, Latched::Taken | Latched::Refused);
+        clean && (against || self.resumed_us.is_some())
     }
 
     fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
