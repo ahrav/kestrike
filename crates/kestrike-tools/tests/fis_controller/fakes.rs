@@ -1375,11 +1375,16 @@ fn a_lost_fake_case_stays_lost_through_a_later_exit() {
 }
 
 /// What the descriptor `number` of this process names, as the link under `/proc/self/fd` gives it,
-/// or none where the number is vacant.
+/// or none where the number is vacant or the kernel fails the link's read for its length. The
+/// kernel writes a link's text into `PATH_MAX` bytes and fails the read of a text that exceeds
+/// them with its terminator, with `ENAMETOOLONG`. A pipe's text is `pipe:[`, its inode number and
+/// `]`, which always fits, so a number whose link fails so names another file than a pipe.
 fn slot(number: std::os::fd::RawFd) -> Option<std::path::PathBuf> {
     match fs::read_link(format!("/proc/self/fd/{number}")) {
         Ok(named) => Some(named),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        // Another test thread holds, under this number, a file whose path exceeds `PATH_MAX`.
+        Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
         Err(error) => panic!("the descriptor {number} is read: {error}"),
     }
 }
