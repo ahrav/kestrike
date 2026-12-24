@@ -25,7 +25,7 @@ use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unp
 use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current, stations, stop_port,
 };
-use super::dataplane_tests::{host, mappings};
+use super::dataplane_tests::{COVERS, MOUNTS, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
@@ -1611,12 +1611,31 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
         current.body.expect("this boot's inventory starts");
         released(current.release);
     }
+    let unread = || StartError::Inventory(DataplaneError::Inventory("host"));
+    for (file, cover) in COVERS {
+        let mut process = Process::new();
+        let host = &process.stages.host;
+        let table = host.1.join("proc/thread-self/mountinfo");
+        std::fs::write(table, format!("{MOUNTS}{cover}")).unwrap();
+        let recorded = mappings(false);
+        assert_eq!(
+            host.0.instance_and_boot(),
+            Some((recorded.instance, recorded.boot)),
+            "premise: {file} reads the recorded value under the mount"
+        );
+        let (ended, log) = process.served(None, None);
+        assert_eq!(ended.body, Err(unread()), "a mount over {file}");
+        assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+        assert_eq!(log, [], "a mount over {file}: no stage ran");
+        let memory = process.memory.as_ref().expect("the start ran");
+        assert!(memory.all().is_empty(), "{file}: nothing was mapped");
+        assert!(!process.latched(), "{file}: the start reserved nothing");
+    }
     let mut process = Process::new();
     let identity = process.stages.host.1.join("proc/sys/kernel/random/boot_id");
     std::fs::remove_file(identity).unwrap();
     let (ended, log) = process.served(None, None);
-    let unread = StartError::Inventory(DataplaneError::Inventory("host"));
-    assert_eq!(ended.body, Err(unread));
+    assert_eq!(ended.body, Err(unread()));
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
     assert!(!process.latched(), "the start reserved nothing");
@@ -2700,7 +2719,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             !Environment::latched(),
             "a stale inventory reserves nothing"
         );
-        if let Some((instance, boot)) = Host::system().instance_and_boot() {
+        if let Some((instance, boot)) = Host::system().shown_instance_and_boot() {
             let current = Mappings {
                 instance,
                 boot,

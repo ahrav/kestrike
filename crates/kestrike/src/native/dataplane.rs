@@ -215,7 +215,7 @@ pub fn stations(
 /// `Inventory` naming the host, instance or boot check.
 pub(crate) fn current(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
     let (instance, boot) = host
-        .instance_and_boot()
+        .shown_instance_and_boot()
         .ok_or(DataplaneError::Inventory("host"))?;
     mappings.check_current(&instance, &boot).map_err(|error| {
         DataplaneError::Inventory(match error {
