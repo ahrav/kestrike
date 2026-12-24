@@ -596,6 +596,45 @@ fn an_empty_list_of_a_judging_read_leaves_a_barrier_job_with_a_module_incomplete
     assert_eq!(readings, [(true, false), (true, true)]);
 }
 
+/// A read sent with `judge` set returns the barrier lane's judgment, and a judgment that
+/// refuses is no pass: a covering barrier receipt whose list holds a refusal leaves the lane
+/// incomplete under that code. The artifact's own `identity` stands ahead of the rule on an
+/// empty list for that read as for any other: an empty list in an artifact named for another
+/// run reads `identity` alone. Neither starts a second judgment.
+#[test]
+fn a_refusal_of_a_judging_read_leaves_the_barrier_lane_incomplete() {
+    let refused = r#"[{"code": "raw-failed", "record": null, "reason": "r"}]"#;
+    let reading = |judge| Reading {
+        selected: true,
+        judge,
+    };
+    for (artifact, refusals, wanted) in [
+        (
+            "evidence-barriers-77-2",
+            refused,
+            "credit refused: ['raw-failed']",
+        ),
+        (
+            "evidence-barriers-78-2",
+            "[]",
+            "credit refused: ['identity']",
+        ),
+    ] {
+        let (verdict, children) = judged_from_documents(&[("barriers", artifact)], refusals);
+        assert_eq!(reason(&verdict, "barriers"), wanted, "{artifact}");
+        assert!(!verdict.complete, "{artifact}");
+        assert!(children.judged.is_empty(), "{artifact}");
+        assert_eq!(
+            children.readings,
+            [
+                (artifact.to_owned(), reading(false)),
+                (artifact.to_owned(), reading(true)),
+            ],
+            "{artifact}"
+        );
+    }
+}
+
 #[test]
 fn a_receipt_of_another_attempt_is_listed_and_left_out() {
     let scratch = Scratch::new("aggregate");
