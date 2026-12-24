@@ -733,14 +733,19 @@ const TIGHT: usize = 120 << 20;
 ///   blob passes the reader's bound.
 /// - `S + B > L`: `B` alone exceeds `L`, 125,829,121 > 125,829,120 bytes for the shorter blob,
 ///   so the blob does not fit whatever the tool holds.
-/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero,
-///   and the case first takes the host's allocator settings out of the tool's environment,
-///   `GLIBC_TUNABLES` and each name that opens with `MALLOC_`: an arena bound in
-///   `GLIBC_TUNABLES` overrides `MALLOC_ARENA_MAX`. On the two kinds of host the lanes use, a
-///   dev-profile build holds about 69 MiB on x86-64 and about 59 MiB on aarch64, and a build
-///   with the workspace lane's profile values about 42 MiB and about 37 MiB, so more than
-///   40 MiB remain under `L`. These figures were read when the case was written: `S` grows
-///   with the tool's binary, and the margin shrinks by as much.
+/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero.
+///   On the two kinds of host the lanes use, a dev-profile build holds about 69 MiB on x86-64
+///   and about 59 MiB on aarch64, and a build with the workspace lane's profile values about
+///   42 MiB and about 37 MiB, so more than 40 MiB remain under `L`. These figures were read
+///   when the case was written: `S` grows with the tool's binary, and the margin shrinks by
+///   as much.
+///
+/// The case takes these settings of the host out of its scratch repository's environment, with
+/// which the tool and its Git children start. `GLIBC_TUNABLES` and each name that opens with
+/// `MALLOC_`: an arena bound in `GLIBC_TUNABLES` overrides `MALLOC_ARENA_MAX`. `RUST_MIN_STACK`:
+/// it sizes the stack of each thread the tool starts. `LD_PRELOAD`, `LD_DEBUG` and `SHELLOPTS`:
+/// under them a preloaded library, the loader and the shell write lines of their own to
+/// standard error. Other settings of the host still reach the tool.
 ///
 /// Without that bound glibc can give an allocating thread an arena of its own. It asks for
 /// 128 MiB with no access, which `L` refuses, and then for 64 MiB, which `L` grants while the
@@ -753,20 +758,28 @@ const TIGHT: usize = 120 << 20;
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
-    let repo = passing("no-python-tight");
+    let mut repo = passing("no-python-tight");
+    repo.env.retain(|(name, _)| {
+        let name = name.as_encoded_bytes();
+        let named: [&[u8]; 5] = [
+            b"GLIBC_TUNABLES",
+            b"RUST_MIN_STACK",
+            b"LD_PRELOAD",
+            b"LD_DEBUG",
+            b"SHELLOPTS",
+        ];
+        !name.starts_with(b"MALLOC_") && !named.contains(&name)
+    });
     repo.git(&["config", "core.bigFileThreshold", "1m"]);
     let unfit = |path: &str, opens: &[u8]| {
         let blob = filled_to(&repo, opens, TIGHT);
         repo.stage("100644", &blob, path.as_bytes());
-        let mut command = limited(&repo, "122880");
-        for (name, _) in &repo.env {
-            let bytes = name.as_encoded_bytes();
-            if bytes == b"GLIBC_TUNABLES" || bytes.starts_with(b"MALLOC_") {
-                command.env_remove(name);
-            }
-        }
-        command.env("MALLOC_ARENA_MAX", "1").arg("--staged");
-        let run = finished(spawn_with_input(&mut command, ""));
+        let run = finished(spawn_with_input(
+            limited(&repo, "122880")
+                .env("MALLOC_ARENA_MAX", "1")
+                .arg("--staged"),
+            "",
+        ));
         let size = opens.len() + TIGHT;
         let sentence = format!("the blob {blob} of {size} bytes does not fit in memory\n");
         assert_eq!(
