@@ -8,7 +8,8 @@ use super::output::said;
 use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
+    private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -36,10 +37,6 @@ pub const SMOKE_BOUND: BoundConfig = BoundConfig {
     allow_no_iommu: false,
 };
 
-pub fn allows_no_iommu(value: Result<String, std::env::VarError>) -> bool {
-    value.is_ok_and(|value| value == "1")
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct BoundConfig {
     /// Bytes of the volume the storage occupies, from its start.
@@ -57,13 +54,77 @@ pub struct BoundConfig {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum OperatorInputError {
     Missing(&'static str),
-    Invalid(&'static str),
+    /// Numeric parsing fails, or the value falls outside the range [`Input::bound`] states.
+    Invalid(Input),
+    /// A window must exceed `KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US`. When the sum
+    /// reaches `u64::MAX`, a larger window requires more than 64 bits.
+    Sum,
 }
 impl std::fmt::Display for OperatorInputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Missing(name) => write!(f, "missing {name}"),
-            Self::Invalid(name) => write!(f, "invalid {name}"),
+            Self::Invalid(input) => write!(f, "invalid {}: {}", input.name(), input.bound()),
+            Self::Sum => f.write_str(
+                "invalid KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: their sum stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Input {
+    Registrants,
+    Commands,
+    ReportDeadline,
+    PreemptDeadline,
+    Retries,
+    Window,
+    ReportPeriod,
+    ClockError,
+}
+
+impl Input {
+    pub(super) const ALL: [Self; 8] = [
+        Self::Registrants,
+        Self::Commands,
+        Self::ReportDeadline,
+        Self::PreemptDeadline,
+        Self::Retries,
+        Self::Window,
+        Self::ReportPeriod,
+        Self::ClockError,
+    ];
+
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Registrants => "KESTRIKE_N_REG",
+            Self::Commands => "KESTRIKE_N_RESV",
+            Self::ReportDeadline => "KESTRIKE_T_REPORT",
+            Self::PreemptDeadline => "KESTRIKE_T_PA",
+            Self::Retries => "KESTRIKE_N_RETRY",
+            Self::Window => "KESTRIKE_SERVING_WINDOW_US",
+            Self::ReportPeriod => "KESTRIKE_REPORT_PERIOD_US",
+            Self::ClockError => "KESTRIKE_CLOCK_ERROR_US",
+        }
+    }
+
+    /// A Report is conclusive for a volume record's pairs under a `KESTRIKE_N_REG` of 8 or more
+    /// ([`MAX_REGISTRANTS`](crate::failover::bounds::MAX_REGISTRANTS)); the run admits every count from 1 to 32766.
+    pub(super) const fn bound(self) -> &'static str {
+        match self {
+            Self::Registrants => {
+                "a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report; the attach of an ebs volume also refuses a Report above the device's largest transfer, which is at most 262144 bytes, or 4094 registrants"
+            }
+            Self::Commands => "a count of exactly 2 reservation commands",
+            Self::ReportDeadline | Self::PreemptDeadline | Self::ReportPeriod => {
+                "1 to 18446744073709551615 microseconds of the boot clock"
+            }
+            Self::Retries => "a count of 1 to 4294967295",
+            Self::Window => {
+                "microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
+            }
+            Self::ClockError => "0 to 18446744073709551615 microseconds of the boot clock",
         }
     }
 }
@@ -74,40 +135,51 @@ pub(super) const HUGEPAGE: HugepageSize = HugepageSize::TwoMiB;
 
 pub(super) type Read<'r> = &'r dyn Fn(&'static str) -> Result<String, OperatorInputError>;
 
-pub(super) fn number(read: Read<'_>, name: &'static str) -> Result<u64, OperatorInputError> {
-    read(name)?
-        .parse::<u64>()
-        .map_err(|_| OperatorInputError::Invalid(name))
+fn environment(name: &'static str) -> Result<String, OperatorInputError> {
+    match std::env::var_os(name) {
+        Some(value) => Ok(value.to_string_lossy().into_owned()),
+        None => Err(OperatorInputError::Missing(name)),
+    }
 }
 
-pub(super) fn count(read: Read<'_>, name: &'static str) -> Result<u32, OperatorInputError> {
-    u32::try_from(number(read, name)?).map_err(|_| OperatorInputError::Invalid(name))
+pub(super) fn number(read: Read<'_>, input: Input) -> Result<u64, OperatorInputError> {
+    read(input.name())?
+        .parse::<u64>()
+        .map_err(|_| OperatorInputError::Invalid(input))
+}
+
+pub(super) fn count(read: Read<'_>, input: Input) -> Result<u32, OperatorInputError> {
+    u32::try_from(number(read, input)?).map_err(|_| OperatorInputError::Invalid(input))
 }
 
 pub(super) fn operator_reservations(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
 ) -> Result<ReservationLimits, OperatorInputError> {
     let read: Read<'_> = &read;
+    let registrants = count(read, Input::Registrants)?;
+    let commands = count(read, Input::Commands)?;
+    let report = number(read, Input::ReportDeadline)?;
     let limits = ReservationLimits::new(
-        count(read, "KESTRIKE_N_REG")?,
-        count(read, "KESTRIKE_N_RESV")?,
-        number(read, "KESTRIKE_T_REPORT")?,
-        number(read, "KESTRIKE_T_PA")?,
+        registrants,
+        commands,
+        report,
+        number(read, Input::PreemptDeadline)?,
     )
     .map_err(|error| {
         OperatorInputError::Invalid(match error {
-            crate::storage::ReservationLimitsError::Registrants => "KESTRIKE_N_REG",
-            crate::storage::ReservationLimitsError::Commands => "KESTRIKE_N_RESV",
-            crate::storage::ReservationLimitsError::Deadline => {
-                "KESTRIKE_T_REPORT or KESTRIKE_T_PA"
+            crate::storage::ReservationLimitsError::Registrants => Input::Registrants,
+            crate::storage::ReservationLimitsError::Commands => Input::Commands,
+            crate::storage::ReservationLimitsError::Deadline if report == 0 => {
+                Input::ReportDeadline
             }
+            crate::storage::ReservationLimitsError::Deadline => Input::PreemptDeadline,
         })
     })?;
     if limits.commands() != COMMANDS {
-        return Err(OperatorInputError::Invalid("KESTRIKE_N_RESV"));
+        return Err(OperatorInputError::Invalid(Input::Commands));
     }
     if limits.report_bytes() as usize > HUGEPAGE.bytes() {
-        return Err(OperatorInputError::Invalid("KESTRIKE_N_REG"));
+        return Err(OperatorInputError::Invalid(Input::Registrants));
     }
     Ok(limits)
 }
@@ -121,29 +193,35 @@ fn operator_serving(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
 ) -> Result<Bounds, OperatorInputError> {
     let read: Read<'_> = &read;
-    let registrants = count(read, "KESTRIKE_N_REG")?;
-    let retry = count(read, "KESTRIKE_N_RETRY")?;
+    let registrants = count(read, Input::Registrants)?;
+    let retry = count(read, Input::Retries)?;
     Bounds::new(
         registrants,
         retry,
-        number(read, "KESTRIKE_SERVING_WINDOW_US")?,
-        number(read, "KESTRIKE_T_REPORT")?,
-        number(read, "KESTRIKE_REPORT_PERIOD_US")?,
-        number(read, "KESTRIKE_CLOCK_ERROR_US")?,
+        number(read, Input::Window)?,
+        number(read, Input::ReportDeadline)?,
+        number(read, Input::ReportPeriod)?,
+        number(read, Input::ClockError)?,
     )
-    .map_err(|error| {
-        OperatorInputError::Invalid(match error {
-            BoundsError::Zero(Parameter::RegistrantMax) => "KESTRIKE_N_REG",
-            BoundsError::Zero(Parameter::RetryMax) => "KESTRIKE_N_RETRY",
-            BoundsError::Zero(Parameter::Window) | BoundsError::WindowTooShort { .. } => {
-                "KESTRIKE_SERVING_WINDOW_US"
-            }
-            BoundsError::Zero(Parameter::ReportDeadline) => "KESTRIKE_T_REPORT",
-            BoundsError::Zero(Parameter::ReportPeriod) => "KESTRIKE_REPORT_PERIOD_US",
-            BoundsError::Overflow => {
-                "KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US"
-            }
-        })
+    .map_err(|error| match error {
+        BoundsError::Overflow
+        | BoundsError::WindowTooShort {
+            needed_above: u64::MAX,
+            ..
+        } => OperatorInputError::Sum,
+        BoundsError::Zero(Parameter::RegistrantMax) => {
+            OperatorInputError::Invalid(Input::Registrants)
+        }
+        BoundsError::Zero(Parameter::RetryMax) => OperatorInputError::Invalid(Input::Retries),
+        BoundsError::Zero(Parameter::Window) | BoundsError::WindowTooShort { .. } => {
+            OperatorInputError::Invalid(Input::Window)
+        }
+        BoundsError::Zero(Parameter::ReportDeadline) => {
+            OperatorInputError::Invalid(Input::ReportDeadline)
+        }
+        BoundsError::Zero(Parameter::ReportPeriod) => {
+            OperatorInputError::Invalid(Input::ReportPeriod)
+        }
     })
 }
 
@@ -273,6 +351,13 @@ pub fn complain(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
+const STARTUP_PATIENCE: Duration = Duration::from_secs(1);
+
+pub fn startup_notice(line: impl std::fmt::Display) {
+    use std::os::fd::AsFd;
+    let _ = said(std::io::stderr().as_fd(), &line, STARTUP_PATIENCE);
+}
+
 /// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
 /// The hardware cases reach the soak's bounded line writer through this entry.
 ///
@@ -360,15 +445,8 @@ fn pooled<P: Platform>(
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
-    BufferArena::initialize(&validated, platform, budget).map_err(|failure| {
-        match failure.retained {
-            Some(mapping) => format!(
-                "arena: {:?}; arena rollback retained {mapping:?}",
-                failure.error
-            ),
-            None => format!("arena: {:?}", failure.error),
-        }
-    })
+    BufferArena::initialize(&validated, platform, budget)
+        .map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
 }
 
 pub(super) fn storage(
@@ -538,13 +616,10 @@ pub fn soak_bound<W: Write>(
             "SIGXFSZ: the soak run could not block the signal on its owner thread".to_owned(),
         );
     }
-    let reservations = super::policy::reservation_inputs(|name| {
-        std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
-    })
-    .map_err(|error| format!("reservation inputs: {error}"))?;
+    let reservations = super::policy::reservation_inputs(environment)
+        .map_err(|error| format!("reservation inputs: {error}"))?;
     let serving =
-        operator_serving(|name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)))
-            .map_err(|error| format!("serving inputs: {error}"))?;
+        operator_serving(environment).map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let (receipt, (nvme, reach, opened, claim)) = receipted(&Host::system(), &mut lock, receipt)?;
     let claim = claimed(&Host::system(), &nvme, claim)?;
@@ -585,23 +660,23 @@ pub fn soak_bound<W: Write>(
     // with both live, and in no-IOMMU mode that proves nothing about DMA.
     let _serving = Serving::start(bound.run);
     let mut registration = ArenaRegistration::register(&env, &arena, policy)
-        .map_err(|error| format!("registration: {error:?}"))?;
-    let metadata =
-        crate::bind::Imds::connect(60).map_err(|error| format!("instance metadata: {error}"))?;
+        .map_err(|error| format!("registration: {}", error.refusal()))?;
+    let metadata = crate::bind::Imds::connect(60).map_err(|error| unconnected(&error))?;
     // A refusal after the connect detaches the controller; one whose
     // detach SPDK refused leaves it attached with the arena registered
     // and no handle to stop it, so the process keeps custody.
-    let disk = connect::attach_or_hold(&mut registration, |registration| {
-        SpdkDisk::<crate::storage::device::Spdk>::attach_mapped(
-            &Host::system(),
-            &lock,
-            &metadata,
-            registration,
-            SPDK,
-            (limits, &nvme, Some(claim)),
-        )
-    })
-    .map_err(|error| format!("attach: {error}"))?;
+    let disk = asked(&metadata, |metadata| {
+        connect::attach_or_hold(&mut registration, |registration| {
+            SpdkDisk::<crate::storage::device::Spdk>::attach_mapped(
+                &Host::system(),
+                &lock,
+                metadata,
+                registration,
+                SPDK,
+                (limits, &nvme, Some(claim)),
+            )
+        })
+    })?;
     let (outcome, watchdog) = drive_under(
         &mut storage,
         &arena,
@@ -614,6 +689,123 @@ pub fn soak_bound<W: Write>(
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished).map(|failure| failure.map(|failure| (failure, reach)))
+}
+
+const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
+
+fn unconnected(error: &std::io::Error) -> String {
+    format!("instance metadata: {error}; {METADATA_OPTIONS}")
+}
+
+pub(super) struct Asked<'m> {
+    metadata: &'m dyn crate::bind::Metadata,
+    failed: std::sync::OnceLock<Unanswered>,
+}
+
+pub(super) struct Unanswered {
+    path: String,
+    status: Option<u16>,
+    unusable: bool,
+    text: String,
+}
+
+impl<'m> Asked<'m> {
+    pub(super) fn over(metadata: &'m dyn crate::bind::Metadata) -> Self {
+        Self {
+            metadata,
+            failed: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub(super) fn failed(self) -> Option<Unanswered> {
+        self.failed.into_inner()
+    }
+}
+
+impl crate::bind::Metadata for Asked<'_> {
+    fn get(&self, path: &str) -> std::io::Result<String> {
+        let got = self.metadata.get(path);
+        if let Err(error) = &got {
+            use std::io::ErrorKind::{FileTooLarge, InvalidData};
+            self.failed.get_or_init(|| Unanswered {
+                path: path.to_owned(),
+                status: crate::bind::Answered::of(error),
+                unusable: matches!(error.kind(), InvalidData | FileTooLarge),
+                text: error.to_string(),
+            });
+        }
+        got
+    }
+}
+
+/// `asked` runs `attach` over an [`Asked`] of `metadata`. When `attach` refuses, [`attach_refusal`] formats the
+/// refusal with the first metadata read that failed under `attach`.
+pub(super) fn asked<T>(
+    metadata: &dyn crate::bind::Metadata,
+    attach: impl FnOnce(&Asked<'_>) -> Result<T, crate::storage::SpdkAttachError>,
+) -> Result<T, String> {
+    let metadata = Asked::over(metadata);
+    attach(&metadata).map_err(|error| attach_refusal(&error, metadata.failed()))
+}
+
+pub(super) fn attach_refusal(
+    error: &crate::storage::SpdkAttachError,
+    failed: Option<Unanswered>,
+) -> String {
+    use crate::failover::admission::AdmissionError;
+    let line = format!("attach: {error}");
+    let crate::storage::SpdkAttachError::Authority(admission) = *error else {
+        return line;
+    };
+    let cause = match (admission, failed) {
+        (AdmissionError::Instance | AdmissionError::Az, Some(failed)) => match failed.status {
+            Some(401) => format!(
+                "the instance metadata service refused this run's session token for {} ({}), as it does for an expired session; run again, and {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            Some(_) => format!(
+                "the instance metadata service answered the read of {} with an error ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            None if failed.unusable => format!(
+                "the instance metadata service's answer for {} is one the soak cannot read ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            None => format!(
+                "no answer from the instance metadata service for {} ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+        },
+        (admission, _) => crate::bind::state_file_cause(admission),
+    };
+    format!("{line}\nkestrike-soak: attach: {cause}")
+}
+
+/// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
+/// for an error. A failure diagnostic includes a second line when [`SoakFailure::remedy`] returns a remedy, and one
+/// that names `receipt` for [`SoakFailure::Receipt`].
+pub fn soak_status(
+    outcome: Result<Option<(SoakFailure, Reach)>, String>,
+    receipt: &Path,
+) -> (u8, Option<String>) {
+    match outcome {
+        Ok(None) => (0, None),
+        Ok(Some((failure, reach))) => {
+            let more = match failure {
+                SoakFailure::Receipt => Some(format!(
+                    "the receipt {} lacks lines of this run, and where this run could not empty the file it still holds an earlier run's",
+                    receipt.display()
+                )),
+                failure => failure.remedy(reach).map(str::to_owned),
+            };
+            let diagnostic = match more {
+                Some(more) => format!("kestrike-soak: {failure:?}\nkestrike-soak: {more}"),
+                None => format!("kestrike-soak: {failure:?}"),
+            };
+            (1, Some(diagnostic))
+        }
+        Err(error) => (2, Some(format!("kestrike-soak: {error}"))),
+    }
 }
 
 pub(super) fn composed<'c>(
@@ -673,7 +865,7 @@ pub(super) fn receipted<W>(
     }
     let receipt = receipt(&locked)?;
     let held = locked.into_store();
-    let Recorded { nvme, .. } = current(host, read?)?;
+    let Recorded { nvme, .. } = current(host, lock.state_dir(), read?)?;
     Ok((receipt, held_store(host, lock, held, nvme)?))
 }
 
@@ -763,13 +955,15 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         state => state,
     };
     let named = state;
-    let refused = |error: &dyn std::fmt::Debug| {
-        format!(
-            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: {error:?}"
-        )
+    let refused = |error: &dyn std::fmt::Debug| match unread(named) {
+        Err(unread) => format!("state directory: {}: {unread}", named.display()),
+        Ok(()) => format!(
+            "state directory: {}: {error:?}",
+            crate::bind::STATE_DIRECTORY_RULE
+        ),
     };
     let owner = std::fs::metadata("/proc/self")
-        .map_err(|error| refused(&error.kind()))?
+        .map_err(|error| format!("state directory: /proc/self: {error}"))?
         .uid();
     let proc_mounts = host
         .proc_mounts()
@@ -807,6 +1001,23 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     Ok(lock)
 }
 
+fn unread(state: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    crate::bind::overflow_uid()?;
+    let state = std::fs::canonicalize(state)?;
+    let mut below = None;
+    for entry in state.ancestors() {
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(entry)?;
+        held.metadata()?;
+        below = Some(held);
+    }
+    drop(below);
+    Ok(())
+}
+
 /// All three fields come from a single `lock.mappings()` read, whose instance and boot [`recorded`] matched against
 /// the host's.
 pub(super) struct Recorded {
@@ -824,7 +1035,7 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;
-    current(host, recorded)
+    current(host, lock.state_dir(), recorded)
 }
 
 /// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the
@@ -836,11 +1047,35 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
 /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
 /// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
 /// mappings lack an NVMe binding.
-fn current(host: &Host, recorded: Mappings) -> Result<Recorded, String> {
+/// For a record from another boot, the error's second line names the release of `state_dir`.
+fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded, String> {
     let (instance, boot) = host.shown_instance_and_boot().ok_or("instance and boot")?;
     recorded
         .check_current(&instance, &boot)
-        .map_err(|error| format!("mappings: {error:?}"))?;
+        .map_err(|error| match error {
+            MappingsError::Boot => {
+                let release = match shell_word(state_dir) {
+                    Some(dir) => format!("kestrike-bind --release --state-dir {dir}"),
+                    None => "kestrike-bind --release with --state-dir naming the directory of \
+                             KESTRIKE_MAPPINGS"
+                        .to_owned(),
+                };
+                format!(
+                    "mappings: Boot\nkestrike-soak: remedy: the record is of an earlier boot of \
+                     this instance; a release clears such a record where each device it names is \
+                     on its kernel driver, and restores the devices of a record of this boot \
+                     instead, so keep every other bind, release and client start off the \
+                     directory from this line until the release has returned; where a bind or a \
+                     release has run there since this line, or that hold cannot be kept, release \
+                     nothing and escalate with this output to the owner of the host's bindings; \
+                     where the release prints cleared the record of the earlier boot, run the \
+                     bind again and then the soak, and where it prints anything else, run no \
+                     bind and escalate with its output; the release, to which each other owner's \
+                     state directory on this host is added as --other-state-dir: {release}"
+                )
+            }
+            error => format!("mappings: {error:?}"),
+        })?;
     let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
     Ok(Recorded {
         instance: recorded.instance,
@@ -998,7 +1233,23 @@ pub(super) fn shape_admitted<P: Platform, D: Disk>(
 ) -> Result<(), String> {
     SHAPE
         .admit(storage, arena, disk, SHAPE.table_depth)
-        .map_err(|refusal| format!("attach shape: {refusal:?} of {SHAPE:?}"))
+        .map_err(shape_refusal)
+}
+
+const SHAPE_ACT: &str = "no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate";
+
+pub(super) fn shape_refusal(refusal: crate::storage::device::ShapeRefusal) -> String {
+    use crate::storage::device::{ShapeRefusal, TableError};
+    let words = match refusal {
+        ShapeRefusal::Table(TableError::DepthExceedsDevice { depth, queue_depth }) => format!(
+            "the driver's effective queue takes {queue_depth} commands, fewer than the shape's {depth}; "
+        ),
+        ShapeRefusal::Transfer { granted, buffer } => format!(
+            "the driver's largest usable transfer of {granted} bytes is below the shape's buffer of {buffer} bytes; "
+        ),
+        ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => String::new(),
+    };
+    format!("attach shape: {words}{refusal:?} of {SHAPE:?}; {SHAPE_ACT}")
 }
 
 /// `Volume::attach` receives the same `SHAPE.table_depth` that [`shape_admitted`] checks.
@@ -1130,7 +1381,7 @@ pub(super) fn drain<P: Platform>(storage: &mut Storage<P>) -> Result<(), String>
 
 #[cfg(test)]
 mod operator_input_tests {
-    use super::{OperatorInputError, operator_reservations, operator_serving};
+    use super::{Input, OperatorInputError, operator_reservations, operator_serving};
 
     fn fixture(name: &'static str) -> Result<String, OperatorInputError> {
         Ok(match name {
@@ -1179,23 +1430,75 @@ mod operator_input_tests {
         }
         // A window at `P_report + T_report + tau` (100 + 10 + 0) leaves no
         // belief past the next Report's deadline.
-        for (name, value) in [
-            ("KESTRIKE_N_RETRY", "0"),
-            ("KESTRIKE_SERVING_WINDOW_US", "0"),
-            ("KESTRIKE_SERVING_WINDOW_US", "110"),
-            ("KESTRIKE_REPORT_PERIOD_US", "0"),
-            ("KESTRIKE_CLOCK_ERROR_US", "-1"),
+        for (input, value) in [
+            (Input::Retries, "0"),
+            (Input::Window, "0"),
+            (Input::Window, "110"),
+            (Input::ReportPeriod, "0"),
+            (Input::ClockError, "-1"),
         ] {
+            let name = input.name();
             assert_eq!(
                 operator_serving(|field| if field == name {
                     Ok(value.to_owned())
                 } else {
                     fixture(field)
                 }),
-                Err(OperatorInputError::Invalid(name)),
+                Err(OperatorInputError::Invalid(input)),
                 "{name}={value}"
             );
         }
+        let sum = operator_serving(|field| match field {
+            "KESTRIKE_REPORT_PERIOD_US" | "KESTRIKE_SERVING_WINDOW_US" => Ok(u64::MAX.to_string()),
+            field => fixture(field),
+        });
+        assert_eq!(sum, Err(OperatorInputError::Sum));
+        let timed = |period: u64, clock_error: u64, window: u64| {
+            operator_serving(move |field| match field {
+                "KESTRIKE_REPORT_PERIOD_US" => Ok(period.to_string()),
+                "KESTRIKE_CLOCK_ERROR_US" => Ok(clock_error.to_string()),
+                "KESTRIKE_SERVING_WINDOW_US" => Ok(window.to_string()),
+                field => fixture(field),
+            })
+            .map(|bounds| bounds.window())
+        };
+        let window = Err(OperatorInputError::Invalid(Input::Window));
+        assert_eq!(timed(100, 7, 117), window);
+        assert_eq!(timed(100, 7, 118), Ok(118));
+        assert_eq!(timed(u64::MAX - 12, 1, u64::MAX), Ok(u64::MAX));
+        assert_eq!(timed(u64::MAX - 12, 1, u64::MAX - 1), window);
+        for clock_error in [2, 3] {
+            let sum = timed(u64::MAX - 12, clock_error, u64::MAX);
+            assert_eq!(sum, Err(OperatorInputError::Sum), "{clock_error}");
+        }
+        let retries = |value: &'static str| {
+            operator_serving(move |field| match field {
+                "KESTRIKE_N_RETRY" => Ok(value.to_owned()),
+                field => fixture(field),
+            })
+            .map(|bounds| bounds.retry_max())
+        };
+        assert_eq!(retries("4294967295"), Ok(u32::MAX));
+        let refused = Err(OperatorInputError::Invalid(Input::Retries));
+        assert_eq!(retries("4294967296"), refused);
+    }
+
+    #[test]
+    fn a_report_of_32766_registrants_is_the_largest_the_input_check_admits() {
+        let registrants = |value: &'static str| {
+            operator_reservations(move |field| match field {
+                "KESTRIKE_N_REG" => Ok(value.to_owned()),
+                field => fixture(field),
+            })
+        };
+        assert_eq!(
+            registrants("32766").map(|limits| limits.report_bytes()),
+            Ok(2 << 20)
+        );
+        assert_eq!(
+            registrants("32767"),
+            Err(OperatorInputError::Invalid(Input::Registrants))
+        );
     }
 
     #[test]
@@ -1225,30 +1528,281 @@ mod operator_input_tests {
                 Err(OperatorInputError::Missing(missing))
             );
         }
-        for (name, value) in [
-            ("KESTRIKE_N_REG", "0"),
-            ("KESTRIKE_N_REG", "32768"),
-            ("KESTRIKE_N_REG", "65536"),
-            ("KESTRIKE_N_RESV", "1"),
-            ("KESTRIKE_N_RESV", "3"),
-            ("KESTRIKE_N_RESV", "4294967295"),
-            ("KESTRIKE_T_REPORT", "0"),
-            ("KESTRIKE_T_PA", "0"),
+        for (input, value) in [
+            (Input::Registrants, "0"),
+            (Input::Registrants, "32768"),
+            (Input::Registrants, "65536"),
+            (Input::Commands, "1"),
+            (Input::Commands, "3"),
+            (Input::Commands, "4294967295"),
+            (Input::ReportDeadline, "0"),
+            (Input::PreemptDeadline, "0"),
         ] {
+            let name = input.name();
             assert_eq!(
                 operator_reservations(|field| if field == name {
                     Ok(value.to_owned())
                 } else {
                     fixture(field)
                 }),
-                Err(OperatorInputError::Invalid(
-                    if name.starts_with("KESTRIKE_T_") {
-                        "KESTRIKE_T_REPORT or KESTRIKE_T_PA"
-                    } else {
-                        name
-                    }
-                ))
+                Err(OperatorInputError::Invalid(input)),
+                "{name}={value}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod attach_refusal_tests {
+    use std::io;
+
+    use super::{Asked, METADATA_OPTIONS, asked, attach_refusal, unconnected};
+    use crate::bind::{Answered, Metadata};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::assignment::AssignmentError;
+    use crate::storage::SpdkAttachError;
+
+    struct Service(fn() -> io::Result<String>);
+
+    impl Metadata for Service {
+        fn get(&self, _: &str) -> io::Result<String> {
+            (self.0)()
+        }
+    }
+
+    fn refused(admission: AdmissionError, service: &Service) -> String {
+        asked(service, |metadata| {
+            let _ = metadata.get("instance-id");
+            Err::<(), _>(SpdkAttachError::Authority(admission))
+        })
+        .unwrap_err()
+    }
+
+    struct By<'e>(&'e (dyn Fn() -> io::Error + Sync));
+
+    impl Metadata for By<'_> {
+        fn get(&self, _: &str) -> io::Result<String> {
+            Err((self.0)())
+        }
+    }
+
+    struct ByPath;
+
+    impl Metadata for ByPath {
+        fn get(&self, path: &str) -> io::Result<String> {
+            match path {
+                "instance-id" => Err(io::ErrorKind::TimedOut.into()),
+                "placement/availability-zone" => {
+                    Err(io::Error::new(io::ErrorKind::InvalidData, Answered(401)))
+                }
+                _ => Ok("answered".to_owned()),
+            }
+        }
+    }
+
+    #[test]
+    fn the_attach_line_stands_and_a_cause_line_names_the_state_file_at_fault() {
+        use crate::failover::record::RecordError;
+        let answered = Service(|| Ok("i-0123456789abcdef0".to_owned()));
+        let silent = Service(|| Err(io::ErrorKind::TimedOut.into()));
+        for (admission, cause) in [
+            (
+                AdmissionError::HostKey,
+                "host.key, the key that verifies the assignment, is absent or is no private 32-byte file of this user",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Length),
+                "assignment, signed by host.key for this instance, volume and attachment, is absent, unreadable, of another length than an assignment's, or no private file of this user",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Version),
+                "assignment holds a version this binary does not read",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Tag),
+                "assignment's tag does not verify under host.key: the two files are not of one signing, or one of them changed",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Field),
+                "assignment holds a field this binary refuses",
+            ),
+            (
+                AdmissionError::Record,
+                "authority, this attachment's local record, is absent from the state directory",
+            ),
+            (
+                AdmissionError::Key,
+                "authority holds another key incarnation than the assignment names for this attachment",
+            ),
+            (
+                AdmissionError::RecordCodec(RecordError::Torn),
+                "authority, this attachment's local record, or an authority-refused record beside it, is no private file of this user, cannot be read or does not decode",
+            ),
+            (
+                AdmissionError::Binding,
+                "authority, an authority-refused record beside it, or mappings names another instance, volume, attachment, boot or device entry than the assignment, this host and the connect's own read",
+            ),
+            (
+                AdmissionError::Volume,
+                "mappings cannot be read, holds no NVMe mapping, or names another volume than the assignment",
+            ),
+            (
+                AdmissionError::Unattached,
+                "mappings records a device whose kind, identity, namespace or geometry the driver does not attach",
+            ),
+            (
+                AdmissionError::Retained,
+                "an authority-refused record of this attachment and key incarnation stands in the state directory",
+            ),
+            (
+                AdmissionError::AttemptConsumed,
+                "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority",
+            ),
+            (
+                AdmissionError::DurableWrite,
+                "authority could not be written and synced in the state directory",
+            ),
+            (
+                AdmissionError::StateDirectory,
+                "the state directory was not shown to meet its rule: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs",
+            ),
+            (
+                AdmissionError::OverflowUser,
+                "the kernel's overflow user ID (/proc/sys/kernel/overflowuid) could not be read, so no owner of the state directory can be judged",
+            ),
+            (
+                AdmissionError::Instance,
+                "the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances",
+            ),
+            (
+                AdmissionError::Az,
+                "the instance metadata service's availability zone is no zone name, or is another zone than the assignment names",
+            ),
+            (
+                AdmissionError::DeleteOnTermination,
+                "assignment's delete-on-termination setting disagrees with the attachment's reach",
+            ),
+            (
+                AdmissionError::Entropy,
+                "no host ID could be drawn for authority",
+            ),
+        ] {
+            let error = SpdkAttachError::Authority(admission);
+            let line = format!("attach: {error}\nkestrike-soak: attach: {cause}");
+            assert_eq!(refused(admission, &answered), line, "{admission:?}");
+            if !matches!(admission, AdmissionError::Instance | AdmissionError::Az) {
+                assert_eq!(
+                    refused(admission, &silent),
+                    line,
+                    "{admission:?} behind a metadata read with no answer"
+                );
+            }
+        }
+        let other = SpdkAttachError::Mappings;
+        assert_eq!(attach_refusal(&other, None), format!("attach: {other}"));
+    }
+
+    #[test]
+    fn an_unanswered_metadata_read_an_expired_session_and_another_instance_each_name_their_cause() {
+        assert_eq!(
+            METADATA_OPTIONS,
+            "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) \
+             and a response hop limit that reaches this process (HttpPutResponseHopLimit)"
+        );
+        let error = SpdkAttachError::Authority(AdmissionError::Instance);
+        let silent = Service(|| Err(io::ErrorKind::TimedOut.into()));
+        assert_eq!(
+            refused(AdmissionError::Instance, &silent),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id ({}); {METADATA_OPTIONS}",
+                io::Error::from(io::ErrorKind::TimedOut)
+            )
+        );
+        let expired = Service(|| Err(io::Error::new(io::ErrorKind::InvalidData, Answered(401))));
+        assert_eq!(
+            refused(AdmissionError::Instance, &expired),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: the instance metadata service refused this run's session token for instance-id (the instance metadata service answered status 401), as it does for an expired session; run again, and {METADATA_OPTIONS}"
+            )
+        );
+        let another = Service(|| Ok("i-0fedcba9876543210".to_owned()));
+        assert_eq!(
+            refused(AdmissionError::Instance, &another),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances"
+            )
+        );
+        let az = SpdkAttachError::Authority(AdmissionError::Az);
+        assert_eq!(
+            refused(AdmissionError::Az, &silent),
+            format!(
+                "attach: {az}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id ({}); {METADATA_OPTIONS}",
+                io::Error::from(io::ErrorKind::TimedOut)
+            )
+        );
+        let failing = Service(|| Err(io::Error::new(io::ErrorKind::InvalidData, Answered(500))));
+        assert_eq!(
+            refused(AdmissionError::Instance, &failing),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: the instance metadata service answered the read of instance-id with an error (the instance metadata service answered status 500); {METADATA_OPTIONS}"
+            )
+        );
+        for (kind, answered, words) in [
+            (
+                io::ErrorKind::NotFound,
+                Some(404),
+                "the instance metadata service answered the read of instance-id with an error",
+            ),
+            (
+                io::ErrorKind::InvalidData,
+                None,
+                "the instance metadata service's answer for instance-id is one the soak cannot read",
+            ),
+            (
+                io::ErrorKind::FileTooLarge,
+                None,
+                "the instance metadata service's answer for instance-id is one the soak cannot read",
+            ),
+            (
+                io::ErrorKind::ConnectionRefused,
+                None,
+                "no answer from the instance metadata service for instance-id",
+            ),
+        ] {
+            let error = || match answered {
+                Some(status) => io::Error::new(kind, Answered(status)),
+                None => io::Error::from(kind),
+            };
+            let refused = asked(&By(&error), |metadata| {
+                let _ = metadata.get("instance-id");
+                Err::<(), _>(SpdkAttachError::Authority(AdmissionError::Instance))
+            });
+            let line = format!("{words} ({}); {METADATA_OPTIONS}", error());
+            assert!(refused.unwrap_err().ends_with(&line), "{line}");
+            assert_eq!(
+                unconnected(&error()),
+                format!("instance metadata: {}; {METADATA_OPTIONS}", error())
+            );
+        }
+        let first = Asked::over(&ByPath);
+        let replies = ["instance-id", "placement/availability-zone", "mac"]
+            .map(|path| first.get(path).map_err(|error| error.kind()));
+        assert_eq!(
+            replies,
+            [
+                Err(io::ErrorKind::TimedOut),
+                Err(io::ErrorKind::InvalidData),
+                Ok("answered".to_owned())
+            ],
+            "two reads fail, then one answers, each reply as the service gave it"
+        );
+        assert_eq!(
+            attach_refusal(&az, first.failed()),
+            format!(
+                "attach: {az}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id ({}); {METADATA_OPTIONS}",
+                io::Error::from(io::ErrorKind::TimedOut)
+            ),
+            "the cause names the first read that failed"
+        );
     }
 }

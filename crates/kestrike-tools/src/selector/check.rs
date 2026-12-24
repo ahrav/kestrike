@@ -2,8 +2,6 @@
 //! checkout's top. It loads the declared inventory and the registry at its baseline; a refusal of the load
 //! is the one problem, since every rule reads what the load returns. Then each rule runs in the order of
 //! [`RULES`] and returns its problems, a fault of a rule being the one problem `unexpected <words>`.
-//! With no problem `check` writes nothing and exits 0; otherwise it writes `select-tests: <problem>` for
-//! each, in the rules' order, on standard error and exits 2.
 //!
 //! The rules read the checkout's files whole, and the measure tick's rule starts `git ls-files` under
 //! the top: the starter trusts the checkout it names.
@@ -21,11 +19,14 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
+use super::command::{
+    STREAM_FAILED, TOOL, UNKNOWN_DAY, answered, day_of, load_documents, local_day, written,
+};
 use super::input::read_plain_walked;
 use super::inventory::check_catalog;
+use super::registry::QUARANTINE;
 use super::samples::text_list;
-use super::{Error, READ_BYTES, Registry, cited_tests};
+use super::{Day, Error, READ_BYTES, Registry, cited_tests, policy_gaps};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
 use crate::json::{self, Value};
@@ -98,21 +99,26 @@ pub(super) fn command(
     if let Err(exit) = answered(reader.parse(args), out, err) {
         return exit;
     }
-    let lines: String = problems(top)
+    let (problems, gaps) = findings(top, day_of(&local_day()).ok());
+    let code = if problems.is_empty() { 0 } else { 2 };
+    let lines: String = problems
         .iter()
         .map(|problem| format!("{TOOL}: {problem}\n"))
+        .chain(
+            gaps.iter()
+                .map(|gap| format!("{TOOL}: policy gap: {gap}\n")),
+        )
         .collect();
     if lines.is_empty() {
         return 0;
     }
-    written(err, &lines).map_or(STREAM_FAILED, |()| 2)
+    written(err, &lines).map_or(STREAM_FAILED, |()| code)
 }
 
-/// `problems` returns every problem of the rules in their order, or the load's one problem.
-pub(super) fn problems(top: &Path) -> Vec<Text> {
+pub(super) fn findings(top: &Path, day: Option<Day>) -> (Vec<Text>, Vec<Text>) {
     let loaded = match load(top) {
         Ok(loaded) => loaded,
-        Err(error) => return vec![problem_of(&error)],
+        Err(error) => return (vec![problem_of(&error)], Vec::new()),
     };
     let mut problems = Vec::new();
     for rule in RULES {
@@ -121,7 +127,28 @@ pub(super) fn problems(top: &Path) -> Vec<Text> {
             Err(error) => problems.push(problem_of(&error)),
         }
     }
-    problems
+    let gaps = gaps(&loaded.registry, day, &mut problems);
+    (problems, gaps)
+}
+
+fn gaps(registry: &Registry, day: Option<Day>, problems: &mut Vec<Text>) -> Vec<Text> {
+    let mut gaps = Vec::new();
+    let quarantined = |row: &&super::Row| row.class() == QUARANTINE;
+    for row in registry.rows().iter().filter(quarantined) {
+        let Some(day) = day else {
+            return vec![Text::from(UNKNOWN_DAY)];
+        };
+        let super::Key { cfg, target, .. } = row.key();
+        match policy_gaps([row], day) {
+            Ok(found) => gaps.extend(
+                found
+                    .into_iter()
+                    .map(|gap| text!(cfg, " ", target, ": ", gap)),
+            ),
+            Err(error) => problems.push(problem_of(&error)),
+        }
+    }
+    gaps
 }
 
 fn problem_of(error: &Error) -> Text {
@@ -2367,7 +2394,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 35] = [
+const STORAGE_LIBRARY: [(&str, &str); 36] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -2389,6 +2416,7 @@ const STORAGE_LIBRARY: [(&str, &str); 35] = [
     ),
     ("durable_prefix_model.rs", "storage::durable_prefix_model::"),
     ("escrow_model.rs", "storage::escrow_model::"),
+    ("failed_write_model.rs", "storage::failed_write_model::"),
     ("fill_model.rs", "storage::fill_model::"),
     ("gate.rs", "storage::gate::tests::"),
     ("grace_model.rs", "storage::grace_model::"),
@@ -2462,11 +2490,12 @@ const HOST: Split = Split {
     commands: false,
 };
 
-const STORAGE_LOOM: [&str; 14] = [
+const STORAGE_LOOM: [&str; 15] = [
     "credit_model.rs",
     "device/spdk/statistics/statistics_model.rs",
     "durable_prefix_model.rs",
     "escrow_model.rs",
+    "failed_write_model.rs",
     "fill_model.rs",
     "grace_model.rs",
     "lookup_model.rs",
@@ -5136,50 +5165,55 @@ fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 
 /// `LAID` lists the directories below `crates/kestrike/src` whose files are laid over the tree of the start
 /// commit, where the baseline executor of the device kind `io2` is built.
-const LAID: [&str; 2] = [
-    "storage/device/spdk/hardware_tests/io2",
-    "storage/device/spdk/hardware_tests/io2_journal",
-];
+const LAID: [&str; 1] = ["storage/device/spdk/hardware_tests/io2"];
 
-/// `LATER_ROOTS` names the root macros that [`laid_roots`] reports in a laid file.
+/// `LIBRARY_BESIDE` lists the directories below `crates/kestrike/src` beside the trees of `cell_unit` whose
+/// tests build in the library's target.
+const LIBRARY_BESIDE: [&str; 1] = ["storage/device/spdk/hardware_tests/io2_journal"];
+
+/// `LATER_ROOTS` names the root macros of `cell_unit` that [`laid_roots`] reports.
 const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
 
-/// `laid_roots` reports each Rust file below a directory of [`LAID`] that holds a name of [`LATER_ROOTS`]
-/// as an identifier token. A laid file compiles over the start commit's tree with the root macros that
-/// tree defines.
+/// `laid_roots` reports each Rust file below a directory of [`LAID`] or of [`LIBRARY_BESIDE`] that holds a
+/// name of [`LATER_ROOTS`] as an identifier token. A laid file compiles over the start commit's tree with
+/// the root macros that tree defines, and a file of [`LIBRARY_BESIDE`] builds its tests in the library's
+/// target.
 fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let source = loaded.top.join("crates/kestrike/src");
     let mut files = Vec::new();
-    let mut pending: Vec<PathBuf> = LAID.iter().map(|laid| source.join(laid)).collect();
-    while let Some(directory) = pending.pop() {
+    let laid = LAID.iter().map(|tree| (source.join(tree), true));
+    let beside = LIBRARY_BESIDE.iter().map(|tree| (source.join(tree), false));
+    let mut pending: Vec<(PathBuf, bool)> = laid.chain(beside).collect();
+    while let Some((directory, laid)) = pending.pop() {
         for (path, kind) in listed(&directory)? {
             if kind.is_dir() {
-                pending.push(path);
+                pending.push((path, laid));
             } else if rust_file(&path) {
-                files.push(path);
+                files.push((path, laid));
             }
         }
     }
     files.sort();
     let mut problems = Vec::new();
-    for path in files {
+    for (path, laid) in files {
         let text = rust_source(&path)?;
         if !LATER_ROOTS.iter().any(|name| text.contains(name)) {
             continue;
         }
         let tokens = tokens_of(&path, &text)?;
         let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+        let reason = match laid {
+            true => "!, which the start tree its module is laid over does not define",
+            false => {
+                "!, a root macro of cell_unit, and its module's tests build in the library's target"
+            }
+        };
         for name in LATER_ROOTS {
             let named = tokens.entries().iter().any(|entry| {
                 matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name
             });
             if named {
-                problems.push(text!(
-                    shown.display().to_string(),
-                    " names ",
-                    name,
-                    "!, which the start tree its module is laid over does not define"
-                ));
+                problems.push(text!(shown.display().to_string(), " names ", name, reason));
             }
         }
     }

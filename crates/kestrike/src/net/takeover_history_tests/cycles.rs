@@ -111,10 +111,8 @@ use crate::storage::{IO_UNIT, MetadataOutcome, Operation, WorkBudget};
 use super::super::fetch::Outcome as Fetched;
 use super::super::frame::Status;
 use super::super::observe::{Lenses, tables};
-use super::super::owner_tests::collect;
-use super::super::requests::RequestId;
 use super::{
-    Event, Label, Script, Serving, Source, World, add_account, hold, interval, publish,
+    Event, GetRecord, Script, Serving, Source, World, add_account, hold, interval, publish,
     restart_tests, serve, serve_taken,
 };
 
@@ -834,15 +832,9 @@ struct Run<'c> {
     progress: Failure,
 }
 
-/// A GET in flight: its request, object, the labels it may return, its arrival tick and the client's count of
-/// refused frames when it was sent.
 struct Flight {
-    id: RequestId,
-    n: u8,
-    labels: Vec<Label>,
     arrived: u64,
-    unrouted: u32,
-    bytes: Vec<u8>,
+    get: GetRecord,
 }
 
 /// What a tenure's serve phase did: its acknowledged FILLs and INVALIDATEs and the resident entries it removed.
@@ -1468,10 +1460,11 @@ fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
 }
 
-/// `make_room` readies `record` for one more entry, an attach of `host`. A record of [`MAX_EVENTS`] entries loses the
-/// first gone entry [`VolumeRecord::removable_gone`] yields for `host` whose instance `listed` omits, the entry
-/// `record_standby` removes before the same append; a shorter record stays as it is. Panics when a full record holds
-/// no such entry.
+/// `make_room` removes one gone entry for an attach of `host` when `record` is full.
+/// A record of [`MAX_EVENTS`] entries loses the gone entry `record_standby` removes before the same append.
+/// Among candidates whose instances `listed` omits, [`VolumeRecord::preferred_shed`] sheds an entry behind another
+/// host's mark only when shedding any candidate would close a host.
+/// Panics when a full record holds no such entry.
 ///
 /// [`MAX_EVENTS`]: crate::failover::records::MAX_EVENTS
 fn make_room(record: &mut VolumeRecord, host: Host, listed: &[String]) {
@@ -1483,7 +1476,7 @@ fn make_room(record: &mut VolumeRecord, host: Host, listed: &[String]) {
         (record.events[*at].instance)
             .is_some_and(|gone| listed.iter().all(|row| row != gone.as_str()))
     };
-    let shed = record.removable_gone(host).find(unlisted);
+    let shed = record.preferred_shed(Some(host), record.removable_gone(host).filter(unlisted));
     let shed = shed.expect("a full volume record holds a removable gone entry no listing shows");
     record.events.remove(shed);
 }
@@ -1760,7 +1753,7 @@ fn released(
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(&tenure, volume_id, replaced) {
+    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[]) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");
@@ -1792,7 +1785,8 @@ fn released(
     let attached_gone = "an entry was recorded gone while its instance is attached";
     if !early {
         let shown = run.attached.clone();
-        let refused = reconciler.release_attach(&gate, &tenure, &witness, &settled(&shown), window);
+        let refused =
+            reconciler.release_attach(&gate, &tenure, &witness, &settled(&shown), window, &[]);
         if refused != Err(ReconcileError::Conflict) || !still_ended(world) {
             let at = format!("{at}: host {}: on listings that show it", replaced.get());
             fail(&mut run.containment, attached_gone, at);
@@ -1813,7 +1807,8 @@ fn released(
                 [SETTLE_US, 2 * SETTLE_US - 1],
             ] {
                 let early = listings(at, &clean);
-                let released = reconciler.release_attach(&gate, &tenure, &witness, &early, window);
+                let released =
+                    reconciler.release_attach(&gate, &tenure, &witness, &early, window, &[]);
                 refused &= released == Err(ReconcileError::Conflict);
             }
         }
@@ -1827,7 +1822,8 @@ fn released(
         .filter(|attached| **attached != instance)
         .cloned()
         .collect();
-    let released = reconciler.release_attach(&gate, &tenure, &witness, &settled(&listed), window);
+    let released =
+        reconciler.release_attach(&gate, &tenure, &witness, &settled(&listed), window, &[]);
     run.planted |= early && released.is_ok();
     let after = volume_now(world);
     let gone =
@@ -2136,27 +2132,24 @@ impl Phase<'_> {
         let now = self.now(serving);
         let mut at = 0;
         while at < self.flights.len() {
-            let flight = &mut self.flights[at];
-            collect(&mut serving.client, flight.id, &mut flight.bytes);
-            let Some(outcome) = serving.client.outcome(flight.id) else {
+            let Some(ended) = serving.observe(world, &mut self.flights[at].get) else {
                 at += 1;
                 continue;
             };
-            let _ = serving.client.retire(flight.id);
-            let flight = self.flights.swap_remove(at);
-            let accepted = serving.unrouted == flight.unrouted;
+            let Flight { arrived, get } = self.flights.swap_remove(at);
+            let outcome = ended.outcome;
             let buckets = &mut self.report.buckets;
             match outcome {
                 Fetched::Complete
                     if world
                         .objects
                         .iter()
-                        .any(|o| o.n == flight.n && o.units.is_some()) =>
+                        .any(|o| o.n == get.n && o.units.is_some()) =>
                 {
                     buckets.retained += 1;
-                    if run.covered.contains(&flight.n) {
+                    if run.covered.contains(&get.n) {
                         let rule = "a covered version was served after its acknowledged INVALIDATE";
-                        fail(&mut run.safety, rule, format!("object {}", flight.n));
+                        fail(&mut run.safety, rule, format!("object {}", get.n));
                     }
                 }
                 Fetched::Complete => buckets.fresh += 1,
@@ -2171,16 +2164,9 @@ impl Phase<'_> {
                 Fetched::Failed(_) | Fetched::Incomplete(_) => buckets.errored += 1,
             }
             if outcome == Fetched::Complete {
-                self.report.bytes += flight.bytes.len() as u64;
+                self.report.bytes += get.bytes.len() as u64;
             }
-            self.report.waited(flight.arrived, now);
-            serving.record(
-                world,
-                flight.n,
-                &flight.labels,
-                (outcome, flight.bytes, accepted),
-                None,
-            );
+            self.report.waited(arrived, now);
         }
     }
 
@@ -2204,12 +2190,8 @@ impl Phase<'_> {
         let now = serving.time();
         match (serving.client).get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000) {
             Ok(id) => self.flights.push(Flight {
-                id,
-                n,
-                labels,
                 arrived,
-                unrouted: serving.unrouted,
-                bytes: Vec::new(),
+                get: GetRecord::new(id, (n, &labels), serving),
             }),
             Err(_) => {
                 self.report.buckets.refused += 1;
@@ -2827,9 +2809,7 @@ fn judged(world: &World) -> Judgment {
         let damaged = (world.events[window[0]..window[1]].iter()).position(row);
         let reads_after = damaged.is_some_and(|at| {
             let later = &world.events[window[0] + at..window[1]];
-            later
-                .iter()
-                .any(|event| matches!(event, Event::Read { .. }))
+            later.iter().any(|event| event.answered().is_some())
         });
         assert!(
             !reads_after,
