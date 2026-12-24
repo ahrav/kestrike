@@ -133,10 +133,13 @@ fn alone(id: &str) -> bool {
 /// the lock's descriptor, and the second take is refused as busy. A spawn that notes a wait and forks ahead of
 /// the hold's end is caught only where its fork lands ahead of the second take.
 ///
-/// Behind the hold the spawn goes on, so the next note is `c`; the gate's byte then lets the child go, and it
-/// runs `true` to its end. A spawn that writes `w` and forks no child fails at that note. The case reads every
-/// value ahead of its one assertion, behind the thread's join, so it leaves no child behind where it fails. No
-/// wait of the case is a pause: each is a read of a pipe that ends at a note or at the pipe's end.
+/// Behind the hold the spawn goes on, so the next note is `c`. The child stands at its hook then, between its
+/// fork and its exec, and the case reads that its spawn holds `SPAWNING` still: a spawn that released it ahead
+/// of the exec would let a hold begin beside the child. That `Counted::new` takes `SPAWNING` the case does not
+/// show. The gate's byte then lets the child go, and it runs `true` to its end. A spawn that writes `w` and
+/// forks no child fails at that note. The case reads every value ahead of its one assertion, behind the
+/// thread's join, so it leaves no child behind where it fails. No wait of the case is a pause: each is a read
+/// of a pipe that ends at a note or at the pipe's end.
 #[test]
 fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_no_copy_of_it() {
     const ID: &str = "state::tests::a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_no_copy_of_it";
@@ -182,16 +185,24 @@ fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_n
         .map_err(|error| format!("{error:?}"));
     drop(scratch);
     // A child forked under the lock has written its note and stands at its hook, so only a spawn that noted
-    // a wait is read further: the next note is its child's.
-    let behind = (under_the_lock == Ok('w')).then(|| noted(&mut notes));
+    // a wait is read further: its child's note, and then the mutex with that child at its hook.
+    let behind = (under_the_lock == Ok('w')).then(|| {
+        let child = noted(&mut notes);
+        let spawning = SPAWNING.try_lock();
+        (
+            child,
+            matches!(spawning, Err(std::sync::TryLockError::WouldBlock)),
+        )
+    });
     let let_go = go.write_all(&[GO]).map_err(|error| error.kind());
     let ran = joined(spawner).map(|status| status.success());
     assert_eq!(
         (under_the_lock, again, behind, let_go, ran),
-        (Ok('w'), Ok(()), Some(Ok('c')), Ok(()), Ok(true)),
+        (Ok('w'), Ok(()), Some((Ok('c'), true)), Ok(()), Ok(true)),
         "left: the note read under the lock, where `w` is a spawn that began a wait and `c` a child forked \
          under the lock; the second take of the lock behind its release; the note behind the hold, where `c` \
-         is the child at its hook; the write of the gate's byte; and whether the child ran `true` to its end"
+         is the child at its hook, with whether the spawn held `SPAWNING` then; the write of the gate's \
+         byte; and whether the child ran `true` to its end"
     );
 }
 
