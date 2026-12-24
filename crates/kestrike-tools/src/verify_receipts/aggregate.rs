@@ -232,9 +232,10 @@ fn ci_member<'a>(receipt: &'a Object, name: &str) -> &'a Value {
     }
 }
 
-/// One artifact's receipt for a lane: its directory, the receipt, and the codes of its
-/// refusals, or `None` for a receipt that credit has yet to judge.
-type Found = (PathBuf, Object, Option<Vec<Text>>);
+/// One artifact's receipt for a lane: its directory, the receipt, the codes of its refusals,
+/// or `None` for a receipt that credit has yet to judge, and whether the read that gave the
+/// receipt judged. An empty list of codes is a judgment only from a read that judged.
+type Found = (PathBuf, Object, Option<Vec<Text>>, bool);
 
 /// `uncovered` returns why `receipt` leaves its lane's `domain` uncovered: no execution, other
 /// executed names than the domain's, or another execution count than the declared one.
@@ -288,11 +289,12 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// receipt that leaves the domain uncovered. The artifact's own refusals are the list its read
 /// gave and the `identity` its name earned. Where it has either, they are the lane's judgment
 /// and no second judgment starts; where it has neither, the second judgment starts. An empty
-/// list with no `identity` is a judgment for the barrier lane alone, whose scan the read
-/// judges: for every other lane it is the lane's own `unbound-input`, the code of a second
-/// judgment that returned no list, and no second judgment starts. `blocks` returns the Quint
-/// records withheld at an external gate, which the Quint lane's entry lists. A pending job
-/// with no receipt gets one more entry.
+/// list with no `identity` is a judgment only from a read that judged, the second read of the
+/// barrier lane's scan, and for the barrier lane alone: from any other read, and for every
+/// other lane, it is the lane's own `unbound-input`, the code of a second judgment that
+/// returned no list, and no second judgment starts. `blocks` returns the Quint records
+/// withheld at an external gate, which the Quint lane's entry lists. A pending job with no
+/// receipt gets one more entry.
 ///
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
 /// read marked it or its name opens with `evidence-barriers-`. With such an artifact and no
@@ -404,7 +406,7 @@ pub fn aggregate(
         found
             .entry(key)
             .or_default()
-            .push((evidence, receipt, codes));
+            .push((evidence, receipt, codes, judge));
     }
     // Every second read follows the first reads, so the list takes the order of the
     // artifacts' names here.
@@ -475,7 +477,7 @@ pub fn aggregate(
                     ),
                 })
             }
-            (Some(domain), [(evidence, receipt, codes)]) => {
+            (Some(domain), [(evidence, receipt, codes, judged)]) => {
                 let completion = receipt.get("completion").unwrap_or(&Value::Null);
                 let completed = Value::String(Completion::Completed.word().into());
                 if let Some(gap) = identity_gap(receipt, expected)? {
@@ -483,10 +485,12 @@ pub fn aggregate(
                 } else if !python::equal(completion, &completed) {
                     Some(text!("completion ", said(completion)))
                 } else {
+                    // A lane is complete only behind a judgment, and a read judges the barrier
+                    // lane's scan alone: an empty list is a judgment only from a read that
+                    // judged that scan.
+                    let scanned = *judged && *key == barriers;
                     let codes = match codes {
-                        // A lane other than the barrier lane is complete only behind a
-                        // judgment, and the read judges the barrier lane's scan alone.
-                        Some(codes) if codes.is_empty() && *key != barriers => unbound(),
+                        Some(codes) if codes.is_empty() && !scanned => unbound(),
                         Some(codes) => codes.clone(),
                         None => rejudged(children, ends, receipt, evidence),
                     };
@@ -504,7 +508,7 @@ pub fn aggregate(
             }
         };
         let held = match entries {
-            [(evidence, receipt, _)] => Some(Held {
+            [(evidence, receipt, _, _)] => Some(Held {
                 executions: receipt.get("executions").cloned().unwrap_or(Value::Null),
                 executed: receipt
                     .get("executed")

@@ -383,8 +383,10 @@ fn a_refusal_of_credit_or_of_the_artifacts_own_identity_leaves_the_lane_incomple
 /// Judges the lanes of `artifacts`, each the job of a lane and the name of its one artifact,
 /// each lane selected over `NAMES`. The children answer an artifact's read with a document
 /// that holds a receipt of that job for run 77 and attempt 2, covering `NAMES`, and `refusals`
-/// as its list, and refuse nothing where the aggregate starts a second judgment. Returns the
-/// verdict and the children, which hold the judgments the aggregate started.
+/// as its list, and refuse nothing where the aggregate starts a second judgment. An artifact
+/// of the job `barriers` holds a `scan` file as well, so its first read answers a scan and the
+/// read that judges returns its document. Returns the verdict and the children, which hold
+/// the judgments the aggregate started.
 fn judged_from_documents(artifacts: &[(&'static str, &str)], refusals: &str) -> (Verdict, Planted) {
     let scratch = Scratch::new("aggregate");
     let lanes = &scratch.0;
@@ -394,6 +396,9 @@ fn judged_from_documents(artifacts: &[(&'static str, &str)], refusals: &str) -> 
             receipt(job, None, NAMES, 2)
         );
         plant(lanes, artifact, &[("document", &document)]);
+        if *job == "barriers" {
+            plant(lanes, artifact, &[("scan", "")]);
+        }
     }
     let selected: Vec<Selected> = artifacts
         .iter()
@@ -477,6 +482,69 @@ fn an_empty_list_of_the_read_child_is_the_barrier_lanes_finished_judgment() {
     assert_eq!(reason(&verdict, "barriers"), "complete");
     assert!(verdict.complete);
     assert!(children.judged.is_empty());
+}
+
+/// An empty list is a lane's judgment only from a read that judged. A barrier artifact with no
+/// `scan` file is read once, by the read that judges nothing, so the empty list of its
+/// document is refused as any other lane's is: the selected barrier lane is incomplete under
+/// the code of a judgment that returned no list, and no second judgment starts.
+#[test]
+fn an_empty_list_of_a_read_that_judged_nothing_leaves_the_barrier_lane_incomplete() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let document = format!(
+        r#"{{"receipt": {}, "refusals": []}}"#,
+        receipt("barriers", None, NAMES, 2)
+    );
+    plant(lanes, "evidence-barriers-77-2", &[("document", &document)]);
+    let selected = domains(&[("barriers", None, Some(NAMES), None)]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "credit refused: ['unbound-input']"
+    );
+    assert!(!verdict.complete);
+    assert!(children.judged.is_empty());
+    let unjudged = Reading {
+        selected: true,
+        judge: false,
+    };
+    assert_eq!(
+        children.readings,
+        [("evidence-barriers-77-2".to_owned(), unjudged)]
+    );
+}
+
+/// The barrier lane is the job `barriers` with no module, and the rule compares the lane's
+/// whole key. A receipt of that job with a module is another lane's, so its empty list is
+/// refused from a read that judged as well: the artifact holds a `scan` file, the read that
+/// judges returns the document, and no second judgment starts.
+#[test]
+fn an_empty_list_of_a_judging_read_leaves_a_barrier_job_with_a_module_incomplete() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let document = format!(
+        r#"{{"receipt": {}, "refusals": []}}"#,
+        receipt("barriers", Some("ring"), NAMES, 2)
+    );
+    let files = [("scan", ""), ("document", document.as_str())];
+    plant(lanes, "evidence-barriers-77-2", &files);
+    let selected = domains(&[("barriers", Some("ring"), Some(NAMES), None)]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(
+        reason(&verdict, "barriers ring"),
+        "credit refused: ['unbound-input']"
+    );
+    assert!(!verdict.complete);
+    assert!(children.judged.is_empty());
+    let marks: Vec<bool> = children
+        .readings
+        .iter()
+        .map(|(_, reading)| reading.judge)
+        .collect();
+    assert_eq!(marks, [false, true]);
 }
 
 #[test]
