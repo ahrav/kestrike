@@ -1,5 +1,5 @@
 //! ```text
-//! kestrike-inspect --image <path> [--range <start>:<end>]
+//! kestrike-inspect --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
@@ -24,18 +24,23 @@
 //! image length.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
+//!
+//! `--serial <serial>` and `--sha256 <digest>` state the image the caller expects. The scan exits 2 when
+//! the opened image differs from the stated value, and when a file's length changes between its digest
+//! and the scan's end.
 
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use kestrike::bind::{Host, is_serial};
 use kestrike::failover::rollout::Family;
-use kestrike::storage::{Crc32c, Window, inspect};
+use kestrike::storage::{Crc32c, Opened, Sha256Value, Stated, Window, inspect};
 use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
@@ -662,7 +667,7 @@ mod bind_words {
         ExitCode::from(2)
     }
 
-    fn options<const N: usize>(
+    pub(super) fn options<const N: usize>(
         names: [&str; N],
         mut args: impl Iterator<Item = OsString>,
     ) -> Result<[Option<OsString>; N], String> {
@@ -685,7 +690,7 @@ mod bind_words {
         Ok(values)
     }
 
-    fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
+    pub(super) fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
         value.to_str().ok_or_else(|| format!("{name} needs UTF-8"))
     }
 
@@ -804,12 +809,13 @@ mod bind_words {
     }
 }
 
-const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a file's bytes; the scan holds the opened image to the stated value ahead of its first line
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error";
+  exit 2: a usage, open, size, read or write error, or an image that is not the stated one";
 
 /// `refused` returns status 2 even when writing to stderr fails.
 fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
@@ -845,82 +851,78 @@ fn main() -> ExitCode {
     }
 }
 
+struct Words {
+    image: PathBuf,
+    range: Option<(u64, u64)>,
+    stated: Option<Stated>,
+}
+
+fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
+    let names = ["--image", "--range", "--serial", "--sha256"];
+    let [image, range, serial, sha256] = bind_words::options(names, args)?;
+    let range = match range {
+        None => None,
+        Some(value) => Some(
+            bind_words::text("--range", &value)?
+                .split_once(':')
+                .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+                .ok_or("--range needs <start>:<end> byte offsets")?,
+        ),
+    };
+    let stated = match (serial, sha256) {
+        (Some(_), Some(_)) => return Err("--serial and --sha256 are given together".to_owned()),
+        (Some(serial), None) => {
+            let serial = serial.to_str().filter(|serial| is_serial(serial));
+            let serial =
+                serial.ok_or("--serial needs 1 to 20 printable characters, no space or =")?;
+            Some(Stated::Serial(serial.to_owned()))
+        }
+        (None, Some(digest)) => {
+            let digest = digest.to_str().and_then(Sha256Value::stated);
+            Some(Stated::Sha256(digest.ok_or(
+                "--sha256 needs 64 hexadecimal digits in lowercase",
+            )?))
+        }
+        (None, None) => None,
+    };
+    let image = image.map(PathBuf::from).ok_or("--image is required")?;
+    Ok(Words {
+        image,
+        range,
+        stated,
+    })
+}
+
 /// The image scan over `args`, the command line behind the program's name.
-fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+fn scan(args: impl Iterator<Item = OsString>) -> ExitCode {
     // `limits_as_errors` makes writes at the process's file size limit return an error.
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let (mut image, mut range) = (None::<PathBuf>, None);
-    while let Some(arg) = args.next() {
-        let Some(name) = arg.to_str() else {
-            return usage(&format!("unknown argument {}", arg.display()));
-        };
-        if !matches!(name, "--image" | "--range") {
-            return usage(&format!("unknown argument {name}"));
-        }
-        let Some(value) = args.next() else {
-            return usage(&format!("{name} needs a value"));
-        };
-        let text = || {
-            value
-                .to_str()
-                .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
-        };
-        let parsed = match name {
-            "--image" => {
-                image = Some(PathBuf::from(&value));
-                Ok(())
-            }
-            "--range" => text().and_then(|text| {
-                match text
-                    .split_once(':')
-                    .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
-                {
-                    Some(bounds) => {
-                        range = Some(bounds);
-                        Ok(())
-                    }
-                    None => Err(usage("--range needs <start>:<end> byte offsets")),
-                }
-            }),
-            _ => unreachable!("the name check above admits only these two"),
-        };
-        if let Err(code) = parsed {
-            return code;
-        }
-    }
-    let Some(path) = image else {
-        return usage("--image is required");
+    let words = match words(args) {
+        Ok(words) => words,
+        Err(message) => return usage(&message),
     };
     // `Debug` escapes the bytes a path holds that are not UTF-8, so the
     // message names the path exactly.
-    let shown = format!("{path:?}");
+    let shown = format!("{:?}", words.image);
     // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
     // the file-type check below refuses it. Reads of a regular file or a
     // block device are unaffected by the flag.
-    let mut file = match OpenOptions::new()
+    let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(&path)
+        .open(&words.image)
     {
         Ok(file) => file,
         Err(error) => return refused(format_args!("opening {shown}: {error}")),
     };
-    match file.metadata().map(|meta| meta.file_type()) {
-        Ok(kind) if kind.is_file() || kind.is_block_device() => {}
-        Ok(_) => {
-            return refused(format_args!(
-                "sizing {shown}: not a regular file or block device"
-            ));
-        }
-        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
-    }
-    let len = match file.seek(SeekFrom::End(0)) {
-        Ok(len) => len,
+    let opened = match Opened::of(&file, &Host::system()) {
+        Ok(opened) => opened,
         Err(error) => return refused(format_args!("sizing {shown}: {error}")),
     };
-    let (start, end) = range.unwrap_or((0, len));
+    let len = opened.bytes();
+    let (start, end) = words.range.unwrap_or((0, len));
     let window = match Window::new(start, end, len) {
         Ok(window) => window,
         Err(error) => {
@@ -929,6 +931,16 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
+    let compared = match words
+        .stated
+        .as_ref()
+        .map(|stated| opened.differs(&file, stated))
+    {
+        None => "nothing compared",
+        Some(Ok(None)) => "the image is the stated one",
+        Some(Ok(Some(differs))) => return refused(format_args!("{shown}: {differs}")),
+        Some(Err(error)) => return refused(format_args!("reading {shown}: {error}")),
+    };
     let mut out = match io::stdout().as_fd().try_clone_to_owned() {
         Ok(out) => BufWriter::new(File::from(out)),
         Err(error) => return refused(format_args!("standard output: {error}")),
@@ -936,8 +948,12 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut output_failed = false;
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
-    let result = emit(&format_args!("image {shown} ({len} bytes)"))
+    let result = emit(&format_args!("image {shown}: {opened}; {compared}"))
         .and_then(|()| inspect(&file, window, Crc32c::detect(), |f| emit(&f)))
+        .and_then(|report| match words.stated {
+            Some(Stated::Sha256(_)) => opened.unmoved(&file).map(|()| report),
+            _ => Ok(report),
+        })
         .and_then(|report| emit(&report).map(|()| report));
     let result = result.and_then(|report| {
         out.flush()

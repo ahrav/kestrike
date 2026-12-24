@@ -616,7 +616,7 @@ impl Host {
     /// resolution compares with the lookup serial or a row's model,
     /// leading whitespace and a tab or no-break space before the padding
     /// included. `None` for an unreadable file or bytes outside UTF-8.
-    fn identity_field(path: &Path) -> Option<String> {
+    pub(crate) fn identity_field(path: &Path) -> Option<String> {
         let mut field = Self::attribute(path)?;
         field.truncate(field.trim_end_matches(' ').len());
         Some(field)

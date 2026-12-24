@@ -21,12 +21,13 @@ use kestrike::failover::rollout::Family;
 const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
-const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a file's bytes; the scan holds the opened image to the stated value ahead of its first line
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error
+  exit 2: a usage, open, size, read or write error, or an image that is not the stated one
 ";
 
 #[path = "../src/scratch.rs"]
@@ -600,7 +601,7 @@ mod volume {
             [
                 "  exit 0: a record found, every record valid and, where the root slots are read, one whole",
                 "  exit 1: a record failed, no record found, or the root slots read and none whole",
-                "  exit 2: a usage, open, size, read or write error",
+                "  exit 2: a usage, open, size, read or write error, or an image that is not the stated one",
             ]
         );
 
@@ -867,6 +868,404 @@ mod volume {
             image_v(),
             "the image keeps its bytes"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// A scan whose standard output is a pipe of `room` bytes that the case reads when it chooses. Once the
+/// pipe is full, the case must drain it before the scan can write more report bytes.
+struct Held {
+    child: std::process::Child,
+    report: std::io::PipeReader,
+    room: usize,
+}
+
+impl Held {
+    fn start(args: &[&OsStr]) -> Self {
+        use std::os::fd::AsRawFd;
+        let (report, write) = std::io::pipe().unwrap();
+        // SAFETY: `write` is an open pipe end this function owns, and the request takes one integer.
+        let room = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+        assert!(room >= 4096, "premise: the pipe's size can be set: {room}");
+        let child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args(args)
+            .stdout(write)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            report,
+            room: room as usize,
+        }
+    }
+
+    fn full(&mut self) {
+        use std::os::fd::AsRawFd;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let mut queued: libc::c_int = 0;
+            // SAFETY: `report` is an open pipe end, and `queued` is a live integer the request writes.
+            let read = unsafe { libc::ioctl(self.report.as_raw_fd(), libc::FIONREAD, &mut queued) };
+            assert_eq!(read, 0, "premise: the pipe states its queued bytes");
+            if queued as usize >= self.room {
+                return;
+            }
+            let ended = self.child.try_wait().unwrap();
+            if ended.is_some() || Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "the scan did not fill its pipe of {} bytes: {ended:?}",
+                    self.room
+                );
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn drained(self) -> (Option<i32>, String, String) {
+        use std::io::Read;
+        let Self {
+            child, mut report, ..
+        } = self;
+        let mut stdout = String::new();
+        report.read_to_string(&mut stdout).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code(), stdout, stderr)
+    }
+}
+
+fn many() -> Vec<u8> {
+    golden().repeat(512)
+}
+
+mod opened {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    use sha2::{Digest, Sha256};
+
+    use super::{Held, UNIT, golden, inspect, many, scan, scratch, status};
+
+    const GOLDEN_SHA256: &str = "5e9b3084c604ac1a3c5d660306225733b2cea51db785ea72e85b42aa0bc047ac";
+
+    fn digits(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn named(image: &Path, compared: &str) -> String {
+        let meta = fs::metadata(image).unwrap();
+        let device = meta.dev();
+        format!(
+            "image {image:?}: regular file, device {}:{} inode {}, {} bytes; {compared}",
+            libc::major(device),
+            libc::minor(device),
+            meta.ino(),
+            meta.len()
+        )
+    }
+
+    fn stated(image: &Path, digest: &str) -> (Option<i32>, String, String) {
+        let output = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--sha256".as_ref(),
+            digest.as_ref(),
+        ]);
+        (
+            status(&output),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_image_line_names_the_opened_file_and_says_whether_a_stated_digest_was_compared() {
+        let dir = scratch("opened-digest");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        assert_eq!(
+            digits(&golden()),
+            GOLDEN_SHA256,
+            "premise: the digest `sha256sum` printed for the fixture padded to one unit"
+        );
+        let plain = scan(&image);
+        let stdout = String::from_utf8_lossy(&plain.stdout).into_owned();
+        assert_eq!(status(&plain), Some(0), "{stdout}");
+        assert_eq!(
+            stdout.lines().next(),
+            Some(named(&image, "nothing compared").as_str()),
+            "with no stated value the line names the opened file and compares nothing"
+        );
+        let (ended, compared, stderr) = stated(&image, GOLDEN_SHA256);
+        assert_eq!(ended, Some(0), "{stderr}");
+        assert_eq!(
+            compared.lines().next(),
+            Some(named(&image, "the image is the stated one").as_str())
+        );
+        assert_eq!(
+            compared.lines().skip(1).collect::<Vec<_>>(),
+            stdout.lines().skip(1).collect::<Vec<_>>(),
+            "the stated digest changes the image line alone"
+        );
+        assert_eq!(fs::read(&image).unwrap(), golden());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_of_another_digest_ends_2_with_both_digests_ahead_of_every_line() {
+        let dir = scratch("opened-other");
+        let image = dir.join("other.img");
+        let mut bytes = golden();
+        bytes[UNIT - 1] ^= 1;
+        fs::write(&image, &bytes).unwrap();
+        assert_eq!(
+            status(&scan(&image)),
+            Some(0),
+            "premise: the changed padding byte leaves the record valid"
+        );
+        let (ended, stdout, stderr) = stated(&image, GOLDEN_SHA256);
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {image:?}: the image reads sha256 {} and --sha256 states {GOLDEN_SHA256}\n",
+                digits(&bytes)
+            )
+        );
+        assert_eq!(stdout, "", "no line stands ahead of the comparison");
+        assert_eq!(ended, Some(2));
+        assert_eq!(fs::read(&image).unwrap(), bytes);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_cut_short_ends_2_under_the_whole_image_s_digest() {
+        let dir = scratch("opened-cut");
+        let whole = golden().repeat(8);
+        let cut = &whole[..5 * UNIT];
+        let image = dir.join("cut.img");
+        fs::write(&image, cut).unwrap();
+        let plain = scan(&image);
+        let report = String::from_utf8_lossy(&plain.stdout).into_owned();
+        assert!(
+            status(&plain) == Some(0)
+                && report
+                    .contains("scanned [0, 20480) read-only: 5 units, 5 records found, 5 valid"),
+            "premise: with no stated digest the cut copy gives a complete report at exit 0: {report}"
+        );
+        let (ended, stdout, stderr) = stated(&image, &digits(&whole));
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {image:?}: the image reads sha256 {} and --sha256 states {}\n",
+                digits(cut),
+                digits(&whole)
+            )
+        );
+        assert_eq!((ended, stdout.as_str()), (Some(2), ""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_pointed_at_another_image_behind_its_digest_ends_2_and_its_line_names_that_image() {
+        let dir = scratch("opened-link");
+        let (proven, other) = (dir.join("proven.img"), dir.join("other.img"));
+        fs::write(&proven, golden()).unwrap();
+        fs::write(&other, golden().repeat(2)).unwrap();
+        let link = dir.join("image");
+        std::os::unix::fs::symlink("proven.img", &link).unwrap();
+        let (ended, stdout, stderr) = stated(&link, GOLDEN_SHA256);
+        assert_eq!(
+            ended,
+            Some(0),
+            "premise: the link names the proven image: {stderr}"
+        );
+        let proven_line = named(&proven, "the image is the stated one")
+            .replace(&format!("{proven:?}"), &format!("{link:?}"));
+        assert_eq!(stdout.lines().next(), Some(proven_line.as_str()));
+
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("other.img", &link).unwrap();
+        let (ended, stdout, stderr) = stated(&link, GOLDEN_SHA256);
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {link:?}: the image reads sha256 {} and --sha256 states {GOLDEN_SHA256}\n",
+                digits(&golden().repeat(2))
+            ),
+            "the digest is of the file the scan opened, whatever the name was proven to be"
+        );
+        assert_eq!((ended, stdout.as_str()), (Some(2), ""));
+        let plain = scan(&link);
+        let report = String::from_utf8(plain.stdout).unwrap();
+        let other_line =
+            named(&other, "nothing compared").replace(&format!("{other:?}"), &format!("{link:?}"));
+        assert_eq!(
+            report.lines().next(),
+            Some(other_line.as_str()),
+            "the image line holds the device and inode of the file the link opens"
+        );
+        assert_ne!(
+            fs::metadata(&proven).unwrap().ino(),
+            fs::metadata(&other).unwrap().ino()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_grows_behind_its_digest_ends_2_with_both_lengths_and_no_closing_line() {
+        let dir = scratch("opened-grows");
+        let image = dir.join("many.img");
+        let bytes = many();
+        fs::write(&image, &bytes).unwrap();
+        let digest = digits(&bytes);
+        let (ended, whole, stderr) = stated(&image, &digest);
+        assert!(
+            ended == Some(1) && whole.ends_with("\n") && whole.contains("\nmapper: "),
+            "premise: the image at rest gives a complete report, at exit 1 since records fill its root area: {stderr}"
+        );
+        let args: [&OsStr; 4] = [
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--sha256".as_ref(),
+            digest.as_ref(),
+        ];
+        let mut held = Held::start(&args);
+        assert!(
+            whole.find("\nscanned ").unwrap() > held.room + 3 * 8192,
+            "premise: the record lines pass the pipe and the writer's buffer"
+        );
+        held.full();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&image)
+            .and_then(|mut image| image.write_all(&golden()))
+            .unwrap();
+        let (ended, stdout, stderr) = held.drained();
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: reading {image:?}: the image's length moved from {} to {} bytes behind its digest\n",
+                bytes.len(),
+                bytes.len() + UNIT
+            )
+        );
+        assert_eq!(ended, Some(2));
+        assert!(
+            whole.starts_with(&stdout) && !stdout.contains("\nscanned "),
+            "the lines written are the report's first lines, and no closing line follows them"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stated_serial_over_a_file_ends_2_with_that_cause() {
+        let dir = scratch("opened-serial");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        let output = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--serial".as_ref(),
+            "vol0123456789abcdef0".as_ref(),
+        ]);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "kestrike-inspect: {image:?}: --serial states a device's serial and the image is a regular file\n"
+            )
+        );
+        assert_eq!(
+            (status(&output), output.stdout.as_slice()),
+            (Some(2), &b""[..])
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stated_value_outside_its_form_or_given_twice_or_beside_the_other_is_a_usage_error() {
+        let dir = scratch("opened-usage");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        let upper = GOLDEN_SHA256.to_uppercase();
+        let long = "a".repeat(21);
+        let cases: [(&[&str], &str); 10] = [
+            (
+                &["--sha256", &GOLDEN_SHA256[1..]],
+                "--sha256 needs 64 hexadecimal digits in lowercase",
+            ),
+            (
+                &["--sha256", &upper],
+                "--sha256 needs 64 hexadecimal digits in lowercase",
+            ),
+            (&["--sha256"], "--sha256 needs a value"),
+            (
+                &["--sha256", GOLDEN_SHA256, "--sha256", GOLDEN_SHA256],
+                "--sha256 is given twice",
+            ),
+            (
+                &["--serial", ""],
+                "--serial needs 1 to 20 printable characters, no space or =",
+            ),
+            (
+                &["--serial", &long],
+                "--serial needs 1 to 20 printable characters, no space or =",
+            ),
+            (
+                &["--serial", "vol 0"],
+                "--serial needs 1 to 20 printable characters, no space or =",
+            ),
+            (
+                &["--serial", "vol=0"],
+                "--serial needs 1 to 20 printable characters, no space or =",
+            ),
+            (
+                &["--serial", "vol0", "--serial", "vol0"],
+                "--serial is given twice",
+            ),
+            (
+                &["--serial", "vol0", "--sha256", GOLDEN_SHA256],
+                "--serial and --sha256 are given together",
+            ),
+        ];
+        for (words, refusal) in cases {
+            let mut args: Vec<&OsStr> = vec!["--image".as_ref(), image.as_os_str()];
+            args.extend(words.iter().map(OsStr::new));
+            let output = inspect(&args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.starts_with(&format!(
+                    "kestrike-inspect: {refusal}; give --image <path> "
+                )),
+                "{words:?}: {stderr}"
+            );
+            assert_eq!(
+                (status(&output), output.stdout.as_slice()),
+                (Some(2), &b""[..]),
+                "{words:?}"
+            );
+        }
+        let twice = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--image".as_ref(),
+            image.as_os_str(),
+        ]);
+        assert!(
+            String::from_utf8_lossy(&twice.stderr)
+                .starts_with("kestrike-inspect: --image is given twice; give --image <path> "),
+            "{twice:?}"
+        );
+        assert_eq!(status(&twice), Some(2));
         let _ = fs::remove_dir_all(&dir);
     }
 }

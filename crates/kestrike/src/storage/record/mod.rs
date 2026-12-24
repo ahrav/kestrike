@@ -54,6 +54,10 @@ mod key_bits_tests;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod opened;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod opened_tests;
 #[cfg(test)]
 mod layout_total_tests;
 mod predicate;
@@ -83,6 +87,8 @@ pub(crate) use header::{
 pub use header::{HeaderMismatch, RecordIdentity};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use inspect::{Finding, Image, Report, Verdict, Window, WindowError, inspect};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use opened::{Differs, Opened, Part, Sha256Value, Stated};
 pub(crate) use layout::RecordPricer;
 pub use layout::{RecordConfig, RecordConfigError, RecordLayout, ValidRecordConfig};
 pub(crate) use layout::{first_window_end, header_bytes};
