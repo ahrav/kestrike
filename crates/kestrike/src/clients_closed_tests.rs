@@ -46,7 +46,9 @@
 //! workspace's root, names no file the guard reads or names a file under
 //! a member's `src/bin`; a `mod` declaration
 //! that resolves to no file, or to two; an `include!` call; an
-//! unterminated string literal.
+//! unterminated string literal; a first line that opens with `#!` and
+//! opens no inner attribute, which the compiler drops and behind which the
+//! tokens can open a comment over the file's code.
 //!
 //! A followed attribute can name a file outside the `src` trees.
 //! [`workspace`] reads the manifests and the `src` trees alone, and the
@@ -453,6 +455,20 @@ type Declared<'s> = (Vec<&'s str>, &'s str, Option<&'s str>);
 /// does not follow; the finding's close says which form or place it is.
 const UNFOLLOWED: &str = "a `path` attribute the guard does not follow";
 
+/// The finding for a source that [`dropped_line`] holds.
+pub(crate) const DROPPED_LINE: &str =
+    "a first line `#!` that opens no inner attribute, which the compiler drops";
+
+/// Whether `source`, with `tokens` its tokens, opens with a line that the
+/// compiler drops and the tokens keep: `#!` at the file's start with no `[`
+/// as its next token, so no inner attribute. Behind such a line the tokens
+/// can open a comment over code that the compiler reads, so a walk of the
+/// tokens would pass that code unread. The attempt guard of
+/// `sim::chaos_guard_tests` asks this of each file it walks.
+pub(crate) fn dropped_line(source: &str, tokens: &[&str]) -> bool {
+    source.starts_with("#!") && tokens.get(2) != Some(&"[")
+}
+
 /// The position of the `mod` that the `path` attribute at `tokens[at]`
 /// stands on, and the attribute's FILE, where the walk follows it.
 /// `tokens[at]` is the `#` of the first attribute of its item that names
@@ -737,6 +753,7 @@ pub(crate) fn binary_sources(
 /// Each finding of the adapter rule over `files` with `adapters` as the
 /// listed names: a walk finding from [`binary_sources`], a file the walk
 /// reaches under the `benches` of a crate outside [`BENCHED`], a binary
+/// source whose first line the compiler drops ([`dropped_line`]), a binary
 /// source that holds a listed name as an identifier, and a listed name that
 /// no workspace source declares after `struct`, `enum`, `trait`, `type` or
 /// `union`.
@@ -754,6 +771,9 @@ fn adapter_findings(files: &Files, adapters: &[&str]) -> Vec<String> {
             ));
         }
         let tokens = tokens(&files[path]);
+        if dropped_line(&files[path], &tokens) {
+            findings.push(format!("{path}: {DROPPED_LINE}"));
+        }
         for name in adapters {
             if tokens.contains(name) {
                 findings.push(format!("{path} names the mutating adapter {name}"));
@@ -1121,7 +1141,8 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 /// followed attribute of one source, read as the first is; a `path`
 /// attribute in each form and place the walk does not follow, and with a
 /// FILE of each shape it does not, a line break inside it among them, though the file it names stands in the
-/// map; an `include!` call; an unterminated string literal; and a
+/// map; an `include!` call; an unterminated string literal; a first line
+/// `#!` that opens no inner attribute; and a
 /// `[[bin]]` path outside the files the guard reads. A root manifest with
 /// another member list fails both rules.
 #[test]
@@ -1256,6 +1277,12 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
         (
             "fn main() { let _ = \"open; }".to_owned(),
             UNTERMINATED.to_owned(),
+        ),
+        // The compiler drops the first line and reads the declaration; the tokens read the
+        // line as the opening of a comment that runs to the file's end.
+        (
+            "#!/*\nmod absent;\nfn main() {}".to_owned(),
+            DROPPED_LINE.to_owned(),
         ),
     ] {
         let tree = planted(files.clone(), &[(MAIN, &text)]);

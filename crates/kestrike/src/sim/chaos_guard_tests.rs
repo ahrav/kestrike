@@ -27,6 +27,9 @@
 //! holds a backslash and an inner attribute that names `path` are findings
 //! wherever they lead: the walk decodes no escape and applies no inner
 //! attribute, so it would take the path's text for a file under `src`. A
+//! file whose first line opens with `#!` and opens no inner attribute is a
+//! finding, as in that guard's walk: the compiler drops the line, and the
+//! tokens can read it as the opening of a comment over the file's code. A
 //! declaration that a build without `test` leaves out is not walked,
 //! outside `src` as inside it. In a file under `src` such a declaration is
 //! a finding where its `path` leaves `src`, whether the walk reads the file
@@ -42,7 +45,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
-use crate::clients_closed_tests::{follows, string_fields, walk_files};
+use crate::clients_closed_tests::{DROPPED_LINE, dropped_line, follows, string_fields, walk_files};
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, sources, string_value, tokens,
 };
@@ -955,7 +958,8 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// the roots that `manifest`, the crate's `Cargo.toml`, gives
 /// ([`roots`]), and the walk's findings: a name two files share, a target
 /// path outside `files`, a declaration that resolves to no file or that
-/// the walk does not read, a followed path out of `src` to a file outside
+/// the walk does not read, a file whose first line the compiler drops
+/// (`clients_closed_tests::dropped_line`), a followed path out of `src` to a file outside
 /// `files`, a test-only declaration whose `path` leaves `src`, in a file
 /// the walk reads or in a file under `src` that it does not reach, and a
 /// file whose skipped ranges reach their block's end past
@@ -990,6 +994,9 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
         let unit = units.entry(file).or_insert_with(|| {
             let source = sources[file];
             let tokens = tokens(source);
+            if dropped_line(source, &tokens) {
+                found.push(format!("{file}: {DROPPED_LINE}"));
+            }
             let (skipped, open) = test_only(source, &tokens);
             if open > 0 {
                 found.push(format!(
@@ -2246,6 +2253,18 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // The test-only declarations of a followed file are not read.
     let cases = "#[cfg(test)]\n#[path = \"cases.rs\"]\nmod cases;";
     assert_eq!(leaving(leaves, &[(entry, cases)]), [""; 0]);
+    // The compiler drops a first line `#!` that opens no inner attribute and
+    // reads the function behind it; the tokens read the line as the opening
+    // of a comment over the function, so a walk of them would pass its
+    // attempt unread.
+    let hidden = format!("#!/*\n{PROBE}");
+    assert_eq!(
+        guarded(&attempt_crate(
+            "mod probe;",
+            &[("storage/probe.rs", &hidden)]
+        )),
+        [format!("storage/probe.rs: {DROPPED_LINE}")]
+    );
     let nested = edited(
         attempt_crate("", &[("storage/gate/probe.rs", PROBE)]),
         "storage/gate.rs",
