@@ -2086,7 +2086,7 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// that read returns the two records or fails on a usable client. Where that read returns such a pair the park
 /// takes `named` as its parked status and
 /// publishes it ahead of each call of `park` from then on; the first such call follows that read with no store
-/// request between. The status stays the park's for its life, also where a later read returns no such pair
+/// request between
 /// (ONE-EXIT). Where that read returns any other pair, or fails, the park takes no status, at that read or at a
 /// later one: a name that lands behind the judged read publishes nothing, and the agent's silence rule reads the
 /// process silent past the restart grace.
