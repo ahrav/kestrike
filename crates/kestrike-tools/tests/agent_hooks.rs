@@ -396,11 +396,22 @@ fn a_directory_named_target_is_ignored_at_every_depth_by_the_one_line() {
         _ => {}
     }
     let reported = |name: &str| run(repo.command("git").args(["check-ignore", "-v", "--", name]));
-    for name in [
+    let nested = [
+        "verification/genmc/packages/kernels/target",
+        "verification/genmc/packages/kernels/ops/target",
+        "verification/reach/tool/target",
+    ];
+    for directory in nested {
+        fs::create_dir_all(repo.path.join(directory)).expect("the directory is made");
+    }
+    let below = nested.map(|directory| format!("{directory}/CACHEDIR.TAG"));
+    let names = [
         "crates/kestrike/target/reproduce",
         "crates/kestrike/fuzz/target/debug/deps",
         "target/reproduce",
-    ] {
+    ];
+    let names = names.into_iter().chain(nested);
+    for name in names.chain(below.iter().map(String::as_str)) {
         let done = reported(name);
         let (source, rest) = done.stdout.split_once(':').unwrap_or_default();
         let pattern = rest.split_once(':').map_or("", |(_, pattern)| pattern);
