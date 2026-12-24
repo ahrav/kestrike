@@ -2529,3 +2529,64 @@ fn a_takeover_that_a_report_shows_of_a_handoff_the_rebuild_ended_halts_the_gate_
         );
     }
 }
+
+#[test]
+fn a_delivery_check_ahead_of_the_first_tick_behind_a_rebuild_reads_the_handoff_the_rebuild_ended() {
+    for served in [false, true] {
+        let mut world = World::new();
+        world.records.remove(&shard(5));
+        let mut replaced = rebuilt(pair());
+        let command = handoff(&world, 1, 7);
+        let first = tick(&mut replaced, &mut world, vec![command]).admitted;
+        world.later(1);
+        let command = handoff(&world, 2, 8);
+        let second = tick(&mut replaced, &mut world, vec![command]).admitted;
+        assert_eq!(
+            pairs(&[first[0], second[0]]),
+            [(1, 1), (2, 2)],
+            "ticks 1 and 2: the handoffs of shard 1 to host 3 and of shard 2 to host 4 are admitted and sent"
+        );
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&halted), ALARMED, "tick 3: the store alarm latches");
+        world.inputs.store_alarm = false;
+        let mut gate = Gate::succeeding(pair(), &replaced);
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (resumed.decisions, gate.halt(), gate.rebuilt()),
+            (vec![Decision::Accepted], None, false),
+            "tick 4: a resume in the rebuild wait of the reopen ends the store halt"
+        );
+        assert_eq!(
+            gate.rebuild([second[0]], [], [], None, world.now_us),
+            Ok(())
+        );
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        if served {
+            let entry = serving_entry(&world.records[&shard(1)]);
+            world.entries.insert(shard(1), entry);
+        }
+        world.later(1);
+        let expected = match served {
+            true => Err(Reason::Takeover),
+            false => Ok(()),
+        };
+        let checks = [(); 2].map(|()| gate.deliverable(second[0].id, &world.observation()));
+        assert_eq!(
+            checks, [expected; 2],
+            "served {served}: ahead of the first tick behind the rebuild, two delivery checks of the second \
+             handoff on a view that names host 3 owner of shard 1 at the attempt the first handoff wrote"
+        );
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (ticked.state == State::Halted, gate.halt()),
+            (served, served.then_some(Reason::Takeover)),
+            "served {served}: tick 5 reads that view as the delivery checks did"
+        );
+    }
+}

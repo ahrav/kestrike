@@ -3471,7 +3471,7 @@ impl Gate {
 
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
         let read = |row: &Admitted| row.read(observation, &self.bounds) == *row;
-        if self.actions.iter().all(read) {
+        if self.omitted.is_empty() && self.actions.iter().all(read) {
             return Cow::Borrowed(self);
         }
         let mut gate = self.clone();
