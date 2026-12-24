@@ -2193,12 +2193,22 @@ fn a_shape_of_one_operation_in_flight_opens_fresh_and_then_warm() {
 fn the_bring_up_charges_the_rig_s_attach_budget() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, drivers) = rig(&arena);
-    rig.budget = 1 << 16;
-    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
-    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
-    assert_eq!((drivers.get(), rig.stops), (1, 1), "{tenured:?}");
-    assert!(format!("{tenured:?}").contains("Envelope"), "{tenured:?}");
+    for (budget, started, charged) in [(1 << 16, 0, false), (1 << 19, 1, true)] {
+        let (mut rig, drivers) = rig(&arena);
+        rig.budget = budget;
+        let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+        assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+        assert_eq!(
+            (drivers.get(), rig.stops),
+            (started, started),
+            "{tenured:?}"
+        );
+        let reason = tenured.reason.as_deref().unwrap_or_default();
+        let memory = format!("capture Memory(EngineBudgetExceeded {{ limit: {budget}, used: ");
+        let uncharged = format!("{memory}0,");
+        assert!(reason.starts_with(&memory), "{tenured:?}");
+        assert_eq!(reason.starts_with(&uncharged), !charged, "{tenured:?}");
+    }
 }
 
 #[test]
