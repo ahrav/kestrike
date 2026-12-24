@@ -1150,6 +1150,53 @@ fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_
 }
 
 #[test]
+fn a_scope_that_opens_with_an_inner_path_attribute_is_a_fault_for_a_module_below_it() {
+    let scratch = Scratch::new("lane-inner-path");
+    for directory in ["outer", "other", "filed"] {
+        std::fs::create_dir(scratch.0.join(directory)).unwrap();
+    }
+    written(
+        &scratch,
+        &[
+            ("outer/leaf.rs", b"#[test]\nfn stale() {}\n"),
+            ("other/leaf.rs", b"#[test]\nfn real() {}\n"),
+            (
+                "filed.rs",
+                b"#![path = \"moved\"]\nmod leaf;\n#[test]\nfn own() {}\n",
+            ),
+            ("filed/leaf.rs", b"#[test]\nfn stale() {}\n"),
+            ("leaf.rs", b"#[test]\nfn real() {}\n"),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let text = "mod outer {\n    #![path = \"other\"]\n    mod leaf;\n    #[test]\n    fn own() {}\n}\nmod filed;\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    let words = "a module on the way to the test opens with an inner path attribute, which the \
+                 reader does not read: #![path = ";
+    for (module, file) in [("outer", "lib.rs"), ("filed", "filed.rs")] {
+        let told_so = |fault: Fault| {
+            let reason = told(&fault).1;
+            let named = reason.ends_with(&format!("/{file}'"));
+            reason.starts_with(words) && named && !unweighed(&fault) && !no_scope(&fault)
+        };
+        let stale = format!("{module}::leaf::stale");
+        let compiled = Arch::LANE.map(|arch| {
+            let answer = root.lane_compiles(&stale, arch, false);
+            answer.map_err(told_so)
+        });
+        assert_eq!(compiled, [Err(true), Err(true)], "{module}");
+        let below = format!("{module}::leaf");
+        let found = Arch::LANE.map(|arch| root.lane_witness(&below, arch).map_err(told_so));
+        assert_eq!(found, [Err(true), Err(true)], "{module}");
+        let own = format!("{module}::own");
+        let compiled = both(|arch| root.lane_compiles(&own, arch, false));
+        assert_eq!(compiled, (true, true), "{module}");
+        let found = both(|arch| root.lane_witness(module, arch));
+        assert_eq!(found, (Some(own.clone()), Some(own)), "{module}");
+    }
+}
+
+#[test]
 fn a_module_tree_that_includes_itself_ends_at_a_bound() {
     let scratch = Scratch::new("lane-bounds");
     written(

@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::classes::word_edges;
 use crate::ownership::{self, PathError};
 use crate::paths::pure;
 use crate::rust_text::{Lexeme, lexemes};
@@ -434,6 +435,15 @@ fn interpreter_runs_on(text: &str) -> bool {
     interpreted(text) && ahead.any(|(_, start, end)| start < line && line < end)
 }
 
+fn names_path(inner: &str) -> bool {
+    if !inner.contains("path") {
+        return false;
+    }
+    let masked = crate::rust_text::code(inner);
+    let mut named = masked.match_indices("path");
+    named.any(|(at, _)| word_edges(&masked, at, at + 4))
+}
+
 fn absent(source: &Path, files: &[&Path]) -> PathError {
     let named: Vec<String> = files
         .iter()
@@ -762,6 +772,15 @@ fn walked(
                     continue;
                 }
                 None => return Err(unweighed(&source, &inner)),
+            }
+            if !names.is_empty() && names_path(&inner) {
+                let shown: Vec<&str> = inner.split_whitespace().collect();
+                let words = format!(
+                    "a module on the way to the test opens with an inner path attribute, \
+                     which the reader does not read: {}",
+                    shown.join(" ")
+                );
+                return Err(unread(&source, words));
             }
         }
         // The walk weighs a module's gates before it counts a selected inline module's text.
