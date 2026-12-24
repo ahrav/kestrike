@@ -142,11 +142,38 @@ stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;
 none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
 text. The head's command table reads `drained` behind each pick of a poll. It reads `lost` in three places:
 behind each pick and each accepted submit while it has recorded no loss; at each call of its own loss query,
-`CommandTable::lost`, while its admission is open, which the volume makes at a read's admission and the cell's
-settle makes in a turn, each while the volume has observed no loss; and ahead of a quiesce call's stop request,
+`CommandTable::lost`, while its admission is open; and ahead of a quiesce call's stop request,
 where the table still reaches its driver, a command is still outstanding behind that call's pick and the table
-has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. A timed span's polls,
-submits, read admissions and settles are among those calls. The volume also makes that loss query at a
+has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. The volume makes that
+loss query while it has observed no loss, by three lines: `volume.table.lost()` of `Volume::is_lost`
+(`storage/volume/attach.rs`), `self.observe_loss(CommandTable::lost)` of `observe_driver_loss` and
+`spare(out) < 2 && self.table.lost()` of `lost_at_turn` (both `storage/volume/tick.rs`). Inside a timed span
+these lines reach them. A read: `if self.is_lost()` of `past_gate`, which `admission` calls at the read's
+admission; `Err(unsubmitted) if !self.is_lost() && unsubmitted.waits()` and
+`Unsubmitted::Refused(refusal) if !self.is_lost()` of `Volume::read`, where the submit of the read's first
+command leaves it waiting or refuses it; and `let lost = self.is_lost();` of `Volume::grant_read`, at each
+grant of a later command. A fill's receive, `WritableFill::receive_piece` of `storage/writable.rs`:
+`if volume.is_lost()` ahead of its copy loop and again at the top of each pass of that loop, and
+`ReceiveError::of_submit(refusal, volume.is_lost())` of `submit_segment`, where the volume refuses a
+segment's write. A fill's publication, `WritableFill::publish` of `storage/publication.rs`:
+`if volume.is_lost()` ahead of its authority check, and `&& !volume.is_lost()` in the closure that `install`
+calls inside the visibility step. A poll, `poll_storage` of `storage/volume/tick.rs`: the line of
+`lost_at_turn`, where the turn's output has fewer than two spare slots and the table has recorded no loss;
+and `let lost = self.observe_driver_loss();` of `apply_run` (`storage/volume/write.rs`), at a write run's
+`Written` terminal. A write's submit, which a fill's receive reaches through `write_at` and a poll through
+`flush_runs` (`storage/volume/write.rs`): `self.flush_reads_loss()` of `ending_before_submit`, where the
+volume ends a segment or a run ahead of its submit for a closed volume or storage, a withheld or closed
+readiness, metadata that is not open or a refused authority, and `let lost = self.flush_reads_loss();` of
+`flush_runs`, where the table refuses a run's submit. The cell's settle, `settle` of
+`cell/ops.rs`: `!journaled && !self.volume.is_lost()`, in a turn whose `journaled` reads `false`. An open,
+which the `restart` span's interval holds, reaches the query on its own lines where its path runs them:
+`self.observe_loss_between_ticks()`, which calls `is_lost`, in `format_from` (`storage/volume/metadata.rs`)
+and in `begin_replay` and `complete_replay` (`storage/volume/readiness.rs`); and `self.observe_driver_loss()`
+in `pass_gate` (`storage/volume/fence.rs`), in `sent` behind the submit of a Report or preempt command and
+in `authority_terminal` behind a Report's terminal (`storage/volume/authority.rs`), and in `metadata_step` at
+the bootstrap's expired deadline, in `confirmed` and in `apply_unit` (`storage/volume/metadata.rs`). A timed
+span's polls, submits, read admissions and grants, fills' receives and publications, and settles are among
+the table's reads of `lost`. The volume makes the query of `apply_unit` at a
 checkpoint-unit command's success while it has observed no loss, for a loss the driver latched behind the
 table's last record. A run whose success a pick delivers as the inner driver latches its loss ends `Failed`
 through the read behind that pick: the poll records the loss, the volume's tick observes the recorded loss and
