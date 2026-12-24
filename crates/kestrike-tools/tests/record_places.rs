@@ -592,6 +592,39 @@ fn pinned_has_no_verdict_for_a_tree_that_names_a_directory_twice() {
 }
 
 #[test]
+fn pinned_has_no_verdict_for_a_tree_that_names_a_file_and_a_directory_by_one_name() {
+    let fixture = fixture("record-places-file-and-directory");
+    let repo = &fixture.repo;
+    let file = repo.blob(b"a file named src\n");
+    let below = repo.blob(AT_COMMIT.as_bytes());
+    let directory = literal_tree(repo, &[("100644 a.rs", below.as_str())]);
+    let both = [
+        ("100644 src", file.as_str()),
+        ("40000 src", directory.as_str()),
+    ];
+    let root = literal_tree(repo, &both);
+    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    let absent = repo
+        .command("git")
+        .args(["cat-file", "-e", &format!("{commit}:{SOURCE}")])
+        .status();
+    assert!(
+        !absent.expect("git starts").success(),
+        "Git finds no {SOURCE} in the commit"
+    );
+    for name in RECORDS {
+        let text = record(&commit, OTHER_ROWS);
+        repo.write(name.as_bytes(), text.as_bytes());
+    }
+    let (code, stdout, stderr) = fixture.run("pinned");
+    let refused = format!(
+        "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path src repeats \
+         a path or breaks Git's order\n"
+    );
+    assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", refused));
+}
+
+#[test]
 fn moved_runs_with_sigchld_ignored_and_pinned_refuses_it() {
     let fixture = fixture("record-places-sigchld");
     let window = |reading: &str| {

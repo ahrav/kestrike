@@ -371,7 +371,8 @@ pub type Entry = (Vec<u8>, Option<Vec<u8>>);
 ///
 /// `entries` returns an error for a malformed record or a record that violates the order Git
 /// lists in: paths ascend by their bytes, a directory's path with `/` appended, a path at
-/// stage 0 has one record, and the stages of an unmerged path ascend.
+/// stage 0 has one record, and the stages of an unmerged path ascend. `entries` rejects a
+/// directory record if an earlier file, link, or submodule record has the same path.
 fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let form = || "a record has another form".to_owned();
     let Some(whole) = listing.strip_suffix(b"\0") else {
@@ -431,7 +432,10 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
                 found.push((path.to_vec(), regular.then(|| id.to_vec())));
                 true
             }
-            (None, _) => true,
+            // Paths in `found` remain in byte order, as `binary_search_by` requires.
+            (None, _) => found
+                .binary_search_by(|(kept, _)| kept.as_slice().cmp(path))
+                .is_err(),
         };
         if !ordered {
             return Err(format!(
@@ -1092,6 +1096,37 @@ mod tests {
         let listed = entries(listing.as_bytes(), Tree::Commit(&id))?;
         let path = |(path, _): (Vec<u8>, _)| String::from_utf8_lossy(&path).into_owned();
         Ok(listed.into_iter().map(path).collect())
+    }
+
+    #[test]
+    fn a_commit_s_directory_at_a_file_s_path_is_refused() {
+        for refused in [
+            &[("blob", "src"), ("tree", "src"), ("blob", "src/a.rs")][..],
+            &[
+                ("blob", "src"),
+                ("blob", "src-x"),
+                ("tree", "src-y"),
+                ("blob", "src-y/z"),
+                ("blob", "src.rs"),
+                ("tree", "src"),
+                ("blob", "src/a.rs"),
+            ],
+            &[("tree", "a"), ("blob", "a/b"), ("tree", "a/b")],
+        ] {
+            let sentence = committed(refused).expect_err("the directory is refused");
+            assert!(
+                sentence.contains("repeats a path or breaks Git's order"),
+                "{refused:?}: {sentence}"
+            );
+        }
+        let apart = [
+            ("blob", "src-x"),
+            ("blob", "src.rs"),
+            ("tree", "src"),
+            ("blob", "src/a.rs"),
+        ];
+        let files = ["src-x", "src.rs", "src/a.rs"].map(str::to_owned);
+        assert_eq!(committed(&apart), Ok(files.to_vec()));
     }
 
     #[test]
