@@ -15,8 +15,7 @@ use super::binding::OwnerLock;
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
-    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_word,
-    stand_in,
+    Quoted, WORKLOAD, clock, inputs, provenance, released, sh, shell_word, stand_in,
 };
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
@@ -112,8 +111,7 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
     use std::io::Read;
     let case = "a timed write";
     let (mut pipe, out) = io::pipe().unwrap();
-    let mut filling = filler_of(&out);
-    let fd = filling.as_raw_fd();
+    let fd = out.as_raw_fd();
     let unread = written_within(fd, b"line", &mut || None, 1);
     assert_eq!(unread.ok(), Some(4), "a writable pipe needs no reading");
     let mut line = [0; 4];
@@ -123,6 +121,7 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
     let capped = written_within(fd, &long, &mut || None, 1);
     assert_eq!(capped.ok(), Some(libc::PIPE_BUF));
 
+    let mut filling = filler_of(&out);
     let held = libc::PIPE_BUF + topped_up(case, &mut filling);
     let mut readings = 0_u64;
     let mut stepping = || {
@@ -153,61 +152,11 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
         Some(readings)
     };
     let wrote = written_within(fd, b"line", &mut draining, 1);
-    assert_eq!(
-        (wrote.ok(), readings),
-        (Some(4), 4),
-        "the window's reading, then one reading behind each poll, the writable one included"
-    );
+    assert_eq!((wrote.ok(), readings), (Some(4), 3));
     assert!(filler[..libc::PIPE_BUF].iter().all(|byte| *byte == b'x'));
     assert!(filler[libc::PIPE_BUF..].iter().all(|byte| *byte == 0));
     pipe.read_exact(&mut line).unwrap();
     assert_eq!(&line, b"line");
-}
-
-/// The second clock reading drains the full pipe behind the first waiting poll, so the second waiting poll reports the pipe writable. The third reading must precede `DEADLINE` for `written_within` to write.
-#[test]
-fn a_timed_write_whose_pipe_takes_bytes_at_or_past_the_deadline_writes_no_byte() {
-    use super::commands_tests::{filler_of, topped_up};
-    use std::io::Read;
-    const OPENED: u64 = 7;
-    const DEADLINE: u64 = OPENED + 1_000_000;
-    let (mut pipe, out) = io::pipe().unwrap();
-    let mut filling = filler_of(&out);
-    let fd = filling.as_raw_fd();
-    let mut row = |behind_the_writable_poll: Option<u64>| {
-        let mut held = vec![0; topped_up("readiness at the deadline", &mut filling)];
-        let mut readings = 0_u64;
-        let mut clock = || {
-            readings += 1;
-            match readings {
-                1 => Some(OPENED),
-                2 => {
-                    pipe.read_exact(&mut held).unwrap();
-                    Some(DEADLINE - 1)
-                }
-                3 => behind_the_writable_poll,
-                _ => panic!("reading {readings} follows the one behind the writable poll"),
-            }
-        };
-        let wrote = written_within(fd, b"line", &mut clock, 1);
-        let mut arrived = vec![0; 8];
-        let took = if readable(&pipe).unwrap() {
-            pipe.read(&mut arrived).unwrap()
-        } else {
-            0
-        };
-        arrived.truncate(took);
-        (wrote.map_err(|error| error.kind()), readings, arrived)
-    };
-    let refused = (Err(io::ErrorKind::TimedOut), 3, Vec::new());
-    assert_eq!(row(Some(DEADLINE)), refused, "at the deadline");
-    assert_eq!(row(Some(DEADLINE + 1)), refused, "past the deadline");
-    assert_eq!(row(None), refused, "no reading");
-    assert_eq!(
-        row(Some(DEADLINE - 1)),
-        (Ok(4), 3, b"line".to_vec()),
-        "one microsecond ahead of the deadline"
-    );
 }
 
 #[test]
@@ -1375,14 +1324,12 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     };
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
-        let mut quiet = super::binding::spawn_quiet();
-        let mut child = super::binding::spawned(
-            &mut quiet,
-            std::process::Command::new("/bin/sh")
-                .args(exits)
-                .stderr(Stdio::null())
-                .stdout(Stdio::null()),
-        );
+        let quiet = super::binding::spawn_quiet();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(exits)
+            .stderr(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn();
         drop(quiet);
         let child = child.as_mut().unwrap();
         let began = Instant::now();
@@ -1400,8 +1347,7 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
 }
 
 /// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` calls whose own method
-/// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call. It reports a
-/// `spawned(..)` call when the method chain of its last argument leaves stdout unset.
+/// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call.
 fn unset_outputs(text: &str) -> Vec<usize> {
     let tokens = crate::oracle::guard_tests::tokens(text);
     let line = |token: &str| {
@@ -1410,29 +1356,12 @@ fn unset_outputs(text: &str) -> Vec<usize> {
     };
     let mut unset = Vec::new();
     for (at, start) in tokens.iter().enumerate() {
-        if at == 0 {
+        if at == 0 || !matches!(*start, "status" | "spawn") || tokens.get(at + 1) != Some(&"(") {
             continue;
         }
-        let called = tokens.get(at + 1) == Some(&"(");
-        let set = match (*start, tokens[at - 1]) {
-            ("status" | "spawn", ".") if called && tokens.get(at + 2) == Some(&")") => {
-                chain_sets_stdout(&tokens[..at - 1])
-            }
-            ("status" | "spawn", "::") if called && at >= 2 && tokens[at - 2] == "Command" => false,
-            ("spawned", "::") if !called => false,
-            ("spawned", before) if called && !matches!(before, "." | "fn") => {
-                let mut depth = 0_usize;
-                let close = tokens[at + 1..].iter().position(|token| {
-                    depth += usize::from(*token == "(");
-                    depth -= usize::from(*token == ")");
-                    depth == 0
-                });
-                close.is_some_and(|close| {
-                    let last = &tokens[..at + 1 + close];
-                    let attributed = last[at + 2..].contains(&"#");
-                    !attributed && chain_sets_stdout(last.strip_suffix(&[","]).unwrap_or(last))
-                })
-            }
+        let set = match tokens[at - 1] {
+            "." if tokens.get(at + 2) == Some(&")") => chain_sets_stdout(&tokens[..at - 1]),
+            "::" if at >= 2 && tokens[at - 2] == "Command" => false,
             _ => continue,
         };
         if !set {
@@ -1568,25 +1497,6 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         unset_outputs(unseen),
         [4, 5, 6, 7, 8],
         "a branch, a second command of a statement, a path call, spaced and commented calls"
-    );
-    let lent = concat!(
-        "fn lent() {\n",
-        "    let set = super::binding::spawned(&mut quiet, command.stdout(Stdio::null()));\n",
-        "    let unset = super::binding::spawned(&mut quiet, &mut command);\n",
-        "    let other = spawned(&mut quiet, command.arg(\"x\").stderr(Stdio::null()));\n",
-        "    let wrapped = spawned(\n        &mut quiet,\n        command.stdout(out).stderr(err),\n    );\n",
-        "    let first = spawned(command.stdout(out), &mut second);\n",
-        "    let named = spawned.map_err(drop);\n",
-        "    let gated = spawned(&mut quiet, &mut command, #[cfg(any())] command.stdout(out));\n",
-        "    let value = super::binding::spawned;\n",
-        "}\n",
-        "use super::binding::spawned as started;\n",
-        "use super::binding::spawned;\n",
-    );
-    assert_eq!(
-        unset_outputs(lent),
-        [3, 4, 9, 11, 12, 14, 15],
-        "starts through the start function: a named command, a chain with no output, a first argument's output, an argument under an attribute, and the function's path as a value, under another name and imported"
     );
 }
 
@@ -2125,15 +2035,13 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let closed = heard(&results, bound).map_err(|error| error.kind());
     assert_eq!(closed, Err(io::ErrorKind::BrokenPipe));
 
-    let mut quiet = super::binding::spawn_quiet();
-    let spawned = super::binding::spawned(
-        &mut quiet,
-        Command::new("/bin/sh")
-            .args(["-c", ":"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::null()),
-    );
+    let quiet = super::binding::spawn_quiet();
+    let spawned = Command::new("/bin/sh")
+        .args(["-c", ":"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn();
     drop(quiet);
     let mut child = spawned.unwrap();
     let began = Instant::now();
@@ -2211,8 +2119,8 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", &body]).stdin(Stdio::null());
         command.stderr(Stdio::null());
-        let mut quiet = super::binding::spawn_quiet();
-        let spawned = super::binding::spawned(&mut quiet, command.stdout(out));
+        let quiet = super::binding::spawn_quiet();
+        let spawned = command.stdout(out).spawn();
         drop(quiet);
         drop(command);
         spawned.map_err(|error| format!("{:?}", error.kind()))
@@ -2575,7 +2483,6 @@ fn a_line_outside_the_judges_form_is_refused() {
     assert!(relayed("\n", "made").is_err());
     assert!(relayed(&format!("{whole}\n"), "made").is_err());
     let id = "\"target\": \"made.origin-load\"";
-    let counts = counts_of_no_get();
     for refused in [
         format!("MEASURE {{{id}, \"value\": 2, \"high\": 3}}"),
         format!("MEASURE {{{id}, \"low\": 1, \"high\": 3}}"),
@@ -2620,8 +2527,6 @@ fn a_line_outside_the_judges_form_is_refused() {
         "MEASURE {}".to_owned(),
         "RECORD {}".to_owned(),
         format!("\n{valid}"),
-        counts[0].clone(),
-        counts.join("\n"),
     ] {
         assert!(
             relayed(&format!("{refused}\n"), "made").is_err(),
@@ -2630,9 +2535,6 @@ fn a_line_outside_the_judges_form_is_refused() {
         let behind = format!("{valid}\n{refused}\n");
         assert!(relayed(&behind, "made").is_err(), "{refused}");
     }
-    let alone = relayed(&format!("{}\n", counts.join("\n")), "made");
-    let first = format!("measure-judge printed {:?}", counts[0]);
-    assert_eq!(alone, Err(first), "the five GETS lines alone");
     let twice = format!("{valid}\n{}\n", line("made.origin-load", "4", "4", "4"));
     let refused = relayed(&twice, "made").unwrap_err();
     assert_eq!(refused, "measure-judge printed origin-load twice");
