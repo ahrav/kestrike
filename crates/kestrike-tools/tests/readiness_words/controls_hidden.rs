@@ -247,6 +247,42 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             1,
             BOM,
         ),
+        (
+            "fed-row.md",
+            "| a | b |\n| - | - |\n\x0c| x | The gate holds. |\n",
+            3,
+            CELLS,
+        ),
+        (
+            "tabbed-row.md",
+            "| a | b |\n| - | - |\n \x0b| x | The gate holds. |\n",
+            3,
+            CELLS,
+        ),
+        (
+            "fed-rule.md",
+            "Outcome\n-\x0c\nThe gate opens. | The gate holds.\n",
+            3,
+            CELLS,
+        ),
+        (
+            "tabbed-rule.md",
+            "Outcome\n \x0b--\nThe gate opens. | The gate holds.\n",
+            3,
+            CELLS,
+        ),
+        (
+            "fed-quote.md",
+            "> Outcome\n> -\x0c\n> The gate opens. | The gate holds.\n",
+            3,
+            CELLS,
+        ),
+        (
+            "narrowed.md",
+            "| a | b |\n| - | - |\n| - |\n| x | The gate holds. |\n",
+            4,
+            CELLS,
+        ),
     ] {
         refused(&tree, name, text, MARK, line, form);
     }
@@ -510,6 +546,15 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
             "| a | b |\n| - | - |\n| x \\\\| y | The gate holds. |\n",
         ),
         ("after.md", "See [a](#a) and `The gate holds.`\n"),
+        (
+            "fed-end.md",
+            "| a | b |\n| - | - |\n| x | The gate holds. |\x0c\n",
+        ),
+        (
+            "fed-cell.md",
+            "| a | b |\n| - | - |\n\x0cx | The gate holds.\n",
+        ),
+        ("underline.md", "Outcome\n-\nThe gate opens. | The gate holds.\n"),
     ] {
         read(&tree, name, text, MARK);
     }

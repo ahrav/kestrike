@@ -629,16 +629,14 @@ fn depth(inside: &str) -> usize {
 }
 
 fn row_of(line: &str) -> &str {
-    line.trim_start_matches([' ', '\t', '\x0b', '\x0c', '>'])
+    line.trim_start_matches([' ', '\t', '>'])
         .trim_end_matches([' ', '\t', '\x0b', '\x0c'])
 }
 
-/// `delimiter` returns the cell count of a line that can stand as a table's delimiter row: hyphens
-/// with a `|` or a `:`, among `|`, `:` and white space.
 fn delimiter(line: &str) -> Option<usize> {
     let row = row_of(line);
     let marks = |byte: u8| matches!(byte, b'|' | b'-' | b':' | b' ' | b'\t' | 0x0b | 0x0c);
-    (row.contains('-') && (row.contains('|') || row.contains(':')) && row.bytes().all(marks))
+    (row.contains('-') && line.contains(['|', ':', '\x0b', '\x0c']) && row.bytes().all(marks))
         .then(|| cells(row).len())
 }
 
