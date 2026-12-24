@@ -2147,7 +2147,7 @@ impl ReplayJob {
             (lsn - first < count).then_some(first)
         };
         let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
-        for tail in report.tails.iter().filter(|_| report.unread.is_empty()) {
+        for tail in report.tails.iter().filter(|_| report.missed == 0) {
             let suffixes = self.ancestry.iter();
             let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
             let Some(suffix) = suffixes.find(|lsns| lsns.contains(&tail.lsn)) else {
