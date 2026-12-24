@@ -1426,7 +1426,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     let (rows, listing) = unbound.ok_or(ReconcileError::Conflict)?;
                     let lookup = row_of(rows, host).ok_or(ReconcileError::Conflict)?;
                     let next = ended_bound(held, host, lookup).ok_or(ReconcileError::Conflict)?;
-                    if listing.iter().any(|id| InstanceId::new(id).is_none()) {
+                    if listing.iter().any(|id| InstanceId::new(id).is_none()) || bound(held, lookup)
+                    {
                         return Err(ReconcileError::Conflict);
                     }
                     if end_refused(held, rows, listing, host) {

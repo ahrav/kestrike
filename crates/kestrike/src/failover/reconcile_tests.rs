@@ -11783,6 +11783,10 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
     let twice = [peer(third, own), peer(third, wrong)];
     let unnamed = (Err(ReconcileError::Conflict), EventKind::Attach, None, 0);
     assert_eq!(attempt(third_alone, &twice, &listed), unnamed);
+    let taken = [peer(third, owner)];
+    assert_eq!(attempt(third_alone, &taken, &[owner, standby]), unnamed);
+    assert_eq!(attempt(third_alone, &taken, &beside), unnamed);
+    assert_eq!(attempt(third_alone, &taken, &listed), unnamed);
 
     let bound = (Ok(()), EventKind::Ended, Some(own), 1);
     let owner_alone: &[u64] = &[OWNER];
