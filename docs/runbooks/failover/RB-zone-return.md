@@ -799,8 +799,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   ([RB-zone-hold](RB-zone-hold.md#step-2-watch-what-waits)).
 - **Timeout:** one tick.
 - **Deviation:** as that runbook.
-- **Retry or reconcile:** none, but the return to this step that its Action states, behind a repeat of step 1 and
-  of this step's full precondition.
+- **Retry or reconcile:** none.
 - **Rollback or roll-forward:** set the hold again, where this step cleared it and the flag read under the
   lock is still that clear, as the Rollback of step 1 of RB-zone-hold reads a run's own change. A false value
   alone does not establish that it is still this step's clear. Where this step

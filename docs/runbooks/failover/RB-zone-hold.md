@@ -275,7 +275,7 @@ hold.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
 - **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
   the hold. A row the hold does not stop gains nothing from a cleared hold.
-- **Retry or reconcile:** none, but the repeat of this review that the Action states, on a fresh document.
+- **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 1 with `false`.
   That is a clear and no undo of this review, which writes no flag and has nothing to return: take it only as
   step 1's own decision, on every condition that step sets for a clear.
