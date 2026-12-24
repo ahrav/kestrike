@@ -34,6 +34,8 @@ pub(crate) mod activation;
 mod activation_tests;
 #[cfg(test)]
 mod ahead_tests;
+#[cfg(test)]
+mod arm_tests;
 mod attach;
 #[cfg(test)]
 mod attach_claim_order_tests;
@@ -51,8 +53,8 @@ pub(crate) use authority::lapse_plant;
 #[cfg(test)]
 pub(crate) use authority::reclaim_plant;
 pub use authority::{
-    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledReport, RegistrantJudgment,
-    ServingAuthority, ServingClock,
+    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
+    RegistrantJudgment, ServingAuthority, ServingClock,
 };
 #[cfg(test)]
 mod bootstrap_deadline_tests;
@@ -209,6 +211,8 @@ mod sealed_sim_tests;
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
 mod single_reach_gate_tests;
+#[cfg(test)]
+mod suffix_failed_tail_tests;
 #[cfg(test)]
 mod suffix_remove_tests;
 #[cfg(test)]
