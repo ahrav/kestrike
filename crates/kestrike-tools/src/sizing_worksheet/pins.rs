@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
@@ -39,7 +39,13 @@ impl Record {
         let named = Text::from(what);
         let file = match open_nowait(&place, Link::Followed) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&place)
+                        .is_err_and(|lookup| lookup.kind() == io::ErrorKind::NotFound) =>
+            {
+                return Ok(None);
+            }
             Err(error) => {
                 return Err(Refusal::refused(text!(
                     what,
