@@ -572,21 +572,26 @@ pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
     }
 }
 
-/// `quietly` returns `Err` with the first rule of [`quiet`] the child breaks. A line in stdout
-/// that starts with `test ` and ends with ` ... FAILED` violates [`quiet`] even when the summary
+/// `quietly` returns `Err` with the first violated requirement of [`quiet`]. A case that
+/// `selector::parse_summaries` records as failed violates [`quiet`] even when the summary
 /// reports success.
 #[cfg(target_os = "linux")]
 fn quietly(success: bool, stdout: &str, stderr: &str, cases: &[&str]) -> Result<(), String> {
+    if cases.is_empty() {
+        return Err("the guard lists a case it requires".to_owned());
+    }
     if !success {
         return Err("the child's cases pass".to_owned());
     }
-    let passed = Text::from("test result: ok. ");
-    let summaries = crate::test_run::summaries(&Text::from(stdout));
+    let (run, passed) = (Text::from(stdout), Text::from("test result: ok. "));
+    let summaries = crate::test_run::summaries(&run);
     if !matches!(summaries.as_slice(), [summary] if summary.starts_with(&passed)) {
         return Err("the child printed one summary, of a passed run".to_owned());
     }
-    let mut results = stdout.lines().filter(|line| line.starts_with("test "));
-    if let Some(failed) = results.find(|line| line.ends_with(" ... FAILED")) {
+    let read = crate::selector::parse_summaries(&run)
+        .map_err(|error| format!("the child's results are read: {error}"))?;
+    let mut failed = read.iter().flat_map(|(_, target)| target.failed_names());
+    if let Some(failed) = failed.next() {
         return Err(format!("the child reported no failed case: {failed}"));
     }
     for case in cases {
@@ -618,13 +623,28 @@ fn a_run_is_quiet_only_where_it_passes_with_one_summary_and_no_failed_result_lin
         "test restart::other ... FAILED\ntest restart::second",
     );
     let failed = forged.replace("ok. 2 passed; 0 failed", "FAILED. 2 passed; 1 failed");
+    let split = passed.replace(
+        "test restart::second",
+        "test restart::other ... \na line of the case\nFAILED\ntest restart::second",
+    );
+    let none: [&str; 0] = [];
+    assert_eq!(
+        quietly(true, &passed, "", &none),
+        Err("the guard lists a case it requires".to_owned())
+    );
     let rows = [
         (false, &passed, "", "the child's cases pass"),
         (
             true,
             &forged,
             "",
-            "the child reported no failed case: test restart::other ... FAILED",
+            "the child reported no failed case: restart::other",
+        ),
+        (
+            true,
+            &split,
+            "",
+            "the child reported no failed case: restart::other",
         ),
         (
             true,
