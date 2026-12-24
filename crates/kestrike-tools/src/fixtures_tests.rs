@@ -1490,6 +1490,9 @@ fn a_terminal_at_a_trace_or_model_path_does_not_become_the_controlling_terminal(
     assert_eq!(controlling(), none, "the model's open took the terminal");
     assert_eq!(recorded(&file), Err(refusal));
     assert_eq!(controlling(), none, "the trace's open took the terminal");
+    let shared = crate::verify_receipts::open_nowait(&file, crate::verify_receipts::Link::Followed);
+    drop(shared.expect("the terminal opens"));
+    assert_eq!(controlling(), none, "the shared open took the terminal");
     let _taken = fs::File::open(&file).expect("the terminal opens");
     assert_eq!(
         controlling(),

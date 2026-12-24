@@ -3873,8 +3873,8 @@ and one that fails or has not returned at the bound gives 125 with
 `LIMIT` is one or more digits, an optional `.` with zero or more digits behind it, and at most one of
 `s`, `m`, `h` and `d`; without a unit it counts seconds. A fraction counts in the unit of its number, so
 `1.5m` is 90 seconds, and a part below a nanosecond rounds up to one. Every form that `seconds_of` of
-the lane script admits is such a limit. The limit counts on the monotonic clock from the return of the
-command's start.
+the lane script admits is such a limit. The limit counts on the monotonic clock from the reading the
+tool takes once its wait for the command's start has found the start returned.
 
 The ends:
 
@@ -3924,7 +3924,8 @@ The ends:
 - The launch is cut. The tool starts the command on a thread of its own and waits for the start's
   return up to 60 seconds (`LAUNCH`) or a recorded SIGTERM, SIGINT or SIGHUP. The start returns once
   the kernel has closed the child's close-on-exec descriptors inside `execve`, so the bound covers the
-  child up to that point, and the time `execve` takes behind it counts under the command's limit and
+  child up to that point, and the time `execve` takes behind it counts under the command's limit from
+  the reading at which the tool's wait finds the start returned, and
   ends at a recorded signal. A child that stalls ahead of that point, in a program on a file system
   that does not answer, holds that thread alone. At the bound the tool prints
   `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a recorded
