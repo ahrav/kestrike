@@ -39,6 +39,11 @@
 //! one block and outside each block that block holds, or outside every block. A line that opens with
 //! `QUOTE` outside a block is read whole.
 //!
+//! After an opening, a [`QUOTED`] prefix can precede an outcome that `APPENDED` matches, as in
+//! `test TEST ... quoted stdout of FAILED`. Those bytes are a header of the ID `FAILED` and also a
+//! print of `quoted stdout of ` with libtest's outcome behind it. `unframed` keeps the print behind
+//! one NUL, replaces the outcome with a second NUL, and opens the block of that ID.
+//!
 //! Every quoted line of two kinds of block becomes a NUL, a header among them, which then opens no
 //! block: the block of a header whose ID is longer than [`NAMED`] bytes, and the block of a header that
 //! stands inside [`NESTED`] open blocks. A line so costs at most `NESTED + 1` readings of its quotes.
@@ -349,11 +354,15 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
         let outcome = opened
             .and_then(|_| APPENDED.find(text))
             .map(|record| record.start());
+        let prefixed = header.is_some()
+            && QUOTED
+                .iter()
+                .any(|open| text.starts_with(open.as_bytes()) && outcome == Some(open.len()));
         let whole = opened.is_some() && (outcome == Some(0) || RECORDED.is_match(text));
         let recorded = whole || (opened.is_some() && text.is_empty());
         let printed = opened.is_some() && !whole;
         let headed = heads(text, read);
-        let framing = header.is_some()
+        let framing = (header.is_some() && !prefixed)
             || backtrace
             || recorded
             || UNNAMED.is_match(text)

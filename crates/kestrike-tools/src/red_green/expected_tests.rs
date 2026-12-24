@@ -1435,3 +1435,30 @@ fn a_failing_outcome_on_its_own_line_is_framing_where_libtest_writes_it() {
         );
     }
 }
+
+#[test]
+fn a_quoted_prefix_and_an_outcome_behind_an_opening_keep_the_print_and_open_the_block() {
+    let test = Text::from(TEST);
+    for (suffix, wanted) in [
+        ("quoted stdout of FAILED", "\0quoted stdout of \0"),
+        ("quoted stderr of ok", "\0quoted stderr of \0"),
+        ("quoted stdout of FAILED <0.250s>", "\0quoted stdout of \0"),
+        ("quoted stdout of a::look", "\0"),
+        ("quoted stdout of ignored", "\0"),
+        ("quoted stdout of  FAILED", "\0"),
+    ] {
+        let output = format!("test {TEST} ... {suffix}");
+        assert_eq!(
+            unframed(output.as_bytes(), &test, STREAMS[0]),
+            Text::from(wanted),
+            "{suffix:?}"
+        );
+    }
+    let child =
+        format!("test {TEST} ... quoted stdout of ok\n| test ok ... FAILED\n| kept\n\n| outside\n");
+    assert_eq!(
+        unframed(child.as_bytes(), &test, STREAMS[0]),
+        Text::from("\0quoted stdout of \0\n\0\nkept\n\0\n\n| outside\n"),
+        "the lines of a child whose ID is an outcome's word are read for that ID"
+    );
+}
