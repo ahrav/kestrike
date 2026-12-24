@@ -1081,7 +1081,9 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
             "serve" => format!(
                 "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
             ),
-            _ => format!("the start failed: {typed}"),
+            _ => format!(
+                "the start failed: the mappings: \"{file}\": the record was made on an earlier boot of this host: release it with `kestrike-bind --release --state-dir /var/lib/kestrike/client`, then bind again: {typed}"
+            ),
         };
         assert_eq!(shown.said.first(), Some(&failed), "{step}");
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
@@ -1092,6 +1094,64 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         assert_eq!(facts, expected, "{step}");
         let timed = end.iter().filter(|(key, _)| key.starts_with("us.")).count();
         assert_eq!(timed, 0, "{step}: no stage's time: {end:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_over_mappings_of_another_instance_and_boot_keeps_the_instance_s_sentence() {
+    let mut other = mappings(false);
+    other.instance = "i-0fffffffffffffff0".into();
+    other.boot = "earlier".into();
+    let state = scratch("stale-both");
+    let (kind, start) = start_of("serve", &state, ROUTED);
+    let two = [free(10), free(10)];
+    let shown = run_over(
+        kind,
+        &start,
+        &held(&state),
+        &other,
+        (None, None),
+        &two,
+        true,
+    );
+    let file = "/var/lib/kestrike/client/mappings";
+    let failed = format!(
+        "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"instance\\\")\"))"
+    );
+    assert_eq!(shown.said.first(), Some(&failed));
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
+    let short = std::io::Error::from_raw_os_error(libc::ENOMEM);
+    for (pools, asked, free_pages) in [
+        (&POOLS[..], "1 hugepage", "1 free 2 MiB page"),
+        (&NINE_PAGES[..], "9 hugepages", "9 free 2 MiB pages"),
+    ] {
+        let state = scratch("arena-short");
+        let (kind, start) = start_over("serve", &state, ROUTED, pools, &[UNIT_BUDGET]);
+        let two = [free(10), free(10)];
+        let script = (Some(Stage::Arena), Some(Plant::ShortMap));
+        let shown = run_in(kind, &start, &held(&state), script, &two, true);
+        assert!(!shown.ok && !shown.reported, "{asked}");
+        let sentence = format!(
+            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}; reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
+        );
+        let said = shown.said.first().expect("the failed start's line");
+        assert!(said.starts_with(&sentence), "{said}");
+        assert!(said.ends_with("retained: None })"), "{said}");
+        let end = record(&state, "end");
+        assert_eq!(value(&end, "failed"), "Arena", "{asked}");
         let _ = std::fs::remove_dir_all(&state);
     }
 }
@@ -1274,11 +1334,10 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         (PoolKind::PacketReceive, 1024, 16_384),
     ];
     assert_eq!(pools, stated, "the pools the page's prose gives");
+    assert!(!start.dma.allow_no_iommu, "the unit's example refuses");
     let arena = start.config().arena.validate().expect("a valid arena");
-    assert_eq!(1024 * 16_384 + 508 * 4096 + 16_384, 18_874_368);
     assert_eq!(arena.backing_len(), 18_874_368);
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
-    assert_eq!(18_874_368 % 2_097_152, 0);
     assert_eq!(start.backing(), Some(9));
     let valid = start.hosted(&credential()).validate();
     assert!(
@@ -2848,7 +2907,17 @@ fn a_start_refuses_a_mappings_entry_that_is_a_proc_mount_ahead_of_both_locks() {
     assert!(!stood.is_empty(), "the premise: an earlier start's records");
     let (_locks, given, run) = started.expect("the control: the entry unmarked");
     assert_eq!(given, inventory, "the control is given the inventory");
-    assert!(!run.trim().is_empty(), "the control has its identity");
+    let hyphens = [8, 13, 18, 23];
+    let spelled = run
+        .trim()
+        .bytes()
+        .enumerate()
+        .all(|(at, byte)| match hyphens.contains(&at) {
+            true => byte == b'-',
+            false => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+        });
+    let identity = run.trim().len() == 36 && spelled;
+    assert!(identity, "the control has the kernel's identity: {run:?}");
     assert_eq!(names(&client.state), ["bind.lock"], "the control's records");
     let locked = names(&client.bound);
     assert_eq!(locked, ["bind.lock", "mappings"], "the control's locks");

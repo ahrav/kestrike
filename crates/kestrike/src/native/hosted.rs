@@ -1066,9 +1066,14 @@ impl Record {
             ruled = Some((admits, entry.len(), held_by(entry)));
             admits
         };
-        let bytes = Mappings::read_bytes_in(state, OsStr::new(name), RECORD_BYTES, admitted);
+        let opened = state.regular(OsStr::new(name), false);
+        let opened = opened.map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => Unread::Absent,
+            std::io::ErrorKind::InvalidData => unmade("is no regular file".to_owned()),
+            _ => unmade(format!("could not be read: {error}")),
+        })?;
+        let bytes = Mappings::read_opened(&opened, RECORD_BYTES, admitted);
         let bytes = bytes.map_err(|error| match (error.kind(), ruled) {
-            (std::io::ErrorKind::NotFound, _) => Unread::Absent,
             (std::io::ErrorKind::InvalidData, None) => unmade("is no regular file".to_owned()),
             (std::io::ErrorKind::InvalidData, Some((false, _, held_by))) => unmade(format!(
                 "is to be a file that root or this user owns and no other user can write: {held_by}"
@@ -1741,18 +1746,34 @@ fn file_fault(error: &MappingsError) -> String {
     }
 }
 
-fn other_instance(words: &Start, refused: &StartError) -> Option<String> {
+fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let StartError::Config(ConfigError::Mappings(said)) = refused else {
         return None;
     };
     let file = &words.mappings;
-    let instance = DataplaneError::Inventory("instance");
-    let written = file_fault(&MappingsError::Instance);
-    (*said == format!("{file:?}: {instance:?}")).then(|| {
-        format!(
+    let told =
+        |tag: &'static str| *said == format!("{file:?}: {:?}", DataplaneError::Inventory(tag));
+    if told("instance") {
+        let written = file_fault(&MappingsError::Instance);
+        return Some(format!(
             "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
+        ));
+    }
+    let bound = file.parent().and_then(crate::bind::shell_word);
+    let bound = bound.unwrap_or_else(|| "<bind dir>".to_owned());
+    told("boot").then(|| {
+        format!(
+            "the mappings: {file:?}: the record was made on an earlier boot of this host: release it with `kestrike-bind --release --state-dir {bound}`, then bind again: "
         )
     })
+}
+
+fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<String> {
+    let bringup::StartError::Arena(failure) = refused else {
+        return None;
+    };
+    let arena = words.config().arena.validate().ok()?;
+    Some(format!("the arena: {}: ", failure.refusal(&arena)))
 }
 
 /// One start of a hosted client over the stages `bench` builds on the
@@ -1904,14 +1925,17 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     match &refused {
         // The bring-up's own error, as it reads.
         Some(StartError::Stage(refusal)) => match &refusal.cause {
-            Failure::Dataplane(error) => unsaid.push(format!("the start failed: {error:?}")),
+            Failure::Dataplane(error) => {
+                let short = unmapped(words, error).unwrap_or_default();
+                unsaid.push(format!("the start failed: {short}{error:?}"));
+            }
             cause => unsaid.push(format!(
                 "the start failed at {:?}: {cause:?}",
                 refusal.stage
             )),
         },
         Some(error) => {
-            let stale = other_instance(words, error).unwrap_or_default();
+            let stale = stale(words, error).unwrap_or_default();
             unsaid.push(format!("the start failed: {stale}{error:?}"));
         }
         None => {}
@@ -2281,6 +2305,12 @@ pub(crate) fn admitted_on(
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     if run.trim().is_empty() {
         return Err("the start's identity: the kernel gave none".to_owned());
+    }
+    if !kernel_run(run.trim()) {
+        let run = shown(run.trim());
+        return Err(format!(
+            "the start's identity: {run} is no identity as the kernel spells one"
+        ));
     }
     Ok(((lock, own), mappings, run))
 }

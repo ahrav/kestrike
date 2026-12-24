@@ -1757,7 +1757,7 @@ fn a_directory_named_through_a_process_relative_link_is_refused() {
     let (status, line, said) = check(&client.state);
     assert_eq!(status, Some(0), "{said}");
     assert!(!line.contains("check:state"), "{line}");
-    let judged = format!(": the end record names run={A} word=serve ok=true");
+    let judged = format!("the end record names run={A} word=serve ok=true");
     let coded = said.starts_with("kestrike-client: check:") && said.contains(&judged);
     assert!(coded && said.lines().count() == 1, "{said}");
     let stood = files(&client.state);
