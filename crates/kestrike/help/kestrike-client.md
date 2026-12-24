@@ -22,6 +22,8 @@ kestrike-client --help
 kestrike-client --version
 ```
 
+`docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
+
 `--version` or `-V` among the words ahead of a `--`, or `version` as the first word, answers ahead of
 every step: the program's name with the source revision its build recorded, then one line for each
 format it reads or writes. It exits 0; a build that recorded no revision prints `unrecorded` in the
