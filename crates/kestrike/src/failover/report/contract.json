@@ -12,7 +12,7 @@
     "tag": 32,
     "max_entries": 128,
     "max_len": 65458,
-    "bound": "a report is 306 + 509 * n bytes for n entries; at 128 entries it is 65,458 bytes, within 65,536 bytes and one sixth of the store's 409,600-byte item limit"
+    "bound": "a report is 306 + 509 * n bytes for n entries; at 128 entries it is 65,458 bytes; a reader takes a report of up to 68,786 bytes, 128 entries of 535 bytes, within 69,632 bytes, 17 pages of 4,096, and one fifth of the store's 409,600-byte item limit"
   },
   "wire": {
     "order": "a report is the header, the host part, one entry per volume and the tag; each part lists its fields in wire order with their widths in bytes, and a field's offset is the sum of the widths before it in its part; a row whose parent field is null holds zero bytes",

@@ -68,10 +68,9 @@
 //!   the body, which the `sha256` submodule computes. [`ReportKey::derive`] computes that key from the host key
 //!   under a label of its own, so a verifier holds a key that authenticates reports only. [`Reader::accept`] reads only the magic, the schema, the
 //!   entry count and the writer before the tag verifies in constant time.
-//! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is exactly
-//!   `306 + 509·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
-//!   report covers every volume a host can hold; `MAX_LEN` is 65,458 bytes, within 65,536 bytes and one sixth of the
-//!   store's item limit, as compile-time assertions check. A [`Writer`]
+//! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is at most [`MAX_LEN`]
+//!   bytes. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
+//!   report covers every volume a host can hold. A [`Writer`]
 //!   seals at most one report per period. A [`Reader`] keeps up to [`BOOTS`] high-waters for each host its key
 //!   lookup names, so its state grows with the hosts it has accepted over its lifetime. The key lookup receives the
 //!   header's host before the tag verifies, and [`Reader::accept`] requires it to be a bounded local lookup that
@@ -157,7 +156,10 @@ pub const SCHEMA: u16 = 5;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
-pub const ENTRY_LEN: usize = AUTHORITY_LEN + RECOVERY_LEN;
+pub const ENTRY_5: usize = AUTHORITY_LEN + RECOVERY_LEN;
+pub const ENTRY_6: usize = ENTRY_5 + ENDED_EXIT;
+pub const ENTRY_LEN: usize = entry_len(SCHEMA);
+const ENDED_EXIT: usize = 1 + 16 + 8 + 1;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -180,24 +182,34 @@ const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
-/// The length of a report holding [`MAX_ENTRIES`] entries.
-pub const MAX_LEN: usize = report_len(MAX_ENTRIES);
+pub const MAX_LEN: usize = report_len(MAX_ENTRIES, ENTRY_6);
 /// The boots per host a [`Reader`] keeps a high-water for.
 pub const BOOTS: usize = 4;
 const MAGIC: &[u8; 4] = b"HRPT";
 const DOMAIN: &[u8; 16] = b"ebs-host-report1";
 const KEY_DOMAIN: &[u8] = b"ebs-host-report-key";
 
-/// The length of a report holding `entries` entries.
-const fn report_len(entries: usize) -> usize {
-    HEADER_LEN + HOST_LEN + entries * ENTRY_LEN + TAG_LEN
+const fn report_len(entries: usize, entry: usize) -> usize {
+    HEADER_LEN + HOST_LEN + entries * entry + TAG_LEN
 }
 
-const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 509 && HOST_LEN == 226 && MAX_LEN == 65_458);
+const fn entry_len(schema: u16) -> usize {
+    match schema {
+        5 => ENTRY_5,
+        _ => ENTRY_6,
+    }
+}
+
 const _: () = assert!(
-    MAX_LEN <= 65_536
-        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6
+    AUTHORITY_LEN == 189
+        && ENTRY_5 == 509
+        && ENTRY_6 == 535
+        && HOST_LEN == 226
+        && MAX_LEN == 68_786
+);
+const _: () = assert!(
+    MAX_LEN <= 69_632
+        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 5
         && MAX_ENTRIES <= u8::MAX as usize
 );
 
@@ -1352,7 +1364,7 @@ impl<const N: usize> Wire<'_, N> {
 /// The entry count in the header of `bytes`, which hold that many entries and `trailer` more bytes.
 fn layout(bytes: &[u8], trailer: usize) -> Result<usize, ReportError> {
     let count = usize::from(*bytes.get(HEADER_LEN - 2).ok_or(ReportError::Length)?);
-    (count <= MAX_ENTRIES && bytes.len() == report_len(count) - TAG_LEN + trailer)
+    (count <= MAX_ENTRIES && bytes.len() == report_len(count, ENTRY_LEN) - TAG_LEN + trailer)
         .then_some(count)
         .ok_or(ReportError::Length)
 }
@@ -2384,7 +2396,7 @@ impl Writer {
     /// The body of this writer's report of `host` and `entries` in `slot`: every byte before the tag, in a buffer
     /// with room for the tag.
     fn encode(&self, host: &HostState, entries: &[VolumeEntry], slot: Slot) -> Vec<u8> {
-        let len = report_len(entries.len());
+        let len = report_len(entries.len(), ENTRY_LEN);
         let mut out = Vec::with_capacity(len);
         out.extend_from_slice(&self.envelope.header(MAGIC, SCHEMA, slot, entries.len()));
         out.resize(len - TAG_LEN, 0);

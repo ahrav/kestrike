@@ -22,6 +22,7 @@ const PERIOD: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
 const SEALED: u64 = 1_750_000_000_000_000;
 const WRITER_HOST: u64 = 0x0102_0304_0506_0708;
 const CONTRACT: &str = include_str!("contract.json");
+const SEALED_MAX: usize = report_len(MAX_ENTRIES, ENTRY_LEN);
 
 fn volume(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
@@ -1282,7 +1283,7 @@ fn fields_and_fixtures() {
         ("entry_recovery", RECOVERY_LEN),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
-        ("max_len", MAX_LEN),
+        ("max_len", SEALED_MAX),
     ] {
         assert_eq!(
             layout[name],
@@ -2501,7 +2502,7 @@ fn mac_and_bounds() {
     assert_eq!(refused, Err(SealError::Entries));
     let mut counted = body(&writer(1), &state, &full, SEALED);
     counted.extend([0; TAG_LEN]);
-    assert_eq!(counted.len(), report_len(MAX_ENTRIES + 1));
+    assert_eq!(counted.len(), report_len(MAX_ENTRIES + 1, ENTRY_LEN));
     let calls = Cell::new(0);
     let refused = Reader::default().accept(&retagged(counted), |host| {
         calls.set(calls.get() + 1);
@@ -2513,7 +2514,7 @@ fn mac_and_bounds() {
         "the reader's entry cap"
     );
     let largest = w.seal(&state, &full[..MAX_ENTRIES], 0, 0).unwrap();
-    assert_eq!(largest.len(), MAX_LEN);
+    assert_eq!(largest.len(), SEALED_MAX);
     let mut reader = Reader::default();
     assert_eq!(
         reader.accept(&largest, key_of).unwrap().entries.len(),
@@ -3575,7 +3576,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
     let bytes = writer(u64::MAX - 1)
         .seal(&host, &entries, u64::MAX, 0)
         .unwrap();
-    assert_eq!(bytes.len(), MAX_LEN);
+    assert_eq!(bytes.len(), SEALED_MAX);
     let report = Reader::default().accept(&bytes, key_of).unwrap();
     let expected = HostReport {
         writer: writer(1).envelope.id,
