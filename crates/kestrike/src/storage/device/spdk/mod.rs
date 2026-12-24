@@ -110,6 +110,8 @@ mod native;
 #[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
+mod outside_rollback_tests;
+#[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
 mod reach_tests;
