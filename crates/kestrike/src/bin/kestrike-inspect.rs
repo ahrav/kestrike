@@ -643,6 +643,31 @@ mod clock_probe {
 }
 
 mod bind_words {
+    //! `kestrike-inspect bind-record` and `kestrike-inspect bind-starts`: the two reads an operator makes beside a
+    //! bind of `kestrike-bind`. Step 3 of `docs/runbooks/failover/RB-bind-volume.md` states what each line means
+    //! for a bind.
+    //!
+    //! ```text
+    //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
+    //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
+    //! ```
+    //!
+    //! `bind-record` reads the mappings record of the state directory through the bind's own reader. For a record
+    //! of this instance and this boot that names the volume and the address given, it reads the `driver` link and
+    //! the `driver_override` of the controller at that address, and those of the record's ENI where `--eni` names
+    //! it. It prints one line for each read on standard output and exits 0 behind every read, a refused one among
+    //! them: the lines judge, and the exit status judges nothing. It changes nothing and takes no lock.
+    //!
+    //! `bind-starts` takes `--ran`, the seconds a refused `kestrike-bind` ran, from 30 with at most three decimals.
+    //! It reads the count of started tasks in `/proc/stat` each 10 ms for 20 seconds, or for the whole seconds
+    //! `--span` gives, from 1 to 9999, and prints nothing until that time has passed. Then it prints four lines
+    //! on standard output: the readings, the longest span with no start, the window, which is `--ran` over 300,
+    //! and a `span:` line that holds the two against each other. It exits 0 behind each `span:` line. A series
+    //! that loses its count or its wait exits 2 with one line on standard error that ends `no series`.
+    //!
+    //! Each word exits 2 with one line on standard error, which ends in the word's usage, for an argument that is
+    //! missing, unknown, given twice or outside its form, and exits 2 with one line for a report it cannot write.
+
     use std::ffi::OsString;
     use std::io::{self, Write};
     use std::path::PathBuf;
