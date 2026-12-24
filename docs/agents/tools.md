@@ -3784,8 +3784,9 @@ The ends:
   of a signal that found the command gone, a failed state reading, the reading ahead of the `TERM`
   among them, a command still unreaped 10
   seconds behind its `KILL`, or a member of the group that a pass still finds running 10 seconds
-  behind the `KILL`, where a pass that still fails counts as such a member; the tool reaps the
-  command ahead of that exit. The 125 stands in place of the command's status behind a drain, of 124
+  behind the `KILL`, where a pass that still fails counts as such a member; the tool makes its reap
+  of the command ahead of that exit, but for a stop whose wait behind the `KILL` did not read the
+  command's end. The 125 stands in place of the command's status behind a drain, of 124
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
   that failed. The lane's Kani loop breaks on 124, 125, 129, 130, 137 and 143, and `kani-compare` ends
   behind an arm that exits 125, 129, 130, 137 or 143. Both loops read the code alone, so a command's
@@ -3830,11 +3831,15 @@ The ends:
 A caller that names no end file cannot tell the tool's 124, 125, 126 and 127 from a command's own exit
 of the same number, and the launcher's own 126 and 127 read as the command's. An end file holds
 `exit <that number>` for a command's own exit of it, and no line where the tool started no command, so
-it tells the tool's 126 and 127 from a command's own. It does not tell the tool's 124 or 125 from a
-command's own. Behind a stop at the limit, which counts on the monotonic clock from the return of the
-command's start and gives 124, and behind a drain that did not complete or a close of the file that
-failed, which give 125, the file holds the status the reap read, and that status can itself be
-`exit 124` or `exit 125`.
+it tells the tool's 126 and 127 from a command's own. Of 124 and 125 a file that this run created
+leaves one case open: the whole line `exit 124` beside 124, or `exit 125` beside 125. Such a line is
+the status the reap read, and it stands behind a command's own exit of that number and behind the
+tool's own code alike. With an end file the tool gives 124 for a stop at the limit only where the reap
+read a status and the write and the close of the file passed, and that status can itself be
+`exit 124`. It gives 125 beside the line `exit 125` behind a drain or a stop that did not complete, or
+behind a close that failed behind the write, where the reap read that status and the write passed.
+In such a file, beside 124 every other whole line, and beside 125 every other whole line or no whole
+line, shows the tool's own code.
 
 Each state reading is `waitid` with `WNOHANG | WNOWAIT` on the child's ID (`answered` of
 `crates/kestrike-tools/src/process.rs`), called again while a signal interrupts it, up to 32 calls;
