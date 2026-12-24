@@ -1456,46 +1456,75 @@ impl PageRequest {
     /// compare: it is the tenure's own, a merge over a known value or the saturated page behind a size rejection,
     /// and PAGE-CAP holds both within the bound.
     pub fn run<S: Store, L: WatermarkLog>(self, client: &mut Client<S, L>) -> PageReply {
-        let Self {
-            step,
-            shard,
-            page,
-            op,
-            page_bytes,
-            mut index,
-        } = self;
-        let answer = match op {
-            Op::Write {
-                basis,
-                next,
-                saturating,
-            } => {
-                let next = next.over(basis.value());
-                Answer::Written {
-                    saturating,
-                    written: client.replace(&basis, next),
+        let mut replies = Self::run_all(vec![self], client);
+        replies.pop().expect("one reply for the request")
+    }
+
+    /// `run_all` returns replies in request order. It issues the writes in one [`Client::replace_all`] call, then
+    /// each re-read.
+    pub fn run_all<S: Store, L: WatermarkLog>(
+        requests: Vec<Self>,
+        client: &mut Client<S, L>,
+    ) -> Vec<PageReply> {
+        let (mut bases, mut nexts) = (Vec::new(), Vec::new());
+        let staged: Vec<_> = requests
+            .into_iter()
+            .map(|request| {
+                let Self {
+                    step,
+                    shard,
+                    page,
+                    op,
+                    page_bytes,
+                    index,
+                } = request;
+                let reread = match op {
+                    Op::Write {
+                        basis,
+                        next,
+                        saturating,
+                    } => {
+                        nexts.push(next.over(basis.value()));
+                        bases.push(basis);
+                        Err(saturating)
+                    }
+                    Op::Reread { saturate } => Ok((saturate, Key::Page(shard, page))),
+                };
+                (step, page, page_bytes, index, reread)
+            })
+            .collect();
+        let writes = bases.iter().map(|basis| &**basis).zip(nexts);
+        let mut written = client.replace_all(writes).into_iter();
+        staged
+            .into_iter()
+            .map(|(step, page, page_bytes, mut index, reread)| {
+                let answer = match reread {
+                    Err(saturating) => Answer::Written {
+                        saturating,
+                        written: written.next().expect("one result for each write"),
+                    },
+                    Ok((saturate, key)) => Answer::Reread {
+                        saturate,
+                        read: client.read::<CoveragePage>(key),
+                    },
+                };
+                match &answer {
+                    Answer::Written {
+                        written: Ok(value), ..
+                    } => index.build(value),
+                    Answer::Reread {
+                        read: Ok(value), ..
+                    } if value.value().encoded_len() <= page_bytes => index.build(value),
+                    _ => {}
                 }
-            }
-            Op::Reread { saturate } => Answer::Reread {
-                saturate,
-                read: client.read::<CoveragePage>(Key::Page(shard, page)),
-            },
-        };
-        match &answer {
-            Answer::Written {
-                written: Ok(value), ..
-            } => index.build(value),
-            Answer::Reread {
-                read: Ok(value), ..
-            } if value.value().encoded_len() <= page_bytes => index.build(value),
-            _ => {}
-        }
-        PageReply {
-            step,
-            page,
-            answer,
-            index,
-        }
+                PageReply {
+                    step,
+                    page,
+                    answer,
+                    index,
+                }
+            })
+            .collect()
     }
 
     /// A re-read of `page` that no fencing awaits, under no page bound.

@@ -123,6 +123,16 @@ pub trait Store {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
 
+    /// Issues one write for each element, on distinct keys, and returns the outcomes in the elements' order. Each
+    /// element gets one attempt under [`Store::write`]'s contract. Implementations may issue the writes of one call
+    /// concurrently. This default issues them in order, each after the previous reply.
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        writes
+            .iter()
+            .map(|(key, write)| self.write(key, write))
+            .collect()
+    }
+
     /// The identity of this store instance. The production class returns the identity of the table instance its
     /// exchange read when it was built: one value for the life of one table instance and a different value for every
     /// other instance, a restored or repointed table included. The holder of a production store rebuilds the store

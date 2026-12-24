@@ -3627,8 +3627,8 @@ fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_l
 }
 
 /// A regression in the middle of a batched write withdraws the client: the earlier write returns with its mark
-/// durable, the regressed write returns the regression, and the later write returns [`StoreError::Withdrawn`]
-/// without reaching the store.
+/// durable, the regressed write returns the regression, and the later write, issued in the same store call,
+/// commits at the store and returns [`StoreError::Unknown`] with its mark left at the read's version.
 #[test]
 fn a_regression_inside_a_write_batch_keeps_the_earlier_results_and_withdraws() {
     struct Misreports(Shared, Key);
@@ -3672,11 +3672,11 @@ fn a_regression_inside_a_write_batch_keeps_the_earlier_results_and_withdraws() {
         written[1].as_ref().map(|_| ()),
         Err(&StoreError::Regression(Regression::Value(keys[1])))
     );
-    assert_eq!(written[2].as_ref().map(|_| ()), Err(&StoreError::Withdrawn));
+    assert_eq!(written[2].as_ref().map(|_| ()), Err(&StoreError::Unknown));
     assert_eq!(
         page(&store, 2).fence,
-        0,
-        "page 2's write never reached the store"
+        5,
+        "page 2's write reached the store with its call"
     );
     assert_eq!(&log.held(), owner.watermark(), "page 0's raise is durable");
     assert_eq!(
