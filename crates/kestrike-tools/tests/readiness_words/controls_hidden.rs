@@ -639,6 +639,14 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
         ),
         ("after.md", "See [a](#a) and `The gate holds.`\n"),
         (
+            "quoted-tables.md",
+            "> | a |\n> | - |\n> | x |\n>\n> | a | b |\n> | - | - |\n> | x | The gate holds. |\n",
+        ),
+        (
+            "quoted-fed-tables.md",
+            "> a\n> -\x0c\n> x\n>\n> | a | b |\n> | - | - |\n> | x | The gate holds. |\n",
+        ),
+        (
             "fed-end.md",
             "| a | b |\n| - | - |\n| x | The gate holds. |\x0c\n",
         ),
@@ -833,6 +841,11 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "second.md",
             "2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "address-link.md",
+            "See [a](http://a.example/x)[the step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         (

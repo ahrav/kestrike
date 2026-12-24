@@ -225,7 +225,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         if quoted && closed(text) {
             brackets.first = None;
         }
-        if blank {
+        if marks_alone(line) {
             width = None;
         } else if let Some(cells) = delimiter(line) {
             width = Some(width.map_or(cells, |open| open.min(cells)));
@@ -290,8 +290,7 @@ fn begins(line: &str) -> Option<Begins> {
         }
         _ => return None,
     };
-    (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty())
-        .then_some(Begins::Item)
+    (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty()).then_some(Begins::Item)
 }
 
 /// `marks_alone` returns `true` where a page reads `line` as a blank line of a quote: quote
@@ -600,6 +599,7 @@ fn prose(
                     brackets.dead = brackets.open;
                     brackets.fresh = false;
                     at = close;
+                    from = close + 1;
                 }
             }
             _ => {}
