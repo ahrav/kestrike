@@ -3,6 +3,7 @@
 //! applies its rules in a fixed order and returns the first refusal; for a `STALE` entry it lists the
 //! digest's reason before the actions' reasons.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -16,7 +17,7 @@ use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
     cited_readings, cited_sections, dated, filled, lines, marks, need_index, rested_digest,
-    runbook_file, runbook_slug, same_person, stated_status, unresolved,
+    runbook_file, runbook_slug, same_person, stated_status, unescape, unresolved,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -611,26 +612,57 @@ fn steps(content: &str) -> Result<Vec<String>, (usize, &str)> {
         if level == 3 && STEP.is_match(page[line]) {
             counted.insert(line);
             anchors.push(anchor);
-        } else if level > 0 && anchor.starts_with("step-") {
+        } else if level > 0 && stepped(&anchor) {
             named.insert(line);
         }
     }
-    let texts = raised(&page);
+    let shown: Vec<Cow<'_, str>> = (page.iter().enumerate())
+        .map(
+            |(at, line)| match line.contains('&').then(|| unescape(line)) {
+                None => Cow::Borrowed(*line),
+                Some(Ok(text)) => Cow::Owned(text.replace(['\n', '\r'], " ")),
+                Some(Err(_)) => {
+                    named.insert(at);
+                    Cow::Borrowed(*line)
+                }
+            },
+        )
+        .collect();
+    if shown.iter().any(|line| matches!(line, Cow::Owned(_))) {
+        for (line, anchor, level) in marks(&shown.join("\n")) {
+            if level > 0 && stepped(&anchor) {
+                named.insert(line);
+            }
+        }
+    }
+    let decoded: Vec<&str> = shown.iter().map(AsRef::as_ref).collect();
+    let texts = raised(&decoded);
     let headed: String = (texts.iter())
         .map(|(_, text)| format!("# {text}\n"))
         .collect();
     for (row, anchor, _) in marks(&headed) {
-        if anchor.starts_with("step-") {
+        if stepped(&anchor) {
+            named.insert(texts[row].0);
+        }
+    }
+    for (row, line) in headed.lines().enumerate() {
+        if STEPLIKE.is_match(line) {
             named.insert(texts[row].0);
         }
     }
     let stray = page.iter().enumerate().find(|(at, line)| {
-        !counted.contains(at) && (STEPLIKE.is_match(line) || named.contains(at))
+        let like = || STEPLIKE.is_match(line) || STEPLIKE.is_match(decoded[*at]);
+        !counted.contains(at) && (named.contains(at) || like())
     });
     match stray {
         Some((at, line)) => Err((at + 1, line)),
         None => Ok(anchors),
     }
+}
+
+fn stepped(anchor: &str) -> bool {
+    let mut plain = anchor.chars().filter(|mark| *mark != '_');
+    plain.by_ref().take(4).eq("step".chars()) && matches!(plain.next(), None | Some('-'))
 }
 
 /// `folder` returns the directory of `path`, a file that [`runbook_file`] admitted under the runbooks'

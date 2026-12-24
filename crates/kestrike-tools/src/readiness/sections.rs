@@ -339,11 +339,6 @@ fn formed(readme: &str, joined: bool) -> bool {
     true
 }
 
-/// `raised` pairs line numbers of `parts` with text that may form a heading. When [`heading`]
-/// returns `None` and `LIFTED` matches, `raised` returns the text after the match. For each line of
-/// the run directly above a line that `UNDERLINE` matches, it returns the text after the line's
-/// quote and list markers. The run ends above at a line that either pattern matches or that is
-/// empty once spaces, tabs and `>` are stripped from its ends.
 pub(super) fn raised<'a>(parts: &[&'a str]) -> Vec<(usize, &'a str)> {
     let ends = |line: &str| {
         line.trim_matches([' ', '\t', '>']).is_empty()
@@ -352,9 +347,7 @@ pub(super) fn raised<'a>(parts: &[&'a str]) -> Vec<(usize, &'a str)> {
     };
     let mut found = Vec::new();
     for (at, line) in parts.iter().enumerate() {
-        if heading(line).is_none()
-            && let Some(lead) = LIFTED.find(line)
-        {
+        if let Some(lead) = LIFTED.find(line) {
             found.push((at, &line[lead.end()..]));
         }
         if UNDERLINE.is_match(line) {

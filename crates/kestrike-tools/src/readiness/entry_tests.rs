@@ -2532,6 +2532,23 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
         ),
         ("Step 2: Restore\n---------------", 27, "'Step 2: Restore'"),
         ("S**te**p 2: Restore\n===", 27, "'S**te**p 2: Restore'"),
+        ("S**te**p\n2: Restore\n---", 27, "'S**te**p'"),
+        ("_Step_ 2: Restore\n---", 27, "'_Step_ 2: Restore'"),
+        ("__Step 2__: Restore\n===", 27, "'__Step 2__: Restore'"),
+        ("### _S**te**p 2_: Act", 27, "'### _S**te**p 2_: Act'"),
+        ("### &#83;tep 2: Act", 27, "'### &#83;tep 2: Act'"),
+        ("> ### S&#116;ep 2: Act", 27, "'> ### S&#116;ep 2: Act'"),
+        ("&#83;tep 2: Restore\n---", 27, "'&#83;tep 2: Restore'"),
+        (
+            "<pre>\n```\n</pre>\n\n### S**te**p 2: Act",
+            31,
+            "'### S**te**p 2: Act'",
+        ),
+        (
+            "<!--\n### S**te**p 2: Act\n-->",
+            28,
+            "'### S**te**p 2: Act'",
+        ),
         ("> Step 2: Restore\n> ---", 27, "'> Step 2: Restore'"),
         (
             "- Step 2: Restore\n  the host\n  ---",
