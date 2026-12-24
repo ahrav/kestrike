@@ -13,6 +13,10 @@
 //! directory that lists another entry: it records `Watermark::default` only in an empty directory.
 //! [`State::log`] requires a recorded watermark, since a client that opened over a lost log would accept a
 //! regressed store as current.
+//!
+//! A [`StateError`] displays its cause without the directory's path; the binary names the path ahead of it, for
+//! `init` and for `run` alike. A watermark file that its load or reload refused reads as the file `watermark`
+//! with the condition the read met (`Unloaded`); one of another owner or mode reads in the log's own words.
 
 use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
@@ -21,7 +25,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kestrike::storage::store::{FileLog, Key, Watermark, WatermarkLog};
+use kestrike::storage::store::{FileLog, Key, Unloaded, Watermark, WatermarkLog};
 
 /// The watermark file's name in the state directory.
 pub const WATERMARK: &str = "watermark";
@@ -53,7 +57,19 @@ const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(error) => write!(f, "{error}"),
+            Self::Io(error) => match Unloaded::of(error) {
+                None => write!(f, "{error}"),
+                Some(condition) => {
+                    let met = match condition {
+                        Unloaded::Kind => "is no regular file",
+                        Unloaded::Length => {
+                            "is longer than a watermark file can be, or its read ended short of its length"
+                        }
+                        Unloaded::Decode => "does not decode as a watermark",
+                    };
+                    write!(f, "the file `{WATERMARK}` {met}")
+                }
+            },
             Self::Shared => f.write_str(
                 "the directory must belong to this process's user and grant no group or other permission",
             ),

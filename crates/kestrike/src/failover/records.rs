@@ -1287,7 +1287,11 @@ impl ShardRecord {
     }
 
     pub(crate) fn storable(&self) -> bool {
-        self.format().0 <= SHARD_SUCCESSOR_MAX
+        self.version() <= SHARD_SUCCESSOR_MAX
+    }
+
+    pub(crate) fn version(&self) -> u16 {
+        self.format().0
     }
 
     /// # Errors
