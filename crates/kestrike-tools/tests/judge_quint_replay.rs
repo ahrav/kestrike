@@ -54,8 +54,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, mkdirat, openat, statat, symlinkat};
 
@@ -3697,109 +3697,9 @@ pub(crate) fn text() -> String {
     text
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Waits {
-    start: Duration,
-    answer: Duration,
-    release: Duration,
-}
-
-const QUEUE_WAITS: Waits = Waits {
-    start: Duration::from_secs(10),
-    answer: Duration::from_secs(10),
-    release: Duration::from_secs(10),
-};
-
-#[derive(Debug, PartialEq)]
-enum Unanswered {
-    Unstarted,
-    Silent { ended: bool },
-}
-
-fn answered<T: Send + 'static>(
-    queue: &Path,
-    waits: Waits,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Unanswered> {
-    let (started, starts) = mpsc::channel();
-    let (answer, answers) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let _ = started.send(Instant::now());
-        let _ = answer.send(work());
-    });
-    let Ok(start) = starts.recv_timeout(waits.start) else {
-        return Err(Unanswered::Unstarted);
-    };
-    let left = (start + waits.answer).saturating_duration_since(Instant::now());
-    match answers.recv_timeout(left) {
-        Ok(answer) => {
-            worker.join().expect("the worker ends behind its answer");
-            Ok(answer)
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
-            Err(panicked) => std::panic::resume_unwind(panicked),
-            Ok(()) => panic!("the worker ended with no answer"),
-        },
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            let end = Instant::now() + waits.release;
-            while !worker.is_finished() && Instant::now() < end {
-                let writer = OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(queue);
-                drop(writer);
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let ended = worker.is_finished();
-            Err(Unanswered::Silent { ended })
-        }
-    }
-}
-
-fn answered_within<T: Send + 'static>(
-    queue: &Path,
-    state: &str,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    answered(queue, QUEUE_WAITS, work).unwrap_or_else(|unanswered| {
-        panic!("{state}: the worker gave no answer under {QUEUE_WAITS:?}: {unanswered:?}")
-    })
-}
-
-#[test]
-fn the_release_of_a_queue_ends_at_its_bound_where_no_reader_comes() {
-    let made = Scratch::within(scratch_root(), "judge-quint-release");
-    let queue = made.0.join("queue");
-    let fifo = Command::new("/usr/bin/mkfifo")
-        .arg("-m")
-        .arg("600")
-        .arg(&queue)
-        .status()
-        .expect("mkfifo starts");
-    assert!(fifo.success());
-    let waits = Waits {
-        start: Duration::from_secs(10),
-        answer: Duration::from_millis(50),
-        release: Duration::from_millis(200),
-    };
-    let (hold, held) = mpsc::channel::<()>();
-    let (ends, ended) = mpsc::channel();
-    let unread = queue.clone();
-    std::thread::spawn(move || {
-        let _ = ends.send(answered(&unread, waits, move || held.recv().is_err()));
-    });
-    let idle = ended.recv_timeout(Duration::from_secs(30));
-    drop(hold);
-    assert_eq!(idle, Ok(Err(Unanswered::Silent { ended: false })));
-    let waits = Waits {
-        release: Duration::from_secs(10),
-        ..waits
-    };
-    let reader = queue.clone();
-    let blocked = answered(&queue, waits, move || File::open(&reader).is_ok());
-    assert_eq!(blocked, Err(Unanswered::Silent { ended: true }));
-}
-
+/// A queue with no writer blocks an open for reading. The snapshot runs on a thread of its own;
+/// where it gives no answer within ten seconds, the case opens the queue for writing and closes
+/// it, which ends a blocked open and the read behind it, and fails.
 #[test]
 fn a_snapshot_hashes_regular_files_alone_and_opens_no_entry_of_another_kind() {
     let made = Scratch::within(scratch_root(), "judge-quint-snapshot");
@@ -3818,8 +3718,18 @@ fn a_snapshot_hashes_regular_files_alone_and_opens_no_entry_of_another_kind() {
         .status()
         .expect("mkfifo starts");
     assert!(fifo.success());
-    let found = answered_within(&queue, "the snapshot", move || snapshot(&scratch));
-    let found: Vec<(String, String)> = found.into_iter().collect();
+    let (sender, answers) = std::sync::mpsc::channel();
+    let walked = std::thread::spawn(move || {
+        let _ = sender.send(snapshot(&scratch));
+    });
+    let found = answers.recv_timeout(Duration::from_secs(10));
+    if found.is_err() {
+        drop(OpenOptions::new().write(true).open(&queue));
+        let _ = walked.join();
+        panic!("the snapshot opened the queue");
+    }
+    walked.join().expect("the snapshot ends");
+    let found: Vec<(String, String)> = found.expect("an answer").into_iter().collect();
     let pairs: Vec<(&str, &str)> = found
         .iter()
         .map(|(path, state)| (path.as_str(), state.as_str()))
@@ -4550,17 +4460,23 @@ fn a_digest_token_that_names_a_fifo_is_refused_by_its_path() {
     assert!(queue.expect("mkfifo starts").success(), "the fifo is made");
     let empty = expanded("<sha256:empty>", &rooted, &document.fixture);
     assert_eq!(empty, hexdigest(b""));
-    let (root, fixture) = (made.0.clone(), document.fixture.clone());
-    let case = stringify!(a_digest_token_that_names_a_fifo_is_refused_by_its_path);
-    let refused = answered_within(&fifo, case, move || {
-        let rooted = Rooted::opened(&root);
-        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            expanded("<sha256:fifo>", &rooted, &fixture)
-        }));
-        ended.map_err(|panicked| panicked.downcast_ref::<String>().cloned())
+    let (done, waited) = std::sync::mpsc::channel::<()>();
+    let release = std::thread::spawn(move || {
+        let late = waited.recv_timeout(Duration::from_secs(10)).is_err();
+        if late {
+            let _ = OpenOptions::new().write(true).open(&fifo);
+        }
+        late
     });
-    let sentence = "fifo is no regular file".to_owned();
-    assert_eq!(refused, Err(Some(sentence)));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        expanded("<sha256:fifo>", &rooted, &document.fixture)
+    }));
+    let _ = done.send(());
+    let late = release.join().expect("the release ends");
+    assert!(!late, "the read of the fifo waited past its bound");
+    let panicked = ended.expect_err("a digest of a fifo is refused");
+    let said = panicked.downcast_ref::<String>();
+    assert_eq!(said.expect("a sentence"), "fifo is no regular file");
     rooted.directory("held");
     rooted.file("held/file", "x");
     rooted.link("link", "empty");
