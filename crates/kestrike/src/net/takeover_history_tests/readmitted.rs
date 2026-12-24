@@ -32,8 +32,8 @@ use super::*;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::restart;
 use crate::failover::takeover::tests::holder_of;
-use crate::storage::RecoveryReport;
 use crate::storage::warm_sim::{block_unit, layout};
+use crate::storage::{FillPublishError, FillReserveError, ReceiveError, RecoveryReport};
 
 /// One thing the readmitted owner does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,8 +290,19 @@ fn flushed<'w>(world: &mut World, serving: &mut Serving<'w>, duties: &mut StageD
     }
 }
 
-/// A fill of object `n` at `version` under `label`, streamed through the owner and published. Returns whether it
-/// published. The history then knows `label` as the object's later label on the unit its entry names.
+/// Where a fill that did not publish ended, with the refusal that ended it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FillEnd {
+    /// The storage refused the reservation.
+    Reserve(FillReserveError),
+    /// The record was not wholly written when the rounds ended. Holds the refusal of the last receive, and `None`
+    /// where the owner took the bytes of that receive.
+    Unready(Option<ReceiveError>),
+    /// The record was wholly written and the owner refused its publication.
+    Publish(FillPublishError),
+}
+
+/// Whether [`filled_as`] published the fill.
 pub(super) fn fill_as(
     world: &mut World,
     serving: &mut Serving<'_>,
@@ -299,35 +310,51 @@ pub(super) fn fill_as(
     version: u64,
     label: Label,
 ) -> bool {
+    filled_as(world, serving, n, version, label).is_ok()
+}
+
+/// A fill of object `n` at `version` under `label`, streamed through the owner over at most 400 rounds and
+/// published. Each round offers the owner the bytes it has not taken, so a receive that a full table or an
+/// exhausted pool refused is offered again. The history then knows `label` as the object's later label on the unit
+/// its entry names.
+///
+/// # Errors
+///
+/// Where the fill ended with no publication.
+pub(super) fn filled_as(
+    world: &mut World,
+    serving: &mut Serving<'_>,
+    n: u8,
+    version: u64,
+    label: Label,
+) -> Result<(), FillEnd> {
     let (metadata, body) = (METADATA as usize, BODY as usize);
     let key = object_key(n);
     let version = CacheVersion(version);
     let reserved =
         crate::storage::owner_fixture::reserve_at(serving.storage, &key, version, metadata, body);
-    let Ok(mut fill) = reserved else {
-        return false;
-    };
+    let mut fill = reserved.map_err(FillEnd::Reserve)?;
     let payload = content(n, label);
-    let mut taken = 0;
+    let (mut taken, mut refused) = (0, None);
     for _ in 0..400 {
         if serving.owner.fill_progress(&fill).is_ready() {
             break;
         }
         let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
         let rest = &payload[taken..];
-        if !rest.is_empty()
-            && let Ok(n) = serving.owner.receive_fill(&mut fill, rest, &mut budget)
-        {
-            taken += n;
+        if !rest.is_empty() {
+            let received = serving.owner.receive_fill(&mut fill, rest, &mut budget);
+            taken += received.unwrap_or(0);
+            refused = received.err();
         }
         serving.step();
     }
     if !serving.owner.fill_progress(&fill).is_ready() {
-        return false;
+        return Err(FillEnd::Unready(refused));
     }
     let mut budget = WorkBudget::new(1024);
-    if (serving.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).is_err() {
-        return false;
+    if let Err(refused) = serving.owner.publish_fill(fill, u64::MAX, 2, &mut budget) {
+        return Err(FillEnd::Publish(refused));
     }
     let tenure = Some(serving.tenure);
     world.events.push(Event::Publish { n, label, tenure });
@@ -342,7 +369,7 @@ pub(super) fn fill_as(
             later,
         }),
     }
-    true
+    Ok(())
 }
 
 /// The device units of the media whose bytes differ from `before`, as counts: checkpoint slot units, delta blocks
@@ -449,12 +476,12 @@ fn act_of<'w>(
     own: &mut Option<StageDuties<'w>>,
 ) -> String {
     match act {
-        Act::Fill(n) => format!("fill {n}: {}", fill_as(world, c, n, 0, first(n))),
+        Act::Fill(n) => format!("fill {n}: {:?}", filled_as(world, c, n, 0, first(n))),
         Act::Refill(n, version) => {
             let label = relabelled(n, version);
             format!(
-                "refill {n}@{version}: {}",
-                fill_as(world, c, n, version, label)
+                "refill {n}@{version}: {:?}",
+                filled_as(world, c, n, version, label)
             )
         }
         Act::Drop(n) => format!("drop {n}: {:?}", hold(c, n)),
@@ -940,24 +967,31 @@ fn the_next_recovery_installs_no_fill_a_readmitted_owner_appended() {
     );
     let rows: [&'static [Act]; 4] = [&[F9], &[F9, F10], &[F9, F10, F11, F12], &SEVEN];
     for acts in rows {
-        let (name, shown) = seen(Row::of(acts));
-        let fills: Vec<u8> = (9..).take(acts.len()).collect();
-        assert_eq!(
-            (shown.changed, shown.state.as_str()),
-            ((0, 1, acts.len()), "Serving"),
-            "C writes one payload unit a fill and one block, and stays serving: {name}"
-        );
-        assert_eq!(
-            (
-                moved(&name, &shown),
-                recovered(&name, &shown).report.warm.installed,
-                &swept(&name, &shown).missed,
-                &shown.history
-            ),
-            ((Vec::new(), Vec::new()), 5, &fills, &Ok(4)),
-            "the recovery installs no fill of the interval and serves what D served: {name}"
-        );
+        installs_no_fill_of_the_interval(acts);
     }
+}
+
+/// The history in which the readmitted owner publishes the fills of `acts`, objects 9 and up: C writes one payload
+/// unit a fill and one block and stays serving, and the recovery installs none of the fills and serves what D
+/// served.
+fn installs_no_fill_of_the_interval(acts: &'static [Act]) {
+    let (name, shown) = seen(Row::of(acts));
+    let fills: Vec<u8> = (9..).take(acts.len()).collect();
+    assert_eq!(
+        (shown.changed, shown.state.as_str()),
+        ((0, 1, acts.len()), "Serving"),
+        "C writes one payload unit a fill and one block, and stays serving: {name}"
+    );
+    assert_eq!(
+        (
+            moved(&name, &shown),
+            recovered(&name, &shown).report.warm.installed,
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        ((Vec::new(), Vec::new()), 5, &fills, &Ok(4)),
+        "the recovery installs no fill of the interval and serves what D served: {name}"
+    );
 }
 
 #[test]
@@ -967,12 +1001,12 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
     assert_eq!(
         (&shown.acts[2], shown.changed, moved(&name, &shown)),
         (
-            &"fill 10: false".to_string(),
+            &"fill 10: Err(Publish(History))".to_string(),
             (0, 1, 3),
             (Vec::new(), Vec::new())
         ),
-        "one reserved block is left behind the block C wrote ahead of the takeover, and the recovery reads \
-         none of C's blocks: {name}"
+        "one reserved block is left behind the block C wrote ahead of the takeover, so C's suffix refuses the \
+         record of fill 10 at its publication, and the recovery reads none of C's blocks: {name}"
     );
     let first = recovered(&name, &shown);
     assert_eq!(
@@ -999,13 +1033,13 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
             moved(&name, &shown)
         ),
         (
-            &"fill 10: true".to_string(),
-            &"fill 11: false".to_string(),
+            &"fill 10: Ok(())".to_string(),
+            &"fill 11: Err(Publish(History))".to_string(),
             (0, 2, 3),
             (Vec::new(), Vec::new())
         ),
-        "both reserved blocks are left where C wrote none ahead of the takeover, and the recovery reads \
-         neither: {name}"
+        "both reserved blocks are left where C wrote none ahead of the takeover, so fill 10 publishes and C's \
+         suffix refuses the record of fill 11 at its publication, and the recovery reads neither block: {name}"
     );
     let first = recovered(&name, &shown);
     assert_eq!(
@@ -1020,14 +1054,31 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
     );
 }
 
-#[test]
-fn the_next_recovery_applies_no_removal_and_no_replacement_of_a_readmitted_owner() {
+/// The history in which the readmitted owner holds an INVALIDATE of object 1: its REMOVE lands in a block and the
+/// recovery serves what D served.
+fn applies_no_held_removal() {
     let (name, shown) = seen(Row::of(&[Act::Drop(1)]));
     assert_eq!(
         (shown.changed, moved(&name, &shown), &shown.history),
         ((0, 1, 0), (Vec::new(), Vec::new()), &Ok(4)),
         "an INVALIDATE C held and never acknowledged lands in a block and removes no entry D served: {name}"
     );
+}
+
+/// The history in which the readmitted owner replaces an object of the cut by the one refill of `acts`: its
+/// REPLACE lands in a block and the recovery serves what D served.
+fn applies_no_replacement(acts: &'static [Act]) {
+    let (name, shown) = seen(Row::of(acts));
+    assert_eq!(
+        (shown.changed, moved(&name, &shown), &shown.history),
+        ((0, 1, 1), (Vec::new(), Vec::new()), &Ok(4)),
+        "C's replacement of an object of the cut lands, and the recovery serves the cut's version: {name}"
+    );
+}
+
+#[test]
+fn the_next_recovery_applies_no_removal_and_no_replacement_of_a_readmitted_owner() {
+    applies_no_held_removal();
     let (name, shown) = seen(Row::of(&DROPS));
     assert_eq!(
         (
@@ -1040,12 +1091,7 @@ fn the_next_recovery_applies_no_removal_and_no_replacement_of_a_readmitted_owner
     );
     const REFILLS: [[Act; 1]; 2] = [[Act::Refill(1, 0)], [Act::Refill(1, 1)]];
     for acts in &REFILLS {
-        let (name, shown) = seen(Row::of(acts));
-        assert_eq!(
-            (shown.changed, moved(&name, &shown), &shown.history),
-            ((0, 1, 1), (Vec::new(), Vec::new()), &Ok(4)),
-            "C's replacement of an object of the cut lands, and the recovery serves the cut's version: {name}"
-        );
+        applies_no_replacement(acts);
     }
 }
 
@@ -1122,8 +1168,12 @@ fn a_readmitted_owners_refill_is_served_at_no_version_covered_or_past_the_interv
     let (name, shown) = seen(covered(2, 0, &[Act::Drop(2), Act::Refill(2, 0)]));
     assert_eq!(
         (&shown.acts[1], &swept(&name, &shown).missed),
-        (&"refill 2@0: false".to_string(), &vec![2]),
-        "C refuses a fill at a version its own held INVALIDATE covers: {name}"
+        (
+            &"refill 2@0: Err(Unready(Some(Revoked)))".to_string(),
+            &vec![2]
+        ),
+        "C reserves a fill at a version its own held INVALIDATE covers and refuses its bytes at the receive \
+         as revoked: {name}"
     );
     let past: [(u64, u64, &'static [Act]); 2] =
         [(0, 1, &[Act::Refill(2, 1)]), (5, 6, &[Act::Refill(2, 6)])];
@@ -1137,7 +1187,7 @@ fn a_readmitted_owners_refill_is_served_at_no_version_covered_or_past_the_interv
                 &shown.history
             ),
             (
-                format!("refill 2@{version}: true").as_str(),
+                format!("refill 2@{version}: Ok(())").as_str(),
                 (Vec::new(), Vec::new()),
                 &vec![2],
                 &Ok(4)
@@ -1270,13 +1320,14 @@ fn a_readmitted_owner_ends_at_its_first_report_and_at_its_duties_first_record_vi
                 &shown.history
             ),
             (
-                "fill 9: false",
+                "fill 9: Err(Unready(None))",
                 "Withdrawn",
                 (0, 0, 1),
                 (Vec::new(), Vec::new()),
                 &Ok(4)
             ),
-            "a Report of the unheld table withdraws C ahead of its fill's publication: {name}"
+            "a Report of the unheld table withdraws C ahead of its fill's publication, with the fill's bytes \
+             taken and its record not wholly written: {name}"
         );
     }
     let (name, shown) = seen(Row::of(&[Act::Duties(4096)]));
@@ -1325,20 +1376,28 @@ fn the_restart_and_a_takeover_refuse_the_unheld_table_behind_the_interval() {
     }
 }
 
-#[test]
-fn a_takeover_by_a_third_host_reads_no_block_of_the_interval_as_the_restart_reads_none() {
+/// The history in which the readmitted owner publishes fill 9 and holds an INVALIDATE of object 1, with the
+/// recoveries `exit` names behind the interval: D's restarts, or A's takeover and A's restart. C's two records land
+/// in one block, and the first recovery serves what D served.
+fn serves_what_d_served_behind_a_fill_and_a_held_removal(exit: Exit) -> (String, Shown) {
     const ACTS: [Act; 2] = [F9, Act::Drop(1)];
-    let (name, restart) = seen(Row::of(&ACTS));
-    assert_eq!(
-        (restart.changed, moved(&name, &restart), &restart.history),
-        ((0, 1, 1), (Vec::new(), Vec::new()), &Ok(4)),
-        "D's restart serves what D served: {name}"
-    );
     let row = Row {
-        exit: Exit::Successor,
+        exit,
         ..Row::of(&ACTS)
     };
-    let (name, takeover) = seen(row);
+    let (name, shown) = seen(row);
+    assert_eq!(
+        (shown.changed, moved(&name, &shown), &shown.history),
+        ((0, 1, 1), (Vec::new(), Vec::new()), &Ok(4)),
+        "the first recovery behind the interval serves what D served: {name}"
+    );
+    (name, shown)
+}
+
+#[test]
+fn a_takeover_by_a_third_host_reads_no_block_of_the_interval_as_the_restart_reads_none() {
+    let (_, restart) = serves_what_d_served_behind_a_fill_and_a_held_removal(Exit::StandIn);
+    let (name, takeover) = serves_what_d_served_behind_a_fill_and_a_held_removal(Exit::Successor);
     assert_eq!(
         (loads(&takeover), &takeover.history),
         (loads(&restart), &restart.history),
@@ -1417,16 +1476,13 @@ fn control_with_the_successors_registration_standing_the_same_acts_change_no_uni
     }
 }
 
-#[test]
-fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_and_the_recovery_reads_none()
- {
-    const TURNS: u64 = 2_000;
-    let (name, sibling) = seen(lived(false, &[]));
-    assert_eq!(
-        (moved(&name, &sibling), &sibling.history),
-        ((Vec::new(), Vec::new()), &Ok(4)),
-        "with C stopped the recovery serves what D served: {name}"
-    );
+/// The rounds a readmitted owner's duties turn under the platform clock.
+const TURNS: u64 = 2_000;
+
+/// The history in which the readmitted owner publishes fill 9 and its duties turn under the platform clock: the
+/// volume's tick writes the fill's block, the duties exit `Deposed` at their next record view, and the recovery
+/// serves what D served.
+fn reads_no_block_the_tick_wrote() {
     let (name, shown) = seen(lived(false, &[F9, Act::Clocked(TURNS)]));
     assert_eq!(
         (
@@ -1446,6 +1502,18 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
         "the tick writes the fill's block, the duties' next record view ends C, and the recovery reads no \
          block of it: {name}"
     );
+}
+
+#[test]
+fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_and_the_recovery_reads_none()
+ {
+    let (name, sibling) = seen(lived(false, &[]));
+    assert_eq!(
+        (moved(&name, &sibling), &sibling.history),
+        ((Vec::new(), Vec::new()), &Ok(4)),
+        "with C stopped the recovery serves what D served: {name}"
+    );
+    reads_no_block_the_tick_wrote();
     let (name, shown) = seen(lived(false, &[Act::Drop(1), Act::Clocked(TURNS)]));
     assert_eq!(
         (
@@ -1491,4 +1559,53 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
         ((0, 1, 1), (Vec::new(), Vec::new()), &Ok(4)),
         "behind D's checkpoint the load leaves C's block unread: {name}"
     );
+}
+
+/// The history rows' rule for an entry a recovery installs that no cut of the history captured.
+const RESTORED: &str = "a recovery restored an entry its cut never captured";
+
+/// Five histories in which the closed end decides what the recovery serves, each run once under the replay's
+/// planted `OpenTail`, which reads C's suffix over its recorded range. Each fails at its own assertion of what the
+/// recovery serves, with the record of C's block applied: C's fill restored behind D's restart, behind a third
+/// host's takeover and from the block the volume's tick wrote, the object of C's held INVALIDATE lost, and C's
+/// replacement served in place of the cut's version.
+#[test]
+fn control_with_the_closed_suffix_read_the_next_recovery_applies_a_readmitted_owners_blocks() {
+    let restored = format!("Err({RESTORED:?}))");
+    let lost = format!("Err({LOST:?}))");
+    let runs: [(fn(), &str, String); 5] = [
+        (
+            || installs_no_fill_of_the_interval(&[F9]),
+            "the recovery installs no fill of the interval and serves what D served",
+            format!("left: (([(9, 9)], []), 6, [], {restored}"),
+        ),
+        (
+            applies_no_held_removal,
+            "an INVALIDATE C held and never acknowledged lands in a block and removes no entry D served",
+            format!("left: ((0, 1, 0), ([], [(1, 1)]), {lost}"),
+        ),
+        (
+            || applies_no_replacement(&[Act::Refill(1, 1)]),
+            "C's replacement of an object of the cut lands, and the recovery serves the cut's version",
+            format!("left: ((0, 1, 1), ([(1, 111)], [(1, 1)]), {restored}"),
+        ),
+        (
+            || _ = serves_what_d_served_behind_a_fill_and_a_held_removal(Exit::Successor),
+            "the first recovery behind the interval serves what D served",
+            format!("left: ((0, 1, 1), ([(9, 9)], [(1, 1)]), {lost}"),
+        ),
+        (
+            reads_no_block_the_tick_wrote,
+            "the recovery reads no block of it",
+            format!("(0, 1, 1), ([(9, 9)], []), {restored}"),
+        ),
+    ];
+    for (run, witness, reads) in runs {
+        let failed = failure_under(DeltaReplayPlant::OpenTail, run);
+        assert!(
+            failed.contains(witness) && failed.contains(&reads),
+            "under the replay's plant OpenTail the history fails at its assertion that {witness}, reading \
+             \"{reads}\": {failed}"
+        );
+    }
 }

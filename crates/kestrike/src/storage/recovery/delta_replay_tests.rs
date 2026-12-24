@@ -2388,7 +2388,13 @@ fn a_replay_from_a_cut_past_a_closed_end_applies_no_record_of_the_suffix() {
     assert!(load.report.installable());
 }
 
-fn open_tail(case: impl FnOnce()) -> String {
+/// The failure `case` ends in under the replay's planted `OpenTail`, as its location and its message with each
+/// line break escaped. The plant is cleared when `case` ends, by its failure as by its return.
+///
+/// # Panics
+///
+/// When `case` returns.
+pub(crate) fn open_tail(case: impl FnOnce()) -> String {
     let ended = crate::sim::unwind::caught(|| {
         PLANT.with(|cell| cell.set(Some(Plant::OpenTail)));
         case();

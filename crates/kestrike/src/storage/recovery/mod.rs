@@ -105,7 +105,7 @@ mod damaged_slot_tests;
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
 #[cfg(test)]
-mod delta_replay_tests;
+pub(crate) mod delta_replay_tests;
 #[cfg(test)]
 pub(crate) mod delta_tests;
 mod durable;

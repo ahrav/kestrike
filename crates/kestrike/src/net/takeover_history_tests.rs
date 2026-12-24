@@ -126,8 +126,9 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::write_guard::{self, Guarded};
 use crate::storage::{
-    CacheVersion, CommandToken, DeviceStatus, EngineBudget, IO_UNIT, LoadRefusal, MetadataOutcome,
-    Operation, Readiness, ServingAuthority, Storage, WorkBudget,
+    CacheVersion, CommandToken, DELTA_REPLAY_PLANT, DeltaReplayPlant, DeviceStatus, EngineBudget,
+    IO_UNIT, LoadRefusal, MetadataOutcome, Operation, Readiness, ServingAuthority, Storage,
+    WorkBudget,
 };
 
 use super::ShardRoutes;
@@ -6702,6 +6703,28 @@ fn refusal(run: impl FnOnce()) -> String {
         Ok(message) => *message,
         Err(payload) => (*payload.downcast::<&str>().expect("a message")).to_owned(),
     }
+}
+
+/// The message of the failure that `run` ends in while the replay's planted defect `plant` is armed on this thread,
+/// where every warm load of this harness replays; a `run` that returns gives the message that it passed. The plant
+/// is cleared when `run` ends, by its failure as by its return.
+///
+/// # Panics
+///
+/// When the panic of `run` carries no message.
+fn failure_under(plant: DeltaReplayPlant, run: impl FnOnce()) -> String {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+        }
+    }
+    refusal(|| {
+        let _cleared = Cleared;
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(Some(plant)));
+        run();
+        panic!("the history passes under the replay's plant {plant:?}");
+    })
 }
 
 /// [`check_moving`] refuses a `Slow` divisor of 0 or 1, an `Honest` error of 19 µs (above `tau`, granule 20 µs) and an

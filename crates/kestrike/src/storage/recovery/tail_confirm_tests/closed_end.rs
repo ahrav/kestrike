@@ -1,8 +1,9 @@
 use super::super::checkpoint::*;
-use super::super::checkpoint_tests::{SESSION, loaded, settle};
+use super::super::checkpoint_tests::{SESSION, canonical, loaded, settle};
 use super::super::confirm_read_tests::{chain_decode, misread};
 use super::super::delta::BlockHole;
-use super::{Journal, Unwritten, Whole, holes};
+use super::super::delta_replay_tests::open_tail;
+use super::{GuardedLoad, Journal, Rest, Unwritten, Whole, holes};
 use crate::failover::records::Suffix;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,12 +21,17 @@ enum Issue {
 }
 
 const END: u64 = 1;
+const BLOCKS: [Rest; 3] = [Whole, Whole, Unwritten];
 const ONE_BLOCK_A_READ: [(u64, u64); 3] = [(0, 1), (1, 1), (2, 1)];
 const BELOW_THE_END_AND_THE_FOLLOWER: [(u64, u64); 2] = [(0, 1), (2, 1)];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
     installs: bool,
+    /// The guard's load of the final entries in canonical order: warm, or cold with the verdict's refusal.
+    load: GuardedLoad,
+    /// The slot entries and the suffix entries the load withheld.
+    withheld: (u64, usize),
     damage: Vec<u64>,
     tails: Vec<u64>,
     closed: Vec<u64>,
@@ -40,7 +46,7 @@ fn load(
     reads: &[(u64, u64)],
     issue: impl Fn((u64, u64), usize) -> Issue,
 ) -> Seen {
-    let journal = Journal::of(&[Whole, Whole, Unwritten]);
+    let journal = Journal::of(&BLOCKS);
     let predecessor = Suffix {
         session: SESSION,
         start: 0,
@@ -92,7 +98,10 @@ fn load(
         issues[at] += 1;
         settle(&mut decode, None);
     }
-    assert!(decode.done());
+    assert!(
+        decode.done(),
+        "the decode is done behind the reads of the case"
+    );
     let load = decode.finish().expect("no helper failed");
     assert_eq!(load.damage, None, "the slot decodes whole");
     let report = load.suffix.clone();
@@ -100,11 +109,15 @@ fn load(
     let stops = stops.filter(|hole| hole.cause == BlockHole::Closed);
     let closed: Vec<u64> = stops.map(|hole| hole.lsn).collect();
     let installs = load.installable();
-    let kept = loaded(load.load());
+    let withheld = (load.slot_withheld, load.suffix.withheld.len());
+    let load = load.load();
+    let kept = loaded(load.clone());
     let entries = journal.entries.iter().enumerate();
     let removed = entries.filter(|(_, entry)| !kept.contains(entry));
     Seen {
         installs,
+        load,
+        withheld,
         damage: holes(&report.damage),
         tails: holes(&report.tails),
         closed,
@@ -115,9 +128,18 @@ fn load(
     }
 }
 
+/// The warm load of the journal's entries less the rows at `gone`, each the row a block's REMOVE names.
+fn warm_without(gone: &[usize]) -> GuardedLoad {
+    let entries = Journal::of(&BLOCKS).entries.into_iter().enumerate();
+    let kept = entries.filter(|(at, _)| !gone.contains(at));
+    GuardedLoad::Warm(canonical(kept.map(|(_, entry)| entry).collect()))
+}
+
 fn opens_without_the_block(issues: &[usize]) -> Seen {
     Seen {
         installs: true,
+        load: warm_without(&[0]),
+        withheld: (0, 0),
         damage: vec![],
         tails: vec![1, 2],
         closed: vec![1],
@@ -200,6 +222,11 @@ fn a_block_at_the_end_keeps_the_open_tails_rule_with_no_successor_of_another_ses
             (true, &vec![0, 1], &vec![]),
             "{successor:?}: a whole block at the end applies its record: {whole:?}"
         );
+        assert_eq!(
+            (&whole.load, whole.withheld),
+            (&warm_without(&[0, 1]), (0, 0)),
+            "{successor:?}: the guard admits the entries both blocks leave and the load withholds none"
+        );
         let failed = load(
             successor,
             &ONE_BLOCK_A_READ,
@@ -223,4 +250,16 @@ fn a_block_at_the_end_keeps_the_open_tails_rule_with_no_successor_of_another_ses
              load: {disputed:?}"
         );
     }
+}
+
+#[test]
+fn control_with_the_closed_suffix_read_the_decode_waits_on_the_block_at_the_end() {
+    let failed = open_tail(
+        the_decode_of_a_closed_suffix_is_done_behind_the_reads_below_its_end_and_its_followers,
+    );
+    assert!(
+        failed.contains("the decode is done behind the reads of the case"),
+        "under the replay's plant OpenTail the decode waits on the block at the end, which no read of the \
+         case holds: {failed}"
+    );
 }

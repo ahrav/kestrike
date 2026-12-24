@@ -164,53 +164,82 @@ fn restarted(name: &str, shown: &Shown) -> Tenured {
     }
 }
 
+/// The histories of root `root`. Where the held block never lands, D's restart installs the kept objects and
+/// answers the block's fills missing. With the landing behind D's load and first sweep and without it, D serves the
+/// kept objects and answers the block's fills missing on both sweeps, and behind the landing D's restart loads and
+/// serves what it serves behind a lost block.
+fn the_restart_applies_no_record_of_a_landed_block(root: u64) {
+    let (lost, kept) = (lost_fills(root).to_vec(), firsts(&kept(root)));
+    let (name, never) = seen(root, Point::Never);
+    let again = restarted(&name, &never);
+    assert_eq!(
+        (
+            &again.sweeps[0].hits,
+            &again.sweeps[0].missed,
+            &never.judged
+        ),
+        (&kept, &lost, &Ok(3)),
+        "a block that never lands stays missing at D's restart: {name}"
+    );
+    assert_eq!(
+        again.report.warm.installed,
+        kept.len() as u64,
+        "D's restart installs the kept objects: {name}"
+    );
+    let (name, behind) = seen(root, Point::Behind);
+    for shown in [&never, &behind] {
+        for sweep in &shown.d.sweeps[..2] {
+            assert_eq!(
+                (&sweep.hits, &sweep.missed),
+                (&kept, &lost),
+                "D serves the kept objects and answers the block's fills missing, before and after the \
+                 landing: {name}"
+            );
+        }
+    }
+    let landed = restarted(&name, &behind);
+    assert_eq!(
+        (
+            landed.outcome,
+            &landed.sweeps,
+            landed.report.warm.installed,
+            &behind.judged
+        ),
+        (
+            MetadataOutcome::Open,
+            &again.sweeps,
+            again.report.warm.installed,
+            &Ok(3)
+        ),
+        "D's restart applies no record of the landed block and serves what it serves behind a lost block: \
+         {name}"
+    );
+}
+
 #[test]
 fn a_journal_block_landed_after_the_successors_load_is_not_replayed_by_the_next_recovery() {
     for root in PINNED {
-        let (lost, kept) = (lost_fills(root).to_vec(), firsts(&kept(root)));
-        let (name, never) = seen(root, Point::Never);
-        let again = restarted(&name, &never);
-        assert_eq!(
-            (
-                &again.sweeps[0].hits,
-                &again.sweeps[0].missed,
-                &never.judged
-            ),
-            (&kept, &lost, &Ok(3)),
-            "a block that never lands stays missing at D's restart: {name}"
-        );
-        assert_eq!(
-            again.report.warm.installed,
-            kept.len() as u64,
-            "D's restart installs the kept objects: {name}"
-        );
-        let (name, behind) = seen(root, Point::Behind);
-        for shown in [&never, &behind] {
-            for sweep in &shown.d.sweeps[..2] {
-                assert_eq!(
-                    (&sweep.hits, &sweep.missed),
-                    (&kept, &lost),
-                    "D serves the kept objects and answers the block's fills missing, before and after the \
-                     landing: {name}"
-                );
-            }
-        }
-        let landed = restarted(&name, &behind);
-        assert_eq!(
-            (
-                landed.outcome,
-                &landed.sweeps,
-                landed.report.warm.installed,
-                &behind.judged
-            ),
-            (
-                MetadataOutcome::Open,
-                &again.sweeps,
-                again.report.warm.installed,
-                &Ok(3)
-            ),
-            "D's restart applies no record of the landed block and serves what it serves behind a lost block: \
-             {name}"
+        the_restart_applies_no_record_of_a_landed_block(root);
+    }
+}
+
+/// The histories of each pinned root, run once under the replay's planted `OpenTail`, which reads C's suffix over
+/// its recorded range. The arm in which the block never lands and D's own sweeps behind the landing pass, and the
+/// run fails at the assertion on D's restart: the restart installs the landed block's fills, and the history's
+/// rule for an entry that no cut captured fails.
+#[test]
+fn control_with_the_closed_suffix_read_the_restart_replays_a_block_landed_after_the_successors_load()
+ {
+    for root in PINNED {
+        let failed = failure_under(DeltaReplayPlant::OpenTail, || {
+            the_restart_applies_no_record_of_a_landed_block(root);
+        });
+        let restored = "Err(\"a recovery restored an entry its cut never captured\"))\n right: ";
+        assert!(
+            failed.contains("D's restart applies no record of the landed block")
+                && failed.contains(restored),
+            "root {root}: under the replay's plant OpenTail the history fails at its assertion on D's restart \
+             behind the landing, whose reading ends in the rule for a restored entry: {failed}"
         );
     }
 }

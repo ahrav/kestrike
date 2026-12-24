@@ -3,13 +3,13 @@
 
 use super::held_write::durable;
 use super::readmitted::{
-    Hits, Tenured, fill_as, firsts, hold_to, loaded, read_sweep, relabelled, restart_of, rule_of,
-    told,
+    FillEnd, Hits, Tenured, fill_as, filled_as, firsts, hold_to, loaded, read_sweep, relabelled,
+    restart_of, rule_of, told,
 };
 use super::*;
 use crate::failover::records::CoveragePage;
+use crate::storage::ReceiveError;
 use crate::storage::warm_sim::block_unit;
-use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
 
 /// `Later` selects the recovery sequence after D serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,15 +63,17 @@ struct Shown {
     failed_lsns: std::ops::Range<u64>,
     d: Tenured,
     later: Vec<Tenured>,
-    late: Vec<bool>,
+    /// How the late fill of D and of each later tenure ended, and `None` for a tenure that attempted none.
+    late: Vec<Option<Result<(), FillEnd>>>,
+    /// Whether each later tenure's reservation recorded its suffix, or the store's refusal of it as text.
     opens: Vec<Result<bool, String>>,
     unrecorded: bool,
     judged: Result<usize, String>,
 }
 
-fn late_fill(world: &mut World, serving: &mut Serving<'_>, plan: Plan) -> bool {
+fn late_fill(world: &mut World, serving: &mut Serving<'_>, plan: Plan) -> Result<(), FillEnd> {
     let label = relabelled(plan.invalidated, plan.covered_to);
-    fill_as(world, serving, plan.invalidated, plan.covered_to, label)
+    filled_as(world, serving, plan.invalidated, plan.covered_to, label)
 }
 
 fn run(plan: Plan) -> Shown {
@@ -155,12 +157,12 @@ fn run(plan: Plan) -> Shown {
         let mut tenured = loaded(d, outcome);
         if plan.successor == Successor::RecordsNone {
             read_sweep(world, d, &mut tenured);
-            return (tenured, false);
+            return (tenured, None);
         }
         let opened = d.open_certifying(&world.records, &tenured.ends);
         assert!(opened, "premise: D's suffix opens");
         read_sweep(world, d, &mut tenured);
-        let late = late_fill(world, d, plan);
+        let late = Some(late_fill(world, d, plan));
         assert!(d.fill(world, 6), "premise: D publishes fill 6");
         d.capture_pass();
         d.run_until_quiet();
@@ -188,7 +190,7 @@ fn run(plan: Plan) -> Shown {
 fn later_starts(
     mut world: World,
     plan: Plan,
-    (failed_lsns, d, late): (std::ops::Range<u64>, Tenured, bool),
+    (failed_lsns, d, late): (std::ops::Range<u64>, Tenured, Option<Result<(), FillEnd>>),
 ) -> Shown {
     let (mut starts, mut opens) = (Vec::new(), Vec::new());
     let mut late = vec![late];
@@ -210,13 +212,13 @@ fn later_starts(
             started.unwrap_or_else(|refused| panic!("premise: the start behind D: {refused}"));
         let tenure = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
             let mut tenured = loaded(serving, outcome);
-            let (mut admitted, mut opened) = (false, Ok(false));
+            let (mut admitted, mut opened) = (None, Ok(false));
             if outcome == MetadataOutcome::Open {
                 read_sweep(world, serving, &mut tenured);
                 let ends = &tenured.ends;
                 opened = serving.open_suffix_refusal(&world.records, suffix_bounds(), ends);
                 if opened == Ok(true) {
-                    admitted = late_fill(world, serving, plan);
+                    admitted = Some(late_fill(world, serving, plan));
                     read_sweep(world, serving, &mut tenured);
                 }
             }
@@ -302,77 +304,98 @@ fn no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invali
         }
     }
     for plan in plans {
-        let (name, shown) = seen(plan);
-        let warm = shown.d.report.warm;
+        each_tenure_serves_what_d_served(plan);
+    }
+}
+
+/// The history of `plan`, whose successor records a suffix. D's load takes the failed blocks for the tail and
+/// certifies C's suffix to the first of them, D and each later tenure open and serve what D served with D's own
+/// fill, each refuses a FILL of the invalidated object at the last covered version, and the history's rules hold.
+fn each_tenure_serves_what_d_served(plan: Plan) {
+    let (name, shown) = seen(plan);
+    let warm = shown.d.report.warm;
+    assert_eq!(
+        (warm.suffix_tails, warm.suffix_damage, warm.omitted),
+        (1, 0, 1),
+        "D's load takes the failed blocks for the tail and omits the covered entry: {name}"
+    );
+    let certified: Vec<u64> = shown.d.ends.iter().map(|end| end.1).collect();
+    assert_eq!(
+        certified,
+        [shown.failed_lsns.start],
+        "D certifies C's suffix to the first failed block: {name}"
+    );
+    let cut = [REPLACED, IN_CHECKPOINT, 3, 4, BELOW_THE_END];
+    let kept: Vec<u8> = (cut.into_iter())
+        .filter(|n| *n != plan.invalidated)
+        .collect();
+    let lost = vec![plan.invalidated, FILLED];
+    assert_eq!(
+        (&shown.d.sweeps[0].hits, &shown.d.sweeps[0].missed),
+        (&firsts(&kept), &lost),
+        "D answers the invalidated object and C's fill missing and the replaced object by its first \
+         publication: {name}"
+    );
+    let mut served = firsts(&kept);
+    served.extend(firsts(&[6]));
+    for tenured in std::iter::once(&shown.d).chain(&shown.later) {
         assert_eq!(
-            (warm.suffix_tails, warm.suffix_damage, warm.omitted),
-            (1, 0, 1),
-            "D's load takes the failed blocks for the tail and omits the covered entry: {name}"
-        );
-        let certified: Vec<u64> = shown.d.ends.iter().map(|end| end.1).collect();
-        assert_eq!(
-            certified,
-            [shown.failed_lsns.start],
-            "D certifies C's suffix to the first failed block: {name}"
-        );
-        let cut = [REPLACED, IN_CHECKPOINT, 3, 4, BELOW_THE_END];
-        let kept: Vec<u8> = (cut.into_iter())
-            .filter(|n| *n != plan.invalidated)
-            .collect();
-        let lost = vec![plan.invalidated, FILLED];
-        assert_eq!(
-            (&shown.d.sweeps[0].hits, &shown.d.sweeps[0].missed),
-            (&firsts(&kept), &lost),
-            "D answers the invalidated object and C's fill missing and the replaced object by its first \
-             publication: {name}"
-        );
-        let mut served = firsts(&kept);
-        served.extend(firsts(&[6]));
-        for tenured in std::iter::once(&shown.d).chain(&shown.later) {
-            assert_eq!(
-                (tenured.outcome, last_sweep(&name, tenured)),
-                (MetadataOutcome::Open, (&served, &lost)),
-                "each tenure behind the failed blocks serves what D served, D's own fill with it, and the \
-                 invalidated object misses: {name}"
-            );
-        }
-        assert_eq!(
-            stops(&shown),
-            [(1, 1), (1, 2)],
-            "each later load counts one tail, its last suffix's, and each closed suffix apart from it: {name}"
-        );
-        assert_eq!(
-            shown.opens,
-            [Ok(true), Ok(true)],
-            "each later tenure certifies the ends of its load and records its suffix: {name}"
-        );
-        assert_eq!(
-            shown.late, [false; 3],
-            "D and each later tenure refuse a FILL of the invalidated object at the last covered version: {name}"
-        );
-        assert_eq!(
-            shown.judged,
-            Ok(4),
-            "the history's rules hold over the four tenures: {name}"
+            (tenured.outcome, last_sweep(&name, tenured)),
+            (MetadataOutcome::Open, (&served, &lost)),
+            "each tenure behind the failed blocks serves what D served, D's own fill with it, and the \
+             invalidated object misses: {name}"
         );
     }
+    assert_eq!(
+        stops(&shown),
+        [(1, 1), (1, 2)],
+        "each later load counts one tail, its last suffix's, and each closed suffix apart from it: {name}"
+    );
+    assert_eq!(
+        shown.opens,
+        [Ok(true), Ok(true)],
+        "each later tenure certifies the ends of its load and records its suffix: {name}"
+    );
+    assert_eq!(
+        shown.late,
+        [Some(Err(FillEnd::Unready(Some(ReceiveError::Revoked)))); 3],
+        "D and each later tenure reserve a FILL of the invalidated object at the last covered version and \
+         refuse its bytes at the receive as revoked: {name}"
+    );
+    assert_eq!(
+        shown.judged,
+        Ok(4),
+        "the history's rules hold over the four tenures: {name}"
+    );
 }
 
 #[test]
 fn control_with_the_coverage_page_cleared_the_successor_serves_the_covered_version() {
-    for invalidated in [IN_CHECKPOINT, BELOW_THE_END] {
-        let (name, shown) = seen(Plan {
-            fenced: false,
-            invalidated,
-            ..BASE
-        });
+    let mut plans = Vec::new();
+    for later in LATERS {
+        for invalidated in [IN_CHECKPOINT, BELOW_THE_END] {
+            for covered_to in [0, 1] {
+                plans.push(Plan {
+                    later,
+                    fenced: false,
+                    invalidated,
+                    covered_to,
+                    ..BASE
+                });
+            }
+        }
+    }
+    for plan in plans {
+        let (name, shown) = seen(plan);
         assert!(
-            (shown.d.sweeps[0].hits).contains(&(invalidated, u64::from(invalidated))),
+            (shown.d.sweeps[0].hits).contains(&(plan.invalidated, u64::from(plan.invalidated))),
             "with the page cleared D serves the version C's acknowledged INVALIDATE covers: {name}"
         );
-        assert!(
-            shown.late[0],
-            "with the page cleared D publishes a FILL of the invalidated object at the covered version: {name}"
+        assert_eq!(
+            shown.late,
+            [Some(Ok(())); 3],
+            "with the page cleared D and each later tenure publish a FILL of the invalidated object at the \
+             last covered version: {name}"
         );
         assert_eq!(
             shown.judged,
@@ -450,49 +473,106 @@ fn replaced_in_the_last_block(later: Later) -> Plan {
     }
 }
 
+/// The history of [`replaced_in_the_last_block`] under the recovery sequence `later`: D answers C's fill missing,
+/// each later start opens and serves what D's last sweep served, ahead of its reservation and behind it, each
+/// records its suffix, and the history's rules hold over the four tenures.
+fn later_starts_serve_what_d_served(later: Later) {
+    let (name, shown) = seen(replaced_in_the_last_block(later));
+    let d = last_sweep(&name, &shown.d);
+    assert!(
+        d.1.contains(&FILLED),
+        "premise: D answers C's fill missing: {name}"
+    );
+    for (start, tenured) in shown.later.iter().enumerate() {
+        assert!(
+            !tenured.sweeps.is_empty(),
+            "premise: the tenure serves: {name}"
+        );
+        for (sweep, swept) in tenured.sweeps.iter().enumerate() {
+            assert_eq!(
+                (tenured.outcome, (&swept.hits, &swept.missed)),
+                (MetadataOutcome::Open, d),
+                "each later start serves what D served (Plant::OpenTail fails here): start {start} sweep \
+                 {sweep}: {name}"
+            );
+        }
+    }
+    assert_eq!(
+        shown.opens,
+        [Ok(true), Ok(true)],
+        "each later tenure certifies the ends of its load and records its suffix: {name}"
+    );
+    assert_eq!(
+        shown.judged,
+        Ok(4),
+        "the history's rules hold over the four tenures: {name}"
+    );
+}
+
 #[test]
 fn a_later_start_applies_no_block_of_a_closed_suffix_whose_first_blocks_read_whole_again() {
     for later in LATERS {
-        let (name, shown) = seen(replaced_in_the_last_block(later));
-        let d = last_sweep(&name, &shown.d);
-        assert!(
-            d.1.contains(&FILLED),
-            "premise: D answers C's fill missing: {name}"
-        );
-        for tenured in &shown.later {
-            assert_eq!(
-                (tenured.outcome, last_sweep(&name, tenured)),
-                (MetadataOutcome::Open, d),
-                "each later start serves what D served: {name}"
-            );
-        }
-        assert_eq!(
-            shown.opens,
-            [Ok(true), Ok(true)],
-            "each later tenure certifies the ends of its load and records its suffix: {name}"
-        );
-        assert_eq!(
-            shown.judged,
-            Ok(4),
-            "the history's rules hold over the four tenures: {name}"
-        );
+        later_starts_serve_what_d_served(later);
     }
+}
+
+/// The two sides of a failed comparison of a later start's last sweep with D's, as the assertion prints them.
+fn sides(later: (&Hits, &[u8]), d: (&Hits, &[u8])) -> String {
+    let open = MetadataOutcome::Open;
+    format!("\n  left: {:?}\n right: {:?}", (open, later), (open, d))
 }
 
 #[test]
 fn control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer_replaced() {
-    DELTA_REPLAY_PLANT.with(|plant| plant.set(Some(DeltaReplayPlant::OpenTail)));
-    let (name, shown) = seen(replaced_in_the_last_block(Later::OwnerRestartTwice));
-    DELTA_REPLAY_PLANT.with(|plant| plant.set(None));
-    let first = (FILLED, u64::from(FILLED));
+    let failed = failure_under(DeltaReplayPlant::OpenTail, || {
+        later_starts_serve_what_d_served(Later::OwnerRestartTwice);
+    });
     assert!(
-        last_sweep(&name, &shown.later[0]).0.contains(&first),
-        "the later start serves the first publication of C's fill, whose acknowledged REPLACE stands in the \
-         block that still fails (Plant::OpenTail fails here): {name}"
+        failed.contains(
+            "each later start serves what D served (Plant::OpenTail fails here): start 0 sweep 0: "
+        ),
+        "the first later start fails the witness's comparison with what D served on its first sweep, the \
+         one ahead of its reservation: {failed}"
     );
-    assert_eq!(
-        shown.opens[0],
-        Err("Store(Successor(Ancestry))".to_string()),
-        "the record refuses the certified end that the planted load raised behind D's suffix: {name}"
+    let replacement = (REPLACED, relabelled(REPLACED, REPLACEMENT_VERSION).0);
+    let mut stale = vec![replacement];
+    stale.extend(firsts(&[3, 4, BELOW_THE_END, 6, FILLED]));
+    let d = firsts(&[REPLACED, 3, 4, BELOW_THE_END, 6]);
+    let read = sides((&stale, &[IN_CHECKPOINT]), (&d, &[IN_CHECKPOINT, FILLED]));
+    assert!(
+        failed.contains(&read),
+        "D answers C's fill missing, and the later start serves the fill's first publication, whose \
+         acknowledged REPLACE stands in the block that still fails, and the replacement the block that reads \
+         whole again holds: {read}: {failed}"
+    );
+    assert!(
+        failed.contains("| opens [Err(\"Store(Successor(Ancestry))\"), "),
+        "the record refuses the certified end that the planted load raised behind D's suffix: {failed}"
+    );
+}
+
+/// The history in which every failed block reads whole again behind D, run once under the replay's planted
+/// `OpenTail`: the first later start applies C's fill and C's REPLACE, and the history fails at its assertion of
+/// what each tenure behind the failed blocks serves.
+#[test]
+fn control_with_the_closed_suffix_read_a_later_start_applies_the_failed_blocks_that_read_whole_again()
+ {
+    let failed = failure_under(DeltaReplayPlant::OpenTail, || {
+        each_tenure_serves_what_d_served(BASE);
+    });
+    let replacement = (REPLACED, relabelled(REPLACED, REPLACEMENT_VERSION).0);
+    let mut stale = vec![replacement];
+    stale.extend(firsts(&[3, 4, BELOW_THE_END, 6, FILLED]));
+    let d = firsts(&[REPLACED, 3, 4, BELOW_THE_END, 6]);
+    let read = sides((&stale, &[IN_CHECKPOINT]), (&d, &[IN_CHECKPOINT, FILLED]));
+    assert!(
+        failed.contains("each tenure behind the failed blocks serves what D served")
+            && failed.contains(&read),
+        "the first later start serves C's fill and C's replacement, which D answered missing and by its first \
+         publication: {read}: {failed}"
+    );
+    assert!(
+        failed.contains("| opens [Err(\"Store(Successor(Ancestry))\"), "),
+        "the record refuses the certified end that the planted load raised behind D's suffix: {failed}"
     );
 }
