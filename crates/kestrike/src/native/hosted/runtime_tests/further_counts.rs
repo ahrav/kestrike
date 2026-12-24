@@ -12,7 +12,9 @@ use std::time::Instant;
 
 use super::super::handle::{Counters, Handle, Recoveries, Shell};
 use super::super::runtime::{PLANT, Plant, spawn};
-use super::port_counts::{Recovery, SIX, clock, over_mock_port, over_watched_mock_port};
+use super::port_counts::{
+    Recovery, SIX, clock, over_mock_port, over_watched_mock_port, seven, six,
+};
 use super::{
     Custody, Gate, KEY, PROMPT, Scripted, WORD_ONLY, dark_start, get, link_config, link_heard,
     link_up, put, two_invalidates_meet_a_frame_set_aside,
@@ -408,52 +410,90 @@ fn the_port_s_two_read_absent_and_the_driver_s_two_stand_where_no_datagram_cross
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// One row of the table of snapshots taken inside a recovery: how the port comes to recover, the turn whose service runs the recovery, and the four as a call reads them inside that recovery's restart.
-type Inside = (Recovery, u32, Four);
+/// One row of the table of snapshots taken inside a recovery: how the port comes to recover, the turn whose service runs the recovery, whether a call ahead of the first turn asks a read of the port, and the four as a call reads them inside that recovery's restart.
+type Inside = (Recovery, u32, bool, Four);
 
-/// A snapshot taken while a recovery of the port runs holds the turn's report beside the port's two as the look before left them, and the recovery shows behind the look that follows it. Over the mock port a call reads the counters from inside the restart stage of a recovery, where the polling thread stands behind its turn's publication and ahead of its look:
+/// The instant the case of the snapshots inside a recovery scripts the runtime's clock at, in the row that asks a read of the port.
+const READ_US: u64 = 5_000_000;
+
+/// A snapshot taken while a recovery of the port runs holds the turn's report beside the port's two and the port's seven as the look before left them, and the recovery shows behind the look that follows it. Over the mock port a call reads the counters from inside the restart stage of a recovery, where the polling thread stands behind its turn's publication and ahead of its look:
 ///
 /// - A reset that the port announces at its first service is recovered behind the first turn. Inside it the driver's two stand, which the first turn's report wrote where all four read absent ahead of that turn, and the port's two read absent: no look has written them yet, over a port as over a transport with none.
 /// - A reset announced behind the first turn is recovered behind the second. Inside it the port's two read zero and zero, as the first look wrote them.
+/// - A call ahead of the first turn leaves a note, and the first turn's look reads the port: the snapshot behind that look holds the six counts as the mock port gives them and the instant of their read. The port's prepare refuses each frame, so the second turn's poll, which sends the client's opening frame, fails where the first turn's poll failed nothing, and a reset announced behind the first turn is recovered behind the second. Inside that recovery the driver's two are the second turn's, one failed poll with the prepare's number; the port's two read zero and zero; and each of the seven reads as the snapshot behind the first look read it.
 ///
-/// Behind the look of either recovery's turn the port's two read one and one.
+/// In every row the seven read inside the recovery as the snapshot ahead of the recovery's turn read them. Behind the look of the recovery's turn the port's two read one and one and all seven read absent.
 ///
-/// The case rejects a look made ahead of the port's service, whose first row reads zero and zero inside the recovery; a board that writes ahead of the first look, whose port's two stand ahead of the first turn; and a snapshot that reads the transport's own counts, which reads one recovery begun and none that left the link up inside the restart.
+/// The case rejects an end of the seven written ahead of the port's service or inside the recovery, whose third row reads the seven absent inside the recovery; a report written behind the port's service, whose first and third rows read inside the recovery the driver's two of the turn before; a look made ahead of the port's service, whose first row reads zero and zero inside the recovery; a board that writes ahead of the first look, whose port's two stand ahead of the first turn; and a snapshot that reads the transport's own counts, which reads one recovery begun and none that left the link up inside the restart.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_snapshot_inside_a_recovery_holds_the_turn_s_report_beside_the_port_s_two_of_the_look_before() {
-    let rows: [Inside; 2] = [
-        (|port| port.reset = true, 1, (Some(0), None, None, None)),
-        (|_| {}, 2, (Some(0), None, Some(0), Some(0))),
+    let refusing: Recovery = |port| {
+        port.prepare = 0;
+        port.prepare_error = libc::ENOTSUP;
+    };
+    let failed = (Some(1), Some(Some(libc::ENOTSUP)), Some(0), Some(0));
+    let rows: [Inside; 3] = [
+        (
+            |port| port.reset = true,
+            1,
+            false,
+            (Some(0), None, None, None),
+        ),
+        (|_| {}, 2, false, (Some(0), None, Some(0), Some(0))),
+        (refusing, 2, true, failed),
     ];
-    for (at, (recovery, recovers, expected)) in rows.into_iter().enumerate() {
+    for (at, (recovery, recovers, asks, expected)) in rows.into_iter().enumerate() {
         let kept: Rc<OnceCell<Handle>> = Rc::default();
-        let inside: Rc<Cell<Option<Four>>> = Rc::default();
+        let inside: Rc<Cell<Option<Counters>>> = Rc::default();
         let (held, seen) = (Rc::clone(&kept), Rc::clone(&inside));
         let port = move |port: &mut MockPort| {
             recovery(port);
             // The restart stage of a recovery: the polling thread stands inside the port's service.
             port.before_restart = Some(Box::new(move || {
-                seen.set(held.get().map(|handle| four(&handle.counters())));
+                seen.set(held.get().map(Handle::counters));
             }));
         };
+        // The snapshot ahead of the recovery's turn: ahead of the first turn, or behind the first turn's look.
+        let before = Cell::new(None);
         let keep = |handle: &Handle| {
-            let ahead = four(&handle.counters_unnoted());
-            assert_eq!(ahead, (None, None, None, None), "row {at}: ahead");
+            let ahead = handle.counters_unnoted();
+            assert_eq!(four(&ahead), (None, None, None, None), "row {at}: ahead");
+            before.set(Some(ahead));
+            if asks {
+                clock(READ_US);
+                let _ = handle.counters();
+            }
             assert!(kept.set(handle.clone()).is_ok(), "row {at}: one body");
         };
         let step = |script: &Counted, handle: &Handle, turn: u32| {
             if turn < recovers {
                 assert_eq!(inside.get(), None, "row {at}: no recovery ran yet");
+                let first = handle.counters_unnoted();
+                let none_yet = (Some(0), None, Some(0), Some(0));
+                assert_eq!(four(&first), none_yet, "row {at}: turn {turn}");
+                let mut read = [asks.then_some(READ_US); 7];
+                read[..6].copy_from_slice(&if asks { six(SIX) } else { [None; 6] });
+                assert_eq!(seven(&first), read, "row {at}: behind the first look");
+                before.set(Some(first));
                 script.reset.set(true);
                 return true;
             }
-            assert_eq!(inside.get(), Some(expected), "row {at}: inside");
-            let behind = four(&handle.counters());
-            assert_eq!(behind, (Some(0), None, Some(1), Some(1)), "row {at}");
+            let before = before
+                .get()
+                .expect("a snapshot ahead of the recovery's turn");
+            let inside = inside.get();
+            let counted = inside.as_ref().map(four);
+            assert_eq!(counted, Some(expected), "row {at}: inside");
+            let read = inside.as_ref().map(seven);
+            assert_eq!(read, Some(seven(&before)), "row {at}: the seven inside");
+            let behind = handle.counters();
+            let (polls, last, ..) = expected;
+            assert_eq!(four(&behind), (polls, last, Some(1), Some(1)), "row {at}");
+            assert_eq!(seven(&behind), [None; 7], "row {at}: the seven behind");
             false
         };
         let (link, report) = over_watched_mock_port(SIX, port, mock::watch(), keep, step);
