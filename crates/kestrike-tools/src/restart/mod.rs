@@ -562,14 +562,8 @@ pub(crate) fn rerun_failed(
 /// [`reported`].
 #[cfg(target_os = "linux")]
 pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
-    if std::env::var_os(QUIETED).is_some() {
-        return;
-    }
     let mut child = Command::new(std::env::current_exe().expect("the test executable"));
-    child
-        .args([filter, "--skip", own])
-        .env_remove(CAPTURE)
-        .env(QUIETED, own);
+    child.args([filter, "--skip", own]).env_remove(CAPTURE);
     let output = bounded(child, RERUN);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -671,23 +665,6 @@ fn a_run_is_quiet_only_where_it_passes_with_one_summary_and_no_failed_result_lin
 
 #[cfg(target_os = "linux")]
 const CAPTURE: &str = "RUST_TEST_NOCAPTURE";
-
-#[cfg(target_os = "linux")]
-const QUIETED: &str = "KESTRIKE_RESTART_QUIET";
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_quiet_in_the_child_of_a_quiet_starts_no_child_of_its_own() {
-    const START: &str = "KESTRIKE_RESTART_NESTED_QUIET";
-    const NAME: &str = "a_quiet_in_the_child_of_a_quiet_starts_no_child_of_its_own";
-    if started_again(START).is_some() {
-        quiet("restart::no_case_has_this_name", NAME, &["restart::absent"]);
-        return;
-    }
-    let mut launcher = Command::new(std::env::current_exe().expect("the test executable"));
-    launcher.env(QUIETED, NAME);
-    rerun(launcher, module_path!(), NAME, START);
-}
 
 #[cfg(target_os = "linux")]
 fn reran(
