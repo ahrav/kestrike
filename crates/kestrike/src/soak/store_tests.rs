@@ -5193,6 +5193,46 @@ fn a_failed_lookup_of_the_log_s_user_in_a_reset_s_look_is_no_guard_of_the_plan()
     remove(&state);
 }
 
+/// With a version-4 watermark, the reset refuses the plan for `page-1-0` before the first removal.
+#[test]
+fn a_watermark_of_an_unread_version_is_no_guard_of_a_reset_s_plan() {
+    let rows: [(&str, fn(&[u8]) -> Vec<u8>, bool); 2] = [
+        ("reset-plan-unread", |own| under_version(own, 4), false),
+        (
+            "reset-plan-torn",
+            |own| {
+                let mut torn = own.to_vec();
+                torn[70] ^= 1;
+                torn
+            },
+            true,
+        ),
+    ];
+    for (case, planted, guards) in rows {
+        let (state, mut lock) = shardless(case);
+        let store = state.join(STORE_DIR);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let watermark = store.join("watermark");
+        let planted = planted(&fs::read(&watermark).unwrap());
+        fs::write(&watermark, &planted).unwrap();
+        plant_first_page(&store, &[0xff; 64], 0o600);
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        let refused_for_the_page = ended.is_err_and(|line| {
+            line.contains("its first coverage page \"page-1-0\"")
+                && line.contains("so nothing is removed")
+        });
+        let stands = fs::read(&watermark).is_ok_and(|bytes| bytes == planted);
+        drop(lock);
+        remove(&state);
+        assert_eq!(
+            (refused_for_the_page, removal, stands),
+            (!guards, guards, true),
+            "{case}: (the look refuses the plan for the page, the reset reached a removal, the watermark holds \
+             its bytes)"
+        );
+    }
+}
+
 /// For the watermark's staging entry the reset's look restates the rule by which the sweep of an open keeps
 /// or removes it (`staging_kept` of `unguarded`), and this case holds the two to each other on ten images
 /// of the store directory. On nine, the look over the store's own listing, with the load it makes of the log

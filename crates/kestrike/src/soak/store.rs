@@ -2027,7 +2027,9 @@ fn unguarded(
         held.is_some_and(|held| held.nlink() > 1)
             || match loaded {
                 Ok(marked) => *marked,
-                Err(error) => error.kind() == io::ErrorKind::InvalidData,
+                Err(error) => {
+                    error.kind() == io::ErrorKind::InvalidData && UnreadFormat::of(error).is_none()
+                }
             }
     });
     if kept {
