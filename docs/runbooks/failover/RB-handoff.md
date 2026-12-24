@@ -732,7 +732,8 @@
   host, or for the live named standby alone; the attach stays live with no end from that rule. An attach with
   no enrolled pair that binds no instance is ended once it is in the planner's stuck set, with the instance
   `{directory_file}` lists for its host bound to it, where no attach or ended entry of the record binds that
-  instance (`Zone::ends`; [RB-attach-slots](RB-attach-slots.md) states the refusal). At `E = 0` no host is
+  instance and the volume's attachment listing admits the directory's rows (`Zone::ends`;
+  [RB-attach-slots](RB-attach-slots.md) states the refusal). At `E = 0` no host is
   designated: `Reconciler::designate` refuses a record with no attempt. The draining host the record already
   names standby keeps that role and its census entry while it holds a live attach. On this tree those steps are
   behind `StandbyGate`. One

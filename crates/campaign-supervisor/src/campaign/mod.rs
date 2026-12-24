@@ -48,6 +48,7 @@ pub use configuration::configure;
 pub use error::Error;
 pub use findings::{dispose, findings};
 pub use freeze::Request;
+pub(crate) use freeze::assignable;
 pub use report::report;
 pub use show::show;
 pub use status::status;

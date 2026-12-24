@@ -1,0 +1,81 @@
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use crate::config::load;
+use crate::fixture::Scratch;
+use crate::state::LockedState;
+use crate::status::{JSON, SEALED};
+
+fn configured(scratch: &Scratch, edit: impl FnOnce(&mut serde_json::Value, &Path)) -> PathBuf {
+    let state = scratch.path().join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    scratch.config(|config| edit(config, &state))
+}
+
+fn refusal(field: &str, state: &Path) -> String {
+    format!(
+        "configuration field {field:?}: its file stands in the state directory {}, which the service writes",
+        state.display()
+    )
+}
+
+#[test]
+fn a_directory_file_and_a_key_file_under_the_names_a_publish_replaces_are_refused() {
+    let scratch = Scratch::new("aliased-publish");
+    let link = scratch.path().join("link.json");
+    let path = configured(&scratch, |config, state| {
+        config["directory"] = json!(link);
+        config["status_key"] = json!(state.join(SEALED));
+    });
+    let state = scratch.path().join("state");
+    let outside = scratch.path().join("directory.json");
+    symlink(&outside, &link).unwrap();
+    fs::rename(scratch.path().join("status.key"), state.join(SEALED)).unwrap();
+    let service = load(&path).expect("each input passes its own checks");
+    let locked = LockedState::open(&state).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("status_key", &state));
+
+    fs::rename(&outside, state.join(JSON)).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(state.join(JSON), &link).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("directory", &state));
+}
+
+#[test]
+fn a_link_in_the_state_directory_to_a_file_outside_it_is_refused_and_stands() {
+    let scratch = Scratch::new("aliased-link");
+    let path = configured(&scratch, |config, state| {
+        config["directory"] = json!(state.join(JSON));
+    });
+    let state = scratch.path().join("state");
+    let outside = scratch.path().join("directory.json");
+    symlink(&outside, state.join(JSON)).unwrap();
+    let service = load(&path).expect("the link resolves to a valid directory file");
+    let locked = LockedState::open(&state).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("directory", &state));
+    assert_eq!(fs::read_link(state.join(JSON)).unwrap(), outside);
+}
+
+#[test]
+fn a_key_file_under_the_staged_watermark_s_name_is_refused_ahead_of_the_sweep_and_stays() {
+    let scratch = Scratch::new("aliased-init");
+    let path = configured(&scratch, |config, state| {
+        config["status_key"] = json!(state.join("watermark.tmp"));
+    });
+    let state = scratch.path().join("state");
+    let key = state.join("watermark.tmp");
+    fs::rename(scratch.path().join("status.key"), &key).unwrap();
+    let before = fs::read(&key).unwrap();
+    let service = load(&path).unwrap();
+    let locked = LockedState::create(service.state()).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("status_key", &state));
+    assert_eq!(fs::read(&key).unwrap(), before);
+}
