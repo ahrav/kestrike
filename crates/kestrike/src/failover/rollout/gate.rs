@@ -1640,7 +1640,11 @@ impl Gate {
                 }
                 for (shard, (before, marked)) in kept {
                     let replaced = self.owners.insert(shard, before) != Some(before);
-                    if let Some(read) = self.kept.get_mut(&shard).filter(|_| replaced) {
+                    if let Some(read) = self
+                        .kept
+                        .get_mut(&shard)
+                        .filter(|_| replaced || !self.seeded)
+                    {
                         *read = before;
                     }
                     if marked {
@@ -2249,7 +2253,7 @@ impl Gate {
             let tenure = (record.owner, record.generation, record.attempts);
             match self.kept.get_mut(&fact.shard) {
                 Some(read) => {
-                    if taken.is_none_or(|taken| !taken.contains(&fact.shard)) {
+                    if taken.is_some_and(|taken| !taken.contains(&fact.shard)) {
                         *read = tenure;
                     }
                 }
@@ -2566,8 +2570,8 @@ impl Gate {
                 continue;
             };
             let source = (action.host, generation, attempts);
-            let known = (self.owners.get(&shard))
-                .is_none_or(|&before| before.0 == record.owner || before == source);
+            let known = (self.held(shard))
+                .is_none_or(|before| before.0 == record.owner || before == source);
             if known {
                 self.consume(shard);
                 let tenure = (record.owner, record.generation, record.attempts);

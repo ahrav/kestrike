@@ -3256,3 +3256,132 @@ fn a_refusal_beside_another_owner_on_one_refused_tick_halts_behind_the_resume() 
         "tick 8: one further resume ends that halt"
     );
 }
+
+#[test]
+fn a_handoff_from_a_tenure_read_beside_an_older_kept_baseline_verifies_with_no_takeover() {
+    use super::rules::logged_transfer;
+    for record_first in [false, true] {
+        let mut world = World::new();
+        let mut replaced = gate();
+        let command = handoff(&world, 2, 8);
+        let other = tick(&mut replaced, &mut world, vec![command]).admitted;
+        assert_eq!(
+            pairs(&other),
+            [(2, 2)],
+            "tick 1: a handoff of shard 2 keeps the gate engaged"
+        );
+        let earlier = world.records[&shard(1)];
+        world.later(1);
+        world.omitted.push(shard(1));
+        tick(&mut replaced, &mut world, Vec::new());
+        world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+        let renewed = serving_entry(&world.records[&shard(1)]);
+        world.entries.insert(shard(1), renewed);
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        world.inputs.store_alarm = false;
+        world.omitted.clear();
+        world.later(1);
+        tick(&mut replaced, &mut world, Vec::new());
+        let baseline = Kept {
+            shard: shard(1),
+            owner: earlier.owner,
+            generation: earlier.generation,
+            attempts: earlier.attempts,
+            marked: true,
+        };
+        let held: Vec<Kept> = (replaced.kept())
+            .filter(|kept| kept.shard == shard(1))
+            .collect();
+        assert_eq!(
+            (read(&halted), held),
+            (ALARMED, vec![baseline]),
+            "ticks 1 to 4, record first {record_first}: the gate lists shard 1 under host 1, omits it \
+             while host 1 renews its tenure one attempt higher and the store alarm latches, and lists \
+             it again under host 1 at that attempt. The kept baseline stays host 1 at the first attempt"
+        );
+        let row = logged_transfer(&world, 7, 1);
+        let left = departed(world.entries[&shard(1)], row.id);
+        let mut gate = Gate::succeeding(bounds(), &replaced);
+        assert_eq!(
+            gate.rebuild([other[0], row], [], [], None, world.now_us),
+            Ok(())
+        );
+        if record_first {
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            record.owner = host(3);
+            record.attempts += 1;
+            world.later(1);
+            tick(&mut gate, &mut world, Vec::new());
+            world.departed.push((host(1), left));
+            target_recovered(&mut world);
+        } else {
+            world.complete(&row);
+        }
+        world.later(20);
+        let verified = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (
+                read(&verified),
+                pairs(&unreleased_rows(&gate)),
+                recorded(&gate)
+            ),
+            (ALARMED, vec![(2, 2)], vec![(host(3), false)]),
+            "record first {record_first}: behind a reopen whose log holds a handoff of shard 1 from \
+             host 1 at the renewed attempt, the handoff completes with its exit and its target's \
+             lineage recovery. It left the tenure the gate read beside the kept baseline, so it \
+             verifies and the gate records host 3"
+        );
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (read(&resumed), gate.halt()),
+            (WAITING, None),
+            "record first {record_first}: a resume reads no takeover"
+        );
+    }
+}
+
+#[test]
+fn a_first_rebuild_compares_the_handed_owner_behind_ticks_of_the_same_gate() {
+    use super::rules::logged_transfer;
+    let mut world = World::new();
+    let first = world.records[&shard(1)];
+    let handed = Kept {
+        shard: shard(1),
+        owner: first.owner,
+        generation: first.generation,
+        attempts: first.attempts,
+        marked: false,
+    };
+    let mut gate = Gate::new(bounds());
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    world.omitted.push(shard(1));
+    tick(&mut gate, &mut world, Vec::new());
+    world.omitted.clear();
+    world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+    world.later(1);
+    let waiting = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&waiting),
+        (State::Held, Some(Reason::Rebuilding)),
+        "ticks 1 to 3: ahead of its first rebuild the gate lists shard 1 under host 1, omits it, and \
+         lists it under host 1 one attempt higher"
+    );
+    let row = logged_transfer(&world, 7, 1);
+    assert_eq!(
+        gate.rebuild([row], [], [handed], None, world.now_us),
+        Ok(())
+    );
+    named_owner(&mut world, 3, 1);
+    world.later(1);
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&listed),
+        TAKEOVER,
+        "tick 4: the rebuild hands host 1 at the attempt of tick 1 and a handoff logged one attempt \
+         higher, and the record names host 3. The handoff left another tenure than the handed one"
+    );
+}
