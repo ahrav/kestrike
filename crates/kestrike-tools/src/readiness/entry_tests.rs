@@ -2517,6 +2517,9 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
         ("### Step A: Act", 27, "'### Step A: Act'"),
         ("### step 2: Act", 27, "'### step 2: Act'"),
         ("#### Step 2: Act", 27, "'#### Step 2: Act'"),
+        ("## Step 2: Restore", 27, "'## Step 2: Restore'"),
+        ("# Step 2: Restore", 27, "'# Step 2: Restore'"),
+        ("### S**te**p 2: Act", 27, "'### S**te**p 2: Act'"),
         ("### Step-down of a host", 27, "'### Step-down of a host'"),
         ("<!--\n### Step 2: Act\n-->", 28, "'### Step 2: Act'"),
         ("```\n### Step 9: Example\n```", 28, "'### Step 9: Example'"),
@@ -2529,6 +2532,8 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
     assert_eq!(limited, Ok(false));
     let noted = page("<!-- a note -->\n\n```\ncommand\n```\n\n### Before step 2");
     assert_eq!(plain(&noted), Ok(false));
+    let linked = page("See [step 1](#step-1-read) and [the next](RB-x.md#step-2-act).\n\n## Steps");
+    assert_eq!(plain(&linked), Ok(false));
     let fenced = page("```\ncommand\n```\n\n### Step 2: Act");
     let both = ["step-1-read", "step-2-act"];
     assert_eq!(
@@ -2651,6 +2656,9 @@ fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank(
         " | Status | VERIFIED |",
         "Status | VERIFIED",
         "| Status | VERIFIED | x |",
+        "| Status | VERIFIED\u{b} |",
+        "| Status |\u{c}VERIFIED |",
+        "|\u{b}Status\u{c}| VERIFIED |",
     ] {
         page_refused(&planted, [STATUS_ROW, row], "VERIFIED", "DRAFT");
     }
@@ -2662,6 +2670,8 @@ fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank(
         " \t\n| Status | VERIFIED |",
         "~~~\n| Status | VERIFIED |\n~~~",
         "   ```\n| Status | VERIFIED |\n   ```",
+        "## Next\n| Status | VERIFIED |",
+        "## Next\n| Row | Content |\n| --- | --- |\n| Status | VERIFIED |",
     ] {
         let read = paged(&planted, [STATUS_ROW, rows], "DRAFT");
         assert_eq!(read, Ok(None), "{rows:?}");

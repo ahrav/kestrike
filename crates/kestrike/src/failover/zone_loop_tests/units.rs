@@ -70,6 +70,7 @@ fn reserved_standby(limit: u32, other_needs: bool) -> (Held, Host, Entry) {
     config.attach_stuck_us = STUCK_TICKS as u64 * 10 * S;
     config.enroll_inflight_max = limit;
     let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(80, Cell::designated);
     let standby = cell.shard(1).standby.unwrap();
     release_named(&mut cell, 1, standby);
