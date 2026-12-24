@@ -1357,11 +1357,24 @@ pub(super) fn hosted_start(
     latch: &'static AtomicBool,
     prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
+    hosted_start_observed(config, latch, prepare, || Box::new(()))
+}
+
+/// [`hosted_start`] whose rig holds the observer `observer` gives. `observer`
+/// runs on the polling thread as the last statement of the rig's build,
+/// behind `prepare` and every allocation of that build, so what it arms is
+/// met by the first thing the start does behind its rig.
+pub(super) fn hosted_start_observed(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+    observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
     hosted::runtime::start_over(config, reserve, move |_| {
         let process = Process::under(latch);
         let between = prepare(&process.script);
-        Ok(hosted::runtime::Rig {
+        let mut rig = hosted::runtime::Rig {
             stages: process.stages,
             platform: TestPlatform::heap(4096),
             supervisor: process.supervisor,
@@ -1373,7 +1386,9 @@ pub(super) fn hosted_start(
             hold: None,
             between,
             crossed: Box::new(|_, _| {}),
-        })
+        };
+        rig.observer = observer();
+        Ok(rig)
     })
 }
 

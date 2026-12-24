@@ -14,7 +14,7 @@ use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{
-    self, hosted_public_start, hosted_start, process_latch, run_in_scratch,
+    self, hosted_public_start, hosted_start, hosted_start_observed, process_latch, run_in_scratch,
 };
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
@@ -26,9 +26,9 @@ use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
-    Failure, OnLoan, PLANT, Parts, Plant, Polling, PollingRoom, Reserved, Rig, Runtime, Silent,
-    Stage, StageRefusal, StartError, StopReport, Wire, native, placed, reserved, returned, serve,
-    source_slots, spawn, start_over,
+    Failure, Observer, OnLoan, PLANT, Parts, Plant, Polling, PollingRoom, Reserved, Rig, Runtime,
+    Silent, Stage, StageRefusal, StartError, StopReport, Wire, native, placed, reserved, returned,
+    serve, source_slots, spawn, start_over,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -912,11 +912,21 @@ fn a_held_start_reads_started_to_a_second_and_dropped_leaves_a_later_start_free(
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The blocks a start reserves on its calling thread ahead of its polling thread, counted by hand from what grows with the entries: four of the polling side, its driven records, its list of the driven entries, a turn's work and a turn's reports; and six of the request driver's table, the operation records, the free IDs, the occupied words, the waiting queue, and the heads and the links of the index of sent pending invalidates.
+/// The blocks a start reserves on its calling thread ahead of its polling thread, counted by hand. Ten grow with the entries: four of the polling side, its driven records, its list of the driven entries, a turn's work and a turn's reports; and six of the request driver's table, the operation records, the free IDs, the occupied words, the waiting queue, and the heads and the links of the index of sent pending invalidates. Five grow with the client's request slots: the release board's counts and the words of its marks, and the engine's request table's records, its free IDs and its one peer's counts.
 #[cfg(debug_assertions)]
-const RESERVATIONS: usize = 10;
+const RESERVATIONS: usize = 15;
 
-/// A start whose storage the allocator refuses is refused as its configuration's, naming `entries`, ahead of its polling thread and of every stage, and leaves the process's start unspent. Each of the start's ten reservations is refused in turn by the allocator's scripted refusal, armed where the start's first half takes its reservation of the process's one environment, so the calls it lets through are the storage's own: the first half returns the refusal, which fired once, and keeps nothing, by the calling thread's live bytes. With ten calls let through, the first half holds its start and no refusal fired, so the ten are every allocation the first half makes behind its reservation. A refused start then goes through both halves over a rig that counts its builds, and no polling thread built one. Behind all of them a start of the same process comes up, and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
+/// The field a start's refusal names where the allocator refuses its reservation `passed`, in the order the first half makes them: `entries` for the ten that grow with the entries, and `clients.caps` for the five behind them, which grow with the client's request slots.
+#[cfg(debug_assertions)]
+fn grows_with(passed: usize) -> &'static str {
+    if passed < 10 {
+        "entries"
+    } else {
+        "clients.caps"
+    }
+}
+
+/// A start whose storage the allocator refuses is refused as its configuration's, naming the count the refused block grows with, ahead of its polling thread and of every stage, and leaves the process's start unspent. Each of the start's fifteen reservations is refused in turn by the allocator's scripted refusal, armed where the start's first half takes its reservation of the process's one environment, so the calls it lets through are the storage's own: the first half returns the refusal, which fired once, and keeps nothing, by the calling thread's live bytes. With fifteen calls let through, the first half holds its start and no refusal fired, so the fifteen are every allocation the first half makes behind its reservation. A refused start then goes through both halves over a rig that counts its builds, and no polling thread built one. Behind all of them a start of the same process comes up, and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
 ///
 /// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the process inside the case; a block reserved behind the thread's spawn, whose refusal no first half returns; a refusal that keeps the process's reservation, behind which the next first half reads `Started`; and a refusal of another kind or field.
 #[cfg(debug_assertions)]
@@ -947,7 +957,14 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
         let held = reserved(config(), reserve(passed));
         let fired = crate::instrument::refusals() - fired;
         let refused = held.err();
-        assert_eq!(refused, unreserved, "reservation {passed}");
+        let named = refused.as_ref().map(|refused| match refused {
+            StartError::Config(kind) => kind.field(),
+            _ => "no refusal of the configuration",
+        });
+        assert_eq!(named, Some(grows_with(passed)), "reservation {passed}");
+        if passed < 10 {
+            assert_eq!(refused, unreserved, "reservation {passed}");
+        }
         assert_eq!(
             fired, 1,
             "reservation {passed}: the refusal met the start's storage"
@@ -958,7 +975,7 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
     let fired = crate::instrument::refusals();
     let held = reserved(config(), reserve(RESERVATIONS));
     let fired = crate::instrument::refusals() - fired;
-    assert_eq!(fired, 0, "the first half makes ten reservations");
+    assert_eq!(fired, 0, "the first half makes fifteen reservations");
     assert!(
         held.is_ok(),
         "with every reservation granted the start is held"
@@ -985,28 +1002,35 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The bytes a start of `entries` entries has its polling thread ask the allocator for, from the build of that thread's rig, ahead of every stage, to its first hook between two turns, behind the body's whole build and its first turn. The start runs over the scripted stages with no owner reachable and is stopped behind the reading.
-fn polling_thread_bytes(entries: u32) -> usize {
+/// What a start's observer notes: the polling thread's count of allocated bytes where a stage of the bring-up completed. The last write stands where the last stage completed, with the port started and ahead of the runtime's body.
+struct Staged(Arc<Mutex<(usize, usize, Option<usize>)>>);
+
+impl Observer for Staged {
+    fn completed(&mut self, _: bringup::Stage) {
+        self.0.lock().unwrap().1 = crate::instrument::allocated_bytes();
+    }
+}
+
+/// The bytes a start from `config` has its polling thread ask the allocator for up to its first hook between two turns, behind the body's whole build and its first turn: first from the build of that thread's rig, ahead of every stage, and then from the completion of the bring-up's last stage, where the port is started. The start runs over the scripted stages with no owner reachable and is stopped behind the reading.
+fn polling_thread_bytes(config: Config) -> [usize; 2] {
     let scene = Scripted::new();
-    let sized = Config {
-        entries,
-        ..config()
-    };
-    let read = Arc::new(Mutex::new((0, None)));
-    let noted = Arc::clone(&read);
-    let started = hosted_start(sized, scene.latch, move |_| {
+    let read = Arc::new(Mutex::new((0, 0, None)));
+    let (noted, staged) = (Arc::clone(&read), Arc::clone(&read));
+    let prepare = move |_: &bringup_tests::Script| -> Box<dyn FnMut(u64)> {
         noted.lock().unwrap().0 = crate::instrument::allocated_bytes();
         Box::new(move |_| {
             let mut read = noted.lock().unwrap();
-            if read.1.is_none() {
-                read.1 = Some(crate::instrument::allocated_bytes());
+            if read.2.is_none() {
+                read.2 = Some(crate::instrument::allocated_bytes());
             }
         })
-    });
+    };
+    let observer = move || -> Box<dyn Observer> { Box::new(Staged(staged)) };
+    let started = hosted_start_observed(config, scene.latch, prepare, observer);
     let runtime = started.expect("the start returned with no owner reachable");
     let waited = Instant::now();
     let first = loop {
-        if let Some(first) = read.lock().unwrap().1 {
+        if let Some(first) = read.lock().unwrap().2 {
             break first;
         }
         assert!(waited.elapsed() < PROMPT, "the polling thread turns");
@@ -1014,7 +1038,8 @@ fn polling_thread_bytes(entries: u32) -> usize {
     };
     let release = runtime.stop().release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
-    first - read.lock().unwrap().0
+    let (rigged, staged, _) = *read.lock().unwrap();
+    [first - rigged, first - staged]
 }
 
 /// What a start's polling thread asks the allocator for does not grow with the entries: from the build of its rig, the first thing that thread does, to its first hook between two turns, behind the bring-up's stages, the body's whole build and a first turn, the thread of a start of 260 entries asks for the bytes the thread of a start of 4 entries asks for, every other value of the two configurations being equal. Two starts of 4 entries read alike, so the count is the configuration's. The room of every block that grows with the entries is the calling thread's to reserve.
@@ -1026,9 +1051,75 @@ fn polling_thread_bytes(entries: u32) -> usize {
 )]
 #[test]
 fn the_polling_thread_asks_the_allocator_for_no_more_as_the_entries_grow() {
-    let few = polling_thread_bytes(4);
-    assert_eq!(polling_thread_bytes(4), few, "two starts of one count");
-    assert_eq!(polling_thread_bytes(260), few, "260 entries beside 4");
+    let sized = |entries: u32| {
+        let sized = Config {
+            entries,
+            ..config()
+        };
+        polling_thread_bytes(sized)[0]
+    };
+    let few = sized(4);
+    assert_eq!(sized(4), few, "two starts of one count");
+    assert_eq!(sized(260), few, "260 entries beside 4");
+}
+
+/// Behind the bring-up's last stage, where the port is started, a start's polling thread asks the allocator for no more as its arena's source buffers grow: from that stage's completion to the thread's first hook between two turns, behind the body's whole build and a first turn, the thread of a start of 8 `ReadResponse` buffers asks for the bytes the thread of a start of 5 asks for, every other value of the two configurations being equal. Two starts of 5 read alike, so the count is the configuration's. The room of the source slots, one for each such buffer, is reserved ahead of every stage.
+///
+/// The case rejects source slots allocated behind the port's start, and a body that drops the room it is handed and allocates its source slots anew: each has the polling thread ask, behind its last stage, for three source slots more at 8 buffers than at 5.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn behind_its_last_stage_the_polling_thread_asks_the_allocator_for_no_more_as_the_source_buffers_grow()
+ {
+    let sourced = |count: u32| {
+        let mut sized = config();
+        for pool in &mut sized.dataplane.pools {
+            if pool.kind == PoolKind::ReadResponse {
+                pool.count = count;
+            }
+        }
+        polling_thread_bytes(sized)[1]
+    };
+    let few = sourced(5);
+    assert_eq!(sourced(5), few, "two starts of one count");
+    assert_eq!(sourced(8), few, "8 source buffers beside 5");
+}
+
+/// A start whose polling thread cannot reserve the room it takes behind its rig is refused as its configuration's, ahead of every stage, and leaves the process's start unspent. The allocator's scripted refusal is armed in the last statement of the rig's build, on the polling thread, so it meets the first reservation that thread makes behind its rig: the room of the source slots, whose refusal names `dataplane.pools`. The scripted stages recorded no step, the thread is joined, and a start of the same process then comes up and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a polling thread that goes on to its claim and its stages with no room reserved: its next allocation, which aborts where the allocator refuses, ends the process inside the case. It rejects a refusal that keeps the process's reservation, behind which the later start reads `Started`, and a refusal that names another field.
+#[cfg(debug_assertions)]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_polling_thread_cannot_reserve_its_room_is_refused_unspent_ahead_of_every_stage() {
+    let scene = Scripted::new();
+    let recorded = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&recorded);
+    let prepare = move |script: &bringup_tests::Script| -> Box<dyn FnMut(u64)> {
+        *kept.lock().unwrap() = Some(Arc::clone(&script.counted));
+        Box::new(|_| {})
+    };
+    let armed = || -> Box<dyn Observer> {
+        crate::instrument::refuse_after(0);
+        Box::new(())
+    };
+    let refused = hosted_start_observed(config(), scene.latch, prepare, armed).err();
+    let named = refused.as_ref().map(|refused| match refused {
+        StartError::Config(kind) => kind.field(),
+        _ => "no refusal of the configuration",
+    });
+    assert_eq!(named, Some("dataplane.pools"), "{refused:?}");
+    let steps = recorded.lock().unwrap().take();
+    let steps = steps.expect("the polling thread built its rig");
+    assert_eq!(steps.read(), (0, 0), "no stage was called or released");
+    let runtime = dark_start(&scene, None);
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
 }
 
 /// Each block of the room a start reserves has the room its count of entries asks, at 1, 6, 64 and 65 entries, in the order the blocks are reserved: the polling side's driven records and its list of the driven entries, `N` each; a turn's work, `2N`, and its reports, `3N`; the request driver's operation records and free IDs, `N` each; the occupied words, one for each 64 entries begun; the waiting queue, `N`; the buckets of the index of sent pending invalidates, the next power of two at or above `N`; and its links, `N`. The counts are written out by hand.
