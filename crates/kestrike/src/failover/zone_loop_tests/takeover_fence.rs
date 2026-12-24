@@ -28,6 +28,7 @@ fn enrolled(cell: &Cell) -> bool {
 
 pub(super) fn fenced_cell() -> (Cell, Host) {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     cell.run_until(80, enrolled);
     let owner = cell.shard(1).owner;
     (cell, owner)
@@ -69,6 +70,7 @@ fn nominating_at(
         volume,
         tenure: held_tenure(target),
         phase: Some(OwnerPhase::Standby),
+        named: Some(true),
         recovery: Recovery {
             kind: Some(RecoveryKind::Takeover),
             outcome: Some(RecoveryOutcome::Refused),
