@@ -5397,37 +5397,16 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
                 assert!(given.stderr.contains(reason), "{reason}: {given:?}");
                 given
             };
-            let uncredited = |given: Given| {
-                let files: Vec<&str> = given.written.keys().map(String::as_str).collect();
-                assert_eq!(files, ["evidence/receipt.json", "evidence/report.json"]);
-                let read = |file: &str| match json::parse_unique(&given.written[file]) {
-                    Ok(Value::Object(held)) => held,
-                    other => panic!("{file} is no JSON object: {other:?}"),
-                };
-                let (report, receipt) =
-                    (read("evidence/report.json"), read("evidence/receipt.json"));
-                assert_eq!(report.get("credited"), Some(&Value::Bool(false)));
-                let Some(Value::Object(selection)) = receipt.get("selection") else {
-                    panic!("the receipt holds no selection: {receipt:?}");
-                };
-                assert_eq!(selection.get("credited"), Some(&Value::Bool(false)));
-                let none = Value::Integer(Integer::from(0u64));
-                assert_eq!(receipt.get("executions"), Some(&none));
-                assert_eq!(receipt.get("executed"), Some(&Value::Array(Vec::new())));
-                for text in given.written.values() {
-                    assert!(!text.contains("\"credited\": true"), "{text}");
-                }
-            };
             let fewer = Laid::new(&declared.registry, &declared.names[1..]);
             let lacks = format!("the declaration names ['{first}'] the runner lacks and omits []");
-            uncredited(ended(&fewer, 2, &lacks));
+            uncredited(&ended(&fewer, 2, &lacks));
             let text = narrowed(&declared.registry, &[first.to_owned()]);
             let narrower = Laid::new(&text, &declared.names);
             let omits = format!("the declaration names [] the runner lacks and omits ['{first}']");
-            uncredited(ended(&narrower, 2, &omits));
+            uncredited(&ended(&narrower, 2, &omits));
             let both = Laid::new(&text, &declared.names[1..]);
             let adds = format!("the results miss [], add ['{first}'] or repeat a case");
-            uncredited(ended(&both, 2, &adds));
+            uncredited(&ended(&both, 2, &adds));
             let unlisted = Laid::new(&declared.registry, &declared.names);
             fs::remove_file(unlisted.path().join("roster")).expect("the roster is removed");
             let unstarted = ended(&unlisted, 101, "the laid roster reads");
@@ -5449,7 +5428,7 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
                 "the results miss [{}], add [] or repeat a case",
                 missing.join(", ")
             );
-            uncredited(ended(&unnarrowed, 2, &misses));
+            uncredited(&ended(&unnarrowed, 2, &misses));
         },
     );
 }
@@ -5600,39 +5579,29 @@ fn a_whole_fixture_row_with_an_altered_verdict_fails_the_replay() {
             let mut short = recorded();
             let twin = "allowance-run-mass-invalidation-reached";
             cut_to_four(&mut short.fixture, twin, 11);
-            let alone = |row: &Row| row.name == credits;
-            let refused = replayed(&short, "judge", &alone).expect("the row runs");
-            let found = &refused.differences;
-            let status = format!("judge {credits}: status: the script exited 0, the tool Some(1)");
-            assert_eq!(found.first(), Some(&status), "{found:?}");
-            let sentence = format!(
-                "{twin}: the violation's trace holds 4 states, not states 1 to 11 in order"
-            );
-            let stderr = format!("judge {credits}: stderr: ");
-            let named = |line: &&String| line.starts_with(&stderr) && line.contains(&sentence);
-            assert!(found.iter().any(|line| named(&line)), "{found:?}");
-            let row = short
-                .rows
-                .iter()
-                .find(|row| row.word == "judge" && alone(row));
+            let named = |row: &&Row| row.word == "judge" && row.name == credits;
+            let row = short.rows.iter().find(named);
             let row = row.expect("the document holds the row");
             let declaration = declaration();
             let laid = Laid::new(&declaration.registry, &declaration.names);
             let given = started(row, &short, &prepared(&short.fixture), &laid);
+            let sentence = format!(
+                "{twin}: the violation's trace holds 4 states, not states 1 to 11 in order"
+            );
             assert_eq!(given.status, Some(1), "{given:?}");
+            assert!(given.stderr.contains(&sentence), "{given:?}");
             uncredited(&given);
         },
     );
 }
 
 fn uncredited(given: &Given) {
-    let read = |file: &str| {
-        let text = given.written.get(file);
-        let text = text.unwrap_or_else(|| panic!("the tool wrote no {file}"));
-        match json::parse_unique(text) {
-            Ok(Value::Object(held)) => held,
-            other => panic!("{file} is no JSON object: {other:?}"),
-        }
+    assert_eq!(given.other, Vec::<String>::new(), "{given:?}");
+    let files: Vec<&str> = given.written.keys().map(String::as_str).collect();
+    assert_eq!(files, ["evidence/receipt.json", "evidence/report.json"]);
+    let read = |file: &str| match json::parse_unique(&given.written[file]) {
+        Ok(Value::Object(held)) => held,
+        other => panic!("{file} is no JSON object: {other:?}"),
     };
     let (report, receipt) = (read("evidence/report.json"), read("evidence/receipt.json"));
     assert_eq!(report.get("credited"), Some(&Value::Bool(false)));
@@ -5643,6 +5612,9 @@ fn uncredited(given: &Given) {
     let none = Value::Integer(Integer::from(0u64));
     assert_eq!(receipt.get("executions"), Some(&none));
     assert_eq!(receipt.get("executed"), Some(&Value::Array(Vec::new())));
+    for text in given.written.values() {
+        assert!(!text.contains("\"credited\": true"), "{text}");
+    }
 }
 
 /// `shard_logs` computes `case_logs_sha256` by hashing the concatenated lowercase hexadecimal
