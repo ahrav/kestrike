@@ -753,6 +753,77 @@ fn a_marked_stage_stands_where_a_mount_covers_its_log_behind_the_sweep_s_write_b
     );
 }
 
+fn stage_swept_through_a_second_view_of_the_directory(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other, view] = ["store", "other", "view"].map(|dir| root.join(dir));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&view)
+        .map_err(|_| NO_STORE)?;
+    mount_code(&store, &view, c"", libc::MS_BIND)?;
+    let marks = fs::read(log_of(&other)).map_err(|_| NO_STORE)?;
+    let stage = store.join("watermark.tmp");
+    super::staged(&stage, &marks);
+    let built = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let swept = HeldDir::open(&view).map_err(|_| NO_STORE)?;
+    let log = FileLog::in_dir(built.0.as_fd(), "watermark").map_err(|_| NO_STORE)?;
+    let landed = Rc::new(std::cell::Cell::new(Ok(())));
+    let (lands, source, target) = (Rc::clone(&landed), log_of(&other), log_of(&view));
+    crate::storage::store::DECODED.set(Some(Box::new(move || {
+        lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
+    })));
+    let kept = log.swept(swept.0.as_fd());
+    let ran = crate::storage::store::DECODED.take().is_none();
+    landed.get()?;
+    let covered = |dir: &Path| {
+        let (held, log) = (HeldDir::open(dir), fs::metadata(log_of(dir)));
+        let on = |file: &File| Place::of(file).map(|place| place.mount);
+        let log = log.and_then(|_| File::open(log_of(dir)));
+        match (held, log) {
+            (Ok(held), Ok(log)) => Ok(on(&held.0).ok() != on(&log).ok()),
+            _ => Err(NO_PLACE),
+        }
+    };
+    Ok(vec![
+        format!(
+            "premise: the mount landed at the write-back, over the swept view's log alone: {:?}",
+            (ran, covered(&view)?, covered(&store)?)
+        ),
+        format!(
+            "the sweep's kept entries, each with whether its cause is a placement: {:?}",
+            kept.iter().map(|kept| kept.misplaced()).collect::<Vec<_>>()
+        ),
+        format!("the stage stands: {}", stage.exists()),
+    ])
+}
+
+#[test]
+fn a_sweep_through_a_second_view_of_the_directory_looks_the_log_up_on_the_view_it_sweeps() {
+    run_body(
+        "soak::store::tests::record_mount::a_sweep_through_a_second_view_of_the_directory_looks_the_log_up_on_the_view_it_sweeps",
+        DEADLINE,
+        || {
+            let root = logs("watermark-sweep-view");
+            let seen = rows_of(&root, stage_swept_through_a_second_view_of_the_directory);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            assert_eq!(
+                seen,
+                [
+                    "premise: the mount landed at the write-back, over the swept view's log alone: \
+                     (true, true, false)",
+                    "the sweep's kept entries, each with whether its cause is a placement: [true]",
+                    "the stage stands: true",
+                ],
+                "the look behind the write-back reads the log's name on the directory view the sweep was \
+                 given"
+            );
+        },
+    );
+}
+
 type Look = Result<Result<(), String>, i32>;
 
 fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {

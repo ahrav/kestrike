@@ -872,7 +872,7 @@ impl FileLog {
                 Some(None) => Ok(true),
                 Some(Some((live, held))) => {
                     self.written_back(&live, &held)?;
-                    self.names(&live).map(|()| true)
+                    self.names(directory, &live).map(|()| true)
                 }
             }
         };
@@ -944,7 +944,7 @@ impl FileLog {
         Ok((file, bytes, mark, slots))
     }
 
-    fn names(&self, live: &File) -> io::Result<()> {
+    fn names(&self, directory: std::os::fd::BorrowedFd<'_>, live: &File) -> io::Result<()> {
         let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
             Some(_) => error,
             None => io::Error::new(
@@ -955,7 +955,9 @@ impl FileLog {
                 ),
             ),
         };
-        match self.dir.links_placed(&self.name, live) {
+        let looked = crate::bind::HeldDirectory::duplicate(directory)
+            .and_then(|held| held.links_placed(&self.name, live));
+        match looked {
             Ok(true) => Ok(()),
             Ok(false) => Err(refused(io::ErrorKind::NotFound.into())),
             Err(error) => Err(refused(error)),
