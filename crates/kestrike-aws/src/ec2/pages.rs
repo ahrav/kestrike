@@ -60,8 +60,9 @@ pub enum Refusal {
     Pages { action: &'static str, pages: u16 },
     /// The caller refused an item of the action's replies. `item` is its
     /// place in reply order, counted from 1. A caller refuses a row outside
-    /// the values it reads and a row that differs from an earlier row of the
-    /// same volume or instance.
+    /// the values it reads, a volume row or a volume status row whose zone
+    /// field is present and is not the listing's name (`check_row`), and a
+    /// row that differs from an earlier row of the same volume or instance.
     Row { action: &'static str, item: usize },
 }
 
@@ -225,7 +226,7 @@ impl ZoneListing {
     /// holds an `availabilityZone` field whose text is not exactly this
     /// listing's name. A row without the field passes: `read` filters each
     /// request by the name, and an omitted field shows nothing against the
-    /// filter.
+    /// filter. `read` holds a row its caller refuses so as [`Refusal::Row`].
     pub(crate) fn check_row(&self, row: &Element) -> Result<(), Unlisted> {
         let mut zones = (row.children.iter()).filter(|field| field.name == "availabilityZone");
         let named = zones.all(|zone| zone.leaf_text() == Some(self.name.as_str()));

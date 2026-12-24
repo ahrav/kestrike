@@ -28,7 +28,9 @@
 //!   a volume row or a status row that holds an `availabilityZone` field
 //!   whose text is not exactly the listing's name
 //!   (`ZoneListing::check_row`). The check stands behind the row's
-//!   sighting, as each check that can refuse the listing does. Each request
+//!   sighting, as each check that can refuse the listing does, and the
+//!   adapter holds the row as `Refusal::Row`, with its action and its
+//!   place in reply order, as it holds any row it refuses. Each request
 //!   is filtered by the zone's name, so such a row is the one sign a reply
 //!   gives that it is not the zone's listing. The zone loop reads a
 //!   volume's attachment as absent from a whole listing that omits the

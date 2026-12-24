@@ -817,12 +817,18 @@ fn a_row_with_no_zone_field_lists() {
 /// A reply whose rows name another zone is no listing of the zone: the
 /// authored pages with every volume row and status row renamed to another
 /// zone leave the zone unlisted at the first row, so the read sends one
-/// request.
+/// request and the adapter holds the first volume row as the refused one.
 #[test]
 fn a_reply_whose_rows_name_another_zone_is_unlisted() {
-    let (view, replay) = zone(answers(&zone_bodies_naming(OTHER)), 3);
+    let bodies = zone_bodies_naming(OTHER);
+    let (view, replay) = zone(answers(&bodies), 3);
     assert_eq!(view, Err(Unlisted));
     assert_eq!(replay.sent().len(), 1);
+    let first = Refusal::Row {
+        action: "DescribeVolumes",
+        item: 1,
+    };
+    assert_eq!(refused(answers(&bodies), 3), Some(first));
 }
 
 /// Another zone's rows where the zone's own should stand give no listing,
@@ -857,29 +863,45 @@ fn another_zone_s_rows_without_a_recorded_volume_are_no_listing() {
 
 /// One row of another zone among the zone's own rows leaves the zone
 /// unlisted, and the read sends no page after the one that holds the row.
+/// The adapter holds the row by its place in reply order: it opens the
+/// second volume page, behind the two rows of the first.
 #[test]
 fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted() {
-    let (view, replay) = zone(answers(&one_row_of_another_zone(1)), 3);
+    let bodies = one_row_of_another_zone(1);
+    let (view, replay) = zone(answers(&bodies), 3);
     assert_eq!(view, Err(Unlisted));
     assert_eq!(replay.sent().len(), 2);
+    let third = Refusal::Row {
+        action: "DescribeVolumes",
+        item: 3,
+    };
+    assert_eq!(refused(answers(&bodies), 3), Some(third));
 }
 
 /// One status row of another zone leaves the zone unlisted behind a volume
 /// listing of the zone's own rows, whether or not the volume listing holds
 /// the row's volume: the first row of the first status page names a listed
-/// volume, and the last row of the second names one the volume listing
-/// leaves out.
+/// volume, and the last row of the second, the sixth status row, names one
+/// the volume listing leaves out. The adapter holds each by its place among
+/// the status rows.
 #[test]
 fn a_status_row_of_another_zone_leaves_the_zone_unlisted() {
-    let (view, replay) = zone(answers(&one_row_of_another_zone(3)), 3);
+    let status = |item| Refusal::Row {
+        action: "DescribeVolumeStatus",
+        item,
+    };
+    let bodies = one_row_of_another_zone(3);
+    let (view, replay) = zone(answers(&bodies), 3);
     assert_eq!(view, Err(Unlisted), "a listed volume's status");
     assert_eq!(replay.sent().len(), 4);
+    assert_eq!(refused(answers(&bodies), 3), Some(status(1)));
     let dropped = "<volumeId>vol-00000000000000a99</volumeId>\n            ";
     let from = format!("{dropped}{NAMED}");
-    let script = zone_page(4, &from, &format!("{dropped}{OTHER}"));
-    let (view, replay) = zone(script, 3);
+    let to = format!("{dropped}{OTHER}");
+    let (view, replay) = zone(zone_page(4, &from, &to), 3);
     assert_eq!(view, Err(Unlisted), "an unlisted volume's status");
     assert_eq!(replay.sent().len(), 5);
+    assert_eq!(refused(zone_page(4, &from, &to), 3), Some(status(6)));
 }
 
 /// A zone field lists only where its text is exactly the listing's name.
