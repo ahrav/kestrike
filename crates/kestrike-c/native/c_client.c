@@ -1001,7 +1001,7 @@ static int serve(struct start *start)
 	kestrike_start_result result;
 	kestrike_handle_token handle;
 	kestrike_stop_report report;
-	int64_t first, second, third;
+	int64_t first, second, third, took;
 	struct timespec began;
 	struct stat entry;
 	int state, listener, ready, served = 0, ok;
@@ -1060,6 +1060,7 @@ static int serve(struct start *start)
 	first = counted(kilobytes, counts[0]);
 	clock_gettime(CLOCK_MONOTONIC, &began);
 	answer = kestrike_start(&start->config, &result);
+	took = since(&began);
 	if (answer != KESTRIKE_OK) {
 		unlinkat(state, SOCKET, 0);
 		fprintf(stderr, "c_client: the start returned %" PRId32 "%s\n", answer,
@@ -1071,7 +1072,7 @@ static int serve(struct start *start)
 	second = counted(kilobytes, counts[1]);
 	snprintf(pairs, sizeof pairs,
 		 "format=1 word=serve run=%s first=%s second=%s start_us=%" PRId64, run, counts[0],
-		 counts[1], since(&began));
+		 counts[1], took);
 	/*
 	 * Ready is reported in this order: the handle, the record, the listen,
 	 * the line and the service manager's datagram. A start whose ready went
