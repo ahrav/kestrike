@@ -217,7 +217,11 @@ restarts the zone's dwells and error runs, as
 is the least spacing between tick starts: a tick runs its reads in series,
 two EC2 listings of up to 10 s each and store reads of up to 1 s each for
 every shard, so a large zone or a slow endpoint makes a tick longer than
-`tick_us`, and the next tick then starts at once. A tick makes one store
+`tick_us`, and the next tick then starts at once. A read takes its
+endpoint's addresses from the answer its client keeps for 30 s and renews
+from an age of 5 s, so it waits for a name lookup, inside its own
+deadline, only where the client keeps no such answer
+([Name service and network path](#name-service-and-network-path)). A tick makes one store
 read of the census and three for each listed shard, and
 [A tick that runs over](#a-tick-that-runs-over) states each added read,
 its condition and the greatest count for a shard, five. For `debt_max_us` from
@@ -1763,3 +1767,114 @@ the statements of `main` ahead of its dispatch free of the names by which
 the binary opens the state directory and the store table. The branch of
 `process::verdict` for a boot clock that fails to read is run by no test
 either, since the clock is the process's own.
+
+## Name service and network path
+
+The run reaches three places and no other: the store at
+`dynamodb.<region>.amazonaws.com` and EC2 at
+`ec2.<region>.amazonaws.com`, each over TLS on port 443 for the
+configured `region`, and the instance metadata service at its link-local
+address, over plain HTTP on port 80. It connects to each directly, so its
+host needs a direct route to each. The build takes no proxy and no trust
+anchor from its host. No proxy variable of its environment changes where
+it connects. It reads no trust store of the host: its trust anchors are
+the public authorities compiled into the binary.
+
+The run resolves an endpoint's name through the host's C library: the
+resolver file and the name service switch. A lookup sends two queries,
+for the IPv4 and the IPv6 addresses, and returns when both are answered.
+Each of the run's three clients, the store's and the two EC2 listings',
+keeps the most recent answer that holds an address. A request takes the
+kept addresses while they are younger than 30 s and waits for no lookup.
+From an age of 5 s, a request also starts one lookup that renews them,
+on a helper thread, one at a time for each client. So a tick at the
+default `tick_us` of 10 s whose requests to a client end within 5 s runs
+one lookup for that client, at any number of shards, and that lookup has
+about 20 s to answer before the kept answer ends at 30 s. A renewal that
+fails leaves the answer's age as it is, and the next renewal starts 5 s
+or more after the start of the one that failed. The ages count the time
+the host runs.
+
+A request waits for a lookup only where its client keeps no answer
+younger than 30 s: at the client's first request, and behind 30 s in
+which no lookup answered. That wait runs inside the call's own deadline,
+one second for a store read and ten for a listing
+([Tick timing](#tick-timing)), and a call whose lookup has no answer by
+then fails with no request sent. So:
+
+- At a start, the open's `DescribeTable` waits for the first lookup
+  inside its one second. The C library asks a silent name server again
+  after `timeout` seconds, 5 by default and 1 at the least the resolver
+  file can set. A first name server that stopped answering, ahead of a
+  live one, therefore ends every start at exit 1, while the host's own
+  tools still resolve the name.
+- Under a run, a lookup that is lost, answered late or answered by a
+  second name server fails no read while the kept answer serves. A name
+  service that gives no answer for 30 s leaves each read to fail at its
+  lookup until a lookup answers.
+- An endpoint whose address changes while the earlier address refuses
+  connections fails the requests that open a connection to the kept
+  address. A request that takes a kept answer of 5 s or older starts the
+  renewal where no renewal started in the 5 s before it, and each new
+  connection behind a renewal that answers the new address goes there.
+
+The connections to the store and to EC2 are TLS, and the run accepts a
+certificate only where one of its trust anchors signs it and it names
+the endpoint. A request that
+takes a kept address makes the same check, since the kept answer
+supplies the address alone. Where the network path answers for the
+endpoint with a certificate of a private authority, as a proxy that
+inspects TLS does, every call ends at its handshake, also on a host
+whose trust store holds that authority and whose other tools connect.
+
+What a failure of the name service or of the path reads as:
+
+- At a start the run exits 1 with
+  `store table ...: DescribeTable call failed: Fault { ..., stage: Connect, step: <step>, kind: <kind>, ... }`.
+  `step` names the part of the connection's setup the call ended in,
+  with no request byte sent:
+  - `lookup`: the lookup of the name. `TimedOut`: it had no answer
+    inside the call's second. `Uncategorized`: the name did not resolve,
+    by a missing resolver file, an unreachable name server or a negative
+    answer.
+  - `connect`: the TCP connect to a resolved address. `TimedOut`,
+    `ConnectionRefused` and `NetworkUnreachable` name the connect's own
+    end.
+  - `handshake`: the TLS handshake. `TimedOut`: the peer stalled.
+    `InvalidData`: the peer answered with something other than TLS, or
+    presented a certificate the run refuses for another cause than its
+    issuer. `UnexpectedEof`: the peer closed the connection.
+  - `unknown-issuer`: the TLS handshake ended at a certificate that no
+    trust anchor of the build signs. Its `kind` reads `InvalidData`.
+
+  A line with `stage: Connect` and no `step` names no part of the setup:
+  the call ended before its lookup, or at a setup error that carries no
+  step. A `TimedOut` names the step in which the call's one deadline ran
+  out, and the steps ahead of it drew on the same deadline.
+- Under a run nothing is printed for a failed read. The status line
+  leaves the source out of `complete=`, the shards whose reads failed
+  read `Unobserved` with the blocker `StoreUnavailable`. A tick that
+  lasts longer than `tick_us`, by a lookup wait or by any other cause,
+  prints `tick N took ... us, longer than tick_us`.
+
+Two reads on the reconciler's host tell these apart from a store that
+fails. Make each a few times, since one answer in many can be the slow
+one, with the shell variable `region` set to the configured `region`:
+
+```sh
+endpoint="dynamodb.${region:?}.amazonaws.com"
+time getent ahosts "$endpoint"
+openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
+  </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
+```
+
+The first asks the host's name service through the C library, as the
+run's lookup does: a time of a second or more, or no address, is the name
+service's fault. `getent ahosts` asks for the address families in which
+the host holds an address beyond its loopback's, and the run asks for
+both, so on a host with no IPv6 address it can answer at once while the
+run waits for an IPv6 query that the name server drops. `getent ahostsv4`
+asks for IPv4 alone and can answer at once where the run's lookup waits.
+The second
+prints who signed what the endpoint presents: an issuer that is no
+public authority is a path that re-signs TLS.
