@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-fourth",
+  "kind": "contract-change",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json counts 72 rows where it counted 71, and gains the clause of the row the catalog gains, shard-recovering: source status, signal zones.classes.recovering, condition positive, the completeness guard of shard-blocked, a window of six statuses, severity ticket, route recovery, runbook RB-blocker, with its control and its clean twin. The row reads a count the status builder already seals; no production code, report contract or status contract changes, and every earlier row stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant states the new row in the clause that begins \"shard-recovering tickets a zone on a run of six statuses\": the row reads the zone's count, so the six counts can come from different shards. Before this change no row read zones.classes.recovering, so a serving owner entry that carried a refusal across many statuses raised nothing. The record's listed cases hold the row: each_alarm_fires_on_its_control_and_stays_silent_on_its_clean_twin fires it once on its control, whose six statuses name two shards in turn, the_shipped_catalog_validates refuses the catalog when the row or either history is missing, and the_status_builder_gives_the_status_rows builds the control's count from a serving owner entry with a refusal and the clean count from the same entry without one. The window of six statuses is an assumed number at ticket severity, the value shard-silent carries, until the owner adopts one."
+  }
+}

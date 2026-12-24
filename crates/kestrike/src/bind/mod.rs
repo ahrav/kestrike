@@ -272,7 +272,7 @@ mod group_hardware_tests;
 mod guest_tests;
 mod held_directory;
 #[cfg(test)]
-mod held_directory_tests;
+pub(crate) mod held_directory_tests;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
@@ -378,6 +378,8 @@ mod wc_loaded_tests;
 #[cfg(test)]
 mod wc_manifest_link_tests;
 #[cfg(test)]
+mod wc_manifest_scope_tests;
+#[cfg(test)]
 mod wc_module_digest_tests;
 #[cfg(test)]
 mod wc_module_srcversion_tests;
@@ -397,23 +399,27 @@ pub(crate) use authority::{
     state_file_cause,
 };
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
-    mappings_path, prepare_state_dir, private_state_dir,
+    BindError, BindRequest, Binder, DeviceState, EniRequest, PathFault, RELEASE_SCOPE,
+    StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
+    private_state_dir,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
+pub use held_directory::reaches_held;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use held_directory::reopened_regular;
+pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
+pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
+pub(crate) use host::STATUS_BYTES;
 pub use host::{
-    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
 };
-pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
-pub use identity::{Controller, IdentityError};
+pub use identity::{Controller, IdentityError, identities};
 pub(crate) use identity::{
     ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
 };
@@ -438,4 +444,4 @@ pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub(crate) use tool::{Word, raw};
-pub use wc::{WcError, WcManifest, WcModule};
+pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};
