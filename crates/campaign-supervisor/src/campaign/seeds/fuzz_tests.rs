@@ -3008,6 +3008,8 @@ fn a_record_parses_to_the_form_it_was_written_in() {
         "kept 7\nemptied  9\n",
         "merged 7\nemptied 9\n",
         "kept 7\nbackup 9\nemptied 9\n",
+        "kept 7\nbackup 7\n",
+        "kept 7\nemptied 7\n",
     ] {
         assert_eq!(Swap::parsed(refused), None, "{refused:?}");
     }
@@ -4683,6 +4685,50 @@ fn a_record_that_names_one_directory_as_merged_and_original_is_refused_and_holds
     let label = "a record that names the merged directory at `corpus` as the original too";
     held_beside_the_original_at_the_merge_s_name(&root, label);
     assert_eq!(Swap::parsed(&record), None, "{record:?}");
+}
+
+#[test]
+fn a_record_that_names_the_kept_directory_as_its_backup_is_refused_and_holds_the_start() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for tag in ["backup", "emptied"] {
+        std::fs::remove_dir_all(&root).ok();
+        let kept = filled(&root, "corpus", "kept");
+        filled(&root, "corpus.new", "theirs");
+        let record = format!("kept {kept}\n{tag} {kept}\n");
+        std::fs::write(root.join("corpus.swap"), &record).unwrap();
+        let label = format!("a `kept` record whose `{tag}` line names the kept directory");
+        let held = held_as_it_stood(&root, &label);
+        assert_eq!(
+            (held.to_string(), Swap::parsed(&record)),
+            ("corpus.swap holds no directory inode".to_owned(), None),
+            "{label}: the start's refusal and the parse of {record:?}"
+        );
+        assert_eq!(
+            snapshot(&root.join("corpus.new")),
+            corpus("theirs"),
+            "{label}"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+        let kept = filled(&root, "corpus", "kept");
+        let removed = filled(&root, "corpus.old", "old");
+        std::fs::remove_dir_all(root.join("corpus.old")).unwrap();
+        filled(&root, "corpus.new", "theirs");
+        let record = format!("kept {kept}\n{tag} {removed}\n");
+        assert_ne!(
+            kept, removed,
+            "premise: two directories that stood together"
+        );
+        std::fs::write(root.join("corpus.swap"), &record).unwrap();
+        recovered(&root).expect("a record whose second line names a removed backup settles");
+        assert_eq!(
+            (names(&root), snapshot(&root.join("corpus"))),
+            (vec!["corpus".to_owned()], corpus("kept")),
+            "`{tag}` of a removed backup: the start keeps `corpus`, removes the directory at \
+             `corpus.new` and settles the record"
+        );
+    }
 }
 
 #[test]

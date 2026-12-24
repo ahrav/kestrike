@@ -476,14 +476,22 @@ impl Swap {
                     }
                     Self::Full { merged, original }
                 }
-                ("kept", kept) => Self::Kept {
-                    kept: number(kept)?,
-                    backup: Some(match second.split_once(' ')? {
-                        ("backup", backup) => Backup::Filled(number(backup)?),
-                        ("emptied", backup) => Backup::Emptied(number(backup)?),
-                        _ => return None,
-                    }),
-                },
+                ("kept", kept) => {
+                    let kept = number(kept)?;
+                    let (tag, backup) = second.split_once(' ')?;
+                    let backup = number(backup)?;
+                    if backup == kept {
+                        return None;
+                    }
+                    Self::Kept {
+                        kept,
+                        backup: Some(match tag {
+                            "backup" => Backup::Filled(backup),
+                            "emptied" => Backup::Emptied(backup),
+                            _ => return None,
+                        }),
+                    }
+                }
                 _ => return None,
             },
             [line] => match line.split_once(' ') {
