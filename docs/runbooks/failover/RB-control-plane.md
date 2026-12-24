@@ -1205,10 +1205,11 @@ tick only where both are of one run and their numbers agree: the `<n>` of a line
 `tick=<n>` of the status line and the `tick` of `status.json`. The gap line carries no number: its tick is the
 one whose status line stands next behind it. The set of lines a tick printed decides what stands of it:
 
-- An overrun line, a line on a slow publish or both, and no line on no progress: the tick worked for its whole
-  length. Its evidence stands, and the loop's dwells and error runs go on across it.
+- An overrun line, a line on a slow publish or both, and no line on no progress: the run counted the tick's
+  whole length as its work. Its evidence stands, and the loop's dwells and error runs go on across it.
 - A line on no progress, or the line on a failed reading of the clock in its place, beside any other line: the
-  tick stood still, and that line's entry above decides what stands. The tick's overrun line or its line on a
+  tick stood still, and that line's entry above decides what stands. Behind a line on no progress, the tick's
+  overrun line or its line on a
   slow publish shows where it stood: ahead of the tick's end inside `<d>`, or in the publish or the print
   inside `<p>`.
 - A gap line, beside any other line: the dwells, counts and runs started again at that tick.
