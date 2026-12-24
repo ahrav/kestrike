@@ -2366,16 +2366,19 @@ and closes on one line, and it refuses:
   no link is text, which the rules of this list read as any other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
-- outside a code span and a fenced block, a `[` behind `://`, `www.`, `mailto:` or `xmpp:` with
-  no white space and no code span between, since a page links a bare address through the `[`
-  and the parentheses that follow it and shows them as the address's text;
-- in a table, from the line above a delimiter row to the next blank line, a row with more cells than
-  the narrowest delimiter-shaped line since the last blank line or fenced block, and a code span
+- outside a code span and a fenced block, an unescaped `[` behind `://`, `www.`, `mailto:` or
+  `xmpp:`, in either ASCII case, with no blank, tab, code span or closed link between, since a
+  page can take the `[` into a bare address behind `://` or `www.` and show the parentheses as
+  text. The reader holds `mailto:` and `xmpp:` to the same rule, where a page reads the link;
+- in a table, from the line above a delimiter row to the next blank line or line of quote marks
+  alone, a row with more cells than the narrowest delimiter-shaped line since the last such line
+  or fenced block, and a code span
   or a link's parentheses over a `|` with no backslash directly ahead of it, since a page splits
   a row into cells ahead of its code spans and its links. A page drops the cells behind those of
   the table's delimiter row; a delimiter-shaped row of an open table can make the reader's limit
-  stricter than the page's. A delimiter-shaped line holds a hyphen among `|`, `:`, blanks, tabs,
-  vertical tabs and form feeds alone, and one of `|`, `:`, a vertical tab and a form feed: a
+  stricter than the page's. A delimiter-shaped line holds, behind its leading blanks, tabs and
+  quote marks, a hyphen among `|`, `:`, blanks, tabs, vertical tabs and form feeds alone, and
+  the whole line holds one of `|`, `:`, a vertical tab and a form feed: a
   page reads hyphens beside a vertical tab or a form feed as a delimiter row of one column. A
   vertical tab or a form feed ahead of a row's first `|` counts as a cell, as a page counts it;
 - a fenced block whose info string opens with `mermaid`, `geojson`, `topojson`, `stl` or `math`,
@@ -2390,6 +2393,13 @@ and closes on one line, and it refuses:
   block, a closing run at another indent than the block's fence, and a line left of the fence of an
   indented block.
 
+The reader follows no indented code block. A page shows a text that opens behind four or more
+spaces or a tab past its containers as a code block, a link form in it included, where no list
+item's text stands there. The reader reads that text as prose: it veils the parentheses of a
+link form in it, and in a line that it joins to such a text. A cut or a count then skips that
+shown place, and an `out` row behind such a cut can pass on words the page shows. A writer sets
+a literal example in a fenced block that opens behind at most three spaces.
+
 A rule can refuse a line that a page shows in full; its writer sets the text in a code span or a
 fenced block. The rule for `$` is such a rule: it refuses every dollar sign outside code and reads
 no math. The comment opener is refused inside code as well, so its writer takes it out.
@@ -2402,9 +2412,11 @@ mark and of a shebang line, and each line feed kept. A line that opens the file 
 return that no line feed follows, since a line comment runs through it, and with the line that
 opens a block comment, a string or a character literal that never closes. It also refuses the
 document with the line of the `---` that opens a frontmatter block, which the compiler reads as
-metadata ahead of the file's first token, and with the line of a lifetime that opens with a
-digit or holds an emoji, which the compiler refuses: a character literal of an emoji that never
-closes reads as such a lifetime. A document of another
+metadata ahead of the file's first token; an opener behind blanks on its line and a block that
+never closes are refused the same way. It refuses the document with the line of a lifetime
+whose name is no identifier, as one that opens with a digit, and of a lifetime directly ahead
+of `#`: the compiler of edition 2024 refuses both, and a character literal of an emoji that
+never closes reads as the first. A document of another
 kind is read as its file stands, with `\r\n` and `\r` read as `\n`.
 
 A mark of a word row or an entries row stands at a place that holds: a place with a character
@@ -2420,7 +2432,8 @@ opening quote or at a raw string's `r`, and a mark that ends in code behind a li
 inside a destination, an info string or a literal's content alone holds no place. A mark of white
 space alone holds at every place where it stands, inside those texts included. The keys `in`,
 `count`, `order`, `starts` and `ends` and the cuts `after`, `before`, `after_last`, `line`, `row`,
-`step`, `field` and `section` read the places that hold, and a step, a field and a section end at
+`step`, `field` and `section` read the places that hold, the cut `cells` holds its row's first
+cell to them, and a step, a field and a section end at
 a line whose lead holds; a field's item can end sooner, at a separator line, as its cut states. `out` fails on a mark at any place. `equals` compares the region's
 text, and it fails on a text region whose characters other than white space all stand inside a
 destination, an info string or a literal's content. A row that reads a doc comment or the words of a literal opens its region with the cut
