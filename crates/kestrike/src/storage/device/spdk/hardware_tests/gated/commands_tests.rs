@@ -2592,7 +2592,9 @@ struct HeldServing {
     released: bool,
 }
 
-type Served = std::thread::JoinHandle<(String, custody::Cycle)>;
+type Served<T = custody::Cycle> = std::thread::JoinHandle<(String, T)>;
+
+type Read<T = custody::Cycle> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
 
 const HELD_PARSES: usize = 120;
 
@@ -2616,16 +2618,16 @@ fn read_serving(
     reader: &std::fs::File,
     reached: impl Fn() -> bool,
     limits: (Duration, Duration),
-) -> Result<(HeldServing, Vec<u8>, custody::Cycle), (Cut, Served)> {
+) -> Read {
     read_serving_by(owner, || packet(reader), reached, limits)
 }
 
 fn read_serving_by<T>(
-    owner: std::thread::JoinHandle<(String, T)>,
+    owner: Served<T>,
     mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
     reached: impl Fn() -> bool,
     (stall, limit): (Duration, Duration),
-) -> Result<(HeldServing, Vec<u8>, T), (Cut, std::thread::JoinHandle<(String, T)>)> {
+) -> Read<T> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
