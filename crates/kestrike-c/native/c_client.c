@@ -776,15 +776,41 @@ static void stop_asked(int signal)
 }
 
 /*
+ * Sends the `count` bytes at `bytes` to `asker`, the whole of them inside
+ * TOLD_MS: it tracks the bytes sent and waits for room for what is left of
+ * that time. A reply its asker did not take is the asker's to miss.
+ */
+static void told(int asker, const char *bytes, size_t count)
+{
+	struct pollfd room = { asker, POLLOUT, 0 };
+	struct timespec began;
+	int64_t left = TOLD_MS;
+
+	clock_gettime(CLOCK_MONOTONIC, &began);
+	while (count > 0 && left > 0) {
+		ssize_t sent = send(asker, bytes, count, MSG_DONTWAIT | MSG_NOSIGNAL);
+
+		if (sent < 0 && errno != EAGAIN && errno != EINTR)
+			return;
+		if (sent < 0)
+			(void)poll(&room, 1, (int)left);
+		bytes += sent < 0 ? 0 : sent;
+		count -= sent < 0 ? 0 : (size_t)sent;
+		left = TOLD_MS - since(&began) / 1000;
+	}
+}
+
+/*
  * ONE LINE EACH WAY: answers the requests that reach `listener` through
  * `handle`, one connection at a time on the calling thread, until the stop is
- * asked; returns 0 then, and -1 where the listener failed. A connection has
- * TOLD_MS from its accept for its whole line, at most a frame with its line
- * feed, and one that sends none gets no reply. A stop that came while a line
- * arrived is taken ahead of that line's step, a step whose asker closed its
- * end ahead of it is not run, and a step under way runs to its end ahead of
- * the next look at the stop. A reply is at most a frame, which a connection's
- * buffer takes whole, so its one write does not wait.
+ * asked; returns 0 then, and -1 where the listener failed: a wait on it or an
+ * accept that fails otherwise than by a signal or by a connection lost ahead
+ * of it. A connection has TOLD_MS from its accept for its whole line, at most
+ * a frame with its line feed, and one that sends none gets no reply. A stop
+ * that came while a line arrived is taken ahead of that line's step, a step
+ * whose asker closed its end ahead of it is not run, and a step under way
+ * runs to its end ahead of the next look at the stop. A reply has TOLD_MS of
+ * its own.
  */
 static int service(int listener, kestrike_handle_token handle)
 {
@@ -796,9 +822,11 @@ static int service(int listener, kestrike_handle_token handle)
 		struct timespec began;
 		size_t length = 0;
 		char *end = NULL;
-		int asker;
+		int asker = poll(&waiting, 1, TURN_MS);
 
-		if (poll(&waiting, 1, TURN_MS) <= 0)
+		if (asker < 0 && errno != EINTR)
+			return -1;
+		if (asker <= 0)
 			continue;
 		asker = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
 		if (asker < 0 && errno != EAGAIN && errno != EINTR && errno != ECONNABORTED)
@@ -826,7 +854,7 @@ static int service(int listener, kestrike_handle_token handle)
 				line[0] = '\0';
 			answer(handle, line, &reply);
 			strcat(reply.text, "\n");
-			(void)send(asker, reply.text, strlen(reply.text), MSG_DONTWAIT | MSG_NOSIGNAL);
+			told(asker, reply.text, strlen(reply.text));
 		}
 		close(asker);
 	}
