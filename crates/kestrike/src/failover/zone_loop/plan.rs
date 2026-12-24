@@ -1130,8 +1130,11 @@ impl<'a> Zone<'a> {
             return true;
         };
         let listing = self.view.listing(records.record.active);
-        let omits = |ids: &[String]| ids.iter().all(|id| id != row.instance.as_str());
-        listing.is_some_and(omits) && !self.unlisted(records, host)
+        let opens = match self.hosts.get(&host) {
+            Some(view) => self.opens(view, listing),
+            None => listing.is_some_and(|ids| ids.iter().all(|id| id != row.instance.as_str())),
+        };
+        opens && !self.moving.holds(host) && !self.unlisted(records, host)
     }
 
     fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
@@ -1754,7 +1757,7 @@ impl<'a> Zone<'a> {
             {
                 // The host `choose` passes over for a new attach takes no attach record.
                 (EnrollPhase::Reserved, Some(Blocker::NoEligibleHost), None)
-            } else if self.unlisted(records, host) {
+            } else if !self.records_next(records, host) {
                 (EnrollPhase::Reserved, None, None)
             } else {
                 let step = Step::RecordAttach {

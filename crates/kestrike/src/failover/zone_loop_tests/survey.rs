@@ -9059,9 +9059,11 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
     })
     .plan();
     assert!(records_attach(&open, 12), "{:?}", open.steps);
+    assert_eq!(open.shards[0].unit, Unit::Held);
     for (name, change) in [("era", &below as &dyn Fn(&mut Scene)), ("listed", &shown)] {
         let plan = scene(16, change).plan();
         assert!(!records_attach(&plan, 16), "{name}: {:?}", plan.steps);
+        assert_eq!(plan.shards[0].unit, Unit::Absent, "{name}");
         let reserved = ShardState::Enrolling {
             need: Need::Standby,
             phase: EnrollPhase::Reserved,
@@ -9163,6 +9165,31 @@ fn a_full_volume_ends_no_attach_for_an_entry_host_whose_directory_instance_an_en
         let barred = scene(12).plan();
         assert_eq!(barred.steps, [], "{name}");
         assert_eq!(state_of(&barred, 1), shut, "{name}");
+    }
+}
+
+#[test]
+fn a_bare_slot_that_takes_no_attach_record_holds_no_in_flight_unit() {
+    let scene = |slot: u64| {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, volume_record())]);
+        scene.census = census_of(&[(scene.shards[0].record, slot)]);
+        scene
+    };
+    let bounds = bounds_with(|_| {});
+    let reads = |plan: &Plan| (plan.shards[0].unit, records_attach(plan));
+    assert_eq!(reads(&scene(12).plan()), (Unit::Held, true), "control");
+    let elsewhere = plan_moving(&scene(12), &bounds, &[13]);
+    assert_eq!(reads(&elsewhere), (Unit::Held, true), "another host's move");
+    for moving in [Moves::Known([host(12)].into()), Moves::Unknown] {
+        let held = plan_under_moves(&scene(12), &bounds, &moving);
+        assert_eq!(reads(&held), (Unit::Absent, false), "{moving:?}");
+        let reserved = ShardState::Enrolling {
+            need: Need::Standby,
+            phase: EnrollPhase::Reserved,
+            host: host(12),
+        };
+        let expected = (reserved, Some(Blocker::NoEligibleHost));
+        assert_eq!(state_of(&held, 1), expected, "{moving:?}");
     }
 }
 
