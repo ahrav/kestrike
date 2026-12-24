@@ -2032,6 +2032,7 @@ impl Gate {
         }
         self.remember(observation);
         self.began.taken = None;
+        self.began.ended.clear();
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
             decisions,

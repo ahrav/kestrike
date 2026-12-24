@@ -2329,3 +2329,57 @@ fn a_resume_in_the_rebuild_wait_leaves_the_halt_of_an_action_past_its_progress_b
         "tick 6: one further resume ends that halt"
     );
 }
+
+#[test]
+fn a_handoff_that_a_rebuild_ended_explains_no_owner_change_behind_its_first_fitting_tick() {
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let mut replaced = rebuilt(pair());
+    let first = tick(&mut replaced, &mut world, vec![handoff(&world, 1, 7)]).admitted;
+    world.later(1);
+    let second = tick(&mut replaced, &mut world, vec![handoff(&world, 2, 8)]).admitted;
+    assert_eq!(
+        pairs(&[first[0], second[0]]),
+        [(1, 1), (2, 2)],
+        "ticks 1 and 2: the handoffs of shard 1 to host 3 and of shard 2 to host 4 are admitted and sent"
+    );
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED, "tick 3: the store alarm latches");
+    world.inputs.store_alarm = false;
+    let mut gate = Gate::succeeding(pair(), &replaced);
+    assert_eq!(
+        gate.rebuild([second[0]], [], [], None, world.now_us),
+        Ok(())
+    );
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (
+            resumed.decisions,
+            gate.halt(),
+            pairs(&unreleased_rows(&gate))
+        ),
+        (vec![Decision::Accepted], None, vec![(2, 2)]),
+        "tick 4: behind a rebuild whose log leaves the first handoff out, a resume, with host 1 still the owner"
+    );
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+    assert_eq!(
+        gate.deliverable(second[0].id, &world.observation()),
+        Err(Reason::Takeover),
+        "a view that no tick read names host 3 owner of shard 1: the ended handoff explains it no longer"
+    );
+    assert_eq!(gate.halt(), None);
+    let mut ticked = gate.clone();
+    let taken = tick(&mut ticked, &mut world, Vec::new());
+    assert_eq!(
+        read(&taken),
+        TAKEOVER,
+        "tick 5: a tick of that view latches the takeover"
+    );
+}
