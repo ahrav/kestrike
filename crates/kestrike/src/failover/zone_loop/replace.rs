@@ -196,7 +196,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted, check};
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
     CreateError, Decision, Health, ListedLayout, Phase, Provider, Receipt, Request, SettleError,
     decide,
@@ -952,7 +952,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .read::<ShardRecord>(Key::Shard(observed.shard))
         {
             Ok(read)
-                if held(read.value()) == held(observed) && read.value().reach == Reach::Shared =>
+                if held(read.value()) == held(observed)
+                    && read.value().reach == Reach::Shared
+                    && read.value().storable() =>
             {
                 Ok(())
             }
@@ -1045,12 +1047,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             return (verdict, None);
         }
-        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
-            .map(|entry| Peer {
-                host: entry.host,
-                instance: entry.instance,
-            })
-            .collect();
+        let peers = tick.view.directory.peers();
         let witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
@@ -1162,7 +1159,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let listed = view.shards.iter().any(|held| held.shard == shard);
         let active = match records(view, shard) {
-            Some(records) => Some(records.record.active),
+            Some(records) => records.record.storable().then_some(records.record.active),
             None if listed => None,
             None => self.stored_active(shard),
         };
@@ -1185,7 +1182,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// read reaches the status events.
     fn stored_active(&mut self, shard: Shard) -> Option<VolumeId> {
         match self.reconciler.read::<ShardRecord>(Key::Shard(shard)) {
-            Ok(read) => Some(read.value().active),
+            Ok(read) => read.value().storable().then_some(read.value().active),
             Err(StoreError::Absent) => None,
             Err(error) => {
                 self.failed(error.into());
