@@ -1256,10 +1256,12 @@ fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
             "{third}: a binary source under a `benches` that the closed-gates rule does not read"
         )]
     );
-    let packages = "const PACKAGES: [&str; 2] = [\"crates/kestrike\", \"crates/kestrike-aws\"];";
+    // The text of the closed-gates rule's own list, written from this guard's
+    // list, so that a change of either list alone fails here.
+    let packages = format!("const PACKAGES: [&str; {}] = {BENCHED:?};", BENCHED.len());
     assert!(
-        include_str!("gates_closed_tests.rs").contains(packages),
-        "BENCHED names the packages whose benches the closed-gates rule reads"
+        include_str!("gates_closed_tests.rs").contains(&packages),
+        "BENCHED names the packages whose benches the closed-gates rule reads: {packages}"
     );
 }
 
