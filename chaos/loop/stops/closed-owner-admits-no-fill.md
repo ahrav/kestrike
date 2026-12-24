@@ -79,6 +79,28 @@ head by the frozen-path route, carrying [chaos-judges-contract-texts],
   and `run_in` taken out with it: 59 of the 76 hunks of the diff `55c6f4cc…`, each word for
   word, and no other hunk.
 
+## The options and the authority
+
+Three options were put to the decision panel, in this order:
+
+1. Approve all three changes. The probe's push of a workflow file is then made.
+2. Approve the scenario and the invariant row, and refuse the probe command. The fence row
+   keeps its stale probe.
+3. Refuse all three. The invariant row stays without a witness and a control, and four
+   written changes wait for the delegate.
+
+Undoing option 1 or option 2 is a commit that takes the scenario, its history and the
+row's new witness out, by the route of an edit under `frozen_paths`, with the receipts made
+again. A push of a workflow file under option 1 cannot be undone on a public repository.
+Each option left every invariant and every target as it was.
+
+The stop note of 16 December gave no recommendation. The panel chose option 2, 3 of 3.
+
+The authority. The owner's direction for the work that raised these changes gives him no
+part in the run, and hands each question that a rule of the repository keeps for him to a
+decision panel in his place: three judges, of two model families at least. The panel's
+record lies outside the repository.
+
 ## Answer
 
 The ruling Q415 of the decision panel, word for word apart from the brackets:
