@@ -60,15 +60,15 @@ while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02; done
 : > "$PWD/ready"
 while :; do /usr/bin/sleep 0.05; done"#;
 
-/// The command and the member of its group ignore SIGTERM and run until SIGKILL.
+/// The background subshell inherits the command's SIGTERM disposition, so both ignore SIGTERM.
 const STRAYS: &str = r#"trap '' TERM
-(while :; do /usr/bin/sleep 0.05; done) &
+(i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done) &
 : > "$PWD/ready"
-while :; do /usr/bin/sleep 0.05; done"#;
+i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done"#;
 
 const STAMPED: &str = r#"trap 'read -r at rest < /proc/uptime; echo "$at" >> "$PWD/term-ups"' TERM
 read -r up idle < /proc/uptime; echo "$up" > "$PWD/ready"
-while :; do /usr/bin/sleep 0.05; done"#;
+i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done"#;
 
 /// The nested path makes `read_link` on `/proc/<pid>/cwd` return `ENAMETOOLONG`.
 const DEEP: &str = r#"name=$(printf '%0250d' 0)
