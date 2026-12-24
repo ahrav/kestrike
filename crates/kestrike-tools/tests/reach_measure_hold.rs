@@ -471,6 +471,12 @@ impl Lease {
     fn breaking(&self) -> bool {
         // SAFETY: `F_GETLEASE` uses the live descriptor of the file and ignores the third argument.
         let held = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE, WORD) };
+        assert_ne!(
+            held,
+            -1,
+            "premise: the lease's state reads: {}",
+            io::Error::last_os_error()
+        );
         held != libc::F_WRLCK
     }
 
