@@ -15,7 +15,9 @@
 //! source whose reads failed in the tick, one line a source, so the tick's files are in place before a line waits
 //! on that stream; a tick that ends at a failed clock read names them ahead of its return. A line holds the store
 //! with the key and the fault of its first failed read, or a zone listing with the first failure it names, and the
-//! count where more than one read of the source failed ([`sources::Failures`](crate::sources::Failures)). Where
+//! count where more than one read of the source failed ([`sources::Failures`](crate::sources::Failures)). When
+//! the tick reports store calls that ended before a complete reply, the store's line ends with the fault from the
+//! first such call. Where
 //! every failed store read of the tick returned one fault, the tick's `status.json` names it in each row that
 //! reads `Unavailable` ([`status::Context::fault`]).
 //!

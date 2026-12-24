@@ -44,7 +44,7 @@ pub(crate) fn fault_class(expect: &crate::loopback::Expect) -> &'static str {
     match expect {
         Expect::Reply(200, _) => "a 200 that holds no listing",
         Expect::Reply(..) => "a status other than 200",
-        Expect::Lost(Stage::Resolve | Stage::Connect | Stage::Handshake(_), _) => "a lost connect",
+        Expect::Lost(Stage::Connect, _) => "a lost connect",
         Expect::Lost(_, ErrorKind::TimedOut) => "a timeout",
         Expect::Lost(_, ErrorKind::FileTooLarge) => "a reply past a size limit",
         Expect::Lost(..) => "a broken reply",
@@ -178,7 +178,11 @@ impl Wire for Replay {
                 status,
                 body: body.into_bytes(),
             }),
-            Some(Answer::Lost(at, kind)) => Err(Lost { at, kind }),
+            Some(Answer::Lost(at, kind)) => Err(Lost {
+                at,
+                step: None,
+                kind,
+            }),
             None => panic!("request {} is past the script", state.sent.len()),
         }
     }
@@ -378,20 +382,14 @@ pub(crate) fn assert_each_fault_gives<O: Debug + PartialEq>(
                 status,
                 body: body.to_vec(),
             }),
-            Expect::Lost(Stage::Resolve, kind) => Err(Lost {
-                at: LostAt::Resolve,
-                kind,
-            }),
             Expect::Lost(Stage::Connect, kind) => Err(Lost {
                 at: LostAt::Connect,
-                kind,
-            }),
-            Expect::Lost(Stage::Handshake(cause), kind) => Err(Lost {
-                at: LostAt::Handshake(cause),
+                step: fault.step,
                 kind,
             }),
             Expect::Lost(Stage::Exchange, kind) => Err(Lost {
                 at: LostAt::Exchange,
+                step: None,
                 kind,
             }),
             Expect::Lost(Stage::Credentials, _) => panic!("{}: a credential fault", fault.name),

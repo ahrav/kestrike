@@ -57,7 +57,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
-use kestrike_aws::{CallFaults, Fault as CallFault, Stage};
+use kestrike_aws::{CallFaults, Fault as CallFault, Stage, Step};
 use kestrike_reconciler::sources::Refused;
 use kestrike_reconciler::{config, part, process, run, signal};
 use serde_json::{Value, json};
@@ -931,7 +931,8 @@ mod runs {
                 count: 2,
                 first: CallFault {
                     action: "GetItem",
-                    stage: Stage::Resolve,
+                    stage: Stage::Connect,
+                    step: Some(Step::Lookup),
                     kind: std::io::ErrorKind::TimedOut,
                     elapsed: Duration::from_secs(1),
                 },
@@ -1187,7 +1188,7 @@ mod runs {
             .collect();
         let line = format!(
             "kestrike-reconciler: tick {FAULTED_TICK}: store calls that ended before a complete reply: 2; the first: \
-             Fault {{ action: \"GetItem\", stage: Resolve, kind: TimedOut, elapsed: 1s }}"
+             Fault {{ action: \"GetItem\", stage: Connect, step: lookup, kind: TimedOut, elapsed: 1s }}"
         );
         assert_eq!(named, [line], "{log}");
     }
@@ -1211,7 +1212,7 @@ mod runs {
             )
         };
         let lost = "; the first call that ended before a complete reply: Fault { action: \"GetItem\", stage: \
-                    Resolve, kind: TimedOut, elapsed: 1s }";
+                    Connect, step: lookup, kind: TimedOut, elapsed: 1s }";
         let expected: Vec<String> = (1..=PAUSED_TICK)
             .map(|tick| match tick {
                 FAULTED_TICK => failed(tick) + lost,

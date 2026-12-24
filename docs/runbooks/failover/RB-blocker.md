@@ -468,9 +468,8 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
   - `refused` (a write did not commit): the label covers a condition that did not hold, a rejected request, a
     denied principal and a write the client did not send (`Refusal` in `storage/store/contract.rs`), and the
     report does not say which. A lost exact-version race needs no outage: the next rerun reads the record again,
-    and its bump settles it. A write the client did not send ended at the host's credential refresh, at its name
-    lookup, at its connect to the store or in the TLS handshake, before its first request byte
-    (`Refusal::Unsent`): that write did not commit, and the
+    and its bump settles it. A write the client did not send ended at the host's credential refresh or at its
+    connect to the store, before its first request byte (`Refusal::Unsent`): that write did not commit, and the
     rerun reads the record again before its bump. A held restart's entry of this class (`entries.phase` held,
     `entries.ended` `held`, check `bump`, next `hold`) is that hold: the host builds a held final status for no
     other refused bump. A fresh first acquisition whose bump lost its condition or was not sent holds nothing
@@ -1534,7 +1533,11 @@ While the remedy is open, the operator does not:
   holds a whole root of another version, slot A first, and that slot's version alone (`foreign` in
   `storage/recovery/root.rs`): where it names slot B, slot A holds no such root, and where it names slot A,
   slot B's root version is a second reading, which no outcome carries and whose read is
-  `TBD - BLOCKS EXECUTION` as well. For an entry that reads `unsupported`, or
+  `TBD - BLOCKS EXECUTION` as well. The slot an outcome names is a position the refusing attach read. On an
+  area admitted as atomic under shared reach those are the two nominal slots of the area's layout, at its
+  unit. A sealed cold attach also reads the slot B position of each longer layout, and the label's check of a
+  single-reach attach reads the positions of other layouts, so an outcome of those can name such a position.
+  A root at a position the attach did not read is a further reading, which no outcome carries (step M3). For an entry that reads `unsupported`, or
   `unloadable` with `stale-write`, and for a `foreign-format` entry whose root version is unread, read also which
   build last served the volume: the `build.digest` of the last host report in which an entry read `serving` for
   it, and that build's declared `recovery block` write version beside this build's (the write range of `Family::RecoveryBlock` in
@@ -1777,13 +1780,23 @@ While the remedy is open, the operator does not:
 - **Precondition:** step M1 read a volume of another format whose request stands, on a shard whose record states
   shared reach, and step M2 listed it; step M1
   read the root version, and it is not `0x8005`, this build's sealed encoding, in a zone with a rollback open or
-  without. That reading covers both slots. `ForeignFormat` names the first slot that holds a whole root of
+  without. That reading covers the positions the refusing attach read and no other: its two nominal slots,
+  and the further positions that a sealed cold attach or a single-reach label's check reads (step M1; `foreign`
+  in `storage/recovery/root.rs` reads the pair it is given). `ForeignFormat` names the first slot that holds a whole root of
   another version, slot A first, and that slot's version alone, so an outcome that names slot B shows slot A
   to hold no such root, and one that names slot A says nothing of slot B, where a root of `0x8005` can stand
   beside an older root in slot A. So with slot A named, slot B's version is read as well and is not `0x8005`;
   while it is unread the request stands with the volume retained, and its read is `TBD - BLOCKS EXECUTION`
   (step M1). A sealed root in either slot holds the request, as
-  [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) holds it. A root version above this
+  [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) holds it. A root at a position the attach
+  did not read stands outside what the outcome shows. The sealed layout's slots stand at bytes 0 and 4,096,
+  where this build's sealed writer writes a root of unit 4096 alone, and a longer atomic layout of `n` times
+  the area's unit puts its slot B at area block `n` (`candidates` in `storage/recovery/root.rs`): on an area
+  admitted under a longer unit a sealed root can stand at byte 4,096 beside the older root the outcome names.
+  The read that shows the layout and the
+  unit the refusing attach admitted the device under, and the read of the root positions of every other layout
+  and unit, are `TBD - BLOCKS EXECUTION`: no production binary prints them. While either is unread the
+  request stands with the volume retained. A root version above this
   build's `VERSION` and not `0x8005`, read in either slot,
   takes no step M3 while a rollback is open (step M1), also where the loop reads the volume
   lost, so an earlier build's version in slot A beside a newer build's root in slot B is held while a rollback
@@ -2444,7 +2457,16 @@ volume or tenure than the record is no entry of this shard: record the mismatch 
   shard's pass ends on a later usable document, read from the same state directory and new by step 1's rule,
   whose row of the shard reads `class` `Served`; until one does, the pass stays open to the bound.
 - The entry reads another state than serving: the owner has yet to serve. Go to step 2
-  with the entry; step 2's Precondition admits this referral.
+  with the entry; step 2's Precondition admits this referral. Where the entry names no
+  `entries.recovery.check`, its `entries.recovery.outcome` reads `running` or `completed`, it reads neither
+  withdrawn, closed, held nor parked, and no row of step 3's table matches it, the recovery is still in
+  progress, as an attempt that still runs with no `recovery-stuck` ticket and a bring-up that has not ended
+  are, and step 3's Deviation does not apply. An entry that names a check which no row of the table holds
+  takes step 3's Deviation at once. Record the entry in progress with its `entries.recovery.outcome`, `.attempts` and `.age_us`, and read the
+  owner's entry again on each report that is new by step 1's rule. An entry that gains a label of step 3's
+  table goes to step 3 with it, and `recovery-stuck`, where it fires, opens
+  [Stuck attempt](#a-recovery-attempt-that-runs-too-long). The shard's pass ends on a later usable document
+  whose row of the shard reads `class` `Served`; until one does, the pass stays open to the bound.
 - The entry reads serving and `entries.refusal` reads `admission`: the owner's serving window is closed.
   On a shard of single reach the window follows the owner's shard-record reads (RECORD-WINDOW in
   `failover/serving.rs`): where the entry's `entries.store.unavailable` rose, open

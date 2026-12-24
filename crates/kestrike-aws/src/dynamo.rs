@@ -17,8 +17,7 @@
 //!   `ReturnValues = ALL_OLD`, or 1 when the reply is empty. An HTTP 4xx
 //!   whose whole body parses as JSON with a `__type` of at most `CODE_MAX`
 //!   visible ASCII characters is `Fault::Error` with that code. A call that
-//!   `Client::send` ended at `Stage::Credentials`, `Stage::Resolve`,
-//!   `Stage::Connect` or `Stage::Handshake`, before
+//!   `Client::send` ended at `Stage::Credentials` or `Stage::Connect`, before
 //!   its first request-byte write, is `Fault::Unsent`. Every other reply, a
 //!   coded 5xx included, and a call fault at `Stage::Exchange` are
 //!   `Fault::Transport`, so a write whose reply was lost or unusable reads
@@ -185,8 +184,8 @@ enum Failure {
     Unparsed,
 }
 
-/// A call ending at `Stage::Credentials`, `Stage::Resolve`, `Stage::Connect` or `Stage::Handshake` ends before its
-/// first request-byte write and is `Fault::Unsent`.
+/// A call that ends at `Stage::Credentials` or `Stage::Connect` maps to `Fault::Unsent` because both stages
+/// precede the first request-byte write.
 /// A call fault at `Stage::Exchange` may follow a delivered request, and a coded 5xx can follow a committed
 /// write, so both are `Fault::Transport`.
 impl From<Failure> for Fault {
@@ -194,9 +193,7 @@ impl From<Failure> for Fault {
         match failure {
             Failure::Code(code) => Fault::Error(code),
             Failure::Call(fault) => match fault.stage {
-                Stage::Credentials | Stage::Resolve | Stage::Connect | Stage::Handshake(_) => {
-                    Fault::Unsent
-                }
+                Stage::Credentials | Stage::Connect => Fault::Unsent,
                 Stage::Exchange => Fault::Transport,
             },
             Failure::Server(_) | Failure::Unparsed => Fault::Transport,

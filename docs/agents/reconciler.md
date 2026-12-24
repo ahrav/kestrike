@@ -192,7 +192,11 @@ restarts the zone's dwells and error runs, as
 is the least spacing between tick starts: a tick runs its reads in series,
 two EC2 listings of up to 10 s each and store reads of up to 1 s each for
 every shard, so a large zone or a slow endpoint makes a tick longer than
-`tick_us`, and the next tick then starts at once. A tick makes one store
+`tick_us`, and the next tick then starts at once. A read takes its
+endpoint's addresses from the answer its client keeps for 30 s and renews
+from an age of 5 s, so it waits for a name lookup, inside its own
+deadline, only where the client keeps no such answer
+([Name service and network path](#name-service-and-network-path)). A tick makes one store
 read of the census and three for each listed shard, and
 [A tick that runs over](#a-tick-that-runs-over) states each added read,
 its condition and the greatest count for a shard, five. For `debt_max_us` from
@@ -233,10 +237,10 @@ later read stays charged until the debt's evidence or its bound ends it.
 A write that sent nothing or
 that the store refused, behind a failed read of the record or a record
 that conflicts, leaves the debts as they stand. So does a write whose
-call ended before its first request byte, at the credential refresh, the
-name lookup, the connect or the TLS handshake: the store client returns
-it as refused (`Refusal::Unsent`), and an error behind which a write can
-still commit is one whose request may have reached the store. The
+call ended before its first request byte, at the credential refresh or
+at the connect: the store client returns it as refused
+(`Refusal::Unsent`), and an error behind which a write can still commit
+is one whose request may have reached the store. The
 plan leaves that debt out where it places the same volume again, on the
 host the debt charges: a write that returned an error and did not commit
 keeps that host's slot for its retry, and every other attachment on the
@@ -456,18 +460,6 @@ that volume's record. The restart read and the lookups of
 consistent `GetItem` with a deadline of 1 s
 (`crates/kestrike-aws/src/config.rs`), sent once.
 
-Each AWS client resolves its endpoint's name through the host's resolver
-and keeps the answer for 5 s (`IDLE_AGE` in
-`crates/kestrike-aws/src/wire.rs`), the age to which it reuses a
-connection. A read on a client whose kept answer is younger than 5 s
-makes no lookup, so the reads of the store client, and of each of the two
-EC2 listing clients, make one lookup for each 5 s they last. The kept
-answer serves a new connection alone: a connection that stays in use keeps
-its peer. A lookup that fails or returns no address leaves no answer, and
-a connect or a TLS handshake that fails ends the kept one, so the next
-read asks the resolver again. The age counts on the monotonic clock, which
-stands still while the host is suspended.
-
 A tick reads its shards once round the directory's list and, while the
 directory lists the same shards, starts one shard on from the start of the
 tick before it: the first tick of a run
@@ -523,64 +515,6 @@ list: a shard stays `Unobserved` for about as many ticks in a row as the
 table leaves shards unread on a tick, and its row's `ticks` counts them.
 `store-unread` fires on the sixth consecutive status that counts an unread
 shard.
-
-### Store call faults
-
-A store call that ends before a complete reply names the stage it ended
-at (`Stage` in `crates/kestrike-aws/src/client.rs`):
-
-| Stage | The call ended |
-| --- | --- |
-| `Credentials` | at the read of the instance role's credentials, before any request to the store. |
-| `Resolve` | at the name lookup through the host's resolver: the lookup failed, returned no usable address, did not answer within the call's deadline (`kind: TimedOut`), or was not started because the client's lookup helpers were busy (`kind: WouldBlock`). |
-| `Connect` | at the TCP connect to an address the resolver returned, or before it for a call whose deadline had passed. |
-| `Handshake(<cause>)` | in the TLS handshake, with the cause the TLS stack gave (`crates/kestrike-aws/src/handshake.rs`). |
-| `Exchange` | behind its first request byte, before a complete reply. |
-
-A call that ends at `Credentials`, `Resolve`, `Connect` or `Handshake`
-wrote no request byte. The handshake's cause is one of:
-
-- `Certificate(<fault>)`: the peer's certificate failed a check, `Expired`,
-  `NotValidYet`, `UnknownIssuer`, `NotValidForName` or `Other`. The
-  validity checks compare the certificate with the host's wall clock, so a
-  host whose clock is wrong reads a sound certificate as `Expired` or
-  `NotValidYet`.
-- `HandshakeFailure`: the peer's fatal `handshake_failure` alert. A peer
-  sends it when it shares no cipher suite, key exchange group or signature
-  scheme with the client, and for other refusals that have no alert of
-  their own.
-- `Alert(<code>)`: any other fatal alert of the peer, by its code in the
-  TLS alert registry.
-- `Io`: the connection under the handshake failed or ran out of time, and
-  `kind` names how: `TimedOut` for a peer that stays silent, `UnexpectedEof`
-  for one that closes.
-- `Other`: any other TLS error, such as a reply that is no TLS record.
-
-`kind` is the I/O error kind of the call. A call has one deadline for all
-its stages, so `kind: TimedOut` names the stage in which that deadline ran
-out, and not the stage that spent it. The service connects directly
-and verifies each certificate against the trust anchors its binary
-bundles: the host's trust store and its proxy variables change neither.
-
-The run prints the stage in two lines:
-
-- A store table that fails to open ends the run with exit 1 and
-  `store table "<table>": DescribeTable call failed: Fault { action: "DescribeTable", stage: <stage>, kind: <kind>, elapsed: <time> }`.
-- Under a running service, a tick on which a store read ended before a
-  complete reply adds the first such call to its line on the store's
-  failed reads ([Failed reads](#failed-reads)), behind the line's count:
-  `tick <n>: store: GetItem of <key> returned <fault>; the first call that ended before a complete reply: Fault { action: "GetItem", stage: <stage>, kind: <kind>, elapsed: <time> }`.
-  The line's count is of the tick's failed reads of every fault, and the
-  stage is that of one call: the stages of the tick's other lost calls
-  are unread. Where the store's client counted such a call and the tick's
-  tally holds no failed store read, the tick prints
-  `tick <n>: store calls that ended before a complete reply: <count>; the first: Fault { ... }`
-  in the store line's place.
-
-A reply that carries an error code, a throttle or a denial among them, is
-a complete reply: its shard reads `Unobserved` from `Store` and the tick's
-line names no stage for it. The EC2 listings name no stage either: a
-listing that fails leaves its source out of `complete`.
 
 ## Exit codes
 
@@ -721,23 +655,28 @@ attachments. The zone loop's gated actuation, which only test builds and a
 lab build construct a gate for, binds a volume's attach entries to it: the
 standby attach record gives each live attach entry that names no instance,
 the owner's first attach among them, the instance the directory lists for
-the entry's host. Where the volume's attachment listing omits that instance
-and shows an instance that no attach or ended entry of the volume record
-binds once its live entries hold their instances, and that the directory
-lists for no host whose newest entry names no instance, the plan gives the
+the entry's host. Where the volume's attachment listing shows an instance
+that no attach or ended entry of the volume record binds once its live
+entries hold their instances, and that the directory lists for no host
+whose newest entry is an attach or ended entry that names no instance, the
+plan gives the
 shard's census slot no in-flight unit and no attach record, and a record
 step that meets the same state over a record that moved behind its survey
 waits `RowUnlisted` with no store write (BIND-LISTED in
 `crates/kestrike/src/failover/reconcile.rs`): the listed instance may be the
 host's own attachment under a row that names another instance, or an
 attachment that the volume record binds for no host while the host's own
-attachment has ended. The listing reads the same under both causes: it
-omits the row's instance and shows another. Which instance the host runs
+attachment has ended, or the attachment of a machine that no entry and no
+row names. Which instance the host runs
 on is verified from a source other than the directory and that listing.
 The standby attach record then leaves the entry unbound, the slot keeps its
 census place, and each
 later survey judges its own record and listing: the slot asks for a unit
-again on the first one that admits the binding. The end of an unbound
+again on the first one that admits the binding. A slot that still needs its
+first record takes its unit only on a survey that reads the volume's
+listing, finds the slot host's instance omitted and admits the record, and
+a slot whose host's instance an attach or ended entry already binds is
+parked the same way. The end of an unbound
 entry is a separate write under the same rule: where such an entry of a
 host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
@@ -747,20 +686,29 @@ listing of the volume.
 
 The first standby record is refused in two cases (`bind_listed`):
 
-1. The listing omits an instance that a row gives an unbound live entry and
-   shows an instance that the check counts for no entry.
-2. The rows cannot fill the record, because an unbound live entry has no
-   single row or two entries would take one instance, and the listing shows
-   an instance that no stored attach or ended entry binds. An empty listing
-   refuses nothing.
+1. The record has an unbound live entry to bind, and the listing shows an
+   instance that the check counts for no entry. A record with no entry to
+   bind asks nothing.
+2. The rows cannot fill the record, and the listing shows an instance that
+   no stored attach or ended entry binds. The rows cannot fill it where an
+   unbound live entry has no single row, where two entries would take one
+   instance, or where a row gives an unbound entry an instance that is
+   another host's: the rows also give it to a host whose newest entry is an
+   attach or ended entry that names no instance, or a gone entry of another
+   host binds it and the listing shows it. An empty listing refuses nothing.
 
 The end of an unbound entry is refused in two cases (`end_refused`):
 
 1. The listing shows an instance that no attach or ended entry binds and
-   that no row gives a host whose newest entry names no instance. This holds
-   whether or not the listing shows the instance of the entry that ends.
-2. The rows give the entry's instance to another unbound live entry. One of
-   the two rows is then wrong.
+   that no row gives a host whose newest entry is an attach or ended entry
+   that names no instance. This holds whether or not the listing shows the
+   instance of the entry that ends.
+2. The rows give the entry's instance to another host whose newest entry is
+   an attach or ended entry that names no instance: a live unbound entry's
+   host, or the host of an older ended or format-2 entry. One of the two
+   rows is then wrong. The same holds where a gone entry of another host
+   binds the instance and the listing shows it: the listed attachment is
+   then that host's, which the loop detaches again.
 
 Where another attach or ended entry already binds the row's instance, the end
 returns `Conflict` and writes nothing, as it did before the listing's check,
@@ -775,8 +723,11 @@ that name different instances for one host account for no listed instance.
 
 Where every row and every binding is true and the listing shows no
 attachment of an unknown machine, which is an instance that no attach or
-ended entry binds and that no row gives a host whose newest entry names no
-instance, no end and no first record is refused. Where
+ended entry binds and that no row gives a host whose newest entry is an
+attach or ended entry that names no instance, no end and no first record is
+refused. A gone entry binds no instance for this rule, so the listed
+instance of a gone entry holds both writes until the loop has detached it
+again. Where
 exactly one row is wrong, no end and no first record binds an entry by it
 while the listing can show the row wrong: the row names another entry's
 instance, or the listing shows the host's own. A wrong row that names an
@@ -1334,7 +1285,7 @@ line a source, behind the tick's publish and ahead of its status line:
 ```text
 kestrike-reconciler: tick 4: instances: DescribeInstanceStatus answered HTTP 403 with the code UnauthorizedOperation
 kestrike-reconciler: tick 4: volumes: DescribeVolumes failed at Exchange after 10.000312s: timed out
-kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 reads of this source failed in the tick; the first call that ended before a complete reply: Fault { action: "GetItem", stage: Exchange, kind: TimedOut, elapsed: 1.000184s }
+kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 reads of this source failed in the tick
 ```
 
 The source is `store`, `instances` or `volumes`, the words of the status
@@ -1351,12 +1302,11 @@ in it. A tick whose reads all answered prints no such line.
   throttle, `ResourceNotFoundException` for a name under which the store
   found no table at that read and `ExpiredTokenException` for credentials
   the store read as expired; or `Unsent`, a
-  call that ended before its first request byte, at the credential read,
-  the name lookup, the connect or the TLS handshake; or `Transport`, a call that may have reached the store
+  call that ended before its first request byte, at the credential read or
+  at the connect; or `Transport`, a call that may have reached the store
   and ended at its 1 s deadline, in transport, or with a 5xx or another
-  reply the client cannot use. Where a read of the tick ended before a
-  complete reply, the line goes on with the first such call, its stage
-  and its I/O kind ([Store call faults](#store-call-faults)). The tick's duration gives one bound: a tick shorter than one
+  reply the client cannot use. `Unsent` and `Transport` name no further
+  cause. The tick's duration gives one bound: a tick shorter than one
   second for each read the line counts rules out that every counted read
   ran to its deadline. A longer tick shows neither a silent store nor a
   slow one, and the count holds the failed reads of every fault.
@@ -1367,8 +1317,7 @@ in it. A tick whose reads all answered prints no such line.
   `the listing failed and names no cause`. A listing that returned its
   rows and that the loop's read then refused prints no line.
 
-A line holds a key, an action, a fault and, for the store, the first lost
-call's action, stage, I/O kind and time, and no record value and no
+A line holds a key, an action and a fault, and no record value and no
 reply body. The loop's decisions read a failed store read as `Unavailable`
 and a failed listing as `Unlisted`, with or without the line. `status.json`
 carries the store's fault in the `error` of each row that reads
@@ -1440,9 +1389,7 @@ further page:
 | `<failure>` | What ended the listing |
 | --- | --- |
 | `<action> failed at Credentials after <time>: <kind>` | The read of the instance role's credentials failed ahead of that page's request, which did not go to EC2; an earlier page of the listing can have. [Credential read](#credential-read) lists the kinds. |
-| `<action> failed at Resolve after <time>: <kind>` | The call ended at the name lookup through the host's resolver, ahead of any connection: the lookup failed, returned no usable address or did not answer in the call's time. |
-| `<action> failed at Connect after <time>: <kind>` | The call ended ahead of its first request byte: a connect failed, or the listing's deadline had passed. |
-| `<action> failed at Handshake(<cause>) after <time>: <kind>` | The call ended in the TLS handshake, ahead of its first request byte, with a cause that [Store call faults](#store-call-faults) lists. |
+| `<action> failed at Connect after <time>: <kind>` | The call ended ahead of its first request byte: a name lookup, a connect or a TLS handshake failed, or the listing's deadline had passed. |
 | `<action> failed at Exchange after <time>: <kind>` | The request may have reached EC2 and no whole reply arrived. `timed out` is the listing's deadline; `connection reset` and `unexpected end of file` are a reply that broke off. |
 | `<action> answered HTTP <status> with the code <code>` | EC2 refused the request. `<code>` is the error code of its reply, such as `UnauthorizedOperation` for an action the role lacks, `RequestLimitExceeded` for a throttle, `AuthFailure` for credentials EC2 could not validate and `RequestExpired` for a request time outside the window EC2 accepts. |
 | `<action> answered HTTP <status> with no error code` | A reply of another status whose body holds no EC2 error code of at most 64 letters, digits and periods. |
@@ -1754,3 +1701,114 @@ the statements of `main` ahead of its dispatch free of the names by which
 the binary opens the state directory and the store table. The branch of
 `process::verdict` for a boot clock that fails to read is run by no test
 either, since the clock is the process's own.
+
+## Name service and network path
+
+The run reaches three places and no other: the store at
+`dynamodb.<region>.amazonaws.com` and EC2 at
+`ec2.<region>.amazonaws.com`, each over TLS on port 443 for the
+configured `region`, and the instance metadata service at its link-local
+address, over plain HTTP on port 80. It connects to each directly, so its
+host needs a direct route to each. The build takes no proxy and no trust
+anchor from its host. No proxy variable of its environment changes where
+it connects. It reads no trust store of the host: its trust anchors are
+the public authorities compiled into the binary.
+
+The run resolves an endpoint's name through the host's C library: the
+resolver file and the name service switch. A lookup sends two queries,
+for the IPv4 and the IPv6 addresses, and returns when both are answered.
+Each of the run's three clients, the store's and the two EC2 listings',
+keeps the most recent answer that holds an address. A request takes the
+kept addresses while they are younger than 30 s and waits for no lookup.
+From an age of 5 s, a request also starts one lookup that renews them,
+on a helper thread, one at a time for each client. So a tick at the
+default `tick_us` of 10 s whose requests to a client end within 5 s runs
+one lookup for that client, at any number of shards, and that lookup has
+about 20 s to answer before the kept answer ends at 30 s. A renewal that
+fails leaves the answer's age as it is, and the next renewal starts 5 s
+or more after the start of the one that failed. The ages count the time
+the host runs.
+
+A request waits for a lookup only where its client keeps no answer
+younger than 30 s: at the client's first request, and behind 30 s in
+which no lookup answered. That wait runs inside the call's own deadline,
+one second for a store read and ten for a listing
+([Tick timing](#tick-timing)), and a call whose lookup has no answer by
+then fails with no request sent. So:
+
+- At a start, the open's `DescribeTable` waits for the first lookup
+  inside its one second. The C library asks a silent name server again
+  after `timeout` seconds, 5 by default and 1 at the least the resolver
+  file can set. A first name server that stopped answering, ahead of a
+  live one, therefore ends every start at exit 1, while the host's own
+  tools still resolve the name.
+- Under a run, a lookup that is lost, answered late or answered by a
+  second name server fails no read while the kept answer serves. A name
+  service that gives no answer for 30 s leaves each read to fail at its
+  lookup until a lookup answers.
+- An endpoint whose address changes while the earlier address refuses
+  connections fails the requests that open a connection to the kept
+  address. A request that takes a kept answer of 5 s or older starts the
+  renewal where no renewal started in the 5 s before it, and each new
+  connection behind a renewal that answers the new address goes there.
+
+The connections to the store and to EC2 are TLS, and the run accepts a
+certificate only where one of its trust anchors signs it and it names
+the endpoint. A request that
+takes a kept address makes the same check, since the kept answer
+supplies the address alone. Where the network path answers for the
+endpoint with a certificate of a private authority, as a proxy that
+inspects TLS does, every call ends at its handshake, also on a host
+whose trust store holds that authority and whose other tools connect.
+
+What a failure of the name service or of the path reads as:
+
+- At a start the run exits 1 with
+  `store table ...: DescribeTable call failed: Fault { ..., stage: Connect, step: <step>, kind: <kind>, ... }`.
+  `step` names the part of the connection's setup the call ended in,
+  with no request byte sent:
+  - `lookup`: the lookup of the name. `TimedOut`: it had no answer
+    inside the call's second. `Uncategorized`: the name did not resolve,
+    by a missing resolver file, an unreachable name server or a negative
+    answer.
+  - `connect`: the TCP connect to a resolved address. `TimedOut`,
+    `ConnectionRefused` and `NetworkUnreachable` name the connect's own
+    end.
+  - `handshake`: the TLS handshake. `TimedOut`: the peer stalled.
+    `InvalidData`: the peer answered with something other than TLS, or
+    presented a certificate the run refuses for another cause than its
+    issuer. `UnexpectedEof`: the peer closed the connection.
+  - `unknown-issuer`: the TLS handshake ended at a certificate that no
+    trust anchor of the build signs. Its `kind` reads `InvalidData`.
+
+  A line with `stage: Connect` and no `step` names no part of the setup:
+  the call ended before its lookup, or at a setup error that carries no
+  step. A `TimedOut` names the step in which the call's one deadline ran
+  out, and the steps ahead of it drew on the same deadline.
+- Under a run nothing is printed for a failed read. The status line
+  leaves the source out of `complete=`, the shards whose reads failed
+  read `Unobserved` with the blocker `StoreUnavailable`. A tick that
+  lasts longer than `tick_us`, by a lookup wait or by any other cause,
+  prints `tick N took ... us, longer than tick_us`.
+
+Two reads on the reconciler's host tell these apart from a store that
+fails. Make each a few times, since one answer in many can be the slow
+one, with the shell variable `region` set to the configured `region`:
+
+```sh
+endpoint="dynamodb.${region:?}.amazonaws.com"
+time getent ahosts "$endpoint"
+openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
+  </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
+```
+
+The first asks the host's name service through the C library, as the
+run's lookup does: a time of a second or more, or no address, is the name
+service's fault. `getent ahosts` asks for the address families in which
+the host holds an address beyond its loopback's, and the run asks for
+both, so on a host with no IPv6 address it can answer at once while the
+run waits for an IPv6 query that the name server drops. `getent ahostsv4`
+asks for IPv4 alone and can answer at once where the run's lookup waits.
+The second
+prints who signed what the endpoint presents: an issuer that is no
+public authority is a path that re-signs TLS.

@@ -44,7 +44,6 @@ mod dial;
 mod dynamo;
 #[cfg(test)]
 mod fake_table;
-mod handshake;
 #[cfg(test)]
 mod loopback;
 mod sign;
@@ -60,5 +59,4 @@ pub use clock::{Clock, SystemClock};
 pub use config::{Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
 pub use credentials::{REFRESH_MARGIN, REFRESH_SPACING, REFRESH_WAIT, Role};
 pub use dynamo::{CallFaults, Faults, OpenError, Table};
-pub use handshake::{Certificate, Handshake};
-pub use wire::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Wire};
+pub use wire::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Step, Wire};

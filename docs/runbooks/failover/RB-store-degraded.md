@@ -5,18 +5,18 @@
 | Owner | `{runbook_owner}` |
 | Revision | 21 |
 | Status | DRAFT |
-| Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. A reconciler store call that ended at its host's resolver or in the TLS handshake: the host's own path is read (step H1) and the case is escalated to `{escalation_network}`, or to `{escalation_owner}` for a host clock that reads wrong. |
-| Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), a host owner's store client that withdrew because its own watermark log failed, and a store call of the reconciler that ended at its host's resolver or in the TLS handshake, which the unit's lines name as `stage: Resolve` or `stage: Handshake`. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
+| Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
+| Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); a shell on `{reconciler_host}` for the reads of step H1; `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
-| Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
+| Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
-| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. A resolver or handshake stage (step H1): the lines that name the stage and the reads of step H1 are recorded, and the escalation is acknowledged. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), for a denial, an expired token or a failed credential read of the role the service signs as (step 1) and for a host clock that reads wrong (step H1); `{escalation_network}` for a resolver or handshake stage (step H1) and for a `Connect` stage beside a provider's check that passes (step 1). |
+| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 1). |
 | Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
-| Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2); for a resolver or handshake stage, the unit's lines that name it and the reads of step H1. |
+| Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
 ## What the code does during an outage
 
@@ -24,26 +24,12 @@
   A failed read returns `Unavailable`; a write that times out with a request byte possibly written is
   `Unknown`, since it may still commit (`storage/store/dynamo.rs`, `storage/store/contract.rs`). `Unknown`
   means that a request byte of the write may have reached the service. A write whose call ended before its first request byte, at the refresh of the
-  instance role's credentials, at the name lookup, at the connect or in the TLS handshake, did not commit: the store class refuses it as `Unsent`
+  instance role's credentials or at the connect, did not commit: the store class refuses it as `Unsent`
   (`Fault::Unsent` in `storage/store/dynamo.rs`, from the call's stage in `crates/kestrike-aws/src/dynamo.rs`),
   and the client counts it as `refused` (`submit` in `storage/store/client.rs`). `store-unknown-rate` reads
   `entries.store.unknown` alone, so an outage in which an owner's writes all end before they are sent raises that
   alarm for no owner: `entries.store.refused` rises there, beside `entries.store.unavailable` for its reads, and
   `mutation-backlog-full` reads the INVALIDATEs it holds.
-- A call of the reconciler's store client that ends before a complete reply names the stage it ended at
-  (`Stage` in `crates/kestrike-aws/src/client.rs`): `Credentials`, `Resolve` (the name lookup through the host's
-  resolver), `Connect`, `Handshake(<cause>)` (the TLS handshake) or `Exchange` (behind the first request byte).
-  At a start the stage stands in the line of exit 1, as `stage: <stage>`. Under a running unit the line of a
-  tick's failed store reads (step 1) goes on, where reads of the tick ended so, with the first of them:
-  `tick <n>: store: GetItem of <key> returned <fault>; the first call that ended before a complete reply: Fault { action: "GetItem", stage: <stage>, kind: <kind>, elapsed: <time> }`
-  (`crates/kestrike-reconciler/src/run.rs`), behind the count where more than one read failed. A reply that
-  carries an error code, a throttle or a denial among them, is a complete reply and adds no such words to the line.
-  A call has one deadline for all its stages, so `kind: TimedOut` names the stage in which that deadline ran
-  out, and not the stage that spent it.
-  [The reconciler guide](../../agents/reconciler.md#store-call-faults) lists the stages and the causes of a
-  handshake. A call that ends at `Resolve` or at `Handshake` ended on the reconciler host's own path, at its
-  resolver or with the peer the resolver named, and the rows read `Unobserved` from `Store` as they do in an
-  outage.
 - A serving owner keeps answering GETs in a store-wide outage. It answers GETs as misses only when its own
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
   shard-record read more than `M_US` (1 s) after this tenure's first failed one (`failover/withhold.rs`): a
@@ -83,22 +69,14 @@
   the line. A code, such as `AccessDeniedException`, `ThrottlingException`,
   `ProvisionedThroughputExceededException`, `ResourceNotFoundException` or `ExpiredTokenException`, is the
   store's own answer. `Unsent` is a call that ended before its first request byte, at the read of the
-  instance role's credentials, at the host's resolver, at the connect or in the TLS handshake. `Transport` is
-  a call that may have reached the store, and
+  instance role's credentials or at the connect. `Transport` is a call that may have reached the store, and
   the tick's duration is the separating read under it,
   `jq '(.ended_us - .observed_us) / 1000000'` on the document whose `tick` is the line's, of the same
   invocation: a tick shorter than one second for each read the line counts rules out that every counted read
   ran to its 1 s deadline. A longer tick shows neither a silent store nor a slow one, the count holds the
   failed reads of every fault, and where a later tick replaced that document the reading is unread. A
   journal that was not read leaves the fault unread beyond the row's `error`, and an empty reply of
-  `journalctl` shows no absence of a line. Read the stage of the store
-  calls the unit lost, ahead of any escalation to the store: the line of a tick whose reads ended before a
-  complete reply goes on with `; the first call that ended before a complete reply: ...` and names that call's
-  stage as `stage: <stage>`, and a unit
-  that ended on exit 1 names it in its last line. Read both from the unit's own invocation,
-  `journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)"`, and take
-  a line for a document's rows only where its `tick <n>` is the document's `tick` in that invocation: each run
-  counts its ticks from 1. The unit does not restart after
+  `journalctl` shows no absence of a line. The unit does not restart after
   exit 3, and a unit that stopped on exit 3 withdrew its store client whatever `client` reads: a withdrawing tick
   whose publish failed leaves the document of the tick before it. Read the hosts' `entries.store.unknown`,
   `entries.store.unavailable`, `entries.store.refused`, `entries.invalidations`, `entries.withheld` and
@@ -108,6 +86,13 @@
   denied principal. Check the table's health with the provider:
   `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
   The command asks for JSON output: the table's health is read only from a reply that is one JSON object with a `Table` object, and an absent output or one of another form is unread.
+  That check runs from the operator's own host and shows nothing of the path from `{reconciler_host}`. Where
+  the reconciler's `complete.store` reads false or its unit ends at exit 1, also read the name service and the
+  path on `{reconciler_host}`, a few times each:
+  `time getent ahosts dynamodb.{region}.amazonaws.com` and the `openssl s_client` read of
+  [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). The service waits for a
+  name lookup inside a read's one second where it keeps no answer younger than 30 s, and it accepts a
+  certificate of a public authority alone.
 - **Expected invariant:** the unit runs and `client` reads `Admitted`: an outage withdraws no client.
 - **Timeout:** none.
 - **Deviation:** by the client that withdrew, or by the unit's state where none did:
@@ -121,9 +106,7 @@
     code, and every code this list does not name: escalate to `{escalation_store}` with the line and its
     count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired;
     escalate to `{escalation_owner}` with the line and the time `date -u` prints on `{reconciler_host}`
-    beside a reference clock's. `Unsent` or `Transport`: the line names the stage of the tick's first call
-    that ended before a complete reply; follow the last branch of this Deviation by it. Where an `Unsent`
-    line names no stage, read the tick's `instances:` and `volumes:` lines. Where one reads `failed at Credentials`
+    beside a reference clock's. `Unsent`: read the tick's `instances:` and `volumes:` lines. Where one reads `failed at Credentials`
     ([the reconciler guide](../../agents/reconciler.md#credential-read)), escalate to `{escalation_owner}`
     with the lines; such a line is another call's of the same tick, and its absence rules no credential
     failure out. In both cases go on to step 2 for an outage that the hosts' entries or the provider's check
@@ -174,12 +157,14 @@
       line: the one call that opens the table at the start ended on the wire, before its first request byte or
       before a complete reply, which the outage itself gives. The unit starts again by itself; go on to step
       2, and read `status.json` once a run publishes again. Where the provider's check of this step passes and
-      the runs still end so, the store is not the cause: take the last branch.
-    - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Resolve` or
-      `stage: Handshake(<cause>)` in the line: the one call that opens the table ended at the host's resolver or
-      in the TLS handshake, before a request byte left for the store. The unit starts again by itself. Follow
-      [step H1](#step-h1-read-the-hosts-resolver-clock-and-peer), and go on to step 2 only where the provider's
-      check of this step or the hosts' entries show the outage as well.
+      the runs still end so, the store is not the cause: read the line's `step` and this step's two reads on
+      `{reconciler_host}` by [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path).
+      A `step` of `lookup`, or a lookup of a second or more or with no address, names the host's name service.
+      A `step` of `unknown-issuer`, an issuer that is no public authority, or an `openssl` read that does not
+      connect names the host's network path. Escalate to `{escalation_network}` with the line and the two
+      readings, tell `{escalation_owner}`, and send `{escalation_store}` the provider's check alone: the store
+      holds no act for it. Change no resolver file and no trust store under this runbook. Where the line names
+      neither step and both readings are clean, take the branch for every other stopped state.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
       service answered with an error code, or with a table that fails the open checks. A code that ends in
       `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
@@ -194,28 +179,20 @@
       failed before any request to the store, which no store outage gives. Follow
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 for the outage with the hosts' entries.
-  - No client withdrew, the unit runs, and its lines name the stage of the store calls it lost. A line names
-    the stage of its tick's first lost call, and leaves the stages of the tick's other failed reads unread:
-    follow each branch below that a line of the read selects.
-    - `stage: Resolve` or `stage: Handshake(<cause>)`: the calls ended at the host's resolver or in the TLS
-      handshake, before a request byte left for the store. Follow
-      [step H1](#step-h1-read-the-hosts-resolver-clock-and-peer), and escalate to `{escalation_store}` for this
-      unit's rows only where the provider's check of this step or the hosts' entries show the outage as well.
-      `Handshake(Io)` does not tell the host's path from the endpoint's own front, which accepted the
-      connection and did not complete the handshake: follow step H1 and go on to step 2 as well.
-    - `stage: Credentials`: the read of the instance role's credentials failed before any request to the store,
-      which no store outage gives. Escalate to `{escalation_owner}` with the lines.
-    - `stage: Connect` or `stage: Exchange`: the calls ended at the connect or behind their first request byte,
-      which the outage itself gives. Go on to step 2. Where the provider's check of this step passes and the
-      ticks still lose their calls at `Connect`, the store is not shown as the cause: escalate to
-      `{escalation_network}` with the lines as well.
-    - The rows read `Unobserved` from `Store` and the read holds no line that names a stage for their ticks:
-      the stage of their calls is unread. A reply that carries an error code names no stage in its line, and
-      neither does a build without these words or a journal read that does not reach the tick. Go on to step 2
-      with the provider's check and the hosts' entries.
+  - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the
+    provider's check of this step passes: make this step's two reads on `{reconciler_host}`. A lookup of a
+    second or more or with no address names the host's name service: a run's read fails at its lookup once no
+    lookup has answered for 30 s. An issuer that is no public authority, or an `openssl` read that does not
+    connect, names the host's network path. Under a run a failed read prints no line. Escalate to
+    `{escalation_network}` with the readings and the status lines, tell `{escalation_owner}`, and go on to
+    step 2 for the hosts. Change no resolver file and no trust store under this runbook. Where the readings
+    are clean, go on to step 2. Clean readings name no fault of the host's network path, and none of its
+    name service where the host holds an IPv6 address beyond its loopback's: `getent` asks for the address
+    families in which the host holds such an address and the run asks for both, so on a host with no IPv6
+    address the lookup can answer at once while the run waits for an IPv6 query that the name server drops.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit's state, the documents and entries, and the unit's lines that name a stage.
+- **Evidence:** the unit's state, the documents and entries, and the two readings on `{reconciler_host}`.
 
 ### Step 2: Wait and observe
 
@@ -241,17 +218,29 @@
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
   INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
-  not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, as the client's own rule has it
-  (`Client::invalidate` in `net/client.rs`): it keeps polling the client and takes each acknowledgment with
-  `take_invalidated` after a poll. An acknowledgment settles a call where the same client received it and its
-  request field, its key and both bounds of its interval equal that call's (`acknowledge` in
-  `net/driver/mod.rs` states the match); each client counts its request fields from zero, and an acknowledgment
+  not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, and the two callers read an
+  acknowledgment by rules of their own. A caller of the engine client keeps polling the client and takes each
+  acknowledgment with `take_invalidated` after a poll: an `Invalidated` settles the call whose request field it
+  carries (`Client::invalidate` in `net/client.rs`), and the caller itself compares the key and the bounds the
+  `Invalidated` carries; each client counts its request fields from zero, so a field settles a call of the
+  client that returned it alone. A caller of the hosted client reads each invalidate's completion and takes no
+  acknowledgment itself: the driver ends an invalidate `Acknowledged` where the client of its own endpoint
+  received an INVALIDATED whose request field, key and both bounds equal that invalidate's (`acknowledge` in
+  `net/driver/mod.rs`), and every other ending of a sent invalidate, `Failed`, `Expired` at the caller's
+  `deadline_us`, a cancel or the stop, reads as one that may have applied
+  ([the hosted client guide](../../agents/hosted-client.md#invalidates)). An acknowledgment
   that matches no call this way settles nothing. Where none settles a call of this invalidation, its earlier
-  attempts for that key and interval among them, it sends a new `invalidate` call: a call that returns `Ok`
-  returns a new request field, and a call that returns an error gives none. It sends one call at a time: the
-  next goes only once the earlier call's own deadline has passed, which the caller sets (the hosted client's
-  `Handle::invalidate` takes it as `deadline_us` and ends the invalidate `Expired` there), so a poll alone
-  sends no copy.
+  attempts for that key and interval among them, the caller sends a new `invalidate` call: a call that returns
+  `Ok` returns a new request field, or for the hosted client a new ticket, and a call that returns an error
+  gives none. Neither client sends a copy by itself, so a poll alone sends none, and the caller sends one call
+  at a time: the next goes only once the earlier call's own deadline has passed, which the caller sets. A new
+  call is a new removal where the owner no longer holds a row of that key and interval: a newly held
+  invalidate removes the key's current object whatever its version and ends the key's fill in flight, so a
+  resend behind a pair that committed can end a version that was filled since, while one that matches a pair
+  still held removes nothing anew
+  ([what an invalidate removes and fences](../../agents/hosted-client.md#what-an-invalidate-removes-and-fences)).
+  The caller therefore puts no newer version of that key that it wants kept until an invalidate of it ends
+  acknowledged, and it bounds its resends.
   The owner joins a resend to a row it still holds for that pair where the row is of the same peer and session,
   or was held with no wire asker; a resend under another session is held as a row of its own, under the same
   limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
@@ -269,8 +258,7 @@
   That counter also counts condition and size refusals (`submit` in `storage/store/client.rs`), one for each
   write whose unknown outcome committed during the outage and whose repeat at the old basis the store refuses,
   so it can rise while the backlog drains and then stops. It also counts each write that was not sent
-  (`Refusal::Unsent`), so it rises on an owner whose credential refreshes, name lookups, connects to the store
-  or TLS handshakes fail.
+  (`Refusal::Unsent`), so it rises on an owner whose credential refreshes or whose connects to the store fail.
   A new tenure starts each count from 0, and a same-host
   restart inside one boot starts one, so the first reading under a new tenure is a baseline and enters no
   comparison. Read `entries.recovery.outcome` of held restarts: a rerun reads `running`, then completes.
@@ -291,8 +279,8 @@
   `entries.store.unavailable` still rises past the timeout: that owner's reads still fail, and the outage is not
   over for it; escalate to `{escalation_store}` with the host and return to step 2. An owner's
   `entries.store.refused` still rises past the timeout: a denial is still in force, a writer's condition
-  refusals continue, or the owner's writes still end before they are sent, at its credential refresh, its
-  name lookup, its connect or its TLS handshake; the report carries no count by kind, and the read of a principal's denied calls tells a denial from
+  refusals continue, or the owner's writes still end before they are sent, at its credential refresh or its
+  connect; the report carries no count by kind, and the read of a principal's denied calls tells a denial from
   the other two (`TBD - BLOCKS EXECUTION`, as [RB-blocker step S1](RB-blocker.md#step-s1-check-the-store) states).
   Escalate to `{escalation_store}` with the host and return to step 2. An owner's `entries.store.unknown` still
   rises past the timeout: that owner's writes still end with an unknown outcome, and the outage is not over for
@@ -302,63 +290,24 @@
   `ValidationException` or `AccessDeniedException`, a throttling code among them (`Dynamo::write` and `classify`
   in `storage/store/dynamo.rs`, over the faults `Table` returns in `crates/kestrike-aws/src/dynamo.rs`). The
   client counts such a write as `unknown` (`submit` in `storage/store/client.rs`), and it may still commit.
-  Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no `Invalidated`
-  for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted, also where the gauge
-  stands below its limit and the three counters stand still, since a reply the owner's ring or the client's inbox
-  dropped moves none of them. Record the key, the interval, the request field of each call that returned `Ok`
-  and the local error of each call that returned one, keep the
+  Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
+  for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
+  it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No
+  report, status or tool of this tree gives this step's operator a caller's unacknowledged calls:
+  `TBD - BLOCKS EXECUTION`, so this branch opens on the caller's own record alone. The owner's fields do not
+  show it. `entries.invalidations` counts the pairs the owner holds now and names no caller, key or request, so
+  it reads the same for a pair refused `Contended` at the limit, a row that a withdrawal, a close or a spent
+  tenure dropped, and a committed pair whose reply the owner's ring or the client's inbox dropped; and the
+  three store counters count the owner's store calls, which none of those moves. A gauge below its limit and
+  counters that stand still therefore show no caller acknowledged. Record the key and the interval. For a
+  caller of the engine client, record the client with the request field of each call that returned `Ok` and
+  the local error of each call that returned one. For a caller of the hosted client, record the service's own
+  name of each submit with its `attempted_us` and its completion's outcome, or that it was cancelled. Keep the
   invalidation unresolved, and escalate to `{escalation_store}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the gauges before and after; for an INVALIDATE with no acknowledgment at `{store_wait}`, its key,
-  its interval, the request field of each call that returned `Ok` and the local error of each that did not.
-
-## A store call lost on the reconciler host's own path
-
-A reconciler store call that ends at `stage: Resolve` or at `stage: Handshake(<cause>)` wrote no request byte: it
-ended at the host's resolver, or in the TLS handshake with the peer at the address the resolver gave
-([the reconciler guide](../../agents/reconciler.md#store-call-faults)). The unit's status then reads as it
-does in an outage: the rows read `Unobserved` from `Store` and `complete.store` reads false, and a unit that
-cannot open the table ends on exit 1 and starts again every 75 s. The service connects directly and verifies
-the peer's certificate against the trust anchors its binary bundles, with the host's wall clock: the host's
-trust store and its proxy variables change neither stage.
-
-### Step H1: Read the host's resolver, clock and peer
-
-- **Effect:** READ-ONLY
-- **Precondition:** step 1 read `stage: Resolve` or `stage: Handshake(<cause>)` in a line of the unit.
-- **Target proof:** the unit and `{reconciler_host}`; the line's `action`, `stage` and `kind`; the store
-  endpoint's name `dynamodb.{region}.amazonaws.com`, which the service forms from its configured region.
-- **Action:** on `{reconciler_host}`, by the line's stage:
-  - `stage: Resolve`: read what the host's resolver answers for the endpoint's name and how long it takes,
-    `time timeout 10 getent ahosts dynamodb.{region}.amazonaws.com`, and which resolver the host asks,
-    `cat /etc/resolv.conf`. In the line, `kind: TimedOut` means that the call's deadline, 1 s for a store
-    call, ran out in the lookup, `kind: NotFound` that the answer held no usable address, and
-    `kind: WouldBlock` that the service started no lookup, since its lookup helpers were busy; any other kind
-    is the lookup's own failure.
-  - `stage: Handshake(Certificate(Expired))` or `stage: Handshake(Certificate(NotValidYet))`: read the host's
-    clock, `date -u`, against a trusted source. A host whose clock is wrong reads a sound certificate so.
-  - Every `Handshake` cause: read which certificate the peer at the endpoint's address presents,
-    `timeout 10 openssl s_client -connect dynamodb.{region}.amazonaws.com:443 -servername dynamodb.{region}.amazonaws.com </dev/null | openssl x509 -noout -issuer -subject -dates`,
-    with what the first command prints on standard error.
-    `Certificate(UnknownIssuer)` and `Certificate(NotValidForName)` mean that the peer's certificate is not one
-    the bundled anchors sign for that name. `HandshakeFailure` and `Alert(<code>)` are the peer's refusal of the
-    handshake, by its fatal alert. `Io` means that the connection under the handshake failed or ran out of time, as the line's
-    `kind` names. `Other` is any other TLS error, a reply that is no TLS record among them
-    (`Handshake` in `crates/kestrike-aws/src/handshake.rs`).
-
-  Each read is made after the lost call, with a lookup and a connection of its own: it shows what the host's
-  resolver and the peer answer now, and not what the lost call met. Then escalate to `{escalation_network}` with the lines and the reads, or to `{escalation_owner}` where the
-  host's clock reads wrong. Take no write: this runbook has no step that changes the host's resolver, its clock
-  or the path to the endpoint.
-- **Expected invariant:** the reads change nothing on the host, and the unit goes on as step 1 read it: a
-  running unit keeps its ticks, and a unit that ends on exit 1 starts again by itself.
-- **Timeout:** 10 s for each read that asks the network, by its `timeout 10`.
-- **Deviation:** a read's command is absent on the host, fails or reaches its 10 s: record that result as the
-  read's, and escalate with the lines and the reads that were made.
-- **Retry or reconcile:** each read may repeat.
-- **Rollback or roll-forward:** none.
-- **Evidence:** the lines that name the stage, and each read's command, output and time.
+  its interval and the Deviation's record of each call.
 
 ## Store restore
 

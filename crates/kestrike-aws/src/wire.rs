@@ -1,7 +1,9 @@
 //! `Wire::send` makes at most one request per call. `Https` implements it
 //! over a ureq agent that connects directly to the request host, returns
 //! redirect statuses as replies, and keeps at most one idle connection,
-//! which a later send reuses while it is younger than `IDLE_AGE`. `Https`
+//! which a later send reuses while it is younger than `IDLE_AGE`. A send
+//! on a reused connection reads the reply to its own request: ureq 3.5.2
+//! pools a connection only after consuming all input. `Https`
 //! accepts a reply body only when the reply frames it with `Content-Length`
 //! or chunked transfer coding, and only up to the request's `body_cap`.
 //! `Https::new` restricts requests to `https`; the test-only `Https::plain`
@@ -15,11 +17,10 @@ use std::time::{Duration, Instant};
 use ureq::Agent;
 use ureq::http::uri::Authority;
 use ureq::http::{Response, StatusCode, Version, header};
-use ureq::tls::TlsConfig;
+use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::config::MAX_DEADLINE;
-use crate::dial::{Lookup, unsent_at};
-use crate::handshake::{self, Handshake};
+use crate::dial::{Dial, Lookup, unsent_step};
 
 /// `IDLE_AGE` bounds the age at which a send still reuses an idle
 /// connection.
@@ -63,19 +64,35 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
-/// A send lost at `Resolve`, `Connect` or `Handshake` wrote zero request
-/// bytes.
+/// `LostAt` is the delivery evidence a lost send carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostAt {
-    /// The name lookup failed or returned no usable address.
-    Resolve,
-    /// `Connect` includes local request validation failures and connection
-    /// failures.
+    /// A refused request or a failed name lookup, connect or TLS handshake.
+    /// `Connect` marks a send that ended before its first request byte.
+    /// The store classifies such a write as `Refusal::Unsent`.
     Connect,
-    Handshake(Handshake),
     /// The send may have written request bytes, so the request may have
     /// reached the service.
     Exchange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Lookup,
+    Connect,
+    Handshake,
+    UnknownIssuer,
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Lookup => "lookup",
+            Self::Connect => "connect",
+            Self::Handshake => "handshake",
+            Self::UnknownIssuer => "unknown-issuer",
+        })
+    }
 }
 
 /// `kind` names a category: `TimedOut` for a send that reached its
@@ -88,6 +105,7 @@ pub enum LostAt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lost {
     pub at: LostAt,
+    pub step: Option<Step>,
     pub kind: io::ErrorKind,
 }
 
@@ -107,7 +125,7 @@ pub trait Wire {
     /// # Errors
     ///
     /// `send` returns `Lost` if it ends before receiving a complete reply.
-    /// An implementation reports `LostAt::Exchange` whenever the send may have written a request byte.
+    /// An implementation reports `LostAt::Connect` only for a send that wrote no request byte.
     fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost>;
 }
 
@@ -120,6 +138,10 @@ pub trait Wire {
 /// ureq gives each socket write of a body larger than the socket buffer
 /// the time left when the body write began.
 ///
+/// The agent asks `Lookup` for the host's addresses at every send, a send
+/// that reuses the idle connection included. `Lookup` answers from its kept
+/// answer where it holds one for the host (KEPT-ANSWER in `dial`), and
+/// from a lookup on one of its at most `LOOKUPS` helper threads otherwise.
 /// Each new connection builds its own TLS client configuration and runs a
 /// full handshake.
 ///
@@ -134,39 +156,31 @@ pub struct Https {
 
 impl Https {
     pub fn new() -> Self {
-        Self::build(true, Lookup::default(), TlsConfig::default())
+        Self::build(true, Lookup::default(), RootCerts::WebPki)
     }
 
     #[cfg(test)]
     pub(crate) fn plain() -> Self {
-        Self::build(false, Lookup::default(), TlsConfig::default())
+        Self::build(false, Lookup::default(), RootCerts::WebPki)
     }
 
     #[cfg(test)]
     pub(crate) fn resolving(resolve: fn(&str) -> io::Result<Vec<std::net::SocketAddr>>) -> Self {
-        Self::build(false, Lookup::new(resolve), TlsConfig::default())
+        Self::build(false, Lookup::new(resolve), RootCerts::WebPki)
     }
 
-    #[cfg(test)]
-    pub(crate) fn trusting(root: &'static [u8]) -> Self {
-        use ureq::tls::{Certificate, RootCerts};
-        let roots = RootCerts::Specific(std::sync::Arc::new(vec![Certificate::from_der(root)]));
-        let tls = TlsConfig::builder().root_certs(roots).build();
-        Self::build(true, Lookup::default(), tls)
-    }
-
-    fn build(https: bool, lookup: Lookup, tls: TlsConfig) -> Self {
+    fn build(https: bool, lookup: Lookup, roots: RootCerts) -> Self {
         let config = Agent::config_builder()
             .https_only(https)
-            .tls_config(tls)
             .proxy(None)
+            .tls_config(TlsConfig::builder().root_certs(roots).build())
             .max_redirects(0)
             .http_status_as_error(false)
             .max_idle_connections(1)
             .max_idle_age(IDLE_AGE)
             .build();
         Self {
-            agent: Agent::with_parts(config, lookup.dial(), lookup),
+            agent: Agent::with_parts(config, Dial::default(), lookup),
             scheme: if https { "https" } else { "http" },
         }
     }
@@ -182,6 +196,7 @@ impl Wire for Https {
     fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
         let refused = |kind| Lost {
             at: LostAt::Connect,
+            step: None,
             kind,
         };
         let controls_body = request.headers.iter().any(|(name, _)| {
@@ -217,6 +232,7 @@ impl Wire for Https {
         let cap = u64::try_from(request.body_cap).unwrap_or(u64::MAX);
         let exchange = |kind| Lost {
             at: LostAt::Exchange,
+            step: None,
             kind,
         };
         match framing(&response) {
@@ -283,28 +299,34 @@ fn framing<B>(response: &Response<B>) -> Framing {
         .map_or(Framing::Unframed, Framing::Length)
 }
 
-/// `lost` classifies errors from sending the request and reading the
-/// response head. A marked I/O error retains its recorded stage.
+/// `lost` classifies a ureq 3.5.2 error raised while the request is sent
+/// and its reply head read. `Connect` covers an error `Dial` or `Lookup`
+/// marked `Unsent`, an empty address list, and a URI, header or TLS
+/// configuration refusal, all raised before the first request byte. Every
+/// other error reports `Exchange`.
 fn lost(error: ureq::Error) -> Lost {
     use io::ErrorKind;
     use ureq::Error;
-    let (at, kind) = match &error {
-        Error::Io(io) => (unsent_at(io).unwrap_or(LostAt::Exchange), io.kind()),
-        Error::HostNotFound => (LostAt::Resolve, ErrorKind::NotFound),
-        Error::BadUri(_) | Error::Http(_) => (LostAt::Connect, ErrorKind::InvalidInput),
-        Error::ConnectionFailed | Error::RequireHttpsOnly(_) | Error::TlsRequired => {
-            (LostAt::Connect, ErrorKind::Other)
-        }
-        Error::Tls(_) => (LostAt::Handshake(Handshake::Other), ErrorKind::Other),
-        Error::Rustls(error) => (LostAt::Handshake(handshake::of(error)), ErrorKind::Other),
-        Error::Timeout(_) => (LostAt::Exchange, ErrorKind::TimedOut),
+    let (at, step, kind) = match &error {
+        Error::Io(io) => match unsent_step(io) {
+            Some(step) => (LostAt::Connect, Some(step), io.kind()),
+            None => (LostAt::Exchange, None, io.kind()),
+        },
+        Error::HostNotFound => (LostAt::Connect, Some(Step::Lookup), ErrorKind::NotFound),
+        Error::BadUri(_) | Error::Http(_) => (LostAt::Connect, None, ErrorKind::InvalidInput),
+        Error::ConnectionFailed
+        | Error::RequireHttpsOnly(_)
+        | Error::TlsRequired
+        | Error::Tls(_)
+        | Error::Rustls(_) => (LostAt::Connect, None, ErrorKind::Other),
+        Error::Timeout(_) => (LostAt::Exchange, None, ErrorKind::TimedOut),
         Error::BodyExceedsLimit(_) | Error::LargeResponseHeader(..) => {
-            (LostAt::Exchange, ErrorKind::FileTooLarge)
+            (LostAt::Exchange, None, ErrorKind::FileTooLarge)
         }
-        Error::Protocol(_) => (LostAt::Exchange, ErrorKind::InvalidData),
-        _ => (LostAt::Exchange, ErrorKind::Other),
+        Error::Protocol(_) => (LostAt::Exchange, None, ErrorKind::InvalidData),
+        _ => (LostAt::Exchange, None, ErrorKind::Other),
     };
-    Lost { at, kind }
+    Lost { at, step, kind }
 }
 
 #[cfg(test)]
