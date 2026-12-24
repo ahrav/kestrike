@@ -1336,11 +1336,13 @@ pub(super) fn hosted_guarded(
 
 /// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base a directory of its own. The parent makes that directory under its own checked scratch base, gives it to the child as its `TMPDIR`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
 ///
+/// The directory is removed only behind an outcome that shows the child reaped. Where no wait reaped the child, and where the spawn failed, which can leave a live child to the deferred reaper, a process may still use what stands there: the directory is kept, and the panic names its path.
+///
 /// # Panics
 ///
-/// As [`crate::exact_child::run`], and where the scratch directory cannot be removed.
+/// As [`crate::exact_child::run`], naming the kept directory where the child may still live, and where the scratch directory cannot be removed.
 pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) {
-    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
     let caller = std::thread::current();
     let declared = "the test on this thread declares another ID";
     assert_eq!(caller.name(), Some(id), "{declared}");
@@ -1351,10 +1353,14 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
     let scratch = root.to_str().expect("the scratch base is UTF-8");
+    let kept = || format!("its scratch directory is kept at {}", root.display());
     let started = ExactChild::spawn(id, &[("TMPDIR", scratch)]);
-    let outcome = started.map(|child| child.finish(std::time::Instant::now() + deadline));
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
+    let outcome = child.finish(std::time::Instant::now() + deadline);
+    if let Outcome::Unreaped { .. } = outcome {
+        panic!("{id} in a fresh child: {outcome:?}; {}", kept());
+    }
     let removed = std::fs::remove_dir_all(&root);
-    let outcome = outcome.unwrap_or_else(|error| panic!("spawn {id}: {error}"));
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
