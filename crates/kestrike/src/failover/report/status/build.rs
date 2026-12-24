@@ -302,8 +302,8 @@ impl<'a> Builder<'a> {
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
-        part.gate_state = zone_status.gate.map(|(state, _)| state);
-        part.gate_reason = zone_status.gate.and_then(|(_, reason)| reason);
+        part.gate_state = zone_status.gate.as_ref().map(|gate| gate.state);
+        part.gate_reason = zone_status.gate.as_ref().and_then(|gate| gate.reason);
         let mut enrolling = std::mem::take(&mut memory.spare);
         enrolling.clear();
         let mut builder = Self {

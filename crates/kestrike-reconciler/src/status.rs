@@ -295,10 +295,10 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
             "store": complete.store,
         },
         "unnamed_volumes": status.unnamed,
-        "gate": status.gate.map(|(state, reason)| {
+        "gate": status.gate.as_ref().map(|gate| {
             json!({
-                "state": format!("{state:?}"),
-                "reason": reason.map(|reason| format!("{reason:?}")),
+                "state": format!("{:?}", gate.state),
+                "reason": gate.reason.map(|reason| format!("{reason:?}")),
             })
         }),
         "shards": rows.collect::<Vec<_>>(),

@@ -1,0 +1,326 @@
+use super::rules::{gate_with, handoff};
+use super::*;
+
+fn read(gate: &Gate, world: &mut World, outcome: &TickOutcome) -> Reading {
+    let pair = (outcome.state, outcome.reason);
+    gate.reading(pair, outcome.hold_alarm, Some(&world.observation()))
+}
+
+fn hosted(partition: u32, color: Color) -> Hosted {
+    Hosted {
+        placement: placed(partition, color),
+        digest: Some(OLD),
+        boot: 1,
+        sequence: 1,
+        fresh: true,
+        reported: true,
+        recovery: Gauge::known(0, 1),
+    }
+}
+
+fn wave_zone() -> World {
+    let mut world = World::new();
+    world.hosts.insert(host(5), hosted(5, A));
+    world.put(sixth(5, 3));
+    world
+}
+
+fn solo_zone() -> World {
+    let mut world = solo();
+    world.hosts.insert(host(5), hosted(5, B));
+    world
+}
+
+fn flying(gate: &Gate, world: &mut World) -> (Vec<u64>, usize) {
+    let flight = gate.flight(&world.observation());
+    let hosts = flight.hosts.iter().map(|host| host.get()).collect();
+    (hosts, flight.transfers)
+}
+
+fn wave_to(host_number: u64, shard_number: u32) -> (Gate, World, Action) {
+    let (mut gate, mut world) = (gate(), wave_zone());
+    let mut commands = vec![start(A, release(1, NEW))];
+    for _ in 0..12 {
+        world.later(20);
+        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        for action in &outcome.admitted {
+            if (action.host.get(), action.shard.0.get()) == (host_number, shard_number) {
+                return (gate, world, *action);
+            }
+            world.complete(action);
+        }
+    }
+    panic!("the wave admitted no restart of host {host_number} and shard {shard_number}");
+}
+
+fn restarted(world: &mut World, action: &Action, digest: [u8; 32]) {
+    world.complete(action);
+    world.hosts.get_mut(&action.host).unwrap().digest = Some(digest);
+}
+
+fn step(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
+    world.later(20);
+    tick(gate, world, commands)
+}
+
+fn installed(on_target: usize, canary_released: bool) -> Option<Installed> {
+    Some(Installed {
+        release: 1,
+        target: NEW,
+        until_us: 1_000_000_000,
+        on_target: Some(on_target),
+        canary_released,
+    })
+}
+
+#[test]
+fn an_abandoned_restart_that_its_owner_then_runs_leaves_the_flight_one_host_short_and_restarts_the_shard_twice()
+ {
+    let (mut gate, mut world, abandoned) = wave_to(2, 2);
+    assert_eq!(flying(&gate, &mut world), (vec![2], 0));
+    let tenure = world.records[&shard(2)];
+    let row = |exiting| Abandoned {
+        id: abandoned.id,
+        host: host(2),
+        shard: shard(2),
+        generation: tenure.generation,
+        attempts: tenure.attempts,
+        exiting,
+    };
+    let wave = |state, reason, abandoned: Vec<Abandoned>, on_target| Reading {
+        state,
+        reason,
+        hold_alarm: false,
+        unreleased: 1,
+        moves: 0,
+        rebuilt: true,
+        halt: None,
+        abandoned,
+        abandoned_omitted: 0,
+        release: installed(on_target, true),
+    };
+    let freed = step(
+        &mut gate,
+        &mut world,
+        vec![Command::Abandon { id: abandoned.id }],
+    );
+    assert_eq!(freed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        admitted_pairs(&freed),
+        [(5, 6)],
+        "the tick that takes the abandon admits the next host of the color"
+    );
+    assert_eq!(
+        read(&gate, &mut world, &freed),
+        wave(State::Admitting, None, vec![row(Some(false))], 1),
+        "the abandon's tick lists the operation, and host 1 alone reports the target"
+    );
+    assert_eq!(flying(&gate, &mut world), (vec![5], 0));
+    let ahead = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        flying(&gate, &mut world),
+        (vec![5], 0),
+        "host 2 can take its copy from the abandon's tick on, and the flight holds host 5 alone"
+    );
+    let waiting = wave(State::Verifying, None, vec![row(Some(false))], 1);
+    assert_eq!(read(&gate, &mut world, &ahead), waiting);
+    let mut blind = gate.clone();
+    let pass = blind.unobserved(world.now_us);
+    let unread = blind.reading((pass.state, pass.reason), pass.hold_alarm, None);
+    let unknown = Reading {
+        release: Some(Installed {
+            on_target: None,
+            ..installed(0, true).unwrap()
+        }),
+        ..wave(State::Held, Some(Reason::Store), vec![row(None)], 0)
+    };
+    assert_eq!(
+        unread, unknown,
+        "a pass with no view reads each view fact unknown"
+    );
+    let (mut stale, mut silent) = (gate.clone(), world.clone());
+    silent.hosts.get_mut(&host(2)).unwrap().fresh = false;
+    let held = step(&mut stale, &mut silent, Vec::new());
+    assert_eq!(
+        read(&stale, &mut silent, &held).abandoned,
+        [row(None)],
+        "a report of host 2 that is not fresh shows nothing of the exit"
+    );
+    for status in [ExitStatus::Draining, ExitStatus::Withdrawn] {
+        world.entry(2).exit = exit(abandoned.id, status);
+        let shown = step(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            flying(&gate, &mut world),
+            (vec![2, 5], 0),
+            "{status:?}: two hosts in flight under a host cap of one"
+        );
+        assert_eq!(
+            read(&gate, &mut world, &shown),
+            wave(State::Verifying, None, vec![row(Some(true))], 1),
+            "{status:?}: the pair is the one of the tick ahead of the report, and the row shows the exit"
+        );
+    }
+    restarted(&mut world, &abandoned, NEW);
+    let ended = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&gate, &mut world, &ended),
+        wave(State::Verifying, Some(Reason::HostCap), Vec::new(), 2),
+        "the record's new tenure ends the row, and hosts 1 and 2 report the target"
+    );
+    assert_eq!(flying(&gate, &mut world), (vec![5], 0));
+    let partner: Vec<Action> = gate.unreleased().copied().collect();
+    assert_eq!(partner.len(), 1);
+    world.complete(&partner[0]);
+    let again = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        admitted_pairs(&again),
+        [(2, 2)],
+        "host 2 serves shard 2 on the target build at the new tenure, and the wave restarts it again"
+    );
+    assert_eq!(again.admitted[0].shard.2, abandoned.shard.2 + 1);
+    assert_ne!(again.admitted[0].id, abandoned.id);
+    assert_eq!(
+        read(&gate, &mut world, &again),
+        wave(State::Admitting, None, Vec::new(), 3)
+    );
+}
+
+fn first_color() -> Command {
+    start(A, release(1, NEW))
+}
+
+fn spoiled(mut gate: Gate, spoil: fn(&mut World)) -> (Gate, World) {
+    let mut world = solo_zone();
+    spoil(&mut world);
+    tick(&mut gate, &mut world, vec![first_color()]);
+    (gate, world)
+}
+
+fn canary_on(mut gate: Gate) -> (Gate, World) {
+    let mut world = solo_zone();
+    let admitted = tick(&mut gate, &mut world, vec![first_color()]).admitted;
+    assert_eq!(admitted.len(), 1);
+    world.later(1);
+    tick(&mut gate, &mut world, Vec::new());
+    (gate, world)
+}
+
+fn after_canary(spoil: fn(&mut World)) -> (Gate, World) {
+    let (mut gate, mut world) = canary_on(gate());
+    spoil(&mut world);
+    tick(&mut gate, &mut world, Vec::new());
+    (gate, world)
+}
+
+fn unpaired(id: MoveId) -> (Gate, World) {
+    let (mut gate, mut world) = canary_on(gate_with(2, 1));
+    let moved = Command::HostMove { host: host(5), id };
+    let outcome = tick(&mut gate, &mut world, vec![moved]);
+    assert_eq!(outcome.decisions, [Decision::Accepted]);
+    world.inputs.inventory = false;
+    (gate, world)
+}
+
+fn back_to_old() -> Command {
+    let release = release(3, OLD);
+    let Command::Start { authorization, .. } = start(A, release.clone()) else {
+        unreachable!("start builds a Start");
+    };
+    Command::Rollback {
+        release,
+        authorization,
+    }
+}
+
+fn answered((gate, world): &(Gate, World), commands: Vec<Command>) -> (Vec<Decision>, Reading) {
+    let (mut gate, mut world) = (gate.clone(), world.clone());
+    let outcome = tick(&mut gate, &mut world, commands);
+    let reading = read(&gate, &mut world, &outcome);
+    (outcome.decisions, reading)
+}
+
+#[test]
+fn one_published_pair_answers_one_command_two_ways() {
+    let id = MoveId::new([1; 16]);
+    let ended = Command::HostMoved { host: host(5), id };
+    type Field = fn(&Reading) -> usize;
+    let rows: [((Gate, World), (Gate, World), Command, Reason, Reason, Field); 3] = [
+        (
+            (Gate::new(bounds()), solo_zone()),
+            spoiled(gate(), |world| world.inputs.warming = true),
+            first_color(),
+            Reason::Rebuilding,
+            Reason::Rebuilding,
+            |reading| usize::from(reading.rebuilt),
+        ),
+        (
+            spoiled(gate(), |world| world.inputs.store = false),
+            unpaired(id),
+            ended,
+            Reason::Store,
+            Reason::Unknown,
+            |reading| reading.moves,
+        ),
+        (
+            after_canary(|world| world.inputs.store_alarm = true),
+            spoiled(gate(), |world| world.inputs.store_alarm = true),
+            back_to_old(),
+            Reason::StoreRegression,
+            Reason::Busy,
+            |reading| usize::from(reading.unreleased == 0),
+        ),
+    ];
+    for (refusing, accepting, command, published, refusal, field) in rows {
+        let (_, first) = answered(&refusing, Vec::new());
+        let (_, second) = answered(&accepting, Vec::new());
+        let pair = |reading: &Reading| (reading.state, reading.reason);
+        assert_eq!(pair(&first), pair(&second), "{published:?}");
+        assert_eq!(first.reason, Some(published));
+        assert_eq!(
+            (field(&first), field(&second)),
+            (0, 1),
+            "{published:?}: the two situations publish different readings"
+        );
+        let (refused, _) = answered(&refusing, vec![command.clone()]);
+        assert_eq!(refused, [Decision::Refused(refusal)], "{published:?}");
+        let (taken, _) = answered(&accepting, vec![command]);
+        assert_eq!(taken, [Decision::Accepted], "{published:?}");
+    }
+}
+
+#[test]
+fn a_gate_ahead_of_its_rebuild_publishes_the_halt_it_carries() {
+    let (halted, mut world) =
+        after_canary(|world| world.records.get_mut(&shard(2)).unwrap().owner = host(4));
+    let (_, latched) = answered(&(halted.clone(), world.clone()), Vec::new());
+    let read_of =
+        |reading: &Reading| (reading.state, reading.reason, reading.halt, reading.rebuilt);
+    let takeover = Some(Reason::Takeover);
+    assert_eq!(read_of(&latched), (State::Halted, takeover, takeover, true));
+    let mut kept = Gate::succeeding(bounds(), &halted);
+    let hidden = tick(&mut kept, &mut world, Vec::new());
+    let waiting = read(&kept, &mut world, &hidden);
+    let rebuilding = Some(Reason::Rebuilding);
+    assert_eq!(
+        read_of(&waiting),
+        (State::Held, rebuilding, takeover, false)
+    );
+}
+
+#[test]
+fn the_abandoned_list_keeps_its_last_rows_and_counts_the_rest() {
+    let (mut gate, mut world) = (gate(), solo_zone());
+    let total = ABANDONED_MAX as u8 + 1;
+    let commands = (1..=total).flat_map(|id| {
+        let abandon = Command::Abandon { id: operation(id) };
+        [handoff(&world, 1, id), abandon]
+    });
+    let commands: Vec<Command> = commands.collect();
+    let outcome = tick(&mut gate, &mut world, commands);
+    let abandons = outcome.decisions.iter().skip(1).step_by(2);
+    assert!(abandons.eq(std::iter::repeat_n(&Decision::Accepted, usize::from(total))));
+    let reading = read(&gate, &mut world, &outcome);
+    let listed: Vec<ExitOperation> = reading.abandoned.iter().map(|row| row.id).collect();
+    let last: Vec<ExitOperation> = (2..=total).map(operation).collect();
+    assert_eq!((listed, reading.abandoned_omitted), (last, 1));
+}

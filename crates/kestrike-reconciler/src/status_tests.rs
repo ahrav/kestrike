@@ -791,20 +791,32 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
 /// the reason, and a tick with no gate writes `null`.
 #[test]
 fn the_gate_renders_its_state_and_reason_and_null_without_one() {
-    use kestrike::failover::rollout::{Reason, State};
+    use kestrike::failover::rollout::{Reading, Reason, State};
+    let reading = |state, reason| Reading {
+        state,
+        reason,
+        hold_alarm: false,
+        unreleased: 0,
+        moves: 0,
+        rebuilt: true,
+        halt: None,
+        abandoned: Vec::new(),
+        abandoned_omitted: 0,
+        release: None,
+    };
     let mut status = status();
     for (gate, rendered) in [
         (None, Value::Null),
         (
-            Some((State::Idle, None)),
+            Some(reading(State::Idle, None)),
             json!({ "state": "Idle", "reason": null }),
         ),
         (
-            Some((State::Halted, Some(Reason::ProgressUnverified))),
+            Some(reading(State::Halted, Some(Reason::ProgressUnverified))),
             json!({ "state": "Halted", "reason": "ProgressUnverified" }),
         ),
     ] {
-        status.gate = gate;
+        status.gate = gate.clone();
         let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["gate"], rendered, "{gate:?}");
     }

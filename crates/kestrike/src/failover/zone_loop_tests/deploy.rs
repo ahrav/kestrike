@@ -76,6 +76,11 @@ const OWNER: u64 = 2;
 const TARGET: u64 = 3;
 const BYSTANDER: u64 = 4;
 
+fn gate_pair(survey: &Survey) -> Option<(State, Option<Reason>)> {
+    let gate = survey.status().gate.as_ref()?;
+    Some((gate.state, gate.reason))
+}
+
 /// On one tick, a copy of the phase's gate gives one answer to `survey` under a view whose pass reads the owner's
 /// hold of every shard and under a view that names it for the shards of the gate's watchable actions alone
 /// (`ZoneLoop::gate_answers`). The tick helpers of this module and of `actuate` assert it before each actuation, so
@@ -348,7 +353,7 @@ fn an_admitted_transfer_sends_one_request_to_the_owner_bound_to_its_record_and_n
     let mut states = Vec::new();
     for _ in 0..4 {
         let survey = zone.step();
-        states.push(survey.status().gate.map(|(state, _)| state));
+        states.push(gate_pair(&survey).map(|(state, _)| state));
     }
     assert_eq!(
         zone.fixture.commits(),
@@ -530,21 +535,18 @@ fn an_unreleased_transfer_withholds_the_shard_s_census_steps_until_its_slot_ends
 fn the_zone_status_carries_no_gate_until_the_phase_opens() {
     let mut zone = Zone::new();
     let closed = zone.step();
-    assert_eq!(closed.status().gate, None);
+    assert_eq!(gate_pair(&closed), None);
     zone.open(100);
     zone.step();
     let held = zone.step();
     assert_eq!(
-        held.status().gate,
+        gate_pair(&held),
         Some((State::Held, Some(Reason::Rebuilding)))
     );
     zone.rebuild(Vec::new());
     zone.step();
     let idle = zone.step();
-    assert_eq!(
-        idle.status().gate,
-        Some((State::Idle, Some(Reason::NoWave)))
-    );
+    assert_eq!(gate_pair(&idle), Some((State::Idle, Some(Reason::NoWave))));
 }
 
 /// A whole survey of a phase that has run no deploy phase publishes `Held` with `Rebuilding`, stores no outcome and
@@ -557,7 +559,7 @@ fn the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate() {
     zone.publish();
     let opened = zone.survey();
     assert_eq!(
-        opened.status().gate,
+        gate_pair(&opened),
         Some((State::Held, Some(Reason::Rebuilding)))
     );
     assert_eq!(
@@ -577,10 +579,7 @@ fn the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate() {
     zone.rebuild(Vec::new());
     zone.step();
     let idle = zone.step();
-    assert_eq!(
-        idle.status().gate,
-        Some((State::Idle, Some(Reason::NoWave)))
-    );
+    assert_eq!(gate_pair(&idle), Some((State::Idle, Some(Reason::NoWave))));
     zone.open(200);
     zone.publish();
     let survey = zone.survey();
@@ -591,9 +590,98 @@ fn the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate() {
     );
     let reopened = zone.actuated(survey);
     assert_eq!(
-        reopened.status().gate,
+        gate_pair(&reopened),
         Some((State::Held, Some(Reason::Rebuilding)))
     );
+}
+
+#[test]
+fn a_survey_publishes_one_deploy_phase_s_reading_whole_across_a_rebuild_and_a_tick_that_change_it()
+{
+    use crate::failover::rollout::{Abandoned, Action, ActionKind, Installed, Reading};
+    let mut zone = Zone::new();
+    for number in 1..=zone.fixture.hosts {
+        zone.fixture.digests.insert(number, OLD);
+    }
+    zone.fixture.digests.insert(TARGET, NEW);
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 10 * S, 30 * S, 0).unwrap();
+    let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.step();
+    let waiting = Reading {
+        state: State::Held,
+        reason: Some(Reason::Rebuilding),
+        hold_alarm: false,
+        unreleased: 0,
+        moves: 0,
+        rebuilt: false,
+        halt: None,
+        abandoned: Vec::new(),
+        abandoned_omitted: 0,
+        release: None,
+    };
+    let record = zone.record();
+    let row = Action {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        host: host(OWNER),
+        shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
+        kind: ActionKind::Transfer {
+            target: host(TARGET),
+        },
+        seen: Some(([1; 16], 1)),
+        admitted_us: zone.now_us,
+        retry: 0,
+    };
+    let moved = (host(BYSTANDER), MoveId::new([1; 16]));
+    let rebuilt =
+        (zone.fixture.zone).rebuild_deploy(vec![row], vec![moved], Vec::new(), None, zone.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    assert_eq!(
+        zone.unreleased(),
+        1,
+        "the rebuilt gate holds the logged row"
+    );
+    let abandon = Command::Abandon { id: row.id };
+    zone.fixture.zone.command(abandon).unwrap();
+    zone.fixture.zone.command(zone.start()).unwrap();
+    (zone.exit, zone.exit_status) = (Some(row.id), ExitStatus::Draining);
+    zone.publish();
+    let behind = zone.survey();
+    assert_eq!(
+        behind.status().gate,
+        Some(waiting),
+        "the survey behind the rebuild publishes the reading of the phase ahead of it"
+    );
+    zone.actuated(behind);
+    let next = zone.step();
+    let held = Reading {
+        state: State::Held,
+        reason: Some(Reason::Store),
+        hold_alarm: true,
+        unreleased: 0,
+        moves: 1,
+        rebuilt: true,
+        halt: None,
+        abandoned: vec![Abandoned {
+            id: row.id,
+            host: host(OWNER),
+            shard: record.shard,
+            generation: record.generation,
+            attempts: record.attempts,
+            exiting: Some(true),
+        }],
+        abandoned_omitted: 0,
+        release: Some(Installed {
+            release: 1,
+            target: NEW,
+            until_us: u64::MAX,
+            on_target: Some(1),
+            canary_released: false,
+        }),
+    };
+    assert_eq!(next.status().gate, Some(held));
 }
 
 #[test]
@@ -712,10 +800,7 @@ fn a_tick_with_an_unread_zone_view_publishes_a_hold_and_keeps_its_commands() {
     zone.step();
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let unread = zone.unread();
-    assert_eq!(
-        unread.status().gate,
-        Some((State::Held, Some(Reason::Store)))
-    );
+    assert_eq!(gate_pair(&unread), Some((State::Held, Some(Reason::Store))));
     assert_eq!(zone.requests().len(), 0);
     zone.step();
     let answered = zone.fixture.zone.deployed().unwrap();
@@ -1338,7 +1423,7 @@ fn an_unread_tick_after_a_halt_publishes_the_halt_and_raises_no_hold_alarm() {
     assert_eq!((outcome.state, outcome.reason), halted);
     for _ in 0..40 {
         let unread = zone.unread();
-        assert_eq!(unread.status().gate, Some(halted));
+        assert_eq!(gate_pair(&unread), Some(halted));
         let outcome = zone.fixture.zone.deployed().unwrap();
         assert_eq!(
             (outcome.state, outcome.reason, outcome.hold_alarm),
@@ -1378,7 +1463,7 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_and_a_r
         zone.publish();
         let survey = zone.survey();
         let published = if tick == 0 { halted } else { rebuilding };
-        assert_eq!(survey.status().gate, Some(published), "tick {tick}");
+        assert_eq!(gate_pair(&survey), Some(published), "tick {tick}");
         assert_eq!(
             zone.fixture.zone.deployed().cloned(),
             cached,
@@ -1397,7 +1482,7 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_and_a_r
     zone.rebuild(Vec::new());
     assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halted.1);
     let survey = zone.step();
-    assert_eq!(survey.status().gate, Some(rebuilding));
+    assert_eq!(gate_pair(&survey), Some(rebuilding));
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!((outcome.state, outcome.reason), halted);
     assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halted.1);
@@ -1413,7 +1498,7 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_and_a_r
     );
     assert_eq!(failed, Some(Err(conflict)));
     let survey = zone.step();
-    assert_eq!(survey.status().gate, Some(halted));
+    assert_eq!(gate_pair(&survey), Some(halted));
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!((outcome.state, outcome.reason), rebuilding);
     zone.open(101);
@@ -1426,7 +1511,7 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_and_a_r
         .command(Command::Abandon { id: unknown })
         .unwrap();
     let survey = zone.step();
-    assert_eq!(survey.status().gate, Some(rebuilding));
+    assert_eq!(gate_pair(&survey), Some(rebuilding));
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!(outcome.decisions, [Decision::Refused(Reason::Unknown)]);
     assert_eq!((outcome.state, outcome.reason), halted);
@@ -1930,7 +2015,7 @@ fn an_admitted_restart_sends_one_restart_request_to_the_owner_and_its_slot_ends_
     let mut states = Vec::new();
     for _ in 0..3 {
         let survey = zone.step();
-        states.push(survey.status().gate);
+        states.push(gate_pair(&survey));
     }
     assert_eq!(zone.unreleased(), 0);
     assert_eq!(zone.requests().len(), 1);
@@ -2417,7 +2502,7 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         assert_eq!(unopened, None);
         let enrolling = cell.planned(|step| matches!(step, Step::Reserve { .. }));
         assert!(reserved(&enrolling).is_some());
-        assert_eq!(enrolling.status().gate, None);
+        assert_eq!(gate_pair(&enrolling), None);
         let warm = ((cell.now_us - start_us) / (10 * S)) as usize + 2;
         let gate = StandbyGate::qualified();
         let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
@@ -2441,7 +2526,7 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         let last = cell.survey();
         assert_eq!(last.plan().steps, []);
         assert_eq!(state_of(last.plan(), 1), unplaced);
-        assert_eq!(last.status().gate, None);
+        assert_eq!(gate_pair(&last), None);
         assert_eq!(stored(&cell), refused);
     }
 }
@@ -3793,7 +3878,7 @@ fn a_store_regression_alarm_of_the_loop_s_client_halts_the_gate_while_an_action_
     assert_eq!((outcome.state, outcome.reason), halted);
     zone.publish();
     let next = zone.surveyed();
-    assert_eq!(next.status().gate, Some(halted));
+    assert_eq!(gate_pair(&next), Some(halted));
     assert_eq!(zone.requests().len(), 1);
 }
 
@@ -4004,10 +4089,7 @@ fn failed_lookup(zone: &mut Zone, queue: impl FnOnce(&mut Zone)) -> Survey {
     zone.step();
     zone.fixture.world.log.borrow_mut().clear();
     let idle = zone.step();
-    assert_eq!(
-        idle.status().gate,
-        Some((State::Idle, Some(Reason::NoWave)))
-    );
+    assert_eq!(gate_pair(&idle), Some((State::Idle, Some(Reason::NoWave))));
     let events = zone.fixture.world.events();
     let reads = events.iter().filter_map(|event| match event {
         super::world::Event::Read(key) => Some(*key),
@@ -4036,10 +4118,7 @@ fn a_failed_volume_record_lookup_publishes_a_store_hold_over_the_last_phase_s_st
     zone.open(100);
     zone.rebuild(Vec::new());
     let failed = failed_lookup(&mut zone, |_| {});
-    assert_eq!(
-        failed.status().gate,
-        Some((State::Held, Some(Reason::Store)))
-    );
+    assert_eq!(gate_pair(&failed), Some((State::Held, Some(Reason::Store))));
 }
 
 #[test]
@@ -4051,10 +4130,7 @@ fn a_tick_whose_zone_view_reads_beside_a_failed_store_read_decides_its_commands_
     let failed = failed_lookup(&mut zone, |zone| {
         zone.fixture.zone.command(zone.handoff(7)).unwrap();
     });
-    assert_eq!(
-        failed.status().gate,
-        Some((State::Held, Some(Reason::Store)))
-    );
+    assert_eq!(gate_pair(&failed), Some((State::Held, Some(Reason::Store))));
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!(outcome.decisions, [Decision::Refused(Reason::Store)]);
     assert_eq!(
@@ -5781,7 +5857,7 @@ fn decided_over_a_halt(
     zone.publish();
     let survey = zone.survey();
     assert_eq!(
-        survey.status().gate,
+        gate_pair(&survey),
         Some(halted),
         "the survey ahead of the deciding phase publishes the halt"
     );
@@ -5802,7 +5878,7 @@ fn decided_over_a_halt(
     zone.publish();
     let survey = zone.survey();
     assert_eq!(
-        survey.status().gate,
+        gate_pair(&survey),
         Some((decided.state, decided.reason)),
         "the next whole survey publishes the gate behind the decision"
     );
@@ -5887,7 +5963,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
     zone.fixture.zone.command(unknown).unwrap();
     let whole = zone.step();
     assert_eq!(
-        whole.status().gate,
+        gate_pair(&whole),
         Some(rebuilding),
         "a whole survey publishes the reading of the phase ahead of it"
     );
@@ -5897,7 +5973,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
 
     let unread = zone.unread();
     assert_eq!(
-        unread.status().gate,
+        gate_pair(&unread),
         Some(halted),
         "an unread survey publishes the halt the gate holds"
     );
@@ -5911,7 +5987,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
 
     let whole = zone.step();
     assert_eq!(
-        whole.status().gate,
+        gate_pair(&whole),
         Some(halted),
         "the next whole survey publishes the outcome the unread survey cached"
     );
@@ -5919,7 +5995,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
     assert_eq!(zone.fixture.zone.deployed(), Some(&phase));
     assert_eq!(held(&zone), (halted.1, false));
     let whole = zone.step();
-    assert_eq!(whole.status().gate, Some(rebuilding));
+    assert_eq!(gate_pair(&whole), Some(rebuilding));
 }
 
 #[test]
@@ -6011,7 +6087,7 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
         );
     }
     let survey = closed.step();
-    assert_eq!(survey.status().gate, None);
+    assert_eq!(gate_pair(&survey), None);
     assert_eq!(closed.fixture.zone.deployed(), None);
 
     let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();

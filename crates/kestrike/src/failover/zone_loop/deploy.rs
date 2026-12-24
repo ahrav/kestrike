@@ -114,7 +114,7 @@ use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Members, MoveId,
-    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
+    Observation as View, Reading, Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
@@ -144,7 +144,7 @@ pub struct Deploy {
     resend_us: u64,
     commands: Vec<Command>,
     sent: BTreeMap<[u8; 16], (u64, Delivery)>,
-    last: Option<TickOutcome>,
+    last: Option<(TickOutcome, Reading)>,
 }
 
 /// Why [`ZoneLoop::open_deploy`] left the deploy phase as it stood: an open phase stays open under its gate, and a
@@ -403,11 +403,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// logs each action in the outcome's `admitted` field before the next [`ZoneLoop::actuate`], which sends the
     /// action's first copy once it is deliverable.
     pub fn deployed(&self) -> Option<&TickOutcome> {
-        self.deploy.as_ref()?.last.as_ref()
+        let (outcome, _) = self.deploy.as_ref()?.last.as_ref()?;
+        Some(outcome)
     }
 
     /// The open deploy phase's gate. The fleet model reads the gate's unreleased actions through it to judge a
-    /// release against what the hosts did; the phase's status publishes the gate's state and reason alone.
+    /// release against what the hosts did.
     #[cfg(test)]
     pub(crate) fn gate(&self) -> Option<&Gate> {
         self.deploy.as_ref().map(Deploy::gate)
@@ -461,7 +462,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .map(|action| action.id.bytes())
             .collect();
         deploy.sent.retain(|id, _| kept.contains(id));
-        deploy.last = Some(outcome);
+        let pair = (outcome.state, outcome.reason);
+        let reading = (deploy.gate).reading(pair, outcome.hold_alarm, Some(&observation));
+        deploy.last = Some((outcome, reading));
     }
 
     /// The gate's view of the tick: [`ZoneLoop::view_of`] with OWNER-HOLD named by PASS-SHARE. Where the gate's
@@ -723,7 +726,7 @@ pub(super) fn status(
     deploy: Option<&mut Deploy>,
     observation: &Observation,
     now_us: u64,
-) -> Option<(State, Option<Reason>)> {
+) -> Option<Reading> {
     let deploy = deploy?;
     let whole = observation.complete.store
         && observation
@@ -734,11 +737,14 @@ pub(super) fn status(
                 Err(_) => false,
             });
     if !whole {
-        deploy.last = Some(deploy.gate.unobserved(now_us));
+        let outcome = deploy.gate.unobserved(now_us);
+        let pair = (outcome.state, outcome.reason);
+        let reading = deploy.gate.reading(pair, outcome.hold_alarm, None);
+        deploy.last = Some((outcome, reading));
     }
     Some(match &deploy.last {
-        Some(outcome) => (outcome.state, outcome.reason),
-        None => (State::Held, Some(Reason::Rebuilding)),
+        Some((_, reading)) => reading.clone(),
+        None => (deploy.gate).reading((State::Held, Some(Reason::Rebuilding)), false, None),
     })
 }
 

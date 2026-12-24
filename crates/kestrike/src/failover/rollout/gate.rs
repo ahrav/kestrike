@@ -208,6 +208,10 @@ use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{Shard, ShardGeneration};
 
+mod reading;
+
+pub use reading::{ABANDONED_MAX, Abandoned, Installed, Reading};
+
 /// One color of one zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wave {

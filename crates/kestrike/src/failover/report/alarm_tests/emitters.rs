@@ -1529,10 +1529,21 @@ fn the_status_builder_gives_the_owner_ended_and_held_fresh_rows() {
 /// so a gate halted past its progress bound reads `halted` and a verifying gate the clean value.
 #[test]
 fn the_status_builder_gives_the_wave_halted_row() {
-    use crate::failover::rollout::{Reason, State};
+    use crate::failover::rollout::{Reading, Reason, State};
     let gate = |state, reason| {
         let mut status = survey::zone(Some(0));
-        status.gate = Some((state, reason));
+        status.gate = Some(Reading {
+            state,
+            reason,
+            hold_alarm: false,
+            unreleased: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            release: None,
+        });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
         let tally = crate::storage::store::Tally::default();
         let clock = crate::failover::report::status::Clock {
