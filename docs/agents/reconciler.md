@@ -346,7 +346,11 @@ standard output, ahead of its first status line.
   own as well.
 - `tick <n> made no progress for <s> us, longer than two reads' deadlines and one tick period (<b> us), so its listings count from its start`:
   two of the tick's marks of progress stood `<s>` apart, and the run
-  reports no end for the tick.
+  reports no end for the tick. Where a reading of the loop's clock failed
+  at one of those marks, the run prints
+  `tick <n>: a reading of the boot clock failed at a mark of the tick's progress (<error>), so its listings count from its start`
+  in this line's place, with the error of the first failed reading, and
+  reports no end for that tick either.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`,
   then the words on a previous tick that ran over and on the restart: the
   tick started outside the listing gap of the one before. `<n>` counts from
@@ -368,7 +372,8 @@ continues the dwells and runs of the previous complete listing when it is
 read at most `LISTING_GAP_TICKS` (2) tick periods behind that listing or,
 behind a tick that ran over, at most one tick period behind that tick's
 end, and at or after that end. The run reports each tick's end to the loop
-with the tick's number (`ZoneLoop::ended`): the reading it takes behind
+(`ZoneLoop::ended`), and the loop files it under its own number of the
+tick it last observed. The end is the reading the run takes behind
 the tick's publish, the print of its lines and the line on a slow publish,
 ahead of its wait. An end for another tick than the last complete
 listing's changes nothing, and a second end for one tick changes nothing.
@@ -456,8 +461,11 @@ on the evaluator's receive clock and read a zone's status itself:
   silence therefore names the tick that ran over, where one did. 20 s is
   `LISTING_GAP_TICKS` times the default `tick_us` of 10 s, and the row
   assumes that default. The row reads the spacing of accepted statuses on
-  the evaluator's clock and no tick length. A tick longer than two tick
-  periods always opens such a spacing. A shorter overrun opens one behind a
+  the evaluator's clock and no tick length. On that clock the spacing of
+  two statuses is the time between their two publishes, plus the later
+  status's collection delay, less the earlier one's. A tick longer than
+  two tick periods opens such a spacing wherever the later status's delay
+  is no shorter than the earlier one's. A shorter overrun opens one behind a
   short tick: ticks of 1 s and then 12 s that start 10 s apart publish
   21 s apart. A stopped service and a late delivery open one with no
   overrun. While a zone's ticks stay longer than the window the row fires
@@ -570,7 +578,7 @@ sooner raises no second ticket.
 | 1 | `--version` of a build that recorded no revision, or a version text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 
 Under the unit the service manager names an ended run's exit in the
@@ -580,10 +588,13 @@ journal, as
 the numbers 2, 3 and 4, and `FAILURE` for 1. The words carry no cause of
 their own: the cause is the program's line ahead of that one, and the
 table above gives each number's meaning. `systemctl status` and
-`systemctl show` hold an ended run's exit status and `InvocationID` only on
-an enabled unit or on one that ended `failed`, as exit 2, 3 or 4 leaves
-it; a unit that is installed, not enabled and stopped reads
-`inactive (dead)` with neither. A run that a stop ended leaves no
+`systemctl show` hold an ended run's exit status and `InvocationID` while
+the service manager keeps the unit loaded: on a unit that another loaded
+unit refers to, as `multi-user.target` refers to an enabled one, and on
+one that ended `failed`, as exit 2, 3 or 4 leaves it. A unit that is
+installed, stopped and referred to by no loaded unit reads
+`inactive (dead)` with neither, so class a stopped unit by the fields
+its reply shows and not by its enablement. A run that a stop ended leaves no
 `Main process exited` line either: it exits 0 behind its tick in progress
 and prints no line for its end, and the service manager writes the exit
 line of a clean exit at its debug level alone (`unit_log_process_exit` in
@@ -608,7 +619,7 @@ so is a `null` in place of any field's value.
 
 | Field | Meaning |
 | --- | --- |
-| `state` | The state directory, an absolute path. |
+| `state` | The state directory, an absolute path that holds no control character, such as a line feed. The service prints this path in its lines. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. |
 | `table` | The store's DynamoDB table name. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
@@ -1238,7 +1249,9 @@ sealed status it published. A run that ends before it publishes a sealed
 status prints no such line. Under the unit the line stands in the journal, so a
 reader of the journal learns the schema without the state directory, which
 is private to the service's user:
-`systemctl is-active --quiet kestrike-reconciler && journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
+`systemctl is-active --quiet kestrike-reconciler && journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -x 'status_schema=[0-9][0-9]*'`.
+The match takes the line whole, with nothing ahead of it and digits alone
+behind the `=`, so a line of the run that only holds those words is passed over.
 Each start of the unit is one invocation, so the match prints the running
 service's line alone and leaves out the line of an earlier run, a run of
 another build among them. The read is made only while the unit reads
@@ -1351,7 +1364,9 @@ in it. A tick whose reads all answered prints no such line.
   at the connect; or `Transport`, a call that may have reached the store
   and ended at its 1 s deadline, in transport, or with a 5xx or another
   reply the client cannot use. `Unsent` and `Transport` name no further
-  cause. The tick's duration gives one bound: a tick shorter than one
+  cause. An error code that is itself spelled `Transport` or `Unsent`
+  prints with its `#` ahead of it, as `#Transport`, so the bare words
+  name the exchange's own faults alone. The tick's duration gives one bound: a tick shorter than one
   second for each read the line counts rules out that every counted read
   ran to its deadline. A longer tick shows neither a silent store nor a
   slow one, and the count holds the failed reads of every fault.
@@ -1630,7 +1645,11 @@ the service stopped until a copy is proved and two persons agree.
 
 Then install the executable as `/usr/local/bin/kestrike-reconciler`, the
 path the unit's `ExecStart=` names, and the unit file as
-`/etc/systemd/system/kestrike-reconciler.service`. For the first
+`/etc/systemd/system/kestrike-reconciler.service`. Place the executable
+under a name of its own in `/usr/local/bin` first, read its SHA-256 and
+its `--version` there, and rename that name onto the path, as the status
+reader entry of that step states: a file whose digest differs from the
+recorded one stays out of the unit's path. For the first
 reconciler that the zone has had, create the state directory and run `init`
 once as the service's user; an upgrade or a rollback of the executable runs
 no `init`, and neither does a host that takes the zone over from another

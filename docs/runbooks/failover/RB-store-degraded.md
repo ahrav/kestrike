@@ -68,7 +68,8 @@
   `Unavailable(<fault>)` where every failed read of its tick returned that fault. Tell the faults apart by
   the line. A code, such as `AccessDeniedException`, `ThrottlingException`,
   `ProvisionedThroughputExceededException`, `ResourceNotFoundException` or `ExpiredTokenException`, is the
-  store's own answer. `Unsent` is a call that ended before its first request byte, at the read of the
+  store's own answer. A code that is itself spelled `Transport` or `Unsent` prints with a `#` ahead of
+  it, as `#Transport`, and is the store's own answer as well. `Unsent` is a call that ended before its first request byte, at the read of the
   instance role's credentials or at the connect. `Transport` is a call that may have reached the store, and
   the tick's duration is the separating read under it,
   `jq '(.ended_us - .observed_us) / 1000000'` on the document whose `tick` is the line's, of the same

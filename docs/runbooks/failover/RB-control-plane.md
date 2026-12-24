@@ -966,7 +966,13 @@
     nothing and return to step 1. A holder you cannot name, or one on another unit or host: keep the unit stopped
     and escalate to `{escalation_owner}` with the listing.
   - 4 with any other cause: read the cause in the journal's line `state directory <path>: ...`, which names
-    the directory the run opened, the `state` of `{config}`. The directory
+    the directory the run opened, the `state` of `{config}`. A cause that opens with
+    ``the file `watermark`: `` and then holds an error of the operating system, as
+    `Permission denied (os error 13)`, names the watermark file: the directory's owner and mode stay as they
+    stand, and this step holds no repair of the file. Keep the unit stopped, read the entry's mount and link
+    count as the `Log` branch above reads them and its owner, mode and type
+    (`sudo stat -c '%U %G %a %F' -- {state_dir}/watermark`), and escalate to `{escalation_owner}` with the
+    journal's line and the readings. The directory
     failed a check, or a publish failed: repair the state directory as
     [the reconciler guide](../../agents/reconciler.md#state-directory) states, then start. A repair of the
     directory's owner or mode, for the line
@@ -1118,6 +1124,10 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
   listing's 10 s, and one tick period, 30 s at the default `tick_us`. The run counts that tick's listings from the
   tick's start, and the next tick prints the gap line where it starts more than two tick periods behind that
   start. A listing that answered behind the standstill started its dwells or error runs again at that tick.
+  Where a reading of the loop's clock failed at one of the marks, the run prints
+  `tick <n>: a reading of the boot clock failed at a mark of the tick's progress (<error>), so its listings count from its start`
+  in this line's place. Read `<error>` as the cause of that reading's failure; the run counts the tick's
+  listings as behind a standstill and reports no end for it.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
   tick that ran over and on the restart: a gap. The tick started past the bound behind the one before, whatever
   held the loop between the two, and the zone's dwells, absence counts and error runs started again at that tick.
