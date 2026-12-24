@@ -1503,7 +1503,8 @@ impl Mappings {
 
     /// The parse of a record's text. `strict` gates the rules that hold a well-formed value to what a station
     /// can be: each next hop names one station and each hop address one MAC, the ENI's address is one it can
-    /// hold in its recorded subnet, and the ENI's MAC names one station. Every read that feeds a start, a bind,
+    /// hold in its recorded subnet and one of the addresses the record saves, and the ENI's MAC names one
+    /// station. Every read that feeds a start, a bind,
     /// a release or a write is strict.
     fn parse_under(text: &str, strict: bool) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
@@ -1611,7 +1612,7 @@ impl Mappings {
                 "0" => false,
                 _ => return Err(MappingsError::Format(up.0)),
             };
-            Some(EniBinding {
+            let binding = EniBinding {
                 eni: Eni {
                     id: owned(id)?,
                     // The start's stations send from this MAC and this address, and release finds the returned
@@ -1639,7 +1640,13 @@ impl Mappings {
                     routes: split(given(routes)?),
                 },
                 next_hops,
-            })
+            };
+            // A bind publishes its record only where the device's captured addresses hold the ENI's address,
+            // so a record whose saved addresses lack it, an empty list among them, is one no bind wrote.
+            if strict && !binding.net.holds(binding.eni.ipv4) {
+                return Err(MappingsError::Format(ipv4.0));
+            }
+            Some(binding)
         } else {
             None
         };
