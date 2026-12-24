@@ -1351,10 +1351,17 @@ fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u
         // An unread format version in the header takes precedence over the size refusal.
         (false, true) => {
             let mut header = [0; SLOT];
-            let headed = file.read_exact_at(&mut header, 0).ok();
-            let unread = headed.map(|()| undecoded(&header));
-            let unread = unread.filter(|error| UnreadFormat::of(error).is_some());
-            unread.map_or(read, Err)
+            #[cfg(test)]
+            let failed = HEADER_ERRNO.take().map(io::Error::from_raw_os_error);
+            #[cfg(not(test))]
+            let failed = None;
+            let headed = failed.map_or_else(|| file.read_exact_at(&mut header, 0), Err);
+            match headed.map(|()| undecoded(&header)) {
+                Ok(unread) if UnreadFormat::of(&unread).is_some() => Err(unread),
+                Ok(_) => read,
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => read,
+                Err(error) => Err(crate::bind::past_pin("header read of the opened log")(error)),
+            }
         }
         (false, false) => read,
     }
@@ -1384,6 +1391,8 @@ fn read_log(file: &File, accept: impl FnOnce(&std::fs::Metadata) -> bool) -> io:
 thread_local! {
     /// Setting `READ_ERRNO` to `Some(errno)` makes the next `read_log` call on this thread fail with that errno.
     pub(crate) static READ_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `HEADER_ERRNO` to `Some(errno)` makes the next header read of a log past `LOAD_LIMIT` on this thread fail with that errno.
+    pub(super) static HEADER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// The errno a case scripts for the next lookup of the user the log runs as, which fails with it.
     pub(crate) static OWNER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }

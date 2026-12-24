@@ -2340,3 +2340,61 @@ fn a_log_past_the_longest_read_file_names_an_unread_version_from_its_header() {
         );
     }
 }
+
+#[test]
+fn a_failed_header_read_of_a_log_past_the_longest_read_file_is_a_read_failure_and_a_cut_file_keeps_the_size_refusal()
+ {
+    use super::{HEADER_ERRNO, SIZED, Unloaded, UnreadFormat};
+
+    let long = |name: &str| {
+        let directory = crate::scratch::own_dir(&temp_base(), name, 0o700);
+        let path = directory.join("mark");
+        put(&path, &header(4, 64)[..SLOT]);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_len(LOAD_LIMIT + 1).unwrap();
+        (directory, path, file)
+    };
+    let told = |error: std::io::Error| {
+        let states = matches!(
+            error.kind(),
+            std::io::ErrorKind::InvalidData | std::io::ErrorKind::NotFound
+        );
+        let cause = (Unloaded::of(&error), UnreadFormat::of(&error).is_some());
+        (states, error.raw_os_error(), cause)
+    };
+    for (errno, carried) in [(libc::EIO, Some(libc::EIO)), (libc::ENOENT, None)] {
+        let (directory, path, _file) = long("watermark-long-header");
+        let mut log = FileLog::new(path.clone()).unwrap();
+        HEADER_ERRNO.set(Some(errno));
+        let loaded = log.load().map(|_| ()).map_err(told);
+        let read = HEADER_ERRNO.take().is_none();
+        HEADER_ERRNO.set(Some(errno));
+        let reloaded = log.reload().map(|_| ()).map_err(told);
+        let length = std::fs::metadata(&path).unwrap().len();
+        std::fs::remove_dir_all(&directory).unwrap();
+        let failure = Err((false, carried, (None, false)));
+        assert_eq!(
+            (read, loaded, reloaded, length),
+            (true, failure.clone(), failure, LOAD_LIMIT + 1),
+            "(the load read the header, the load, the reload, the file's length): errno {errno}"
+        );
+    }
+    let (directory, path, file) = long("watermark-long-cut");
+    SIZED.set(Some(Box::new(move || {
+        file.set_len(SLOT as u64 / 2).unwrap()
+    })));
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let reloaded = log.reload().map(|_| ()).map_err(told);
+    let looked = SIZED.take().is_none();
+    let length = std::fs::metadata(&path).unwrap().len();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        (looked, reloaded, length),
+        (
+            true,
+            Err((true, None, (Some(Unloaded::Length), false))),
+            SLOT as u64 / 2
+        ),
+        "(the reload looked at the length, the reload, the cut file's length)"
+    );
+}
