@@ -45,25 +45,7 @@ impl Driven<'_, '_> {
     }
 
     fn raise_route(&self, at: usize, kind: FrameKind) {
-        let cell = &self.fleet.cells[at];
-        let shard = cell.placement.shard;
-        let Some(HighWater::Bound(bound)) = cell.world.routes.route(shard) else {
-            panic!("cell {at} serves on a bound route");
-        };
-        let later = crate::net::ownership::Tenure {
-            epoch: ActivatedEpoch::new(bound.epoch.get() + 2).expect("a later epoch"),
-            ..bound
-        };
-        let frame = HolderFrame {
-            tenure: later,
-            kind,
-        };
-        let raised = cell.world.routes.observe(shard, frame);
-        let expected = match kind {
-            FrameKind::Ready => HighWater::Bound(later),
-            _ => HighWater::Candidate(later),
-        };
-        assert_eq!(raised, Some(expected));
+        self.fleet.cells[at].world.raise_route(kind);
     }
 
     fn record_later_attempt(&self, at: usize) {

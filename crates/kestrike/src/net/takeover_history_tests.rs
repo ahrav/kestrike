@@ -1549,18 +1549,26 @@ impl World {
         high_water(&self.routes, self.shard)
     }
 
-    fn outrank(&mut self) -> Tenure {
+    fn raise_route(&self, kind: crate::failover::route::FrameKind) {
         use crate::failover::route::{FrameKind, HighWater, HolderFrame};
         use crate::net::ownership::ActivatedEpoch;
-        let Some(HighWater::Bound(held)) = self.routes.route(self.shard) else {
+        let Some(HighWater::Bound(bound)) = self.routes.route(self.shard) else {
             panic!("premise: the route binds a tenure");
         };
         let tenure = crate::net::ownership::Tenure {
-            epoch: ActivatedEpoch::new(held.epoch.get() + 2).expect("a later epoch"),
-            ..held
+            epoch: ActivatedEpoch::new(bound.epoch.get() + 2).expect("a later epoch"),
+            ..bound
         };
-        let kind = FrameKind::Ready;
-        (self.routes).observe(self.shard, HolderFrame { tenure, kind });
+        let raised = (self.routes).observe(self.shard, HolderFrame { tenure, kind });
+        let expected = match kind {
+            FrameKind::Ready => HighWater::Bound(tenure),
+            _ => HighWater::Candidate(tenure),
+        };
+        assert_eq!(raised, Some(expected));
+    }
+
+    fn outrank(&mut self) -> Tenure {
+        self.raise_route(crate::failover::route::FrameKind::Ready);
         let later = self.high_water().expect("the raised route");
         self.events.push(Event::Activate {
             tenure: later,
