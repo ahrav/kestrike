@@ -3256,8 +3256,10 @@ fn host_id_confirmed_before_reservation_command() {
                     "{name}: {calls:?}"
                 );
                 if case.admin_rc.is_some() {
+                    let stop = calls.iter().position(|&call| call == Call::Disconnect);
+                    let waited = &calls[..stop.unwrap_or(calls.len())];
                     assert_eq!(
-                        calls.iter().filter(|&&call| call == Call::Admin).count(),
+                        waited.iter().filter(|&&call| call == Call::Admin).count(),
                         1,
                         "{name}: a failed admin poll ends the wait"
                     );

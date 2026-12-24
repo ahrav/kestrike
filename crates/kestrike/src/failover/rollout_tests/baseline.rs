@@ -1327,7 +1327,7 @@ fn a_rollback_of_an_earlier_color_of_the_replaced_gate_s_release_leaves_the_carr
     assert_eq!(reopened.halt(), None, "{resumed:?}");
 }
 
-fn rollback_of(release: Release) -> Command {
+pub(super) fn rollback_of(release: Release) -> Command {
     Command::Rollback {
         authorization: Authorization {
             wave: Wave {
