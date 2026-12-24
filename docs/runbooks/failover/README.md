@@ -38,6 +38,12 @@ the guide's decision table, which names that procedure's index id.
   Stop at such a step and escalate to the contact the runbook's Escalation row
   names, with the evidence read so far: the procedure cannot run past it, and a
   game-day package that exercises it cannot run.
+- **A blocked shared read blocks the step.** A step whose target proof or
+  action needs a read that a section of [the shared observations](#shared-observations)
+  marks `TBD - BLOCKS EXECUTION` stops at that read, as a step that carries the
+  mark itself does, and escalates the same way. On this tree one shared read
+  carries the mark: the tool that shows a host report
+  ([reading a host report](#reading-a-host-report)).
 - **An unknown ownership write is read, never retried.** After a shard-record
   write whose outcome is unknown, read the shard record before any other act,
   and act on what it names ([RB-unknown-write](RB-unknown-write.md)).
@@ -450,7 +456,7 @@ escalation owner.
   shopt -u nocasematch
   unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
   unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
-    LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
+    export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
@@ -549,10 +555,10 @@ the endpoint and authenticates no table. The commands check the item's `ver`,
 decoder under `pipefail`, so a conversion that fails there ends the commands
 with a status other than 0. They call `command aws`, so the read runs the AWS
 CLI on `PATH` whatever alias or function the shell defines under that name.
-They unset `LC_ALL` with their own names and then set `LC_ALL=C`, with
+They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
-in their case, whatever value, attribute or reference the shell holds under
-`LC_ALL`.
+in their case, and each program the commands start runs under the C locale,
+whatever value, attribute or reference the shell holds under `LC_ALL`.
 Build the decoder in a clean checkout of `main`'s head with
 `cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
 the native SPDK install the crate links (the build stops and names it where it
@@ -566,6 +572,17 @@ branch for a refused value; a refusal from a build of `main`'s head takes that
 branch. A coverage page holds no shard or page number of its own, so a page
 value read under another page's key decodes and prints as that key's page:
 only the key says which page the value is.
+
+A step takes each outcome of the read by its own text first. Where the step names no other act, it takes these.
+A decoded record: the step's branches. `no item:` and the key: the step's rule for that absence, and where it
+states none, the act for a record that cannot be read. `key refused`: read the key again from
+its source and read once more. `no decoder`: correct the decoder's build or its place on `PATH`, or remove an
+alias or a function that the shell holds under `kestrike-record`, and read once
+more. Where either outcome stands, escalate with the printed lines. `read failed` and
+`item unreadable`: escalate with the output, behind the one further read that a corrected fault of the
+operator's side allows. A `ver:` line with a `val:` line and no field: escalate with the output; the decoder
+refused the value or ended on another status or a signal, and its message, where it printed one, says why.
+Each escalation goes to the runbook's escalation owner, and the step takes nothing from the record.
 
 ### Reading the clock probe
 
@@ -623,6 +640,79 @@ an owner's open of that path would wait for a writer: the operator records the r
 with the refusal's line, read 1 for the segment and read 2 for the marker device, and the run's other reads
 as blocked with it, since the run reports none.
 The text of the module `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states these lines and statuses.
+
+### Joining the zone's two volume listings
+
+A step that judges the zone's volumes reads two listings: `describe-volumes` gives each volume's state, and
+`describe-volume-status` its status checks. The form below makes both listings under the zone filter, in bash,
+and prints one line a volume: the volume's id, its state and its status, with a tab between them, in the byte
+order of the ids.
+
+```bash
+(
+  umask 077; set -C
+  unset -n dir rows && unset -v dir rows && dir=$(mktemp -d) && cd "$dir" ||
+    { echo 'listing failed'; exit 2; }
+  echo "listings: $dir" >&2
+  rows='NF != 2 || $1 !~ /^vol-[0-9a-f]+$/ || $2 !~ words || $1 == last {
+    print "refused row: " $0 > "/dev/stderr"; bad = 1 } { last = $1 } END { exit bad }'
+  AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volumes \
+      --profile {ec2_read_profile} --region {region} \
+      --filters Name=availability-zone,Values={zone_name} \
+      --query 'Volumes[].[VolumeId, State]' --output text > volumes &&
+    AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volume-status \
+      --profile {ec2_read_profile} --region {region} \
+      --filters Name=availability-zone,Values={zone_name} \
+      --query 'VolumeStatuses[].[VolumeId, VolumeStatus.Status]' --output text > statuses &&
+    LC_ALL=C sort -u volumes > volumes.sorted && LC_ALL=C sort -u statuses > statuses.sorted &&
+    LC_ALL=C awk -F '\t' -v words='^(creating|available|in-use|deleting|deleted|error)$' \
+      "$rows" volumes.sorted &&
+    LC_ALL=C awk -F '\t' -v words='^(ok|warning|impaired|insufficient-data)$' \
+      "$rows" statuses.sorted &&
+    LC_ALL=C join -t $'\t' -a 1 -e none -o 0,1.2,2.2 volumes.sorted statuses.sorted > joined ||
+    { echo 'listing failed'; exit 2; }
+  cat joined || { echo 'listing failed'; exit 2; }
+)
+```
+
+Enter the form whole and add no option to it: an option that limits a listing leaves the joined lines
+incomplete, and the lines do not show it. The form unsets its two names, `dir` and `rows`, as a name
+reference and then as a variable ahead of their first use, so no attribute and no reference to another name
+that the shell holds under one of them reaches the directory or the row check; a name of the two that the
+shell holds read-only ends the form with `listing failed` ahead of both calls. The form works in a new
+directory that `mktemp -d` makes and
+names it on standard error; with `set -C` each of its files is written new, and the two listings, their
+sorted copies and the joined lines stay there for the step's evidence. Both calls ignore the endpoint URLs
+that the shell's environment and the profile's configuration set and run the AWS CLI on `PATH`, whatever
+alias or function the shell defines under `aws`, as the store read does; that selects the endpoint of
+`{region}` and authenticates no account. Each listing is sorted with equal rows read once, and a row passes
+only as one volume id with one state (`creating`, `available`, `in-use`, `deleting`, `deleted`, `error`) or
+one status (`ok`, `warning`, `impaired`, `insufficient-data`), the words the reconciler's listing takes: a
+row of another shape, and an id that stands twice with two words, is printed on standard error as
+`refused row:` and fails the form. The check reads the id, the state and the status alone. A
+volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
+as it reads `insufficient-data`: the volume has no health value. A status row for a volume that the first
+listing lacks prints no line. `listing failed`, with exit status 2, means that the unset of the form's names,
+the directory, a listing, a
+sort, a row's check, the join or the print of the joined lines failed, which the message on standard error
+names. A step takes the lines only where the form exits 0. Behind `listing failed` the step holds no joined
+listing and no volume's health from it: it takes its own path for a listing that fails, and where it names
+none it corrects a fault of the operator's side where standard error names one, lists once more, and behind a
+second failure, or a named fault that it cannot correct, stops and escalates to its runbook's escalation owner
+with the messages. The two sorts, the two checks and the join run under `LC_ALL=C`, written ahead of each
+command, so they agree on one byte order whatever locale the shell holds.
+
+The form ran 5 times against a stand-in endpoint, a local server that answers the two EC2 actions with fixed
+replies, under AWS CLI 2.38.0, bash 5.2, GNU Awk 5.1.0 and GNU coreutils 8.32 on an aarch64 host. A stand-in `aws` first on
+`PATH` gave the AWS CLI that endpoint on its command line, since the form ignores a configured one. The
+replies held four volumes on two pages, in another order than their ids', with a status row for three of
+them and a status row for a fifth volume. Each run printed the same four lines in id order, with `none` for
+the volume that had no status row, and exited 0. One further run for each listing, answered with an error,
+printed `listing failed` and exited 2. A case of the record decoder's command-line tests runs the block as
+it stands here against a stand-in `aws` that prints fixed rows: it holds both calls' arguments, the alias,
+the function and the endpoint variable the form passes by, equal rows read once, each refused row, a
+join that fails, and a case attribute, a name reference and a read-only attribute that the shell holds
+under one of the form's two names. Neither is a run against EC2: the form has not run there.
 
 ## Parameters
 
