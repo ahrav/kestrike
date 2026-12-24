@@ -3323,3 +3323,102 @@ fn a_run_line_the_receipt_refuses_fails_the_run_as_receipt_and_the_run_takes_no_
         "the run line and the lifecycle line: a step would add the close's cut"
     );
 }
+
+struct Stopping {
+    receipt: super::Receipt,
+    filler: fs::File,
+    written: bool,
+    stopped: bool,
+}
+
+impl std::io::Write for Stopping {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.written = true;
+        self.receipt.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.receipt.flush()?;
+        if self.written && !self.stopped {
+            self.stopped = true;
+            for block in [1 << 16, 1] {
+                let refused = loop {
+                    if let Err(error) = self.filler.write(&vec![b'.'; block]) {
+                        break error.kind();
+                    }
+                };
+                assert_eq!(refused, std::io::ErrorKind::WouldBlock);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_soak_closes_drained()
+{
+    crate::exact_child::run(
+        "soak::bound_tests::a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_soak_closes_drained",
+        Duration::from_secs(120),
+        || {
+            use std::io::Read;
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+
+            use super::bound::{Begun, DRIVEN, concluded};
+            const FIRST: &str = "{\"first\": true}\n";
+            let dir = state("receipt-fifo-reader-stopped");
+            let fifo = dir.join("receipt");
+            crate::bind::fixture::make_fifo(&fifo);
+            let end =
+                |how: &mut fs::OpenOptions| how.custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+            let mut reader = end(fs::OpenOptions::new().read(true));
+            let filler = end(fs::OpenOptions::new().write(true));
+            // SAFETY: `filler` is a live FIFO descriptor, and `F_GETPIPE_SZ` reads its capacity.
+            let capacity = unsafe { libc::fcntl(filler.as_raw_fd(), libc::F_GETPIPE_SZ) };
+            let capacity = usize::try_from(capacity).expect("the FIFO states its capacity");
+            let receipt = super::Receipt::over(
+                end(fs::OpenOptions::new().write(true)),
+                None,
+                FIRST.to_owned(),
+                Duration::from_millis(500),
+            );
+            let mut receipt = Begun {
+                receipt: Stopping {
+                    receipt,
+                    filler,
+                    written: false,
+                    stopped: false,
+                },
+                begun: false,
+            };
+            let mut storage = heap_storage_on(512 << 10, 64 << 10);
+            let failure = sim_run(&storage, &mut receipt);
+            let drained = drain(&mut storage);
+            let phase = storage.phase();
+            let stopped = receipt.receipt.stopped;
+            let outcome = concluded(receipt, conclude(Ok(failure), drained), PATIENT.patience);
+            let mut held = vec![0; capacity + 1];
+            let taken = reader.read(&mut held).unwrap();
+            fs::remove_file(&fifo).unwrap();
+            remove(&dir);
+            assert!(stopped, "premise: the FIFO filled behind the first write");
+            let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+            let unwritten = SoakFailure::Receipt {
+                error: super::ReceiptError::of(&timed_out),
+            };
+            assert_eq!(
+                (outcome, phase),
+                (Ok(Some(unwritten)), Phase::Drained),
+                "the run gave a line up at the receipt's bound, closed its volume and drained"
+            );
+            let opening = format!("{FIRST}{DRIVEN}\n");
+            let (first, filling) = held[..taken].split_at(opening.len());
+            assert_eq!(String::from_utf8_lossy(first), opening);
+            assert!(
+                filling.iter().all(|byte| *byte == b'.'),
+                "the FIFO took no byte of a line behind the receipt's first write"
+            );
+        },
+    );
+}

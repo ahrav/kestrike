@@ -131,7 +131,11 @@ diagnostics written to standard error. Where `/dev/stdout` or `/dev/stderr`
 names a regular file, the receipt opens that file with a write offset of
 its own: receipt records and the lines the program writes to that stream
 overwrite each other, and the receipt's first write empties the file. Give
-the receipt a file of its own there. Each line of the receipt has 30
+the receipt a file of its own there. Where standard error is the receipt's
+regular file, the line of a refused start lands in that file at standard
+error's own offset: at the file's start it overwrites the head of an
+earlier receipt, which a run refused ahead of its first receipt write
+otherwise keeps. Each line of the receipt has 30
 seconds, and the emptying of a file that stood, the line of the inputs and
 the first record share one such bound. A line that fails or outlasts its
 bound ends the receipt and the run, with exit status 1. A write that
@@ -283,9 +287,12 @@ custody of commands the device still owns.
 The program writes each `kestrike-soak:` line to standard error within a
 bound of 30 seconds, and the line of the inputs in force within one second.
 The soak run's `soak:` notices and its line `owner serving until` have one
-second as well. A notice that the bound ends is dropped, and the run goes
-on: a close that a SIGTERM asked for then reads from the receipt's
-lifecycle and `concluded` lines, which name `Interrupted`.
+second as well. A bound ends the program's wait for a write, and the run
+goes on. The write itself can still complete: the stream can hold the first
+part of a text whose bound passed, and a write in flight at the bound can
+still arrive. A close that a SIGTERM asked for reads from the receipt's
+lifecycle and `concluded` lines, which name `Interrupted`, whatever
+standard error took of its notice.
 A line that standard error refuses, or does not take within the bound,
 leaves the exit status as it stands. A descriptor 1 that is closed when the
 program starts is the null device while it runs: a receipt or a record sent

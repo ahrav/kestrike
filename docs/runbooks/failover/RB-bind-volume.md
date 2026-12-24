@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. |
@@ -292,7 +292,7 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   line, and it takes the rule of an abrupt end. Where the soak writes its `concluded` line behind the teardown,
   the receipt's last line reads `concluded: failed`; a build that writes none ends its receipt at the lifecycle
   line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
-  `owner serving until` have one second each on standard error; a notice that the bound ends is dropped, and
+  `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
   the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
   its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded,
   with its cause and its act, or that it recorded none. A kill, a closed session or a unit's stop timeout ends its
