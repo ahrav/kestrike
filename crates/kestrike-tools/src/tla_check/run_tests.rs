@@ -1052,17 +1052,18 @@ fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
     }
 }
 
-/// The wait for a stalled stand-in's mark. The mark follows the stand-in's install and the starts of
-/// the steps ahead of it, and a start beside other cases returns only once the children that their
-/// threads forked meanwhile have run their programs or ended, so the wait runs far past their lives.
+/// The wait for a stalled stand-in's mark. The mark follows the stand-in's install, whose writer
+/// starts through `fork`, and the steps ahead of the stalled one. Beside other cases such a start
+/// can take minutes: the `fork` copies the page tables of a test process grown to many gigabytes,
+/// and a child that another thread forked meanwhile holds its return. The wait runs far past both.
 const STARTED: Duration = Duration::from_secs(600);
 
 /// The held clock returns its first reading until a read observes the stalled stand-in's `java.pid`
 /// or records expiry, [`STARTED`] behind the hold's making. If the read observes `java.pid` before
 /// expiry, the stalled step's 500 ms timeout runs from that observation. The stand-in sleeps an
-/// hour, so that no held start outlasts it, and the case requires the run to return within four
-/// seconds of that observation: the stalled step's start stands ahead of the observation, and the
-/// run starts nothing behind it.
+/// hour, so that no start beside other cases outlasts it, and the case requires the run to return
+/// within four seconds of that observation: the stalled step's start stands ahead of the
+/// observation, and the run starts nothing behind it.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
@@ -1157,8 +1158,9 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
 }
 
 /// The bound on the run's return behind the record of a stalled step's signal. The record can stand
-/// ahead of the return of that step's start, which other cases' forks hold, so the bound outlasts a
-/// held start; a run that waits the stand-in out returns no sooner than the rest of its hour.
+/// ahead of the return of that step's start, which beside other cases can take minutes where it
+/// goes through `fork`, so the bound outlasts such a start; a run that waits the stand-in out
+/// returns no sooner than the rest of its hour.
 const RETURNED: Duration = Duration::from_secs(600);
 
 /// A stalled step's signal is recorded once its stand-in's `java.pid` stands, or [`STARTED`] behind

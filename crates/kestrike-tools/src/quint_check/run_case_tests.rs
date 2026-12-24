@@ -768,8 +768,8 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let interrupt = Interrupt::new();
     let marks = Scratch::new("quint-marks");
     let args = marks.0.join("args");
-    // The stand-in sleeps an hour, so that no start held beside other cases outlasts it and the
-    // signal finds the case running.
+    // The stand-in sleeps an hour, so that no start, which beside other cases can take minutes,
+    // outlasts it and the signal finds the case running.
     let quint = format!(
         "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 3600 &\nwait\n",
         args.display()

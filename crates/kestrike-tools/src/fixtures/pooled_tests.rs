@@ -1624,12 +1624,14 @@ fn a_start_released_inside_the_wait_behind_its_cut_ends_at_its_permit() {
     drop(passes);
 }
 
-/// The limit is ten minutes, which a start beside other cases returns inside: such a start waits
-/// for the children that their threads forked meanwhile to run their programs or end. The pause
-/// behind the first clock reading follows the start: it ends where the start's setter runs and lasts
-/// the whole limit where the setter does not. A cut that takes its first reading inside `launched`
-/// has the start's thread beside its pause; a cut that takes it ahead of that thread pauses the
-/// limit out, the setter's second stands behind the pause, and the start is refused.
+/// The limit is ten minutes, which a start beside other cases returns inside. Such a start is a
+/// `fork` of the test process, which can take minutes once that process has grown to many
+/// gigabytes, and it waits for the children that other threads forked meanwhile to run their
+/// programs or end. The pause behind the first clock reading follows the start: it ends where the
+/// start's setter runs and lasts the whole limit where the setter does not. A cut that takes its
+/// first reading inside `launched` has the start's thread beside its pause; a cut that takes it
+/// ahead of that thread pauses the limit out, the setter's second stands behind the pause, and the
+/// start is refused.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_inside_its_limit() {

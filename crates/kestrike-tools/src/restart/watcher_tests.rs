@@ -59,10 +59,11 @@ echo "$!" > "$PWD/left"
 
 const LIMIT: Duration = Duration::from_secs(60);
 const BOUND: Duration = Duration::from_secs(10);
-/// A start through `fork` returns once every copy of its close-on-exec socket pair has closed, and
-/// a child that another thread of the test process forks meanwhile holds a copy until it runs its
-/// program or ends, so the wait for a start beside other cases runs far past the lives of their
-/// children.
+/// A start through `fork` copies the page tables of the test process, which beside the library's
+/// other cases can take minutes once that process has grown to many gigabytes. It then returns once
+/// every copy of its close-on-exec socket pair has closed, and a child that another thread forks
+/// meanwhile holds a copy until it runs its program or ends. The wait for a start runs far past
+/// both.
 const STARTED: Duration = Duration::from_secs(600);
 
 const UNHELD: &str = "the case holds its role unreaped";
