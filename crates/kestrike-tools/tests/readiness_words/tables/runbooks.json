@@ -3358,7 +3358,7 @@
   {"case": "a_committed_late_status_section_tells_an_overrun_from_a_gap_by_the_run_s_two_lines",
    "document": "crates/kestrike-reconciler/src/run.rs",
    "region": [{"written": true}],
-   "count": {"\"tick {} took {} us, longer than tick_us ({tick_us} us)\",": 1, "\"tick {number} published and printed its status for {} us, longer than tick_us ({tick_us} us)\",": 1, "\"tick {number} made no progress for {still_us} us, longer than two reads' deadlines and one tick \\": 1, "period ({bound_us} us), so its listings count from its start\"": 1, "\"tick started {} us after the previous one, more than {LISTING_GAP_TICKS} tick periods ({gap_us} us), \\": 1, "where a previous tick that ran over counts from one tick period before its end, so the zone's \\": 1}},
+   "count": {"\"tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \\": 1, "{} reads\",": 1, "\"tick {number} published and printed its status for {} us, longer than tick_us ({tick_us} us)\",": 1, "\"tick {number} made no progress for {still_us} us, longer than two reads' deadlines and one tick \\": 1, "period ({bound_us} us), so its listings count from its start\"": 1, "\"tick started {} us after the previous one, more than {LISTING_GAP_TICKS} tick periods ({gap_us} us), \\": 1, "where a previous tick that ran over counts from one tick period before its end, so the zone's \\": 1}},
   {"case": "a_committed_late_status_section_tells_an_overrun_from_a_gap_by_the_run_s_two_lines",
    "document": "crates/kestrike/src/failover/zone_loop/evidence.rs",
    "region": [],

@@ -2399,8 +2399,28 @@ mod long_ticks {
         line_us: u64,
         pause_us: u64,
         listing_us: u64,
+        instances_us: u64,
         wait_us: u64,
         fail: bool,
+    }
+
+    struct Waited {
+        listing: FakeInstances,
+        extra: Rc<Cell<u64>>,
+        wait_us: u64,
+    }
+
+    impl Refused for Waited {
+        fn refused(&self) -> Option<String> {
+            self.listing.refused()
+        }
+    }
+
+    impl InstanceSource for Waited {
+        fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
+            self.extra.set(self.extra.get() + self.wait_us);
+            self.listing.instances(zone)
+        }
     }
 
     fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -2547,7 +2567,11 @@ mod long_ticks {
             extra: extra.clone(),
             shape,
         };
-        let instances = FakeInstances(Log::default(), false);
+        let instances = Waited {
+            listing: FakeInstances(Log::default(), false),
+            extra: extra.clone(),
+            wait_us: shape.instances_us,
+        };
         let published = || {
             let document = fs::read(scratch.join("state").join("status.json")).ok()?;
             serde_json::from_slice::<Value>(&document).ok()?["tick"].as_u64()
@@ -2755,6 +2779,52 @@ mod long_ticks {
             let gap = format!("tick started {started_us} us after the previous one");
             assert_eq!(log.matches("tick started").count(), 1, "{name}: {log}");
             assert!(log.contains(&gap), "{name}: {log}");
+        }
+    }
+
+    #[test]
+    fn an_overrun_line_names_the_time_of_the_instances_the_volumes_and_the_store_with_its_reads() {
+        let quick = Shape {
+            read_us: 1_000,
+            ..Shape::default()
+        };
+        let (listing_us, instances_us) = (2_000_000, 2_000_000);
+        let shapes = [
+            (
+                "overrun-store",
+                Shape {
+                    read_us: READ_US,
+                    ..quick
+                },
+                "took 2800000 us, longer than tick_us (1000000 us): instances 0 us, volumes 0 us, store 2800000 us \
+                 in 7 reads",
+            ),
+            (
+                "overrun-volumes",
+                Shape {
+                    listing_us,
+                    ..quick
+                },
+                "took 2007000 us, longer than tick_us (1000000 us): instances 0 us, volumes 2000000 us, store 7000 \
+                 us in 7 reads",
+            ),
+            (
+                "overrun-instances",
+                Shape {
+                    instances_us,
+                    ..quick
+                },
+                "took 2007000 us, longer than tick_us (1000000 us): instances 2000000 us, volumes 0 us, store 7000 \
+                 us in 7 reads",
+            ),
+        ];
+        for (name, shape, line) in shapes {
+            let (code, log, _) = run(name, 2, TICK_US, shape);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            for tick in 1..=LAST_TICK {
+                let overrun = format!("kestrike-reconciler: tick {tick} {line}\n");
+                assert!(log.contains(&overrun), "{name}: {overrun}: {log}");
+            }
         }
     }
 

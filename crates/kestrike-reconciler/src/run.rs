@@ -291,6 +291,7 @@ where
             Err(exit) => return exit,
         };
         marks.take();
+        marks.spans();
         if let Some(previous) = previous
             && now_us.saturating_sub(previous) > gap_us
         {
@@ -308,6 +309,7 @@ where
         };
         let tick = zone_loop.tick(read, sources, now_us);
         let failed = sources.failures.take();
+        let spans = marks.spans();
         let report_failed = || {
             for failed in &failed {
                 cli::report(format_args!("tick {}: {failed}", tick.survey.status().tick));
@@ -370,9 +372,14 @@ where
         }
         if context.overran() {
             cli::report(format_args!(
-                "tick {} took {} us, longer than tick_us ({tick_us} us)",
+                "tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \
+                 {} reads",
                 tick.survey.status().tick,
-                context.duration_us()
+                context.duration_us(),
+                spans.instances_us,
+                spans.volumes_us,
+                spans.store_us,
+                spans.store_reads
             ));
         }
         let number = tick.survey.status().tick;
