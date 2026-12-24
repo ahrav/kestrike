@@ -18,9 +18,12 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 prints the options of one command: a line `usage: campaign <command>`
 with each key its parser takes, or a written text for `corpus`, `admit`
 and `triage`. `campaign` with no command prints the list on standard
-error and exits 2. A count that parses and lies outside its option's
-range is refused with a line that names the option and the value, as in
-`--workers 0 is refused: it takes 1 to 1024 workers`; a value that does
+error and exits 2. A count of `sweep` or `fuzz` that parses and lies
+outside its option's range is refused with a line that names the option
+and the value, as in
+`--workers 0 is refused: it takes 1 to 1024 workers`; a count of another
+command that lies outside its range, as `admit --attempts 0` or a
+`--watchdog` above 86400, is refused with a text of its own; a value that does
 not parse as a count or a number of seconds is refused with a line that
 names no option.
 
