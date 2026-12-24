@@ -532,3 +532,35 @@ fn a_displacement_read_past_the_progress_bound_halts_takeover_ahead_of_the_bound
         assert_eq!(behind, (Some(Reason::ProgressUnverified), 1), "{name}");
     }
 }
+
+#[test]
+fn a_displacement_read_under_another_halt_latches_takeover_once_behind_that_halt_s_resume() {
+    for by_owner in [true, false] {
+        let name = format!("by the owner's label {by_owner}");
+        let (mut world, mut gate, action) = admitted();
+        let withdrawn = waiting(&world, Some(kept(&action, ExitStatus::Withdrawn, 0)));
+        leave(&mut world, withdrawn);
+        assert_eq!(read(&mut gate, &mut world), (None, 1), "{name}");
+        world.inputs.store_alarm = true;
+        let standing = (Some(Reason::StoreRegression), 1);
+        assert_eq!(read(&mut gate, &mut world), standing, "{name}");
+        world.later(20);
+        match by_owner {
+            true => {
+                serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
+                let overtaken = waiting(&world, Some(kept(&action, ExitStatus::Overtaken, 0)));
+                leave(&mut world, overtaken);
+            }
+            false => serve(&mut world, action.shard.2, Some(Ended::Takeover)),
+        }
+        for _ in 0..2 {
+            assert_eq!(read(&mut gate, &mut world), standing, "{name}");
+            world.later(1);
+        }
+        world.inputs.store_alarm = false;
+        tick(&mut gate, &mut world, vec![Command::Resume]);
+        let behind = (gate.halt(), gate.unreleased().count());
+        assert_eq!(behind, (Some(Reason::Takeover), 1), "{name}");
+        resumed_reads_none(&mut gate, &mut world, &name);
+    }
+}
