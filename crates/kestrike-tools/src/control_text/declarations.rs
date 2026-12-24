@@ -118,7 +118,9 @@ pub(super) fn blanks(c: char) -> bool {
 /// Whether `attributes`, the masked code of an item's outer attributes or of a scope's inner
 /// attributes, holds `cfg(any())` or `cfg(false)`, which disable the item in every build.
 pub(super) fn disabled(attributes: &str) -> bool {
-    DISABLED.is_match(attributes)
+    let groups = nested(attributes);
+    let mut found = DISABLED.find_iter(attributes);
+    found.any(|attribute| outermost(&groups, attribute.start()))
 }
 
 /// Whether the first tokens of `source`, a scope's text, are `#` and `!`, with blanks and
@@ -189,7 +191,7 @@ fn block_comment_end(source: &str) -> Option<usize> {
 /// The span of the inner attributes at the head of `code`, a scope text's masked code: each
 /// `#![...]` up to its matching `]`, after any leading shebang. Blanks may stand between the
 /// tokens of each and between two of them.
-pub(crate) fn inner_attributes(code: &str) -> Range<usize> {
+fn inner_attributes(code: &str) -> Range<usize> {
     let opens = |rest: &str| rest.trim_start_matches(blanks).starts_with('[');
     let head = match code.strip_prefix("#!") {
         Some(rest) if !opens(rest) => rest.split_once('\n').map_or("", |(_, below)| below),
@@ -301,7 +303,7 @@ fn header_spans(code: &str, inline: &Regex) -> Vec<Range<usize>> {
 /// `(` or `[` that opens at the text's outer depth and its closing delimiter, or the text's end
 /// where it never closes. The body of a function, of a macro's definition or call and of an
 /// inline module each stand inside one.
-pub(super) fn nested(code: &str) -> Vec<Range<usize>> {
+pub(crate) fn nested(code: &str) -> Vec<Range<usize>> {
     groups(code, true)
 }
 
@@ -352,7 +354,7 @@ fn groups(code: &str, braces: bool) -> Vec<Range<usize>> {
 }
 
 /// Whether `offset` stands at the outer depth of the text whose groups [`nested`] gave.
-pub(super) fn outermost(groups: &[Range<usize>], offset: usize) -> bool {
+pub(crate) fn outermost(groups: &[Range<usize>], offset: usize) -> bool {
     let at = groups.partition_point(|group| group.end <= offset);
     groups.get(at).is_none_or(|group| offset < group.start)
 }
