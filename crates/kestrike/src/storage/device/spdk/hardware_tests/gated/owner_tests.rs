@@ -142,6 +142,7 @@ pub(super) fn shape() -> Shape {
         concurrency: 4,
         record: None,
         cpus: None,
+        composition: None,
     }
 }
 
@@ -1276,6 +1277,7 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         concurrency: 1,
         record: None,
         cpus: None,
+        composition: None,
     };
     let laid = |keys, width| {
         let shape = keyed(keys);
@@ -1435,6 +1437,7 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        budget: super::super::cell::owner::ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
