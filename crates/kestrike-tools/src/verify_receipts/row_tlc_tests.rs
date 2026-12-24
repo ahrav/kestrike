@@ -331,7 +331,7 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
     );
     for unattributed in [receipt(false), Value::Null] {
         let refused = Tlc.search(&scratch.0, &unattributed, false);
-        let reason = refused.err().expect("no verdict").reason().to_string();
+        let reason = refused.expect_err("no verdict").reason().to_string();
         let whole = "the lane's judge refused the profile's run as a whole";
         assert!(reason.starts_with(whole), "{reason}");
     }
@@ -380,7 +380,7 @@ fn the_tree_s_own_control_rejects_its_declared_replacement_in_the_tree_s_model()
         .planned(&reversed, false)
         .map_err(|refused| refused.reason().to_string());
     assert_eq!(live, Ok(Ok(None)), "a live plan asks for no control");
-    let refused = Tlc.planned(&reversed, true).err().expect("no control");
+    let refused = Tlc.planned(&reversed, true).expect_err("no control");
     let refused = refused.reason().to_string();
     assert!(refused.starts_with("no control of the record"), "{refused}");
     let verdict = Tlc
