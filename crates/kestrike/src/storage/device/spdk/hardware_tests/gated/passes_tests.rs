@@ -2116,6 +2116,33 @@ fn a_watch_removed_under_a_held_lane_unwinds_the_lane_s_job() {
 }
 
 #[test]
+fn a_watch_s_removal_leaves_neither_hook_of_its_pass_instant_on_the_thread() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let armed = Some(Instant::PublishSubmitted);
+    let watch = Watch::of(&dir, &base, (1, KEYS), armed, Box::new(|| ())).unwrap();
+    let watching = watching(watch);
+    let hooked = || {
+        (
+            hold::PASS.with_borrow(Option::is_some),
+            hold::LANE.with_borrow(Option::is_some),
+        )
+    };
+    assert_eq!(
+        hooked(),
+        (true, true),
+        "the watch of a pass instant installs both hooks"
+    );
+    // No lane starts on this thread, so the lane's hook stands where the watch installed it.
+    drop(watching);
+    assert_eq!(
+        hooked(),
+        (false, false),
+        "the removal of the watch takes both hooks off the thread, the lane's also where no lane took it"
+    );
+}
+
+#[test]
 fn a_watch_installed_over_a_standing_one_unwinds_the_lane_s_job_that_the_replaced_watch_holds() {
     let setup = owner_setup();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
