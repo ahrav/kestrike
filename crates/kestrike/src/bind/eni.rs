@@ -437,7 +437,7 @@ impl Listings {
         whole &= self.routes(&mut classes, routes6, plain6, None, witness6);
         whole &= self.output6.is_some();
         let link = link.filter(|_| links == 1).unwrap_or_default();
-        let link: Vec<&str> = link.split_whitespace().collect();
+        let link: Vec<&str> = link.split_ascii_whitespace().collect();
         shown &= !link.is_empty();
         let mut names = vec![netdev];
         names.extend(altnames(&link));
@@ -1291,9 +1291,10 @@ impl Host {
             *kept = Listings::default();
         }
         let state = state?;
-        match still {
-            true => Ok(state),
-            false => Err(EniError::Unverifiable("name")),
+        match (still, held) {
+            (false, _) => Err(EniError::Unverifiable("name")),
+            (true, false) => Err(EniError::Unverifiable("class/net")),
+            (true, true) => Ok(state),
         }
     }
 
@@ -2154,7 +2155,7 @@ fn ipv6_state<'o>(
     // The link line reads `2: ens6: <...> ...\    altname eni0`. An altname ahead of another word ends in
     // the one backslash that ends its field, and the line's last word is a name as it stands.
     let link = link.ok_or(EniError::Unverifiable("ip"))?;
-    let link: Vec<&str> = link.split_whitespace().collect();
+    let link: Vec<&str> = link.split_ascii_whitespace().collect();
     let mut names = vec![netdev];
     names.extend(altnames(&link));
     let local = |address: &str| {
@@ -2297,7 +2298,10 @@ fn address(line: &str, netdev: &str) -> Result<Option<String>, EniError> {
     if !global {
         return Err(EniError::Unverifiable("scope"));
     }
-    if !address.contains('/') || network(&address).is_none() {
+    let whole = address.split_once('/').is_some_and(|(local, length)| {
+        local.parse::<Ipv4Addr>().is_ok() && prefix_length(length).is_some()
+    });
+    if !whole {
         return Err(malformed());
     }
     if let Some(broadcast) = broadcast {
@@ -2410,6 +2414,11 @@ fn network(prefix: &str) -> Option<(u32, u32)> {
 
 /// The bits of an address that a prefix of `length` bits holds, for a
 /// `length` of at most 32.
+fn prefix_length(text: &str) -> Option<u8> {
+    let length = text.parse::<u8>().ok().filter(|length| *length <= 32)?;
+    (length.to_string() == text).then_some(length)
+}
+
 fn mask(length: u32) -> u32 {
     u32::MAX.checked_shl(32 - length).unwrap_or(0)
 }
@@ -2484,7 +2493,7 @@ impl<'r> RouteWords<'r> {
         if strict && destination != "default" {
             let (address, prefix) = destination.split_once('/').unwrap_or((destination, "32"));
             address.parse::<Ipv4Addr>().ok()?;
-            prefix.parse::<u8>().ok().filter(|prefix| *prefix <= 32)?;
+            prefix_length(prefix)?;
         }
         // A strict read keeps the route's words, at most the listed ones, in one allocation.
         let mut kept = Vec::new();

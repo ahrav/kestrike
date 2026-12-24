@@ -1095,3 +1095,77 @@ fn a_capture_that_kept_one_of_its_two_listings_hands_out_no_class_behind_a_moved
         }
     }
 }
+
+#[test]
+fn an_altname_with_a_space_outside_ascii_is_one_name_to_the_rules() {
+    let rule = "32765:\tfrom all iif en\u{2003}i0 lookup 7";
+    for family in [RULES, RULES6] {
+        let (fixture, kernel) = with_ipv6();
+        let link = IP_LINK.replace("altname eni0", "altname en\u{2003}i0");
+        assert_ne!(link, IP_LINK);
+        set(&kernel, LINK6, Some(link));
+        let host = match family == RULES {
+            true => HOST_RULES,
+            false => "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n",
+        };
+        set(&kernel, family, Some(format!("{host}{rule}\n")));
+        let (state, classes) = read(&fixture, &kernel);
+        assert_eq!(state, Err(EniError::Unverifiable("rules")), "{family}");
+        assert_eq!(
+            classes.rules,
+            whole(&[&rule.replacen('\t', " ", 1)]),
+            "{family}"
+        );
+    }
+}
+
+#[test]
+fn a_capture_whose_name_carries_another_mac_behind_its_pass_hands_out_no_state() {
+    let found = super::eni::parse_mac(ENI_MAC).unwrap();
+    let other = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x99];
+    type Row<'a> = (&'a str, Option<[u8; 6]>, Option<&'a str>, bool);
+    let rows: [Row<'_>; 5] = [
+        (
+            "a capture given no MAC",
+            None,
+            Some("0a:11:22:33:44:99\n"),
+            true,
+        ),
+        (
+            "the MAC the name carries",
+            Some(found),
+            Some("0A:11:22:33:44:55\n"),
+            true,
+        ),
+        (
+            "another MAC than the name carries",
+            Some(other),
+            Some("0a:11:22:33:44:55\n"),
+            false,
+        ),
+        (
+            "an address that is no MAC",
+            Some(found),
+            Some("0a:11:22:33:44\n"),
+            false,
+        ),
+        ("no address to read", Some(found), None, false),
+    ];
+    for (name, carried, address, admitted) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        let entry = fixture.host.sys.join("class/net/ens6/address");
+        match address {
+            Some(text) => std::fs::write(&entry, text).unwrap(),
+            None => std::fs::remove_file(&entry).unwrap(),
+        }
+        let (state, listings) = (fixture.host).net_state_listed(&kernel, None, "ens6", carried);
+        match admitted {
+            true => assert!(state.is_ok(), "{name}: {state:?}"),
+            false => {
+                assert_eq!(state, Err(EniError::Unverifiable("class/net")), "{name}");
+                assert_eq!(listings.classes(), EniClasses::default(), "{name}");
+            }
+        }
+    }
+}

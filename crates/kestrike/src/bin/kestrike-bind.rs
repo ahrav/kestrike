@@ -842,13 +842,15 @@ fn bind_slip(
                  states for a volume of kind ebs and with the owner of the host's bindings for any \
                  other bind, and keep every other bind, release and client start off the \
                  directory from that compare until \
-                 the release takes its lock; where the record names those devices and no other \
+                 the release takes its lock; make a release or a bind below only where no \
+                 hosted client ran on this boot of the host, as the Entry conditions of \
+                 RB-bind-volume ask ahead of each, and where one ran or that cannot be shown, \
+                 release nothing, leave the file in place and escalate with this output to the \
+                 owner of the host's bindings; where the record names those devices and no other \
                  and their dataplane has stopped, release it with {}, and with --other-state-dir \
                  for each other owner's state directory that this command did not give; where \
                  it records a binding of an earlier boot of this instance, as a reboot leaves it \
-                 in a state directory that it keeps, and no hosted client ran on this boot of \
-                 the host, which the Entry conditions of RB-bind-volume ask ahead of every \
-                 release and bind, run that same release, which clears the \
+                 in a state directory that it keeps, run that same release, which clears the \
                  record where each device it names is on its kernel driver and prints cleared \
                  the record of the earlier boot, and run this bind again; where \
                  this bind belongs to another directory, give that one as --state-dir; where \
@@ -2919,7 +2921,8 @@ mod tests {
                 "a release of a record of this boot restores every device the record names, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
-                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, and no hosted client ran on this boot of the host, which the Entry conditions of RB-bind-volume ask ahead of every release and bind, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again;",
+                "make a release or a bind below only where no hosted client ran on this boot of the host, as the Entry conditions of RB-bind-volume ask ahead of each, and where one ran or that cannot be shown, release nothing, leave the file in place and escalate with this output to the owner of the host's bindings;",
+                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again;",
                 "where this bind belongs to another directory, give that one as --state-dir",
                 "where that release refuses the record, or where the record, the binding or its stop cannot be confirmed, escalate",
             ],
@@ -2930,8 +2933,8 @@ mod tests {
         );
         let rule = lines[2].find("no hosted client ran on this boot of the host");
         assert!(
-            rule.is_some() && rule < lines[2].find("run that same release"),
-            "the rule that bars a release and a bind stands ahead of the release: {lines:#?}"
+            rule.is_some() && rule < lines[2].find("kestrike-bind --release"),
+            "the rule that bars a release and a bind stands ahead of the first release: {lines:#?}"
         );
         assert_eq!(
             lines[2].matches("kestrike-bind --release").count(),
