@@ -5027,3 +5027,61 @@ fn a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refu
         },
     );
 }
+
+fn filled(directory: &Path, total: usize) {
+    let standing = fs::read_dir(directory).unwrap().count();
+    for entry in standing..total {
+        fs::File::create(directory.join(format!("entry-{entry}"))).unwrap();
+    }
+}
+
+#[test]
+fn a_receipt_beside_a_state_or_store_directory_with_one_name_past_the_listing_s_limit_is_refused_and_keeps_its_bytes()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    const LIMIT: usize = 16_384;
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (named, in_store) in [("state", false), (STORE_DIR, true)] {
+        let state = state("receipt-listing-limit");
+        let store = state.join(STORE_DIR);
+        if in_store {
+            fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        }
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let (existing, absent) = (outside.join("existing"), outside.join("absent"));
+        fs::write(&existing, b"an earlier receipt").unwrap();
+        let lock = Held::acquire(&state).unwrap();
+        let listed = if in_store { &store } else { &state };
+        let opens = |lock: &OwnerLock| {
+            [&existing, &absent].map(|receipt| open_receipt(receipt, lock).map(drop))
+        };
+        filled(listed, LIMIT);
+        let at_limit = (fs::read_dir(listed).unwrap().count(), opens(&lock));
+        fs::remove_file(&absent).unwrap();
+        filled(listed, LIMIT + 1);
+        let past = (fs::read_dir(listed).unwrap().count(), opens(&lock));
+        let kept = fs::read(&existing).unwrap();
+        let made = lookup(&absent);
+        drop(lock);
+        fs::remove_dir_all(&outside).unwrap();
+        remove(&state);
+        seen.push((named, at_limit, past, kept, made));
+        let refused = Err(format!(
+            "receipt: the {named} directory: the listing holds more than {LIMIT} entries"
+        ));
+        expected.push((
+            named,
+            (LIMIT, [Ok(()), Ok(())]),
+            (LIMIT + 1, [refused.clone(), refused]),
+            b"an earlier receipt".to_vec(),
+            Some(std::io::ErrorKind::NotFound),
+        ));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the directory, (its entries at the limit, the opens of an existing receipt and of an absent one), the \
+         same with one entry more, the existing receipt's bytes, the lookup of the absent receipt's name)"
+    );
+}

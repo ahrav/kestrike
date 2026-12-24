@@ -2130,6 +2130,29 @@ fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
     );
 }
 
+#[test]
+fn file_log_refuses_a_name_with_a_nul_byte_at_its_construction() {
+    use super::store::FileLog;
+    use std::os::unix::ffi::OsStrExt;
+
+    let directory = fresh_directory("watermark-nul");
+    let kind = |name: &[u8]| {
+        FileLog::new(directory.join(std::ffi::OsStr::from_bytes(name)))
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let logs = [kind(b"water\0mark"), kind(b"\0"), kind(b"watermark")];
+    let entries = std::fs::read_dir(&directory).unwrap().count();
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    let refused = Err(std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        (logs, entries),
+        ([refused, refused, Ok(())], 0),
+        "(a log at a name with a NUL byte inside, at a name of one NUL byte, at a plain name; the directory's entries)"
+    );
+}
+
 /// The file log raises a mark by rewriting its slot in place: across a fence of every page and repeated proofs the
 /// file keeps its length until the marks outgrow its free slots, when the log replaces it whole with twice as many
 /// slots as marks, and after every call the log loads the client's watermark. A raise before the log's first record
