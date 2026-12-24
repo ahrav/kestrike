@@ -170,6 +170,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   If this run recorded reliance, record any abandonment here
   as step 1 of RB-zone-hold states; name the later record or reading showing that no host started in step 3
   still awaits step 4's verification and no step's read or write is open.
+  For a started host that does not run, that reading is the one step 4's Deviation records: its instance read
+  `terminated` in a read made after its start, a state that holds from then on; name the read with its time.
+  Such a host whose instance reads any other state, or whose instance the reply leaves out, still awaits
+  step 4's verification, and the claim stands.
 
 ### Step 2: Confirm nothing was replaced
 
@@ -580,7 +584,14 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Timeout:** `{restart_wait}`.
 - **Deviation:** the origin rate passes `{origin_load_budget}` above `{origin_baseline}`: pause the starts and
   escalate. A host of the batch does not run or report: the batch is not verified; start no further batch and
-  escalate to `{escalation_owner}`. An owner entry short of a completed recovery and `serving`, held or failed after
+  escalate to `{escalation_owner}`.
+  For a host that does not run, read its instance then as step 2 reads an owner's instance
+  (`describe-instances`) and record the state it prints with the time of the read: the provider documents that
+  a recently terminated instance appears in that listing for an interval that is usually under one hour.
+  An instance that reads `terminated` cannot start again, so step 1's Evidence does not count its host as one
+  that still awaits this step's verification; the batch stays unverified, and the escalation stands.
+  Such a host whose instance reads another state, or whose instance the reply leaves out, still awaits it.
+  An owner entry short of a completed recovery and `serving`, held or failed after
   its fence: the batch is not verified either; start no further batch, keep the hold and open
   [RB-blocker](RB-blocker.md) for that shard. A warm load that refused is such an entry: it never reads `serving`.
   An owner entry that reads `serving` with `entries.withheld` true, or with a label in `entries.refusal`, keeps
@@ -641,7 +652,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entries and each host report's `writer.boot` and `sequence` at each of the reads that the
   advance is judged by, including reports with no entries; the shard records, the receipt items and the rate;
-  `holds.operator` as each read of this step read it; and, apart from the serving
+  `holds.operator` as each read of this step read it;
+  the state and the time of each instance read that the Deviation asks for a host that does not run;
+  and, apart from the serving
   check, each hit an operator observed, with its key and its time.
 
 ### Step 5: Clear the hold
