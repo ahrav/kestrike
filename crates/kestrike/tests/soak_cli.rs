@@ -1188,9 +1188,14 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
             let opening =
                 "kestrike-soak: remedy: the record is of an earlier boot of this instance; ";
             assert!(printed[1].starts_with(opening), "{stderr}");
-            let hold = "keep every other bind, release and client start off the directory from this \
-                        line until the release has returned";
+            let hold = "keep every other bind, release and client start off the directory until the \
+                        release has returned; where a bind or a release has run there since this soak \
+                        run started, or that hold cannot be kept, release nothing";
             assert!(printed[1].contains(hold), "{stderr}");
+            assert!(
+                !printed[1].contains("this line"),
+                "the run read the record ahead of its line, so no span of the remedy starts at the line: {stderr}"
+            );
             let release = format!(": kestrike-bind --release --state-dir {state}");
             assert!(printed[1].ends_with(&release), "{stderr}");
         } else {

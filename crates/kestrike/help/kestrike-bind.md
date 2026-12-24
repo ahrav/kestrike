@@ -877,10 +877,11 @@ device, and refuses a device that the record of an `--other-state-dir`
 names, as every release does: on a host with other owners, give it their
 directories as the bind gives them. A release decides by the record it
 reads under the state directory's lock: where a bind of this boot has put
-its record there since the record of the earlier boot was seen, the same
-command restores that record's devices and prints `released`. So keep
-every other bind, release and client start off the directory until the
-release has returned. The state directory's lock refuses ahead of every
+its record there since the read that showed the record of the earlier
+boot, the same command restores that record's devices and prints
+`released`. So keep every other bind, release and client start off the
+directory from that read until the release has returned. The state
+directory's lock refuses ahead of every
 condition, and a device's lock and another owner's record ahead of the
 conditions of the devices, each with its own line and with the record
 kept. Where the release reaches a condition of the boot ID or of a device

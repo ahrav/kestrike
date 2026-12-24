@@ -1340,8 +1340,8 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
                      RB-bind-volume ask; a release clears such a record where each device it names is \
                      on its kernel driver, and restores the devices of a record of this boot \
                      instead, so keep every other bind, release and client start off the \
-                     directory from this line until the release has returned; where a bind or a \
-                     release has run there since this line, or that hold cannot be kept, release \
+                     directory until the release has returned; where a bind or a release has \
+                     run there since this soak run started, or that hold cannot be kept, release \
                      nothing and escalate with this output to the owner of the host's bindings; \
                      where the release prints cleared the record of the earlier boot, run the \
                      bind again and then the soak, and where it prints anything else, run no \

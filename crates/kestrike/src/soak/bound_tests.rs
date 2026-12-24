@@ -2607,8 +2607,8 @@ const REMEDY: &str = "kestrike-soak: remedy: the record is of an earlier boot of
     and the bind below only where no hosted client ran on this boot of the host, as the Entry conditions of \
     RB-bind-volume ask; a release clears \
     such a record where each device it names is on its kernel driver, and restores the devices of a record of this \
-    boot instead, so keep every other bind, release and client start off the directory from this line until the \
-    release has returned; where a bind or a release has run there since this line, or that hold cannot be kept, \
+    boot instead, so keep every other bind, release and client start off the directory until the \
+    release has returned; where a bind or a release has run there since this soak run started, or that hold cannot be kept, \
     release nothing and escalate with this output to the owner of the host's bindings; where the release prints \
     cleared the record of the earlier boot, run the bind again and then the soak, and where it prints anything \
     else, run no bind and escalate with its output; the release, to which each other owner's state directory on \
