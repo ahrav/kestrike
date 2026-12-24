@@ -679,7 +679,7 @@ impl Ops for Wire<'_, '_> {
                 get: None,
                 taken: Taken::new(self.largest),
             }),
-            (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => {
+            (Op::Invalidate, None, _) | (Op::Replace, ..) | (Op::Fill | Op::Get, _, None) => {
                 self.last = Some(request);
                 self.ended = Some((id, Outcome::Error));
                 return None;

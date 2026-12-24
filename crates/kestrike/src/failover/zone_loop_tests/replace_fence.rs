@@ -254,6 +254,7 @@ enum Unanswered {
     Relisted,
     Omitted,
     Elsewhere,
+    Late,
 }
 
 /// An `Unlisted` fence listing invalidates the first clean listing even when the survey row is clean. A failed
@@ -266,6 +267,7 @@ fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_flip_s_pair() 
         Unanswered::Relisted,
         Unanswered::Omitted,
         Unanswered::Elsewhere,
+        Unanswered::Late,
     ];
     for unanswered in unanswered {
         let Fenced { mut cell, lost, .. } = fenced_zone();
@@ -295,12 +297,13 @@ fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_flip_s_pair() 
                 let rows = world.elsewhere();
                 world.faults.surveys.push_back(rows);
             }
+            Unanswered::Late => world.faults.late.1 = true,
         }
         let unread = turn(&mut cell);
         assert!(!flipped(&cell, &lost), "{unanswered:?}");
         let world = &mut cell.fixture.world;
         world.faults.unlisted.clear();
-        world.faults.volumes = false;
+        (world.faults.volumes, world.faults.late) = (false, (false, false));
         if matches!(unanswered, Unanswered::Relisted) {
             world.detach(lost.active, owner);
         }
@@ -3296,6 +3299,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let witness = peer(&cell).displacement(&gate, shard(1), target, named, &peers);
     let witness = witness.unwrap();
     let owner = instance(lost.owner.get()).as_str().to_owned();
+    let waiting = BTreeSet::new();
     let tick = |fresh: BTreeMap<VolumeId, Vec<String>>| Tick {
         view,
         ordered: view.shards.iter().collect(),
@@ -3306,6 +3310,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         fresh,
         named: BTreeSet::new(),
         settling: BTreeSet::new(),
+        silent: &waiting,
     };
     let mut clean = tick(BTreeMap::new());
     let waited = cell

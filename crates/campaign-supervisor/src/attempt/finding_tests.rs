@@ -1466,6 +1466,11 @@ fn renamed_finding_identity_and_legacy_archive_metadata_are_held() {
         .record()
         .clone();
     record.artifact.as_mut().unwrap().archive = None;
+    let rebound = |record: &mut Finding| {
+        let digest = crate::record::Record::encoded_digest(record.artifact.as_ref().unwrap());
+        record.finished.bound.as_mut().unwrap().artifact = digest;
+    };
+    rebound(&mut record);
     f.store
         .replace_record(&directory, &name("finding.json"), &record)
         .unwrap();
@@ -1480,6 +1485,7 @@ fn renamed_finding_identity_and_legacy_archive_metadata_are_held() {
     let artifact = record.artifact.as_mut().unwrap();
     artifact.archive = Digest::parse(f.job.job().experiment().pins.build.as_str());
     artifact.command = text("replay");
+    rebound(&mut record);
     f.store
         .replace_record(&directory, &name("finding.json"), &record)
         .unwrap();
