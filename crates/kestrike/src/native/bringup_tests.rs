@@ -1921,10 +1921,10 @@ fn each_refused_release_stage_ends_the_release_there() {
 /// port's close with the driver's status as the port's cause: each stage
 /// ahead of the port's close ran and is reported so, the port's close is
 /// called and is not among them, no stage behind it is called, the arena
-/// makes no unmap call and stays mapped, one teardown watchdog covers the
-/// release, and nothing asks for containment behind the port's proven
-/// stop, which the function's clear bus mastering shows beside the stop's
-/// place among the stages that ran.
+/// makes no unmap call and stays mapped, one teardown watchdog is armed,
+/// and nothing asks for containment: the port's stop was proven, which
+/// the function's clear bus mastering shows beside the stop's place among
+/// the stages that ran, and the teardown's deadline has not passed.
 fn held_at_the_failed_close(plant: Option<Plant>) {
     let mut process = Process::new();
     let (ended, log) = process.served(None, plant);
@@ -1949,10 +1949,11 @@ fn held_at_the_failed_close(plant: Option<Plant>) {
     assert_eq!(downs(&log), called, "no stage behind the close is called");
     assert_eq!(process.unmaps(), 0, "the arena makes no unmap call");
     assert_eq!(process.mapped(), 1, "the held arena stays mapped");
-    assert_eq!(process.stages.armed, 1, "one teardown watchdog");
+    assert_eq!(process.stages.armed, 1, "one teardown watchdog is armed");
     let mastering = process.stages.pci.command() & BUS_MASTER;
     assert_eq!(mastering, 0, "the port's stop cleared bus mastering");
-    assert_eq!(process.supervisor.requests(), 0, "the stop was proven");
+    let asked = process.supervisor.requests();
+    assert_eq!(asked, 0, "a proven stop, and the deadline has not passed");
 }
 
 /// Record `port-close-returns-the-drivers-failure`: a start whose port's

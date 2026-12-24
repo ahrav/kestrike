@@ -172,7 +172,7 @@ pub struct PortReport {
     pub flr: bool,
 }
 
-/// Why the port was refused or failed to set up.
+/// Why the port was refused, or why its set-up, its restart or its close failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortError {
     /// No port has the address, or its driver or MAC is not the recorded ENA's.
@@ -859,13 +859,14 @@ impl<'e> EnaPort<'e> {
             // library fails it for an ID that names no port, which the close
             // then reports as its own failure, and for a callback that is
             // executing at that moment, which it leaves in the ID's list.
-            // No callback of a stopped port is executing: the driver raises
-            // the reset event from its watchdog timer alone, which its start
-            // arms and its stop ends, waiting out a run in progress. A
-            // callback left in the list would hold no freed context either,
-            // since the flag is leaked. Behind the unregistration the close
-            // ends the device's events: the driver closes, and the library
-            // releases the port.
+            // The reset callback of a stopped port is not executing: the
+            // driver raises the reset event from its watchdog timer alone,
+            // which its start arms and its stop ends, waiting out a run in
+            // progress. A callback left in the list would hold no freed
+            // context either, since the flag is leaked. A close that returns
+            // zero has ended the device's events: the driver closed, and the
+            // library released the port. A non-zero status does not tell
+            // what was released.
             // SAFETY: the check above found the port's stop proven, so the driver frees its queues with bus mastering off, and its driver's close not run, so the ID is still the port's own; the flag stays allocated whatever the unregister returns.
             Driver::Native => unsafe {
                 sys::rte_eth_dev_callback_unregister(
