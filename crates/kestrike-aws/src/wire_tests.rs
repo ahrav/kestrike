@@ -1066,7 +1066,10 @@ fn a_send_to_a_kept_address_verifies_the_certificate_for_the_requests_host() {
 
 type Script = dyn Fn(usize) -> Vec<Vec<u8>> + Send + Sync;
 
-fn kept_tls(script: impl Fn(usize) -> Vec<Vec<u8>> + Send + Sync + 'static) -> KeptTls {
+fn kept_tls(
+    gap: Duration,
+    script: impl Fn(usize) -> Vec<Vec<u8>> + Send + Sync + 'static,
+) -> KeptTls {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
@@ -1076,7 +1079,7 @@ fn kept_tls(script: impl Fn(usize) -> Vec<Vec<u8>> + Send + Sync + 'static) -> K
             let Ok(stream) = stream else { return };
             served[0].fetch_add(1, Ordering::SeqCst);
             let (config, script, served) = (config.clone(), script.clone(), served.clone());
-            thread::spawn(move || keep_tls(stream, config, &*script, &served[1]));
+            thread::spawn(move || keep_tls(stream, config, gap, &*script, &served[1]));
         }
     });
     KeptTls { address, counts }
@@ -1085,6 +1088,7 @@ fn kept_tls(script: impl Fn(usize) -> Vec<Vec<u8>> + Send + Sync + 'static) -> K
 fn keep_tls(
     mut stream: TcpStream,
     config: Arc<rustls::ServerConfig>,
+    gap: Duration,
     script: &Script,
     requests: &AtomicUsize,
 ) {
@@ -1101,12 +1105,22 @@ fn keep_tls(
             }
             request.push(byte[0]);
         }
-        for message in script(requests.fetch_add(1, Ordering::SeqCst)) {
-            session.writer().write_all(&message).unwrap();
-        }
         let mut records = Vec::new();
-        while session.wants_write() {
-            session.write_tls(&mut records).unwrap();
+        for (nth, message) in script(requests.fetch_add(1, Ordering::SeqCst))
+            .iter()
+            .enumerate()
+        {
+            if nth > 0 && !gap.is_zero() {
+                if stream.write_all(&records).is_err() {
+                    return;
+                }
+                records.clear();
+                thread::sleep(gap);
+            }
+            session.writer().write_all(message).unwrap();
+            while session.wants_write() {
+                session.write_tls(&mut records).unwrap();
+            }
         }
         if stream.write_all(&records).is_err() {
             return;
@@ -1121,6 +1135,10 @@ struct KeptTls {
 
 impl KeptTls {
     fn send(&self, wire: &Https) -> Vec<u8> {
+        self.try_send(wire).unwrap().body
+    }
+
+    fn try_send(&self, wire: &Https) -> Result<Reply, Lost> {
         let host = self.address.to_string();
         let request = Request {
             host: &host,
@@ -1129,7 +1147,7 @@ impl KeptTls {
             body_cap: 16 * 1024,
         };
         let deadline = Instant::now() + Duration::from_secs(2);
-        wire.send(&request, deadline).unwrap().body
+        wire.send(&request, deadline)
     }
 
     fn counts(&self) -> (usize, usize) {
@@ -1151,14 +1169,14 @@ fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
         let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
         Https::build(true, Lookup::default(), anchor)
     };
-    let clean = kept_tls(move |_| vec![framed(b"{}")]);
+    let clean = kept_tls(Duration::ZERO, move |_| vec![framed(b"{}")]);
     let wire = trusting();
     for _ in 0..2 {
         assert_eq!(clean.send(&wire), b"{}");
     }
     assert_eq!(clean.counts(), (1, 2));
     for length in (2048..=2048 + 4096).step_by(128) {
-        let server = kept_tls(move |nth| match nth {
+        let server = kept_tls(Duration::ZERO, move |nth| match nth {
             0 => vec![framed(&vec![b'x'; length]), framed(&[b'u'; 3000])],
             _ => vec![framed(b"{\"own\":2}")],
         });
@@ -1167,5 +1185,70 @@ fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
         let second = String::from_utf8(server.send(&wire)).unwrap();
         assert_eq!(second, "{\"own\":2}", "{length}");
         assert_eq!(server.counts(), (2, 2), "{length}");
+    }
+}
+
+const INTERIMS: [&str; 3] = [
+    "HTTP/1.1 100 Continue\r\n\r\n",
+    "HTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n",
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n",
+];
+
+fn behind_an_interim(interim: &'static str, nth: usize) -> Vec<Vec<u8>> {
+    let body = if nth == 0 {
+        "{\"own\":1}"
+    } else {
+        "{\"own\":2}"
+    };
+    let own = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    match nth {
+        0 => vec![interim.as_bytes().to_vec(), own.into_bytes()],
+        _ => vec![own.into_bytes()],
+    }
+}
+
+fn reads_its_own(interim: &str, sends: [Result<Reply, Lost>; 2], connections: usize) {
+    let [first, second] = sends;
+    let own = |body: &[u8]| Reply {
+        status: 200,
+        body: body.to_vec(),
+    };
+    let switched = Reply {
+        status: 101,
+        body: Vec::new(),
+    };
+    match &first {
+        Ok(reply) if *reply == own(b"{\"own\":1}") => {}
+        Ok(reply) if interim.starts_with("HTTP/1.1 101") => {
+            assert_eq!((reply, connections), (&switched, 2), "{interim}");
+        }
+        Ok(reply) => panic!("{interim}: the first send read {reply:?}"),
+        Err(lost) => assert_eq!((lost.at, connections), (LostAt::Exchange, 2), "{interim}"),
+    }
+    assert_eq!(second, Ok(own(b"{\"own\":2}")), "{interim}");
+}
+
+#[test]
+fn a_status_below_200_ahead_of_a_reply_leaves_each_send_its_own_reply() {
+    const GAP: Duration = Duration::from_millis(50);
+    for interim in INTERIMS {
+        let count = AtomicUsize::new(0);
+        let server = serve(move |_| {
+            let nth = count.fetch_add(1, Ordering::SeqCst);
+            Answer::Apart(behind_an_interim(interim, nth), GAP)
+        });
+        let wire = Https::plain();
+        let send = || send_to(&wire, &server.host(), Duration::from_secs(1)).0;
+        let sends = [send(), send()];
+        reads_its_own(interim, sends, server.served.connections());
+
+        let server = kept_tls(GAP, move |nth| behind_an_interim(interim, nth));
+        let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+        let wire = Https::build(true, Lookup::default(), anchor);
+        let sends = [server.try_send(&wire), server.try_send(&wire)];
+        reads_its_own(interim, sends, server.counts().0);
     }
 }

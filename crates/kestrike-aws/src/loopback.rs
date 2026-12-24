@@ -25,6 +25,7 @@ pub(crate) enum Answer {
     /// close sends a TCP reset over the unread body.
     Reset(Vec<u8>),
     Keep(Vec<u8>),
+    Apart(Vec<Vec<u8>>, Duration),
     /// The server writes these bytes, holds the connection open for the
     /// duration, then closes it.
     Stall(Vec<u8>, Duration),
@@ -162,6 +163,15 @@ pub(crate) fn serve(script: impl Fn(&str) -> Answer + Send + Sync + 'static) -> 
                 }
                 Answer::Keep(bytes) => {
                     let _ = stream.write_all(&bytes);
+                    true
+                }
+                Answer::Apart(parts, interval) => {
+                    for (nth, part) in parts.iter().enumerate() {
+                        if nth > 0 {
+                            thread::sleep(interval);
+                        }
+                        let _ = stream.write_all(part);
+                    }
                     true
                 }
                 Answer::Stall(bytes, hold) => {
