@@ -166,8 +166,6 @@ fn words(op: Op, outcome: Outcome) -> (&'static str, &'static str) {
     let op = match op {
         Op::Get => "get",
         Op::Fill => "fill",
-        Op::Invalidate => "invalidate",
-        Op::Replace => "replace",
     };
     let outcome = match outcome {
         Outcome::Hit => "hit",
@@ -753,10 +751,6 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
             "line 7: holds a get in load or refill, which hold fills alone",
         ),
         (
-            Problem::MutationPhase,
-            "line 7: holds an invalidate or a replace outside steady and restart",
-        ),
-        (
             Problem::BeforePrevious,
             "line 7: holds a begin_us before the previous end_us",
         ),
@@ -1309,55 +1303,6 @@ fn a_get_in_load_or_refill_is_refused_with_its_number() {
                 refused(&replaced(line, &get.line())),
                 (line, Problem::FillPhaseGet),
                 "phase {phase}, a get that reads {outcome}"
-            );
-        }
-    }
-}
-
-/// `Samples::read` accepts `acked`, `refused` and `error` for `invalidate` and `replace` rows in `steady` and
-/// `restart`. It refuses such a row with `hit`, `miss` or `mismatched`, and in `load`, `saturation` and `refill`.
-#[test]
-fn an_invalidate_and_a_replace_read_in_steady_and_restart_alone_with_a_fill_s_three_outcomes() {
-    for (word, op) in [("invalidate", Op::Invalidate), ("replace", Op::Replace)] {
-        for phase in [1, 3] {
-            let (number, hit) = first(phase, "get", "hit");
-            let at = number - opens()[phase] - 1;
-            for (outcome, read) in [
-                ("acked", Outcome::Acked),
-                ("refused", Outcome::Refused),
-                ("error", Outcome::Error),
-            ] {
-                let row = Fields {
-                    op: word.to_owned(),
-                    outcome: outcome.to_owned(),
-                    ..hit.clone()
-                };
-                let text = replaced(number, &row.line());
-                let samples = Samples::read(text.as_bytes()).expect("the file reads");
-                let row = samples.phases()[phase].rows()[at];
-                assert_eq!((row.op(), row.outcome()), (op, read), "{word} {outcome}");
-            }
-            for outcome in ["hit", "miss", "mismatched"] {
-                let row = Fields {
-                    op: word.to_owned(),
-                    outcome: outcome.to_owned(),
-                    ..hit.clone()
-                };
-                let text = replaced(number, &row.line());
-                assert_eq!(refused(&text), (number, Problem::Row), "{word} {outcome}");
-            }
-        }
-        for phase in [0, 2, 4] {
-            let line = row_line(phase, 0);
-            let row = Fields {
-                op: word.to_owned(),
-                outcome: "acked".to_owned(),
-                ..fields(line)
-            };
-            assert_eq!(
-                refused(&replaced(line, &row.line())),
-                (line, Problem::MutationPhase),
-                "phase {phase}, {word}"
             );
         }
     }

@@ -28,10 +28,7 @@ settles a poisoned mutex and returns the guard; the start form calls the start c
 where `head`'s method of that name returns the guard beside the poisoned flag. Another, `failed_gets`, lists
 the outcomes of a get that the module counts with a span's failed gets: `head`'s form answers the cell's
 `Error` and `Mismatched`, the outcome of a get whose read handed off other bytes, and the start form answers
-`Error` alone, since the start commit's cell ends that read as an error. Three more, `rig`, `bench` and
-`shape`, build the cell's device rig of a stretch, its bench of the stand and the shape of the module's
-cases: `head`'s forms set the attach budget of 2^28 bytes in the rig and the bench and no composition in the
-shape, members that the start commit's cell does not hold. No `mod` line names
+`Error` alone, since the start commit's cell ends that read as an error. No `mod` line names
 `cell_form.start.rs`, so in the start tree it stays as text beside its copy. No `cfg`, feature, environment
 variable or compiler flag selects a form, so both executors are built with one set of flags.
 
