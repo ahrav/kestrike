@@ -2382,12 +2382,33 @@ fn a_write_job_of_one_size_that_can_move_more_than_a_pass_s_whole_blocks_is_refu
         Some(1_072_144_489)
     );
     assert_eq!(
-        unfit(&rated(uneven, 4205)),
-        "sizes: writes of 1007616 bytes leave a remainder of the span of 1073741824 bytes, and \
-         the write job of that size can move more than the 1073111040 bytes of a pass's whole \
-         blocks in its 2 s",
-        "1,052 writes a second: 1,073,162,690 bytes at the rate plus 1 percent and two blocks"
+        fit(&rated(uneven, 4208)),
+        Ok(()),
+        "1,052 writes a second: 1,073,162,690 bytes at the rate plus 1 percent and two blocks, \
+         the 1,065 whole blocks of a pass and 51,650 bytes of the next"
     );
+    assert_eq!(
+        unfit(&rated(uneven, 4209)),
+        "sizes: writes of 1007616 bytes leave a remainder of the span of 1073741824 bytes, and \
+         the write job of that size can move a block past the 1073111040 bytes of a pass's \
+         whole blocks in 2001 ms",
+        "1,053 writes a second: 1,074,180,891 bytes, 1,066 blocks"
+    );
+    let next = 1066 * 1_007_616u128;
+    assert_eq!(next, 1_074_118_656, "the end of the block behind a pass");
+    for (bound, crossed) in [
+        (Some(1_073_111_041), false),
+        (Some(next - 1), false),
+        (Some(next), true),
+        (Some(next + 1), true),
+        (None, true),
+    ] {
+        assert_eq!(
+            super::crosses(bound, 1_007_616, span),
+            crossed,
+            "a bound of {bound:?} bytes"
+        );
+    }
     assert_eq!(
         fit(&rated((524_288, 1_048_576), 1_000_000)),
         Ok(()),

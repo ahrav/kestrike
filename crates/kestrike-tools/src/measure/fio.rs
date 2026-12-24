@@ -214,16 +214,24 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
             let whole = span / size * size;
             let rate = (writes * percent * size).div_ceil(PERCENT);
             let reach = most(2 * size, rate, seconds * 1000 + 1);
-            if reach.is_none_or(|bytes| bytes > whole) {
+            if crosses(reach, size, span) {
                 return Err(Refusal::Unfit(format!(
                     "sizes: writes of {size} bytes leave a remainder of the span of {span} bytes, \
-                     and the write job of that size can move more than the {whole} bytes of a \
-                     pass's whole blocks in its {seconds} s"
+                     and the write job of that size can move a block past the {whole} bytes of a \
+                     pass's whole blocks in {} ms",
+                    seconds * 1000 + 1
                 )));
             }
         }
     }
     Ok(())
+}
+
+/// `crosses` reports whether a job that moves whole blocks of `size` bytes, at most `bound`
+/// bytes in all, can write the block after a pass's last whole block. `crosses` returns `true`
+/// for `None`.
+fn crosses(bound: Option<u128>, size: u128, span: u128) -> bool {
+    bound.is_none_or(|bytes| bytes / size > span / size)
 }
 
 fn large_weight(workload: &Workload) -> u128 {
