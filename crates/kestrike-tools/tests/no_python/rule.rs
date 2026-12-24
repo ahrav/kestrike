@@ -2365,6 +2365,9 @@ fn a_literal_whose_text_execs_an_interpreter_is_taken() {
         r##"    let text = "exec /usr/bin/python3 \"$@\"\n";"##,
     ] {
         assert_eq!(invoked(line), [line], "{line}");
+        // Each is a starting line, which a row of the port list passes, and no finding of the
+        // class on a program's name, which no row passes.
+        assert_eq!(found(&around(line)), [starting(SOURCE, line)], "{line}");
     }
 }
 
@@ -2596,7 +2599,9 @@ fn a_form_on_a_later_line_of_a_literal_is_a_finding_where_the_literal_opens() {
     let held = format!("{raw}\nexec python3 run\n\"#);\n");
     assert_eq!(found(&held), [starting(SOURCE, raw)]);
     // A backslash at a line's end carries the text on: the name stands behind the blanks of an
-    // `exec`, and on the first line of a script, as the bytes are spelled.
+    // `exec`, and on the first line of a script, as the bytes are spelled. The backslash takes
+    // the white space behind it, lines of white space alone among it: a search ahead of the
+    // cutting that follows it to the next line alone passes the second gap.
     for (opened, behind) in [
         (r##"    plant("exec \"##, r##"        python3 run");"##),
         (
@@ -2604,8 +2609,10 @@ fn a_form_on_a_later_line_of_a_literal_is_a_finding_where_the_literal_opens() {
             r##"        python3\n");"##,
         ),
     ] {
-        let held = format!("{opened}\n{behind}\n");
-        assert_eq!(found(&held), [starting(SOURCE, opened)], "{held}");
+        for gap in ["\n", "\n\n \t\n"] {
+            let held = format!("{opened}{gap}{behind}\n");
+            assert_eq!(found(&held), [starting(SOURCE, opened)], "{held}");
+        }
     }
 }
 
@@ -2663,12 +2670,13 @@ fn holds(text: &str) -> bool {
 /// finds the letters in a place a form holds them. Over every text of up to four of these
 /// pieces, the literal's line is taken exactly where the bytes it spells hold a form by the
 /// forms' own words, read with no search: a search that misses the name behind the escape of a
-/// tab, behind a line that a backslash carries on or ahead of an escape passes a text that
+/// tab, behind a line that a backslash carries on, with or without an empty line behind the
+/// backslash, or ahead of an escape passes a text that
 /// holds a form. No piece cuts the letters in two, which the search does not follow.
 #[test]
 fn the_search_ahead_of_the_cutting_changes_no_literal_s_verdict() {
-    const PIECES: [&str; 10] = [
-        "exec ", "env\\t", "python3", "/", "#!", "PYTHON", "\\n", "\\\n  ", ";", " ",
+    const PIECES: [&str; 11] = [
+        "exec ", "env\\t", "python3", "/", "#!", "PYTHON", "\\n", "\\\n  ", "\\\n\n ", ";", " ",
     ];
     let mut texts = vec![String::new()];
     let mut from = 0;
@@ -2732,13 +2740,17 @@ fn a_finding_of_a_line_is_charged_to_the_room_with_the_bytes_it_copies() {
     };
     let (path, line) = ("scripts/run", "python3 tools/demo");
     let whole = charge(path, line);
+    // The charge by its terms: the size of a finding, 32 bytes for the allocator's record of
+    // each of its two buffers, and the bytes of the path and of the line.
+    let terms = size_of::<Finding>() + 2 * 32 + path.len() + line.len();
+    assert_eq!(whole, terms as u64);
     assert_eq!(charge(path, "python3 tools/demo --fast"), whole + 7);
     assert_eq!(charge("scripts/more/run", line), whole + 5);
     let mut exact = whole;
     assert!(read(path, line, &mut exact).is_ok());
     assert_eq!(exact, 0);
     let mut short = whole - 1;
-    assert!(read(path, line, &mut short).is_err());
+    assert_eq!(read(path, line, &mut short), Err(Spent::Room));
     assert_eq!(short, whole - 1);
 }
 

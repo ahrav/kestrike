@@ -1092,11 +1092,16 @@ fn runs(text: &[u8]) -> bool {
         };
         let blank = |byte: &&u8| matches!(byte, b' ' | b'\t');
         let gap = behind.iter().take_while(blank).count();
+        // With no space or tab behind the call the bytes behind it are no word of it, and a
+        // long word that holds many calls is read once and not once for each.
+        if gap == 0 {
+            return false;
+        }
         let word = behind[gap..].split(ends).next().unwrap_or_default();
         // An option opens with `-` and an assignment holds `=` ahead of any `/`: neither is the
         // executable.
         let ahead = word.split(|&byte| byte == b'/').next().unwrap_or_default();
-        gap > 0 && !word.starts_with(b"-") && !ahead.contains(&b'=') && program(word)
+        !word.starts_with(b"-") && !ahead.contains(&b'=') && program(word)
     })
 }
 
@@ -1108,12 +1113,17 @@ fn carries(line: &[u8]) -> bool {
 }
 
 /// `opening` returns the first line of `text` as the source spells it, with its line feed and
-/// with each line that a backslash at a line's end carries it on to.
+/// with each line that a backslash at a line's end carries it on to: the line behind such a
+/// backslash and, ahead of that line, each line of white space alone, which the backslash takes
+/// as well.
 fn opening(text: &[u8]) -> &[u8] {
-    let mut end = 0;
+    let (mut end, mut carried) = (0, false);
     for line in text.split_inclusive(|&byte| byte == b'\n') {
         end += line.len();
-        if !line.strip_suffix(b"\n").is_some_and(carries) {
+        let whole = line.strip_suffix(b"\n");
+        let blank = carried && whole.is_some_and(|line| line.trim_ascii().is_empty());
+        carried = blank || whole.is_some_and(carries);
+        if !carried {
             break;
         }
     }
@@ -1161,7 +1171,8 @@ fn words(text: &[u8]) -> bool {
 
 /// `calls` tells whether `ahead`, bytes of a text that end where a name opens, hold `exec` or
 /// `env` with a space, a tab or a backslash behind it on the name's line as the source spells
-/// it, or on a line before it that a backslash at its end carries on. No line feed stands
+/// it, or on a line before it that a backslash at its end carries on, with or without lines of
+/// white space alone between the two, which such a backslash takes as well. No line feed stands
 /// between the two in the bytes a form holds, so a call on any other line is none of the name's.
 fn calls(ahead: &[u8]) -> bool {
     let called = |line: &[u8]| {
@@ -1179,7 +1190,11 @@ fn calls(ahead: &[u8]) -> bool {
         if called(line) {
             return true;
         }
-        match lines.next() {
+        let mut before = lines.next();
+        while before.is_some_and(|line| line.trim_ascii().is_empty()) {
+            before = lines.next();
+        }
+        match before {
             Some(before) if carries(before) => line = before,
             _ => return false,
         }
