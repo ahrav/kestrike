@@ -20841,7 +20841,8 @@ fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory
             std::fs::rename(&dir, &judged).unwrap();
             std::fs::create_dir(&dir).unwrap();
             std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
-            state::publish(&dir, &record_name("check", 1), b"another\n").unwrap();
+            let stand_in = cell.held_at(&dir);
+            state::publish(&stand_in, &record_name("check", 1), b"another\n").unwrap();
             Ok::<_, String>(&mut mem)
         }),
         &mut clock,
