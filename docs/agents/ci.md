@@ -5210,7 +5210,11 @@ each run prints a complete report (no output and exit 0, or lines of the
 validator's form alone and exit 1), the tip passes where each line it prints
 stands in the base's output. A base the hook skips, as the next paragraph
 states, counts as an empty report, so each line the tip prints is new. While a finding stands the validator compares no claim, so
-neither comparison shows whether the claim is current. A case
+neither comparison shows whether the claim is current. A `stale-claim`
+finding, which the validator reports where no other finding stands, names
+the claim file and reads the same at each tree whose claim differs from
+that tree's own render: a tip and a base that both print it pass the
+comparison, and the tip's claim still needs a new render. A case
 that fails at the tip refuses the push as new only where the base's report
 holds the same case as passed, and passes the comparison where the base's
 report holds it as failed, which the hook prints in the same marked form
@@ -5281,8 +5285,12 @@ controller's, the suite tool's, the TLC runner's and judge's and the cell
 start scan's) write standard output to a pipe. The other checks inherit
 all three standard streams.
 The hook reads the pipe of each of the six rows ahead of each poll of the
-row's `cargo`, 20 ms apart at most, and hands the bytes to a thread of its
+row's `cargo`, with a pause of at most 20 ms between two polls, and hands
+the bytes to a thread of its
 own, which writes them to the hook's standard output as they stand. The
+thread writes in slices of at most 512 bytes and, before each slice, waits
+while standard output cannot take a write, by the rule the tool holds for
+its lines to standard error; a recorded signal ends that wait. The
 hook queues at most sixteen reads of 64 KiB for that thread and holds one
 more. While standard output takes no write it reads the pipe no further, so
 the row waits on its pipe, and each poll still reads the signal record and
@@ -5703,7 +5711,8 @@ its start line on the
 monotonic clock, so a row under one second prints `0 s`. A base arm prints
 `pre-push: LABEL: N s` once its leader has exited, counted from the label's
 line, the base's checkout and build included. A row refused before it
-starts, a base arm the hook skips and a row a signal ends print no such
+starts, a base arm the hook skips, a row a signal ends and a row with a
+failed write of its output to standard output print no such
 line, and the wait for the lock stands ahead of the first row's start line,
 in no row's count. A comparison row's line follows its leader's exit at
 once. Any other row's line is written ahead of the next row's start line,
@@ -5790,7 +5799,8 @@ default disposition before it starts any child. It reads the record after
 reading the scratch directory's status, after
 reading standard input, after checking the form of each ref line, after each
 Git read of a ref line's plan and of the
-guard, after each scan, after each line it prints, and while it waits for
+guard, after each scan, ahead of each Git read of a refused row's selecting
+paths, after each line it prints, and while it waits for
 `git worktree add`, a check or the lock of `target/pre-push.d`; once it reads a record it starts no further
 Git read, scan or check. Each check,
 `git worktree add` and `git worktree remove` leads a process group of its own.
@@ -5822,7 +5832,8 @@ worktree is the base's, the first line names the comparison in the place of
 `cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
-the guard, and the two scans are not interrupted; the record is acted on when each
+the guard, the two scans and each Git read of a refused row's selecting
+paths, one `git ls-tree` and one `git diff` for each comparison base, are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check

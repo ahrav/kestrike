@@ -168,7 +168,9 @@ in the same command's output at the push's base: the ref's commit on the remote 
 ref, the tip's merge base with `refs/remotes/origin/main`. That rule holds for a base that the
 tip's history holds and for two complete reports; a base the hook skips counts as an empty
 report, as [the pre-push checks](ci.md#pre-push-checks) state. While a finding stands the validator compares no
-claim, so equal outputs say nothing about the claim. The pre-push hook's tool `pre-push-checks` runs it as
+claim, so equal outputs say nothing about the claim. A `stale-claim` line names the claim file and
+reads the same at each tree whose claim differs from that tree's own render, so a tip and a base
+that both print it pass the comparison, and the tip's claim still needs a new render. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
 
 A `row-changed-after-run` or `stale-receipt` finding stays after a new render: a
