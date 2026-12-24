@@ -1168,6 +1168,9 @@ impl<'a> Zone<'a> {
 
     fn waits(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
+        if records.active.enrolled(host).is_none() {
+            return true;
+        }
         let waiting = |named: Host| {
             let entry = self.wait_entry(records, named);
             entry.is_some_and(|entry| entry.named == Some(true))
@@ -1176,9 +1179,7 @@ impl<'a> Zone<'a> {
             let unproven = !waiting(named) || self.silenced.contains(&record.shard);
             named != host && self.verdict(named) == HostEvidence::Live && unproven
         });
-        !displaces
-            || records.active.enrolled(host).is_none()
-            || self.wait_entry(records, host).is_some()
+        !displaces || self.wait_entry(records, host).is_some()
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of

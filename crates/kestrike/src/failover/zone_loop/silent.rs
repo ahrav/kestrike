@@ -89,13 +89,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(&view.hosts[at])
         };
         let verdict = |host: Host| seen(host).map(|seen| seen.verdict);
-        let unhealthy = |host: Host| {
-            let report = seen(host).and_then(|seen| seen.report.as_ref());
-            report.is_some_and(|report| report.host.health == Some(Health::Unhealthy))
-        };
-        let owner_of = |host: Host| match owner_unread {
-            true => Some(HostEvidence::Live),
-            false => verdict(host).filter(|_| !unhealthy(host)),
+        let owner_of = |host: Host| {
+            if owner_unread {
+                return Some(HostEvidence::Live);
+            }
+            let seen = seen(host)?;
+            let health = seen.report.as_ref().and_then(|report| report.host.health);
+            (health != Some(Health::Unhealthy)).then_some(seen.verdict)
         };
         let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
             Some(HostEvidence::Live) => true,
@@ -116,8 +116,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let named = records.as_ref().and_then(|records| {
                 let (record, active) = (&records.record, &records.active);
                 let standby = record.standby.filter(|_| record.reach == Reach::Shared)?;
-                let enrolled = (active.live(standby)).zip(active.enrolled(standby));
-                let enrolled = enrolled.filter(|_| active.volume == record.active)?;
+                let attach = active.live(standby)?;
+                let enrolled = (attach, active.pinned(standby, attach)?);
+                let enrolled = Some(enrolled).filter(|_| active.volume == record.active)?;
                 Some((records, standby, enrolled))
             });
             let run = runs.get(&held.shard).copied();
@@ -126,9 +127,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             };
             let (holder, volume) = (records.record.owner, records.record.active);
-            let run = run.filter(|run| {
-                (run.standby, run.volume, run.enrolled) == (standby, volume, enrolled)
-            });
+            let named = (holder, standby, volume, enrolled);
+            let run = run.filter(|run| (run.owner, run.standby, run.volume, run.enrolled) == named);
             let owner = owner_of(holder);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
@@ -162,6 +162,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         silent
+    }
+
+    pub(super) fn forget_runs(&mut self, host: Host) {
+        let names = |run: &Run| run.owner == host || run.standby == host;
+        self.survey.named.retain(|_, run| !names(run));
     }
 
     pub(super) fn silenced(&self) -> BTreeSet<Shard> {
