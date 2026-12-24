@@ -2024,7 +2024,7 @@ seconds_of() {
 # Clears the ambient compiler configuration, sets its caller's `root` and `jobs`, the latter from the default worker
 # count in its argument, provisions Kani and exports the environment of a Kani run.
 kani_setup() {
-  local survived
+  local survived target placed top
   root="$HOME/.cache/kestrike-kani/$KANI"
   # Cargo replaces or wraps rustc, retargets and reflags a build from these
   # variables and from every config file it discovers under CARGO_HOME and the
@@ -2058,8 +2058,12 @@ kani_setup() {
   [ "$jobs" -ge 2 ] || fail "the Kani run would use -j $jobs; the Kani judge credits only a run of 2 or more workers"
   [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$jobs" -le "$CARGO_BUILD_JOBS" ] \
     || fail "KANI_JOBS=$jobs exceeds the per-job worker bound CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
+  target="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kani-target"
+  placed=$(realpath -m -- "$target") && top=$(pwd -P) || fail "the Kani target directory $target does not resolve"
+  [[ "$placed/" != "$top"/* ]] \
+    || fail "the Kani target directory $placed stands in the checkout $top; set RUNNER_TEMP or TMPDIR to a directory outside it"
   step provision deadline 40m bash scripts/rust-lane.sh kani-toolchain
-  export KANI_HOME="$root/home" PATH="$root/bin:$PATH" KANI_TARGET="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kani-target"
+  export KANI_HOME="$root/home" PATH="$root/bin:$PATH" KANI_TARGET="$target"
   # Two malloc arenas keep kani-driver's resident set about 1 GiB lower at
   # three workers.
   export MALLOC_ARENA_MAX=2
@@ -2071,6 +2075,10 @@ kani_built() {
   found=("$KANI_TARGET"/kani/*/debug/libkestrike.d)
   [ "${#found[@]}" -eq 1 ] && [ -f "${found[0]}" ] || return 1
   cat "${found[0]}" > "$EVIDENCE/$1"
+}
+
+kani_unbuilt() {
+  (trap - ERR; set +h; command -p rm -f -- "$KANI_TARGET"/kani/*/debug/libkestrike.d)
 }
 
 kani() {
@@ -2136,6 +2144,7 @@ kani() {
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
   [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json
+  [ "$listed" -eq 0 ] || kani_unbuilt
   [ "$listed" -eq 0 ] \
     || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani --lib list --format json
   [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani --lib list wrote no kani-list.json"
@@ -2190,13 +2199,12 @@ kani() {
     done
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/$stem.argv"
+    kani_unbuilt
     # `lane-supervise` records the command's termination in `$EVIDENCE/$stem.end`; `wait` returns the supervisor's
     # status.
     code=0 started=$SECONDS
     deadline --drain --end "$EVIDENCE/$stem.end" "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
     echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
-    # If an earlier build's record remains after a batch stops, kani_built copies that record as the batch's
-    # evidence.
     kani_built "$stem.d" || echo "$stem left no one dependency record of the library"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
     bash scripts/tool.sh judge-kani record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"

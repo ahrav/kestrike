@@ -198,23 +198,73 @@ fn the_kani_lane_keeps_each_build_s_dependency_record_and_the_receipt_binds_what
              build read other files than the listing's build (batch 2 of {total})"
         )
     );
+
+    let step = fixture.run("pr", &[("STUB_UNBUILT", &fixture.pr[1][0])]);
+    let report = fixture.report(&step);
+    assert_eq!(
+        (step.code, member(&report, "code")),
+        (Some(1), &count(2)),
+        "{step:?}"
+    );
+    assert_eq!(
+        string(member(&report, "reason")),
+        format!(
+            "the evidence holds no kani-2.d, Cargo's record of the inputs to the batch's build \
+             (batch 2 of {total})"
+        ),
+        "the target directory still held the record of the batch before"
+    );
 }
 
 #[test]
 fn a_kani_listing_that_leaves_no_dependency_record_fails_the_lane_ahead_of_its_first_batch() {
     let fixture = BatchLane::new();
-    let step = fixture.run("pr", &[("STUB_NO_RECORD", "1")]);
+    for warm in [false, true] {
+        let step = fixture.run("pr", &[("STUB_NO_RECORD", "1")]);
+        assert_eq!(step.code, Some(1), "{warm} {step:?}");
+        assert_eq!(
+            fixture.lane.read("evidence/failure.txt"),
+            "cargo kani --lib list left no one dependency record of the library in its target \
+             directory\n",
+            "{warm}"
+        );
+        assert!(
+            names(&fixture.evidence, "kani", ".argv").is_empty(),
+            "the lane ran a batch with no record of the listing's build: {warm}"
+        );
+        assert!(!exists(&fixture.evidence.join("kani-list.d")), "{warm}");
+        if !warm {
+            let step = fixture.run("pr", &[]);
+            assert_eq!(step.code, Some(0), "{step:?}");
+            let record = "kani-target/kani/stub/debug/libkestrike.d";
+            assert!(
+                exists(&fixture.lane.path(record)),
+                "the premise: a run leaves its last build's record in the target directory"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kani_target_directory_in_the_checkout_fails_the_lane_ahead_of_provisioning() {
+    let fixture = BatchLane::new();
+    let top = fs::canonicalize(&fixture.top).expect("the top resolves");
+    let inside = top.join("target/tmp");
+    let step = fixture.run("pr", &[("RUNNER_TEMP", &inside.display().to_string())]);
     assert_eq!(step.code, Some(1), "{step:?}");
     assert_eq!(
         fixture.lane.read("evidence/failure.txt"),
-        "cargo kani --lib list left no one dependency record of the library in its target \
-         directory\n"
+        format!(
+            "the Kani target directory {}/kani-target stands in the checkout {}; set \
+             RUNNER_TEMP or TMPDIR to a directory outside it\n",
+            inside.display(),
+            top.display()
+        )
     );
     assert!(
-        names(&fixture.evidence, "kani", ".argv").is_empty(),
-        "the lane ran a batch with no record of the listing's build"
+        !exists(&fixture.evidence.join("provision.txt")) && !exists(&inside),
+        "the lane provisioned or built with its target directory in the checkout"
     );
-    assert!(!exists(&fixture.evidence.join("kani-list.d")));
 }
 
 fn batch_files(total: usize, index: usize) -> [(&'static str, String); 3] {

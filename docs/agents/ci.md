@@ -1183,7 +1183,9 @@ when the step's test selection or the nightly pin changes.
   `kani-N.end` and `kani-N.d` for batch N. The `.d` file is the dependency
   record Cargo wrote beside the library of the batch's build, and
   `kani-list.d` is that record of the listing's build
-  ([The Kani judge](tools.md#the-kani-judge)). The tool `lane-supervise`
+  ([The Kani judge](tools.md#the-kani-judge)). The lane removes the record
+  from the target directory ahead of each build, so a batch whose build does
+  not finish writes no `.d` file. The tool `lane-supervise`
   writes the end file, which states
   the batch's end apart from the exit the lane's wait returned. Behind an
   exit of 137 the lane starts `lane-read killed` on that file, which prints

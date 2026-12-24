@@ -401,7 +401,7 @@ case "$1 ${2:-} ${3:-} ${4:-}" in
     'kani -p kestrike --lib') ;;
     *) printf 'error: the batch %s names no library target\n' "$*" >&2; exit 101 ;;
 esac
-names=() target='' other=''
+names=() target='' other='' unbuilt=''
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --harness ]; then names+=("$2"); shift; fi
     if [ "$1" = --target-dir ]; then target=$2; shift; fi
@@ -410,8 +410,9 @@ done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
 for name in "${names[@]}"; do
     [ "$name" != "${STUB_REBUILT:-}" ] || other=" ${STUB_TOP// /\\ }/crates/kestrike/src/lib.rs.orig"
+    [ "$name" != "${STUB_UNBUILT:-}" ] || unbuilt=1
 done
-built "$target" "$other"
+[ -n "$unbuilt" ] || built "$target" "$other"
 ended() {
     for name in "${names[@]}"; do
         if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi

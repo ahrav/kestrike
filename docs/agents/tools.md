@@ -1435,7 +1435,12 @@ judge scans is refused by its name, and one the checkout does not hold is passed
 The lane keeps Cargo's dependency record of each build in the evidence: `kani-list.d` behind the
 listing's build and `<stem>.d` behind each batch (`kani.d`, or `kani-N.d` for batch N). Cargo writes
 the record beside the library it builds, `kani/<target>/debug/libkestrike.d` of the lane's target
-directory, when a build finishes: one rule, the library's path and a colon, then the absolute path
+directory, when a build finishes. The lane removes that file ahead of the listing and ahead of
+each batch, so the copy it keeps is that build's own and a batch whose build does not finish has
+no `.d` file. The target directory is `kani-target` under `RUNNER_TEMP`, or under `TMPDIR` or
+`/tmp` where that is unset; the lane fails ahead of provisioning where it resolves to a place at
+or below the checkout, since the record would name the files a build generates there and the
+judge refuses a path below the checkout that Git does not track. The record is one rule, the library's path and a colon, then the absolute path
 of each file the compiler read for the library and for each local package it depends on, build
 scripts included, and each path a build script asked Cargo to watch, with a space in a path written
 as `\ `. `Built::read` of `crates/kestrike-tools/src/kani/built.rs` requires that form and refuses
