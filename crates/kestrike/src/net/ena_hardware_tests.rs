@@ -136,7 +136,7 @@ pub(super) fn recovery_watch() -> RecoveryWatch {
 }
 
 /// Containment the tests never expect: a request fails the run.
-pub(super) struct Unexpected;
+pub(crate) struct Unexpected;
 
 impl Supervisor for Unexpected {
     fn contain(&self) {

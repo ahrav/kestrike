@@ -4,7 +4,7 @@ use std::sync::mpsc;
 
 use super::super::pci_tests::command_at;
 use super::*;
-use crate::net::ena_hardware_tests::stopped_or_held;
+use crate::net::ena_hardware_tests::{Unexpected, stopped_or_held};
 
 /// The notice a parked thread of the runner attempts, as the hold is given it.
 const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and its bus mastering is not shown off";
@@ -24,8 +24,12 @@ const SERVED: u8 = 7;
 /// How one start of the runner ends: the stage that refuses, the fault its script plants, and whether its body unwinds.
 type Ending = (Option<Stage>, Option<Plant>, bool);
 
-/// One start of the shared runner over `process`'s scripted stages, which ends as `ending` says: the body's value where the runner returned, and the panic's text where it unwound.
-fn started(process: &mut Process, (fail, plant, unwinds): Ending) -> Result<u8, String> {
+/// One start of the shared runner over `process`'s scripted stages, under `supervisor`, which ends as `ending` says: the body's value where the runner returned, and the panic's text where it unwound.
+fn started(
+    process: &mut Process,
+    supervisor: Arc<dyn Supervisor>,
+    (fail, plant, unwinds): Ending,
+) -> Result<u8, String> {
     process.script.fail.set(fail);
     process.script.plant.set(plant);
     // The script keeps no mock over the start's arena behind the call, however the call ends.
@@ -35,7 +39,7 @@ fn started(process: &mut Process, (fail, plant, unwinds): Ending) -> Result<u8, 
             &mut *stages.0,
             &config(),
             &process.inventory,
-            process.supervisor.clone(),
+            supervisor,
             TestPlatform::heap(4096),
             &mut process.caller,
             |dataplane, _| {
@@ -76,7 +80,7 @@ enum Told {
     Left(Result<u8, String>, (usize, usize), usize, Option<u16>),
 }
 
-/// What a row scripts of its function. The default is the fixture's own: a command register that reads [`LIVE`] and takes its writes.
+/// What a row scripts of its function and of its supervisor. The default is the fixture's own: a command register that reads [`LIVE`] and takes its writes, under the script's recorder, which returns where it is asked to contain.
 #[derive(Clone, Copy, Default)]
 struct Scene {
     /// The command register the function reads from the environment's stage on, where the row sets one.
@@ -85,6 +89,8 @@ struct Scene {
     unwritable: bool,
     /// The function's `config` refuses its open.
     unopenable: bool,
+    /// The start runs under the hardware cases' own supervisor, [`Unexpected`].
+    hardware: bool,
 }
 
 /// One start of the runner on a thread of its own, over a fresh scripted process whose function is `scene`, which ends as `ending` says: what the thread tells, first where it parks and then where the runner's call leaves its frame.
@@ -102,7 +108,12 @@ fn told(scene: Scene, ending: Ending) -> mpsc::Receiver<Told> {
             let _ = parks.send(parked);
         })));
         // A RETURN IS WITNESSED AS A RETURN: the call's outcome is bound and told, so a runner that returned or unwound behind its stop is seen as one.
-        let ended = started(&mut process, ending);
+        let supervisor: Arc<dyn Supervisor> = if scene.hardware {
+            Arc::new(Unexpected)
+        } else {
+            process.supervisor.clone()
+        };
+        let ended = started(&mut process, supervisor, ending);
         let (clears, register) = left(&process);
         let steps = process.script.counted.read();
         let _ = told.send(Told::Left(ended, steps, clears, register));
@@ -195,9 +206,9 @@ const HELD: &str = concat!(
     "the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown",
 );
 
-/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; and one whose body unwinds over the all-zero register. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it.
+/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which the started port's drop asks to contain while the body's panic unwinds. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it.
 ///
-/// The case rejects a runner that calls the stop and does not read its result, and one that reads it and skips the hold: each then panics with the start's error, or resumes the body's unwind, and its process ends with the function in reach.
+/// The case rejects a runner that calls the stop and does not read its result, and one that reads it and skips the hold: each then panics with the start's error, or resumes the body's unwind, and its process ends with the function in reach. The last row rejects a hardware supervisor that panics where it is asked to contain during an unwind: that second panic aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic outside an unwind.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -205,6 +216,11 @@ const HELD: &str = concat!(
 #[test]
 fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
     run_in_scratch(HELD, CHILD, || {
+        let asked = catch_unwind(|| Unexpected.contain());
+        assert!(
+            asked.is_err(),
+            "outside an unwind, the hardware cases' supervisor panics where it is asked to contain"
+        );
         let zeroed = Scene {
             register: Some(0),
             ..Scene::default()
@@ -213,7 +229,11 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
             unwritable: true,
             ..Scene::default()
         };
-        let rows: [(&str, Scene, Ending, u16); 4] = [
+        let hardware = Scene {
+            hardware: true,
+            ..zeroed
+        };
+        let rows: [(&str, Scene, Ending, u16); 5] = [
             (
                 "refused at the port's attach over a register that reads all zeroes",
                 zeroed,
@@ -235,6 +255,12 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
             (
                 "a body that unwinds over a register that reads all zeroes",
                 zeroed,
+                (None, None, true),
+                0,
+            ),
+            (
+                "a body that unwinds over that register, under the hardware cases' supervisor",
+                hardware,
                 (None, None, true),
                 0,
             ),
