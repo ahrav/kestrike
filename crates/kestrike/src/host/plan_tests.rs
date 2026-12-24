@@ -71,6 +71,8 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(layout.entries, 1024 * 6);
     assert_eq!(layout.units % (MAX_ROOT_UNIT / IO_UNIT as u64), 0);
     assert!(layout.units * (IO_UNIT as u64) < config.volume_bytes);
+    // The index admits a visible entry for each of the 1,024 keys the entry cap is laid out for, and no more.
+    assert_eq!(plan.indexed(|index| index.shards()[0].visible), Ok(1024));
     let storage = plan.storage(TestPlatform::heap(4096));
     drop(storage.expect("the storage initializes"));
     let dataplane = plan.dataplane().expect("node 0");

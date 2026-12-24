@@ -259,8 +259,9 @@ fn owner(endpoint: u32) -> OwnerConfig {
 pub struct Plan {
     layout: Layout,
     storage: ValidatedConfig,
-    /// The storage's object slots, one for each key and one more.
-    slots: usize,
+    /// The keys the index admits as visible entries, the configuration's key count, which the layout's entry cap
+    /// is laid out for. The storage holds one object slot more than the keys.
+    keys: usize,
     pools: Vec<PoolSpec>,
     /// The owner's base port, which the wire's constructor judged with the clients' addresses.
     port: u16,
@@ -285,9 +286,9 @@ impl Plan {
         let largest = (body.ok()).and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
         let (body, largest) = largest.ok_or_else(|| words("the largest object passes its type"))?;
         let layout = layout(config.keys_max, largest as u64).map_err(&sizing)?;
-        let slots = usize::try_from(config.keys_max).ok();
-        let slots = (slots.and_then(|keys| keys.checked_add(1)))
-            .ok_or_else(|| words("the slot count passes its type"))?;
+        let keys = usize::try_from(config.keys_max).ok();
+        let slots = keys.and_then(|keys| Some((keys, keys.checked_add(1)?)));
+        let (keys, slots) = slots.ok_or_else(|| words("the slot count passes its type"))?;
         let bytes = usize::try_from(config.volume_bytes)
             .map_err(|_| words("the volume's bytes pass their type"))?;
         let prefix = usize::try_from(layout.units).ok();
@@ -342,7 +343,7 @@ impl Plan {
         let planned = Self {
             layout,
             storage,
-            slots,
+            keys,
             pools: pools(config),
             port: config.port,
             peers: (config.clients.iter())
@@ -370,10 +371,10 @@ impl Plan {
         Ok(planned)
     }
 
-    /// The index's validated configuration, which `with` takes by value: [`SHARDS`] shards of one slot a key,
-    /// with a fill record for each request slot.
+    /// The index's validated configuration, which `with` takes by value: [`SHARDS`] shards of one visible entry
+    /// a key, with a fill record for each request slot.
     fn indexed<R>(&self, with: impl FnOnce(ValidatedIndex) -> R) -> Result<R, String> {
-        let (limits, fills) = ([self.slots; SHARDS], [REQUESTS as usize; SHARDS]);
+        let (limits, fills) = ([self.keys; SHARDS], [REQUESTS as usize; SHARDS]);
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {
