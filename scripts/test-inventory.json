@@ -2460,6 +2460,7 @@
             "failover::zone_loop::tests::turns::a_volume_listing_that_fails_on_every_fourth_tick_leaves_each_listed_detach_its_place",
             "failover::zone_loop::tests::turns::an_attach_step_that_alarms_on_an_unbound_entry_leaves_its_shard_s_repeat_detach_its_call",
             "failover::zone_loop::tests::turns::an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_release",
+            "failover::zone_loop::tests::turns::an_attach_step_whose_listing_fails_leaves_the_release_of_the_same_call_unlisted",
             "failover::zone_loop::tests::turns::an_issued_receipt_of_an_admitted_layout_over_a_volume_that_reads_in_use_keeps_no_call",
             "failover::zone_loop::tests::turns::an_open_receipt_over_a_volume_that_reads_in_use_keeps_no_call_from_the_attach_steps",
             "failover::zone_loop::tests::turns::five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_one_call_a_tick",
