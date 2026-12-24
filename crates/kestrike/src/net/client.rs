@@ -480,7 +480,45 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             body_cap,
             wait_us,
             intended_us,
+            shared: false,
         };
+        self.get_under(key, limits, now_us)
+    }
+
+    /// [`get_intended`](Self::get_intended) for a caller that drops each fragment lease of the request
+    /// without waiting for a later fragment of it. The request shares the receive boxes, as SHARED BOXES
+    /// of the fetch core states: where boxes are reserved it may start with a grant below its window, so
+    /// `ReceivePressure` refuses it only where no box is free.
+    ///
+    /// # Errors
+    ///
+    /// As for [`get`](Self::get).
+    pub fn get_shared(
+        &mut self,
+        key: [u8; 32],
+        metadata_cap: u32,
+        body_cap: u32,
+        intended_us: u64,
+        now_us: u64,
+        wait_us: u64,
+    ) -> Result<RequestId, GetRefused> {
+        let limits = FetchLimits {
+            metadata_cap,
+            body_cap,
+            wait_us,
+            intended_us,
+            shared: true,
+        };
+        self.get_under(key, limits, now_us)
+    }
+
+    /// Starts a GET for `key` under `limits` and counts a refusal under its cause.
+    fn get_under(
+        &mut self,
+        key: [u8; 32],
+        limits: FetchLimits,
+        now_us: u64,
+    ) -> Result<RequestId, GetRefused> {
         let admitted = self.admit(key, limits, now_us);
         if let Err(refused) = admitted {
             let cause = match refused {

@@ -788,8 +788,9 @@ impl Operation {
         };
         // An error carries what the policy is shown where the owner is unavailable at this endpoint, and nothing where the engine has no room yet.
         let offered = match self.request {
+            // `progress` drops each fragment lease before it takes the next, so the get shares the client's receive boxes.
             Request::Get => client
-                .get_intended(
+                .get_shared(
                     self.key,
                     limits.metadata_cap,
                     limits.body_cap,

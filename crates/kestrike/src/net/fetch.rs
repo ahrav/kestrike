@@ -3,9 +3,10 @@
 //! Invariants owned by this module:
 //!
 //! - A request's window holds at most `window` fragments, received or handed out and not yet released; a fragment is accepted only when its index lies at or above the receipt base and below the cumulative grant, so the grant counts every slot the request can fill.
-//! - A request reserves its initial grant's receive boxes from the core's `boxes` when it starts and returns them when it closes; leases the application still holds from a closed request stay reserved until dropped, so every granted fragment has a box, given a pool sized as [`FetchConfig::boxes`] requires.
+//! - A request reserves receive boxes from the core's `boxes` when it starts and returns them when it closes. While it is live, the fragments it holds and the leases the application holds of it are at most the boxes it reserves: what its grant counts beyond its releases, and once START has bound the manifest no more than the manifest's fragments. Leases the application still holds from a closed request stay reserved until dropped, so every granted fragment has a box, given a pool sized as [`FetchConfig::boxes`] requires.
+//! - SHARED BOXES: the START that binds a request's manifest returns the boxes the request reserves beyond the manifest's fragments, since no fragment at or past the manifest's count exists, and leaves the grant as it was sent. A request starts with a grant of its window, and is refused where the free boxes hold less, unless its caller declared it [shared](FetchLimits::shared): that caller drops each lease without waiting for a later fragment, so every release moves the grant and a request that starts on one box still ends. A shared request that finds no box reserved starts with its window. Any other shared request starts with its window where the free boxes hold that window and one box for each other request its peer can still start, with what the free boxes leave beyond those other boxes where they hold less, and with one box where they leave none; only a core with no free box refuses it. A core whose boxes hold every slot's window therefore starts every request at its window. At its START and at each fragment its window takes behind that, a request whose grant counts fewer boxes than the lesser of its window and the manifest's fragments adds free boxes to its grant, leaving for the requests its peer can still start one box each or half of the free boxes where that is less. The boxes are a finite store shared with a minimum allocation for each stream (Kamoun and Kleinrock, *Analysis of Shared Finite Storage in a Computer Network Node Environment Under General Traffic Conditions*, 1980).
 //! - [`ClientRequests`] issues each request's wire ID. A received frame reaches a request only when its wire ID, peer and operation match the request's, and the request acts on it only when its session epoch and key match too.
-//! - The cumulative grant starts at the request's initial grant and grows by one for each fragment lease the application drops, counted by [`Releases`]; receipt, duplicates, replays and stale frames add nothing.
+//! - The cumulative grant starts at the request's initial grant and grows by one for each box the request adds under SHARED BOXES and for each fragment lease the application drops, counted by [`Releases`]; receipt, duplicates, replays and stale frames add nothing.
 //! - DATA that arrives before a matching START is held without exposure or acknowledgement; START binds the manifest, and a held or later fragment naming another manifest is dropped; [`parse`](super::parse) already matched each fragment's index, offset and length to the manifest it names.
 //! - The receipt base is the count of contiguous fragments received under the bound manifest, and every ACK names it; only fragments below the base are handed to the application, in order.
 //! - Success requires START, every DATA fragment and COMPLETE. An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
@@ -48,7 +49,7 @@ pub struct FetchConfig {
     pub attempts: u32,
     /// Fragments each request's window holds: the receive slots charged per request, clamped to `1..=4096`.
     pub window: u32,
-    /// Data boxes the core may promise: each live request reserves its initial grant, and leases the application still holds from closed requests stay counted until dropped. The caller sizes the receive pool's data cap at least `boxes` and dedicates its data boxes to this core; under that condition every granted fragment has a box.
+    /// Data boxes the core may promise: each live request reserves the boxes its grant counts, its window at most and from its START no more than its manifest's fragments, and leases the application still holds from closed requests stay counted until dropped. Boxes for every slot's window start every request at its window; fewer refuse a request whose window they do not hold, and a [shared](FetchLimits::shared) request starts on what they hold, as the module's SHARED BOXES states. The caller sizes the receive pool's data cap at least `boxes` and dedicates its data boxes to this core; under that condition every granted fragment has a box.
     pub boxes: u32,
 }
 
@@ -124,6 +125,8 @@ pub struct FetchLimits {
     pub wait_us: u64,
     /// When the caller intended the request to arrive, kept for its terminal observation.
     pub intended_us: u64,
+    /// The caller drops each fragment lease of the request without waiting for a later fragment of it, so each release moves the grant and the request needs no whole window to end: it shares the boxes as SHARED BOXES of the module states. A request without it starts with its whole window or not at all, so its caller may hold a window of leases.
+    pub shared: bool,
 }
 
 /// Why a fetch was refused.
@@ -131,7 +134,7 @@ pub struct FetchLimits {
 pub enum FetchPressure {
     /// The request namespace refused the request.
     Identity(IdentityPressure),
-    /// The receive pool's promised boxes leave too few for the request's initial grant.
+    /// The free boxes hold less than the request's initial grant: its window, or for a shared request that finds boxes reserved one box at least.
     Receive,
 }
 
@@ -419,6 +422,7 @@ pub struct Fetch {
     key: [u8; 32],
     metadata_cap: u32,
     body_cap: u32,
+    /// The request's grant at admission and each box [`FetchCore::fit`] added to it since: the cumulative grant less the releases it counts.
     initial: u32,
     deadline_us: u64,
     manifest: Option<Manifest>,
@@ -545,6 +549,12 @@ impl Fetch {
     /// The cumulative grant after `released` application releases.
     fn grant(&self, released: u32) -> u32 {
         self.initial + released
+    }
+
+    /// Boxes the request reserves: what its grant counts beyond its releases, and once a manifest is bound at most the manifest's fragments, since no fragment at or past that count exists.
+    fn reserves(&self) -> u32 {
+        self.manifest
+            .map_or(self.initial, |manifest| self.initial.min(manifest.count()))
     }
 
     /// The advertised grant admits at most one burst beyond the highest fragment received, so the owner's next burst can reach its credit limit.
@@ -740,7 +750,7 @@ pub struct FetchCore<'p> {
     board: u64,
     /// The slots whose request may have a CANCEL, GET or ACK to send; `poll` visits only these and the slots the board marks.
     marked: Marks,
-    /// Boxes the live requests reserve: the sum of their initial grants.
+    /// Boxes the live requests reserve: the sum of what each [reserves](Fetch::reserves).
     promised: u32,
     timers: Timers,
     cursor: u32,
@@ -855,16 +865,59 @@ impl<'p> FetchCore<'p> {
         }
     }
 
-    /// Receive boxes reserved: the live requests' initial grants and the leases the application holds from closed requests.
+    /// Receive boxes reserved: what the live requests reserve and the leases the application holds from closed requests.
     pub fn reserved(&self) -> u32 {
         self.promised + self.releases.orphans.get()
     }
 
-    /// `fetch` starts a GET for `key` under `session`, caps metadata at `limits.metadata_cap` bytes and the body at `limits.body_cap` bytes, sets the deadline to `now_us + limits.wait_us`, and reserves receive boxes for the initial grant.
+    /// Requests `session`'s peer can still start: the table's slots that hold no request, at most what the session's cap leaves its peer.
+    fn open(requests: &ClientRequests<'_>, session: Admitted) -> u32 {
+        let table = requests.table();
+        let peer = table.peer_census(session.peer);
+        (table.slots().saturating_sub(table.census().live())).min(
+            session
+                .caps
+                .slots
+                .saturating_sub(peer.active + peer.draining),
+        )
+    }
+
+    /// Boxes a request that reserves `held` adds toward `want` while `open` requests can still start: what the free boxes leave beyond one box for each of those, or beyond half of the free boxes where that is less.
+    fn raise(&self, held: u32, want: u32, open: u32) -> u32 {
+        let free = self.config.boxes.saturating_sub(self.reserved());
+        let kept = open.min((free / 2).max(1)).min(free);
+        want.saturating_sub(held).min(free - kept)
+    }
+
+    /// Raises the grant of request `id`, and the boxes it reserves with it, toward the lesser of its window and its bound manifest's fragments, as SHARED BOXES of the module states; a request that is decided, unbound or not short of that adds none. Where the raised grant finds the owner's credit low, the ACK that carries it falls due.
+    fn fit(&mut self, requests: &mut ClientRequests<'p>, session: Admitted, id: RequestId) {
+        let open = Self::open(requests, session);
+        let Some(fetch) = requests.fetch_mut(id) else {
+            return;
+        };
+        let Some(manifest) = fetch.manifest.filter(|_| fetch.outcome.is_none()) else {
+            return;
+        };
+        let want = (self.config.window.min(session.caps.window)).min(manifest.count());
+        let extra = self.raise(fetch.initial, want, open);
+        if extra == 0 {
+            return;
+        }
+        fetch.initial += extra;
+        fetch.granted += extra;
+        self.promised += extra;
+        if fetch.owed() && fetch.credit_low() {
+            fetch.ack_due = true;
+            self.marked.set(id.slot());
+        }
+        self.retime(id.slot(), fetch);
+    }
+
+    /// `fetch` starts a GET for `key` under `session`, caps metadata at `limits.metadata_cap` bytes and the body at `limits.body_cap` bytes, sets the deadline to `now_us + limits.wait_us`, and reserves receive boxes for the initial grant, which SHARED BOXES of the module sets.
     ///
     /// # Errors
     ///
-    /// `fetch` returns `Receive` when the reserved receive boxes leave fewer than the initial grant requires.
+    /// `fetch` returns `Receive` when the free receive boxes hold less than the request's initial grant.
     pub fn fetch(
         &mut self,
         requests: &mut ClientRequests<'p>,
@@ -878,11 +931,21 @@ impl<'p> FetchCore<'p> {
             body_cap,
             wait_us,
             intended_us,
+            shared,
         } = limits;
         self.check_pair(requests);
         self.now_us = now_us;
-        let initial = self.config.window.min(session.caps.window).max(1);
-        if u64::from(self.reserved()) + u64::from(initial) > u64::from(self.config.boxes) {
+        let window = self.config.window.min(session.caps.window).max(1);
+        let reserved = self.reserved();
+        let free = self.config.boxes.saturating_sub(reserved);
+        let initial = if shared && reserved != 0 {
+            // The request takes one of the open slots; each other one keeps a box.
+            let others = Self::open(requests, session).saturating_sub(1);
+            window.min(free.saturating_sub(others).max(1))
+        } else {
+            window
+        };
+        if initial > free {
             return Err(FetchPressure::Receive);
         }
         let id = requests
@@ -968,7 +1031,9 @@ impl<'p> FetchCore<'p> {
                     self.finish(requests, id, Status::TooLarge, Decider::Cancel);
                     return;
                 }
+                let reserved = fetch.reserves();
                 fetch.manifest = Some(manifest);
+                self.promised -= reserved - fetch.reserves();
             }
         }
         fetch.get_due = false;
@@ -1000,6 +1065,8 @@ impl<'p> FetchCore<'p> {
         // Fragments held before START may stand above a missing base; binding the manifest fixes the base, so the gap opens here.
         fetch.track_gap(now_us);
         self.retime(id.slot(), fetch);
+        // The manifest tells how many fragments the request is owed, and the ACK this START queued carries what the request's grant adds.
+        self.fit(requests, session, id);
     }
 
     /// `wants` returns a [`Wanted`] handle when the admitted DATA frame names a live request under `session`, fits its window, and targets a free entry.
@@ -1112,6 +1179,13 @@ impl<'p> FetchCore<'p> {
         }
         fetch.track_gap(now_us);
         self.retime(id.slot(), fetch);
+        // A request that started with its whole window is never short.
+        let short = fetch.manifest.is_some_and(|bound| {
+            fetch.initial < window.min(session.caps.window).min(bound.count())
+        });
+        if short {
+            self.fit(requests, session, id);
+        }
     }
 
     /// Takes an admitted COMPLETE: success once every fragment arrived under the bound manifest.
@@ -1289,9 +1363,9 @@ impl<'p> FetchCore<'p> {
         if fetch.filled > fetch.handed {
             window.fill_with(|| None);
         }
-        let initial = fetch.initial;
+        let reserved = fetch.reserves();
         if requests.release(id) {
-            self.promised -= initial;
+            self.promised -= reserved;
             self.timers.set(usize::from(id.slot()), None);
         }
         true

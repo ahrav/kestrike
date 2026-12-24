@@ -94,18 +94,34 @@ impl<'p> Fetcher<'p> {
         now_us: u64,
         wait_us: u64,
     ) -> Result<RequestId, FetchPressure> {
-        self.core.fetch(
-            &mut self.requests,
-            session,
-            key,
-            FetchLimits {
-                metadata_cap,
-                body_cap,
-                wait_us,
-                intended_us: now_us,
-            },
-            now_us,
-        )
+        let limits = FetchLimits {
+            metadata_cap,
+            body_cap,
+            wait_us,
+            intended_us: now_us,
+            shared: false,
+        };
+        self.core
+            .fetch(&mut self.requests, session, key, limits, now_us)
+    }
+
+    /// [`fetch`](Self::fetch) for a request whose caller drops each lease without waiting for a later fragment, so it shares the boxes.
+    pub(super) fn fetch_shared(
+        &mut self,
+        session: Admitted,
+        key: [u8; 32],
+        now_us: u64,
+        wait_us: u64,
+    ) -> Result<RequestId, FetchPressure> {
+        let limits = FetchLimits {
+            metadata_cap: 1 << 10,
+            body_cap: 1 << 22,
+            wait_us,
+            intended_us: now_us,
+            shared: true,
+        };
+        self.core
+            .fetch(&mut self.requests, session, key, limits, now_us)
     }
 
     pub(super) fn start(&mut self, session: Admitted, header: &Header, now_us: u64) {
@@ -324,7 +340,7 @@ pub(super) fn datagram(
 enum Violation {
     /// An ACK base past the fragments delivered contiguously to the client.
     EarlyAck,
-    /// DATA past the grant the client sent, or a grant past the application's releases.
+    /// DATA past the grant the client sent, or a grant past the request's window and the application's releases.
     Overcredit,
     /// The owner held fewer chunks than its ACK base leaves unreleased.
     EarlyRelease,
@@ -340,7 +356,6 @@ enum Violation {
 #[derive(Default)]
 struct Track {
     count: u32,
-    initial: u32,
     /// The wire request ID and session epoch of the client's GET; a frame delivered to the client counts for this request only when it carries both.
     request: Option<(u64, u64)>,
     /// Fragment indices delivered to the client.
@@ -369,12 +384,15 @@ impl Track {
 /// Independent checks over one history of requests, indexed by source object.
 struct Oracle {
     tracks: Vec<Track>,
+    /// The window of each request: the boxes it reserves at most, so no grant passes it by more than the request's releases.
+    window: u32,
 }
 
 impl Oracle {
-    fn new(objects: usize) -> Self {
+    fn new(objects: usize, window: u32) -> Self {
         Self {
             tracks: (0..objects).map(|_| Track::default()).collect(),
+            window,
         }
     }
 
@@ -383,14 +401,16 @@ impl Oracle {
         let track = &mut self.tracks[at];
         match header.kind {
             Kind::Get => {
-                track.initial = header.grant;
+                if header.grant > self.window {
+                    return Err(Violation::Overcredit);
+                }
                 track.request = Some((header.request, epoch));
             }
             Kind::Ack => {
                 if header.index > track.contiguous() {
                     return Err(Violation::EarlyAck);
                 }
-                if header.grant > track.initial + track.released {
+                if header.grant > self.window + track.released {
                     return Err(Violation::Overcredit);
                 }
             }
@@ -528,6 +548,8 @@ struct Scenario<'o> {
     /// The client's window and the data boxes of its packet pool.
     window: u32,
     data_boxes: u32,
+    /// The client's requests share the boxes: the application of a run drops every lease it holds within `hold` turns and waits for no later fragment.
+    shared: bool,
     /// Silent retry intervals the client allows before it ends a request.
     attempts: u32,
     turns: u64,
@@ -545,6 +567,7 @@ impl Scenario<'_> {
         first: UNALIGNED,
         window: 8,
         data_boxes: 56,
+        shared: false,
         attempts: 50,
         turns: 20_000,
     };
@@ -563,6 +586,7 @@ fn run(scenario: Scenario<'_>) -> Run {
         first,
         window,
         data_boxes,
+        shared,
         attempts,
         turns,
     } = scenario;
@@ -586,7 +610,7 @@ fn run(scenario: Scenario<'_>) -> Run {
     };
     let mut client =
         Fetcher::new(config, RequestTable::new(8, 1, 8), &releases, &mut budget).unwrap();
-    let mut oracle = Oracle::new(objects.len());
+    let mut oracle = Oracle::new(objects.len(), window);
     let mut lose = lose.to_vec();
     let mut to_owner = Wire {
         queue: Vec::new(),
@@ -630,7 +654,12 @@ fn run(scenario: Scenario<'_>) -> Run {
                         if ids[at].is_some() || closed[at] {
                             continue;
                         }
-                        match client.fetch(session, object.key, 1 << 10, 1 << 22, now, 5_000_000) {
+                        let started = if shared {
+                            client.fetch_shared(session, object.key, now, 5_000_000)
+                        } else {
+                            client.fetch(session, object.key, 1 << 10, 1 << 22, now, 5_000_000)
+                        };
+                        match started {
                             Ok(id) => ids[at] = Some(id),
                             Err(FetchPressure::Receive) => out.receive_refusals += 1,
                             Err(other) => panic!("{other:?}"),
@@ -1048,6 +1077,178 @@ fn a_refused_fetch_starts_after_receive_boxes_are_released() {
     }
 }
 
+/// Eight one-fragment objects over boxes for two windows of eight: shared requests all start in the first round, with no refusal, and unshared ones are refused until a window is free. Both deliver exact bytes and end Complete. A core that held a shared request to its whole window would refuse six of the eight in the first round.
+#[test]
+fn shared_requests_all_start_on_boxes_for_two_windows_where_unshared_ones_are_refused() {
+    let objects: Vec<Object> = (0..8).map(|n| object(20 + n, 0, 8000)).collect();
+    for shared in [true, false] {
+        let run = run(Scenario {
+            seed: 3,
+            objects: &objects,
+            stored: &[true; 8],
+            hold: 0,
+            window: 8,
+            data_boxes: 16,
+            shared,
+            ..Scenario::BASE
+        });
+        assert_eq!(
+            run.receive_refusals == 0,
+            shared,
+            "shared {shared}: {} refusals",
+            run.receive_refusals
+        );
+        for (at, object) in objects.iter().enumerate() {
+            assert_eq!(run.outcomes[at], Some(Outcome::Complete), "shared {shared}");
+            assert_eq!(run.bytes[at], object.payload, "shared {shared}");
+        }
+    }
+}
+
+/// Shared requests of mixed lengths over twelve boxes, a window and a half, under seeded loss, duplication and reordering, with an application that holds each lease for up to three turns: every object arrives whole, and `run` holds every fragment to a box of the twelve throughout. A request that raised its grant without reserving the boxes it added would overdraw the pool there.
+#[test]
+fn shared_requests_deliver_exact_bytes_under_seeded_faults_on_a_window_and_a_half_of_boxes() {
+    let objects = [
+        object(31, 37, 100_000),
+        object(32, 0, 8192),
+        object(33, 5, 40_001),
+        object(34, 0, 0),
+        object(35, 0, 70_000),
+        object(36, 0, 1),
+        object(37, 9, 16_385),
+        object(38, 0, 24_000),
+    ];
+    for seed in 0..12u64 {
+        let run = run(Scenario {
+            seed: 40 + seed,
+            objects: &objects,
+            stored: &[true; 8],
+            faults: Faults {
+                loss: 10,
+                duplicate: 10,
+                reorder: 20,
+            },
+            window: 8,
+            data_boxes: 12,
+            shared: true,
+            turns: 60_000,
+            ..Scenario::BASE
+        });
+        for (at, object) in objects.iter().enumerate() {
+            assert_eq!(
+                run.outcomes[at],
+                Some(Outcome::Complete),
+                "seed {seed} object {at}"
+            );
+            assert_eq!(run.bytes[at], object.payload, "seed {seed} object {at}");
+        }
+    }
+}
+
+/// The kind and the grant of each frame `client` sends at `now_us`, with the first byte of its key.
+fn granted_frames(client: &mut Fetcher<'_>, now_us: u64) -> Vec<(u8, Kind, u32)> {
+    let mut frames = Vec::new();
+    client.poll(now_us, 8, |ask| {
+        frames.push((ask.header.key[0], ask.header.kind, ask.header.grant));
+        true
+    });
+    frames
+}
+
+/// Four shared requests over four slots, a window of four and eight boxes. The first finds no box reserved and takes its window. The second finds four free and leaves one for each of the two slots still open beside its own, so it takes two. The third finds two free and leaves one, and the fourth takes the last. Each START then fits its request to its manifest: one fragment returns three of the first request's boxes, three fragments raise the third request from one box to three, four fragments raise the fourth from one to the two that the one free box allows, and two fragments leave the second as it is. The grants the ACKs carry follow the boxes added, and the grant of the request that returned boxes stands as sent.
+#[test]
+fn shared_requests_split_the_boxes_at_admission_and_fit_them_to_their_manifests() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 4, 8);
+    for (key, reserved) in [(1, 4), (2, 6), (3, 7), (4, 8)] {
+        client
+            .fetch_shared(SESSION, [key; 32], 0, 1_000_000)
+            .unwrap();
+        assert_eq!(client.reserved(), reserved, "behind request {key}");
+    }
+    let mut gets = Vec::new();
+    client.poll(0, 8, |ask| {
+        gets.push(ask.header);
+        true
+    });
+    assert_eq!(
+        gets.iter()
+            .map(|get| (get.key[0], get.kind, get.grant))
+            .collect::<Vec<_>>(),
+        [
+            (1, Kind::Get, 4),
+            (2, Kind::Get, 2),
+            (3, Kind::Get, 1),
+            (4, Kind::Get, 1)
+        ]
+    );
+    for (at, fragments, reserved) in [(0, 1, 5), (2, 3, 7), (3, 4, 8), (1, 2, 8)] {
+        client.start(SESSION, &start_for(&gets[at], fragments * 8192), 0);
+        assert_eq!(
+            client.reserved(),
+            reserved,
+            "behind the START of request {}",
+            at + 1
+        );
+    }
+    assert_eq!(
+        granted_frames(&mut client, 0),
+        [
+            (1, Kind::Ack, 4),
+            (2, Kind::Ack, 2),
+            (3, Kind::Ack, 3),
+            (4, Kind::Ack, 2)
+        ]
+    );
+    client.check_timers();
+}
+
+/// Two shared requests over four slots, a window of four and six boxes. The second starts on one box, since the two free boxes are left to the two slots open beside its own. Its START for four fragments finds one box free and two slots open, and leaves that box. The first request's START for one fragment returns three boxes. The second's first fragment then finds four free and leaves two, one for each open slot, so its grant counts three boxes and its ACK carries three. A third request finds two boxes free and leaves one to the last open slot. An unshared request needs its window of four and is refused, as it is with any box short of its window.
+#[test]
+fn a_shared_request_adds_boxes_at_a_fragment_and_leaves_one_for_each_open_slot() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 4, 6);
+    client.fetch_shared(SESSION, [1; 32], 0, 1_000_000).unwrap();
+    client.fetch_shared(SESSION, [2; 32], 0, 1_000_000).unwrap();
+    assert_eq!(client.reserved(), 5, "a window and one box");
+    let mut gets = Vec::new();
+    client.poll(0, 8, |ask| {
+        gets.push(ask.header);
+        true
+    });
+    assert_eq!((gets[0].grant, gets[1].grant), (4, 1));
+    let long = start_for(&gets[1], 4 * 8192);
+    client.start(SESSION, &long, 0);
+    assert_eq!(
+        client.reserved(),
+        5,
+        "the one free box stays for an open slot"
+    );
+    client.start(SESSION, &start_for(&gets[0], 8192), 0);
+    assert_eq!(client.reserved(), 2, "one fragment holds one box");
+    assert_eq!(
+        granted_frames(&mut client, 0),
+        [(1, Kind::Ack, 4), (2, Kind::Ack, 1)]
+    );
+    deliver(&mut client, &pool, crc, SESSION, &long, 0);
+    assert_eq!(
+        client.reserved(),
+        4,
+        "two of the four free boxes join the grant"
+    );
+    assert_eq!(granted_frames(&mut client, 0), [(2, Kind::Ack, 3)]);
+    client.fetch_shared(SESSION, [3; 32], 0, 1_000_000).unwrap();
+    assert_eq!(client.reserved(), 5, "one of the two free boxes");
+    assert_eq!(
+        client.fetch(SESSION, [4; 32], 0, 1 << 20, 0, 1_000_000),
+        Err(FetchPressure::Receive),
+        "one box free, an unshared window of four"
+    );
+    client.check_timers();
+}
+
 /// An application holding the whole window longer than the retry budget lasts stalls the transfer without failing it: the client spends no retries while it waits, and the transfer completes once leases drop.
 #[test]
 fn an_application_stall_spends_no_retries() {
@@ -1110,7 +1311,7 @@ fn the_oracle_rejects_every_violation_it_checks() {
         ..*parse_get()
     };
     let started = || {
-        let mut oracle = Oracle::new(1);
+        let mut oracle = Oracle::new(1, 2);
         oracle
             .client_sent(0, &header(Kind::Get, 0, 2), parse_get().epoch)
             .unwrap();
@@ -1126,12 +1327,28 @@ fn the_oracle_rejects_every_violation_it_checks() {
     assert_eq!(
         oracle.client_sent(0, &header(Kind::Ack, 1, 3), parse_get().epoch),
         Err(Violation::Overcredit),
-        "a grant before any release"
+        "a grant past the window of 2 before any release"
     );
     oracle.released(0);
     oracle
         .client_sent(0, &header(Kind::Ack, 1, 3), parse_get().epoch)
         .unwrap();
+    assert_eq!(
+        Oracle::new(1, 2).client_sent(0, &header(Kind::Get, 0, 3), parse_get().epoch),
+        Err(Violation::Overcredit),
+        "a GET's grant past the window of 2"
+    );
+    let mut wide = Oracle::new(1, 3);
+    wide.client_sent(0, &header(Kind::Get, 0, 2), parse_get().epoch)
+        .unwrap();
+    wide.owner_sent(0, &header(Kind::Start, 0, 0)).unwrap();
+    wide.client_sent(0, &header(Kind::Ack, 0, 3), parse_get().epoch)
+        .expect("a grant raised to the window of 3 before any release");
+    assert_eq!(
+        wide.client_sent(0, &header(Kind::Ack, 0, 4), parse_get().epoch),
+        Err(Violation::Overcredit),
+        "a grant past the window of 3 before any release"
+    );
 
     let mut oracle = started();
     oracle.owner_sent(0, &header(Kind::Data, 1, 0)).unwrap();
@@ -1230,7 +1447,7 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
         ..get
     };
     let started = |count| {
-        let mut oracle = Oracle::new(1);
+        let mut oracle = Oracle::new(1, 2);
         oracle
             .client_sent(0, &header(Kind::Get, 0, count), get.epoch)
             .unwrap();
@@ -3365,6 +3582,7 @@ fn a_core_kept_past_its_namespace_refuses_a_successor() {
             body_cap: 1 << 20,
             wait_us: 1_000_000,
             intended_us: 0,
+            shared: false,
         },
         0,
     );
@@ -3430,6 +3648,7 @@ fn cross_every_call<'p>(
                     body_cap: 1 << 20,
                     wait_us: 1_000_000,
                     intended_us: 0,
+                    shared: false,
                 };
                 let _ = core.fetch(requests, SESSION, [7; 32], limits, 0);
             }),
