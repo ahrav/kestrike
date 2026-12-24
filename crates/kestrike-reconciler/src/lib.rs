@@ -26,10 +26,13 @@
 //! ```
 
 pub mod aws;
+pub mod change;
+pub mod check;
 pub mod cli;
 pub mod config;
 pub mod directory;
 pub mod file;
+pub mod part;
 pub mod process;
 pub mod run;
 pub mod signal;
@@ -38,6 +41,8 @@ pub mod state;
 pub mod status;
 pub mod verdict;
 
+#[cfg(test)]
+mod aliased_inputs_tests;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
