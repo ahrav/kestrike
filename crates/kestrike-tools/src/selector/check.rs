@@ -6,16 +6,21 @@
 //! The rules read the checkout's files whole, and the measure tick's rule starts `git ls-files` under
 //! the top: the starter trusts the checkout it names.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
+use std::num::NonZero;
 use std::ops::Range;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use regex::Regex;
 
@@ -55,6 +60,7 @@ pub(super) struct Loaded<'a> {
     pub registry: Registry,
     pub committed: Value,
     pub catalog: Value,
+    pub exempt: Exempt,
 }
 
 type Rule = fn(&Loaded) -> Result<Vec<Text>, Error>;
@@ -169,6 +175,7 @@ fn load(top: &Path) -> Result<Loaded<'_>, Error> {
         registry: loaded.registry,
         committed: loaded.committed,
         catalog: loaded.catalog,
+        exempt: Exempt::default(),
     })
 }
 
@@ -1924,10 +1931,19 @@ fn definition(all: &[Entry], head: usize, text: &str) -> Option<(usize, usize)> 
     (bang && named && body).then_some((head + 2, head + 3))
 }
 
-/// `in_macro` returns true when a group around the token at `at` of `all` is the body of a
-/// `macro_rules!` definition or stands directly behind a `!`, as the arguments of a macro call
-/// do. Macro expansion can discard or transform these tokens.
-fn in_macro(all: &[Entry], at: usize, text: &str) -> bool {
+/// `BODY_CALLS` lists the unqualified macro names that [`calls_outside`] accepts in a definition's
+/// body.
+const BODY_CALLS: [&str; 2] = ["assert", "stringify"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    Open,
+    Body,
+    Arguments,
+}
+
+fn holder(all: &[Entry], at: usize, text: &str) -> Holder {
+    let mut found = Holder::Open;
     let mut inner = all[at].group();
     while let Some(group) = inner {
         let outer = all[group].group();
@@ -1941,85 +1957,262 @@ fn in_macro(all: &[Entry], at: usize, text: &str) -> bool {
             before(back).is_some_and(|entry| unraw(word(text, entry)) == expected)
         };
         let named = before(1).is_some_and(|entry| matches!(entry.kind(), Token::Ident { .. }));
-        if is(1, "!") || (named && is(2, "!") && is(3, "macro_rules")) {
-            return true;
+        if is(1, "!") {
+            return Holder::Arguments;
+        }
+        if named && is(2, "!") && is(3, "macro_rules") {
+            found = Holder::Body;
         }
         inner = outer;
     }
-    false
+    found
 }
 
-/// `cited_alone` is true where every `macro_rules!` definition of `name` in a `.rs` file below
-/// `source`, the cache crate's source directory, stands in a file `ITEM_MACROS` cites for `name`.
-/// A file that holds `name` behind `as`, the form of a renamed import, makes it false, and so
-/// does a `.rs` entry whose type is neither a directory nor a regular file.
-fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
-    let cited = ITEM_MACROS
-        .iter()
-        .find(|(listed, _)| *listed == name)
-        .map_or(&[][..], |(_, files)| files);
+/// `calls_outside` checks `!` followed by a group in the same scope at any depth within `body`. It
+/// flags qualified names, unlisted names, and missing caller identifiers.
+fn calls_outside(all: &[Entry], text: &str, body: usize) -> bool {
+    let end = all[body].range().end;
+    (body + 1..all.len())
+        .take_while(|at| all[*at].range().start < end)
+        .filter(|at| word(text, &all[*at]) == "!")
+        .any(|at| {
+            let scope = all[at].group();
+            let beside = |place: Option<usize>| {
+                place
+                    .and_then(|place| all.get(place))
+                    .filter(|entry| entry.group() == scope)
+            };
+            let grouped =
+                beside(Some(at + 1)).is_some_and(|next| matches!(next.kind(), Token::Group { .. }));
+            let listed = beside(at.checked_sub(1)).is_some_and(|name| {
+                matches!(name.kind(), Token::Ident { .. }) && BODY_CALLS.contains(&word(text, name))
+            });
+            let pathed = beside(at.checked_sub(2)).is_some_and(|sign| word(text, sign) == "::");
+            grouped && (!listed || pathed)
+        })
+}
+
+struct Ended {
+    every: bool,
+    names: Vec<&'static str>,
+}
+
+fn mod_behind(tokens: &Tokens, text: &str, scope: Option<usize>, group: usize) -> Option<bool> {
+    let entries = siblings(tokens, scope);
+    let is = |place: usize, expected: &str| {
+        entries
+            .get(place)
+            .is_some_and(|(_, entry)| word(text, entry) == expected)
+    };
+    let mut place = entries.iter().position(|(index, _)| *index == group)? + 1;
+    loop {
+        if is(place, "#") && bracketed(&entries, place + 1, Bracket::Square).is_some() {
+            place += 2;
+        } else if entries
+            .get(place)
+            .is_some_and(|(_, entry)| matches!(entry.kind(), Token::DocComment))
+        {
+            place += 1;
+        } else {
+            break;
+        }
+    }
+    if is(place, "pub") {
+        place += 1;
+        place += usize::from(bracketed(&entries, place, Bracket::Parenthesis).is_some());
+    }
+    place += usize::from(is(place, "unsafe"));
+    let named = entries
+        .get(place + 1)
+        .is_some_and(|(_, name)| matches!(name.kind(), Token::Ident { .. }));
+    if !(is(place, "mod") && named) {
+        return None;
+    }
+    if is(place + 2, ";") {
+        Some(true)
+    } else {
+        bracketed(&entries, place + 2, Bracket::Brace).map(|_| false)
+    }
+}
+
+fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
+    let every = Ended {
+        every: true,
+        names: Vec::new(),
+    };
+    let text = read(path)?;
+    if text.len() > CITED_BYTES || crate::text::lone_return(&text).is_some() {
+        return Ok(every);
+    }
+    let text = if text.contains('\r') {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    let Ok(tokens) = tokens_of(path, &text) else {
+        return Ok(every);
+    };
+    let all = tokens.entries();
+    let is = |at: usize, expected: &str| unraw(word(&text, &all[at])) == expected;
+    let shown = path
+        .strip_prefix(source)
+        .map(|below| Path::new(SOURCE).join(below));
+    let cites = |files: &[&str]| {
+        shown
+            .as_ref()
+            .is_ok_and(|shown| files.iter().any(|file| Path::new(file) == shown.as_path()))
+    };
+    let below = path.strip_prefix(source).ok().and_then(Path::parent);
+    let base = below.map(Path::to_string_lossy).unwrap_or_default();
+    let within = |value: Option<&str>, file: bool| {
+        value.is_some_and(|value| {
+            (!file || value.ends_with(".rs")) && resolved(&base, value).is_some()
+        })
+    };
+    let mut names = Vec::new();
+    for at in 0..all.len() {
+        if is(at, "macro_rules") {
+            let Some((named, body)) = definition(all, at, &text) else {
+                return Ok(every);
+            };
+            let held = holder(all, at, &text);
+            if held == Holder::Arguments || BODY_CALLS.iter().any(|call| is(named, call)) {
+                return Ok(every);
+            }
+            for (name, files) in ITEM_MACROS {
+                let unquiet = !cites(files)
+                    || held == Holder::Body
+                    || holds_mod(all, &text, body)
+                    || calls_outside(all, &text, body);
+                if is(named, name) && unquiet {
+                    names.push(name);
+                }
+            }
+        } else if word(&text, &all[at]) == "as" {
+            let next = all
+                .get(at + 1)
+                .filter(|next| next.group() == all[at].group());
+            match next.map(|next| (next.kind(), word(&text, next))) {
+                Some((Token::Ident { .. }, _)) => {
+                    if BODY_CALLS.iter().any(|call| is(at + 1, call)) {
+                        return Ok(every);
+                    }
+                    let renamed = ITEM_MACROS.iter().map(|(name, _)| *name);
+                    names.extend(renamed.filter(|name| is(at + 1, name)));
+                }
+                Some((Token::Group { .. }, _)) => {}
+                Some((_, sign))
+                    if sign.starts_with(['*', '&', '<', '!']) || sign.starts_with("::") => {}
+                _ => return Ok(every),
+            }
+        } else if word(&text, &all[at]) == "#" || is(at, "include") {
+            let scope = all[at].group();
+            let beside = |place: usize| all.get(place).filter(|entry| entry.group() == scope);
+            let bang = beside(at + 1).is_some_and(|entry| word(&text, entry) == "!");
+            let group = at + 1 + usize::from(bang);
+            let bracket = beside(group).and_then(|entry| match entry.kind() {
+                Token::Group { bracket, .. } => Some(*bracket),
+                _ => None,
+            });
+            let ends = match bracket {
+                Some(_) if is(at, "include") => {
+                    let inside = siblings(&tokens, Some(group));
+                    let named = match &inside[..] {
+                        [(_, literal)] => string_value(word(&text, literal)),
+                        _ => None,
+                    };
+                    bang && !within(named, true)
+                }
+                Some(Bracket::Square) => {
+                    let inside = siblings(&tokens, Some(group));
+                    let paths = path_values(&tokens, &text, &inside);
+                    let file = match paths.is_empty() || bang {
+                        true => Some(false),
+                        false => mod_behind(&tokens, &text, scope, group),
+                    };
+                    file.is_none_or(|file| paths.iter().any(|path| !within(path.as_deref(), file)))
+                }
+                _ => false,
+            };
+            if ends {
+                return Ok(every);
+            }
+        }
+    }
+    Ok(Ended {
+        every: false,
+        names,
+    })
+}
+
+fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
+    let mut files = Vec::new();
     let mut pending = vec![source.to_path_buf()];
     while let Some(directory) = pending.pop() {
         for (path, kind) in listed(&directory)? {
             if kind.is_dir() {
                 pending.push(path);
-                continue;
-            }
-            if !rust_file(&path) {
-                continue;
-            }
-            if !kind.is_file() {
-                return Ok(false);
-            }
-            let text = read(&path)?;
-            if text.len() > CITED_BYTES || crate::text::lone_return(&text).is_some() {
-                return Ok(false);
-            }
-            let text = if text.contains('\r') {
-                text.replace("\r\n", "\n")
-            } else {
-                text
-            };
-            let Ok(tokens) = tokens_of(&path, &text) else {
-                return Ok(false);
-            };
-            let all = tokens.entries();
-            let is = |at: usize, expected: &str| unraw(word(&text, &all[at])) == expected;
-            let shown = path
-                .strip_prefix(source)
-                .map(|below| Path::new(SOURCE).join(below));
-            let listed = shown
-                .is_ok_and(|shown| cited.iter().any(|file| Path::new(file) == shown.as_path()));
-            for at in 0..all.len() {
-                if is(at, "macro_rules") {
-                    let Some((named, body)) = definition(all, at, &text) else {
-                        return Ok(false);
-                    };
-                    let unquiet =
-                        !listed || in_macro(all, at, &text) || holds_mod(all, &text, body);
-                    if is(named, name) && unquiet {
-                        return Ok(false);
-                    }
-                } else if word(&text, &all[at]) == "as" {
-                    let next = all
-                        .get(at + 1)
-                        .filter(|next| next.group() == all[at].group());
-                    let renames = match next.map(|next| (next.kind(), word(&text, next))) {
-                        Some((Token::Ident { .. }, _)) => is(at + 1, name),
-                        Some((Token::Group { .. }, _)) => false,
-                        Some((_, sign)) => {
-                            !(sign.starts_with(['*', '&', '<', '!']) || sign.starts_with("::"))
-                        }
-                        None => true,
-                    };
-                    if renames {
-                        return Ok(false);
-                    }
+            } else if kind.is_symlink() {
+                return Ok(Vec::new());
+            } else if rust_file(&path) {
+                if !kind.is_file() {
+                    return Ok(Vec::new());
                 }
+                files.push(path);
             }
         }
     }
-    Ok(true)
+    files.sort();
+    let next = AtomicUsize::new(0);
+    let read = || {
+        let mut found = Vec::new();
+        while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            match ended(source, path) {
+                Ok(ended) if !ended.every && ended.names.is_empty() => {}
+                read => found.push((path, read)),
+            }
+        }
+        found
+    };
+    let workers = thread::available_parallelism().map_or(1, NonZero::get);
+    let mut found = thread::scope(|scope| {
+        let spawned: Vec<_> = (1..workers.min(files.len()))
+            .filter_map(|_| thread::Builder::new().spawn_scoped(scope, read).ok())
+            .collect();
+        let mut found = read();
+        for worker in spawned {
+            found.extend(worker.join().unwrap_or_else(|panic| resume_unwind(panic)));
+        }
+        found
+    });
+    found.sort_by(|left, right| left.0.cmp(right.0));
+    let mut names: Vec<&'static str> = ITEM_MACROS.iter().map(|(name, _)| *name).collect();
+    for (_, read) in found {
+        let ended = read?;
+        if ended.every {
+            return Ok(Vec::new());
+        }
+        names.retain(|name| !ended.names.contains(name));
+    }
+    Ok(names)
+}
+
+#[derive(Default)]
+pub(super) struct Exempt {
+    names: OnceCell<Vec<&'static str>>,
+}
+
+impl Exempt {
+    fn holds(&self, source: &Path, name: &str) -> Result<bool, Error> {
+        let names = match self.names.get() {
+            Some(names) => names,
+            None => {
+                let read = exempt(source)?;
+                self.names.get_or_init(|| read)
+            }
+        };
+        Ok(names.contains(&name))
+    }
 }
 
 /// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles. The ordinary build
@@ -2041,6 +2234,12 @@ const LOOM_LINES: [&str; 2] = [
 /// `HOLDER_LINES` identifies module files enabled in both production and test builds on 64-bit Linux
 /// targets.
 const HOLDER_LINES: [&str; 1] = ["cfg(all(target_os=\"linux\",target_pointer_width=\"64\"))"];
+
+/// `ORDINARY_ALONE_LINES` is the ordinary-only subset of `ORDINARY_LINES`.
+const ORDINARY_ALONE_LINES: [&str; 2] = [
+    "cfg(all(test,not(loom),target_os=\"linux\",target_pointer_width=\"64\"))",
+    "cfg(all(test,target_arch=\"aarch64\",target_os=\"linux\",not(miri),not(loom)))",
+];
 
 fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
@@ -2310,7 +2509,7 @@ const MODULE_BELOW: &str =
     " stands above a mod item, whose tests the library's target and cell_unit would both build";
 const CALL_BELOW: &str = " stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
 
-fn module_below(path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
+fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
     let text = rust_source(path)?;
     let tokens = tokens_of(path, &text)?;
     let entries = siblings(&tokens, None);
@@ -2328,7 +2527,16 @@ fn module_below(path: &Path, start: usize) -> Result<Option<&'static str>, Error
     if declared {
         return Ok(Some(MODULE_BELOW));
     }
-    Ok(unlisted_call(&tokens, &text, below).map(|_| CALL_BELOW))
+    if unlisted_call(&tokens, &text, below).is_some() {
+        return Ok(Some(CALL_BELOW));
+    }
+    let source = loaded.top.join(SOURCE);
+    for name in listed_calls(&tokens, &text, below) {
+        if !loaded.exempt.holds(&source, name)? {
+            return Ok(Some(CALL_BELOW));
+        }
+    }
+    Ok(None)
 }
 
 /// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
@@ -2733,6 +2941,8 @@ struct Items {
     /// `inner_gate` records whether the file's top level holds an inner attribute that
     /// [`inner_gate`] counts.
     inner_gate: bool,
+    paths: Vec<Option<String>>,
+    moved: bool,
     call: Option<String>,
     listed: Vec<&'static str>,
     lines: Vec<Line>,
@@ -2771,8 +2981,21 @@ fn cached<'a>(directory: &Path, file: &Path, parents: &'a mut Parents) -> Result
             let lines = lines(&tokens, &text, None);
             plain_names(place.key(), &text, &lines)?;
             let top = siblings(&tokens, None);
+            let inner: Vec<Vec<(usize, &Entry)>> = inner_groups(&text, &top)
+                .into_iter()
+                .map(|group| siblings(&tokens, Some(group)))
+                .collect();
             place.insert(Items {
                 inner_gate: inner_gate(&tokens, &text, &top),
+                paths: inner
+                    .iter()
+                    .flat_map(|attribute| path_values(&tokens, &text, attribute))
+                    .collect(),
+                moved: inner.iter().any(|attribute| {
+                    attribute
+                        .first()
+                        .is_some_and(|(_, first)| unraw(word(&text, first)) == "path")
+                }),
                 call: unlisted_call(&tokens, &text, &top),
                 listed: listed_calls(&tokens, &text, &top),
                 lines,
@@ -3041,13 +3264,24 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
         }
         walked.insert((file.clone(), named.clone()));
         let items = cached(directory, Path::new(&file), parents)?;
-        let mut scopes = vec![(
-            &items.lines[..],
-            &items.call,
-            &items.listed,
-            beside(&file).to_owned(),
-            named,
-        )];
+        let own = beside(&file).to_owned();
+        let mut scopes = Vec::new();
+        for path in &items.paths {
+            match path.as_deref().and_then(|path| resolved(&own, path)) {
+                Some(target) => {
+                    let moved = beside(&target).to_owned();
+                    let inside = (&items.lines[..], &items.call, &items.listed);
+                    scopes.push((inside.0, inside.1, inside.2, moved.clone(), moved));
+                }
+                None if found.unread.as_ref().is_none_or(|held| file < *held) => {
+                    found.unread = Some(file.clone());
+                }
+                None => {}
+            }
+        }
+        if !items.moved {
+            scopes.push((&items.lines[..], &items.call, &items.listed, own, named));
+        }
         while let Some((lines, call, listed, joins, named)) = scopes.pop() {
             let calls = call
                 .iter()
@@ -3116,6 +3350,7 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
 /// definitions and the problem. `path_mounted` reads files only when `unreached` contains a
 /// candidate.
 fn path_mounted(
+    exempt: &Exempt,
     directory: &Path,
     unreached: Vec<String>,
     parents: &mut Parents,
@@ -3125,7 +3360,6 @@ fn path_mounted(
     }
     let loads = loads(directory, parents)?;
     let source = directory.parent().unwrap_or(directory);
-    let mut cited = BTreeMap::new();
     let mut found = Vec::new();
     for file in unreached {
         let name = stem(&file).rsplit('/').next().unwrap_or_default();
@@ -3143,18 +3377,8 @@ fn path_mounted(
                 if !reaches || call.is_some_and(|held| held <= (holder, called)) {
                     continue;
                 }
-                if *listed {
-                    let alone = match cited.get(called) {
-                        Some(alone) => *alone,
-                        None => {
-                            let alone = cited_alone(source, called)?;
-                            cited.insert(called, alone);
-                            alone
-                        }
-                    };
-                    if alone {
-                        continue;
-                    }
+                if *listed && exempt.holds(source, called)? {
+                    continue;
                 }
                 call = Some((holder, called));
             }
@@ -3352,10 +3576,17 @@ impl Split {
             }
             (Build::Loom, _) => Some(UNREAD_LINE),
         };
+        let above = |attributes: &[String]| match (counted, attributes) {
+            (Build::Loom, [one]) if LOOM_LINES.contains(&one.as_str()) => None,
+            (Build::Loom, [one]) if ORDINARY_ALONE_LINES.contains(&one.as_str()) => {
+                Some(other_build(counted))
+            }
+            _ => failover_line(attributes),
+        };
         let tree = Tree {
             directory,
             shown: &shown,
-            above: &failover_line,
+            above: &above,
             own: &own,
             beside: &beside,
         };
@@ -3406,9 +3637,18 @@ impl Split {
             Err(problem) => return Ok(Err(problem)),
         };
         let mut problems = root_refusals(&shown_root, marker, &format!("{target}_test"), false);
-        let own = own_unit_tests(&directory, |file| {
+        let Census { own, unread } = own_unit_tests(&directory, |file| {
             Ok(!self.inner.iter().any(|tree| tree.holds(self, file)))
         })?;
+        let below_inner = |file: &str| {
+            self.inner
+                .iter()
+                .any(|tree| tree.holds(self, file) && tree.below(self).as_deref() != Some(file))
+        };
+        for (file, words) in unread.iter().filter(|(file, _)| !below_inner(file)) {
+            let shown = format!("crates/kestrike/src/{}/{file}", self.directory());
+            problems.push(text!(shown, *words));
+        }
         let mut parents = Parents::new();
         for (file, prefix) in self.library {
             if own.iter().any(|(held, _)| held == file)
@@ -3456,7 +3696,7 @@ impl Split {
             };
             problems.extend(refusals.into_iter().map(of_file));
             if self.commands
-                && let Some(words) = module_below(&directory.join(file), item.start)?
+                && let Some(words) = module_below(loaded, &directory.join(file), item.start)?
             {
                 problems.push(of_file(words));
             }
@@ -3606,8 +3846,8 @@ struct NetLibrary {
 /// candidate `.rs` file under `net` only where [`chain`] returns `Declared` for it. Such a file
 /// whose one `unit_test!` [`unit_tests`] and [`keeper_refusals`] accept, and for which [`chain`]
 /// returns `Declared(None)`, has the prefix of the module that holds the definition.
-fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
-    let directory = top.join(NET);
+fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
+    let directory = loaded.top.join(NET);
     let root = directory.join("mod.rs");
     let text = rust_source(&root)?;
     let definitions = unit_tests(&root, &text)?;
@@ -3641,7 +3881,7 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         own: &net_line,
         beside: &net_line,
     };
-    let mut own = own_unit_tests(&directory, |file| {
+    let Census { mut own, unread } = own_unit_tests(&directory, |file| {
         if !may_keep(&directory.join(file)) {
             return Ok(false);
         }
@@ -3656,7 +3896,8 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
             }
         })
     })?;
-    for (file, items, problem) in path_mounted(&directory, unreached, &mut parents)? {
+    let mounted = path_mounted(&loaded.exempt, &directory, unreached, &mut parents)?;
+    for (file, items, problem) in mounted {
         chains.insert(file.clone(), problem);
         own.push((file, items));
     }
@@ -3682,6 +3923,9 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         }
         problems.extend(refused);
     }
+    for (file, words) in unread {
+        problems.push(text!(NET, file, words));
+    }
     Ok(Ok(NetLibrary { kept, problems }))
 }
 
@@ -3705,7 +3949,7 @@ fn cited(loaded: &Loaded) -> BTreeSet<Text> {
 }
 
 fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let NetLibrary { kept, mut problems } = match net_library(loaded.top)? {
+    let NetLibrary { kept, mut problems } = match net_library(loaded)? {
         Ok(found) => found,
         Err(problem) => return Ok(vec![problem]),
     };
@@ -3742,37 +3986,54 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
-/// `own_unit_tests` reads each `.rs` file below `directory` other than its `mod.rs` for which
-/// `mounted` returns true, and returns each matching relative path with its `unit_test!`
-/// definitions.
+const LINKED: &str = " is a symbolic link, an entry whose target this check leaves unread";
+const OTHER_NAME: &str = " holds the words of a unit_test! definition under a name that does not end in .rs, a file this check leaves unread";
+
+struct Census {
+    own: Vec<(String, Vec<UnitTest>)>,
+    unread: Vec<(String, &'static str)>,
+}
+
+fn marked(path: &Path) -> Result<bool, Error> {
+    Ok(regular_bytes(path)?
+        .is_some_and(|bytes| std::str::from_utf8(&bytes).is_ok_and(names_unit_test)))
+}
+
 fn own_unit_tests(
     directory: &Path,
     mut mounted: impl FnMut(&str) -> Result<bool, Error>,
-) -> Result<Vec<(String, Vec<UnitTest>)>, Error> {
-    let mut own = Vec::new();
+) -> Result<Census, Error> {
+    let (mut own, mut unread) = (Vec::new(), Vec::new());
     let mut pending = vec![directory.to_path_buf()];
     while let Some(at_directory) = pending.pop() {
         for (path, kind) in listed(&at_directory)? {
             if kind.is_dir() {
                 pending.push(path);
-            } else if rust_file(&path) && path != directory.join("mod.rs") {
-                let file = path.strip_prefix(directory).unwrap_or(&path);
-                let file = file.to_string_lossy().into_owned();
-                if mounted(&file)? {
+                continue;
+            }
+            let file = path.strip_prefix(directory).unwrap_or(&path);
+            let file = file.to_string_lossy().into_owned();
+            if rust_file(&path) {
+                if path != directory.join("mod.rs") && mounted(&file)? {
                     let items = unit_tests(&path, &rust_source(&path)?)?;
                     if !items.is_empty() {
                         own.push((file, items));
                     }
                 }
+            } else if kind.is_symlink() {
+                unread.push((file, LINKED));
+            } else if kind.is_file() && marked(&path)? {
+                unread.push((file, OTHER_NAME));
             }
         }
     }
     own.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(own)
+    unread.sort();
+    Ok(Census { own, unread })
 }
 
-/// `library_named` returns the tests a lane selects by name in the kernel library's test target: the
-/// IDs of its `ordinary` registry rows and the tests of the `qualified` lanes that name that target.
+/// `library_named` returns the test names selected for the kernel library's test target: `ordinary`
+/// registry row IDs and test names from `qualified` lanes that name the target.
 fn library_named(loaded: &Loaded) -> BTreeSet<Text> {
     let mut named: BTreeSet<Text> = loaded
         .registry
@@ -5045,8 +5306,7 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             let moved = if path.last() == Some(&"modules") {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                let below = text!(name, "::");
-                routings.iter().any(|routing| routing.builds(&below))
+                routings.iter().any(|routing| routing.builds(&name))
             };
             if moved {
                 problems.push(text!(
@@ -5258,7 +5518,7 @@ fn twin_problems(loaded: &Loaded) -> Vec<Text> {
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let kept = match net_library(loaded.top)? {
+    let kept = match net_library(loaded)? {
         Ok(library) => library.kept,
         Err(problem) => return Ok(vec![problem]),
     };
