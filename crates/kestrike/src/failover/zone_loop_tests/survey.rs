@@ -8741,6 +8741,34 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
     }
 }
 
+#[test]
+fn a_plan_copies_the_record_for_a_first_record_s_check_only_where_it_holds_an_entry_to_bind() {
+    let scene = |bound: bool| {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, volume_record())]);
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        scene.volumes = vec![listed(volume(1), &[OWNER])];
+        let active = &mut scene.shards[0].active;
+        let seq = active.live(host(OWNER)).unwrap();
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = bound.then(|| instance(OWNER));
+        scene
+    };
+    let allocations = |scene: &Scene| {
+        let observation = scene.observation();
+        let bounds = bounds_with(|_| {});
+        let starts = BTreeMap::new();
+        let before = crate::instrument::allocations();
+        let plan = plan_at(&observation, &bounds, START, &starts, false);
+        let made = crate::instrument::allocations() - before;
+        let recording =
+            |step: &Step| matches!(step, Step::RecordAttach { host: h, .. } if *h == host(12));
+        assert!(plan.steps.iter().any(recording), "{:?}", plan.steps);
+        made
+    };
+    let (bound, unbound) = (allocations(&scene(true)), allocations(&scene(false)));
+    assert!(bound < unbound, "{bound} {unbound}");
+}
+
 /// A named standby whose live attach of the active volume holds no enrolled pair cannot take over, since the takeover
 /// refuses `Local::Unenrolled` before its write. Whether the census entry names that standby, names another host or
 /// is absent, the shard reads unprotected and enrolls a standby on the census entry's host, or on the named standby
