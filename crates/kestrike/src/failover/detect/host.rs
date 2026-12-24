@@ -16,7 +16,6 @@
 //! - NAMED-TARGET: a nomination names a shard the last sync listed with this observer as standby, the `(g, owner, E)`
 //!   of that record and the owner's observation generation. A sync that adds or changes a target of an owner, or
 //!   moves a tracked peer to another partition, opens a newer generation for that peer, which clears its suspicion
-//!   and restarts its new-peer and holder grace, so evidence gathered before the change cannot nominate.
 //! - INDIRECT-QUORUM: every suspected peer is probed. A suspect is nominated only on DEAD votes of its current probe
 //!   cycle, each dated by the window its request was issued in and counted for `rounds` windows plus the jitter,
 //!   from at least `k >= 2` distinct partitions other than the
@@ -269,8 +268,13 @@ struct Watched {
     observed_at: u64,
     /// Healthy heartbeats of this boot sent with no outstanding work; each counts as progress.
     idle: u64,
-    /// Set by `sync` for a peer whose evidence the sync invalidates.
-    changed: bool,
+    opening: Option<Opening>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Opening {
+    Kept,
+    Anew,
 }
 
 impl Watched {
@@ -512,10 +516,8 @@ impl Watch {
 
     /// Tracks exactly the hosts other than this observer that `records` name as owner or standby, each in the
     /// partition `placement` names, keeps `placement` for prober attribution, and keeps as targets the records that
-    /// name this observer as standby. A tracked owner that gains or changes a target, or a tracked peer that changes
-    /// partition, opens a newer observation generation, which clears its suspicion and restarts its grace; a peer
-    /// holding a vote whose prober moved or left the placement starts a new probe cycle; a new peer starts in
-    /// new-peer grace at `now`.
+    /// name this observer as standby. A peer holding a vote whose prober moved or left the placement starts a new
+    /// probe cycle; a new peer starts in new-peer grace at `now`.
     ///
     /// # Errors
     ///
@@ -563,14 +565,26 @@ impl Watch {
             if kept.is_none()
                 && let Some(p) = self.peers.iter_mut().find(|p| p.host == r.owner)
             {
-                p.changed = true;
+                let rose = self.targets.iter().any(|t| {
+                    t.shard == r.shard
+                        && (t.target.generation, t.target.owner)
+                            == (target.generation, target.owner)
+                        && t.target.attempts < target.attempts
+                });
+                let opening = match rose {
+                    true => Opening::Kept,
+                    false => Opening::Anew,
+                };
+                p.opening = p.opening.max(Some(opening));
             }
         }
         std::mem::swap(&mut self.targets, &mut self.scratch);
         for i in 0..self.roster.len() {
             let (h, partition) = self.roster[i];
             if let Some(p) = self.peers.iter_mut().find(|p| p.host == h) {
-                p.changed |= p.partition != partition;
+                if p.partition != partition {
+                    p.opening = Some(Opening::Anew);
+                }
                 p.partition = partition;
                 continue;
             }
@@ -599,19 +613,22 @@ impl Watch {
                 vetoed: false,
                 observed_at: now,
                 idle: 0,
-                changed: false,
+                opening: None,
             });
         }
         for i in 0..self.peers.len() {
-            if !std::mem::take(&mut self.peers[i].changed) {
+            let Some(opening) = self.peers[i].opening.take() else {
                 continue;
-            }
+            };
             let generation = self.next();
             let p = &mut self.peers[i];
+            let opened = match opening {
+                Opening::Anew => self.detector.retrack(p.slot, generation, now),
+                Opening::Kept => self.detector.reattempt(p.slot, generation, now),
+            };
             // Invariant: `check` put `now` at or after every window close, and `next` is newer than every generation
             // issued, so the retrack cannot refuse.
-            self.detector
-                .retrack(p.slot, generation, now)
+            opened
                 .expect("watched peers stay tracked")
                 .expect("check bounded the time and the generation is newer");
             p.liveness = Liveness::Alive;
@@ -1071,8 +1088,6 @@ impl Watch {
                     target,
                 },
                 suspicion,
-                // The observation opened at or after the holder's tenure began, so the holder grace runs at least as
-                // long as the arbiter requires.
                 holder_since: peer.tracked_since(),
                 votes: &votes[..counted],
                 clock,

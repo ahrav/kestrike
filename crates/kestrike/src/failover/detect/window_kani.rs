@@ -73,6 +73,7 @@ mod verification {
             declared: kani::any(),
             declares: kani::any(),
             demoted: kani::any(),
+            carried: kani::any(),
             exit: kani::any(),
             suspicion: if kani::any() {
                 Some(any_suspicion())
