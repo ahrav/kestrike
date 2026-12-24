@@ -2315,16 +2315,17 @@ impl Gate {
             }
         }
         if self.seeded && self.halt.is_none() {
+            let engaged = self.engaged();
             let (compared, reason) = self.passing(observation);
             self.halt = reason;
-            let raised = compared
-                .checked_sub(1)
-                .and_then(|at| observation.shards.get(at));
-            let taken = raised.filter(|_| reason == Some(Reason::Takeover));
-            if let Some((fact, record)) = taken.and_then(|fact| Some((fact, fact.record?))) {
-                self.consume(fact.shard);
-                let tenure = (record.owner, record.generation, record.attempts);
-                self.owners.insert(fact.shard, tenure);
+            for fact in &observation.shards[..compared] {
+                let Some(record) = fact.record else { continue };
+                let read = engaged || self.kept.contains(&fact.shard);
+                if read && self.owners.contains_key(&fact.shard) {
+                    self.consume(fact.shard);
+                    let tenure = (record.owner, record.generation, record.attempts);
+                    self.owners.insert(fact.shard, tenure);
+                }
             }
         }
         let (state, reason) = match (self.halt, self.rebuilt) {

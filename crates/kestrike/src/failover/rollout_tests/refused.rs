@@ -540,3 +540,32 @@ fn a_refused_tick_latches_an_owner_change_ahead_of_the_store_alarm_as_a_fitting_
         assert_eq!(read(&shown), TAKEOVER, "refused {refused}");
     }
 }
+
+#[test]
+fn a_refused_tick_advances_the_baseline_of_a_record_it_compared_under_the_same_owner() {
+    for restarted in [true, false] {
+        let mut world = World::new();
+        let extra = crowd(&mut world);
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        tick(&mut gate, &mut world, vec![command]);
+        world.later(1);
+        world.omitted.clone_from(&extra);
+        if restarted {
+            world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+        }
+        let over = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&over), HELD, "restarted {restarted}");
+        world.omitted.clear();
+        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        world.later(1);
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        let halted = read(&listed) == TAKEOVER;
+        assert_eq!(halted, restarted, "restarted {restarted}: {listed:?}");
+        assert_eq!(gate.unreleased().count(), 1);
+    }
+}
