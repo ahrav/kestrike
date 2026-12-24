@@ -517,9 +517,9 @@ mod program {
     /// case's own, [`PROBE`], prints the C figure for a start's words, and
     /// the case holds it to `BufferConfig::validate` and to a figure worked
     /// by hand, for three sets: the scene's, whose pools fill nine pages
-    /// with no padding; pools given out of the order of their kinds that
-    /// the layout pads to three pages, where the sum of their bytes rounds
-    /// to two; and pools of the 1 GiB page.
+    /// with no padding; pools out of the order of their kinds that the
+    /// layout pads to three pages, where the sum of their bytes and their
+    /// layout in the words' order give two; and pools of the 1 GiB page.
     #[test]
     fn the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words() {
         let scene = Scene::made();
@@ -535,7 +535,7 @@ mod program {
         let names = names.split(' ').collect::<Vec<_>>();
         let words = scene.words(&scene.key);
         let sets = "2M 9 read-response:1x16384 packet-receive:1024x16384 packet-header:508x4096
-2M 3 packet-header:1x4096 packet-receive:1x2097152 read-response:1x4096
+2M 3 packet-receive:1x2097152 read-response:1x4096 packet-header:1x4096
 1G 2 reservation:1x1073741824 read-response:3x1048576";
         for set in sets.lines() {
             let pools = set.split(' ').collect::<Vec<_>>();
