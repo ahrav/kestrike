@@ -1258,14 +1258,14 @@ fn a_rollback_that_is_no_copy_of_the_replaced_gate_s_installs_on_the_gate_of_a_r
     };
     let mut world = solo();
     let mut gate = gate();
-    let first = tick(&mut gate, &mut world, vec![rollback(1, u64::MAX)]);
+    let first = tick(&mut gate, &mut world, vec![rollback(1, u64::MAX - 1)]);
     assert_eq!(first.decisions, [Decision::Accepted]);
     world.later(1);
     take(&mut world, 2);
     let halted = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(read(&halted), TAKEOVER);
     let rows = [
-        ("a renewed authorization", 1, u64::MAX - 1),
+        ("a renewed authorization", 1, u64::MAX),
         ("another release id", 2, u64::MAX),
     ];
     for (name, id, until_us) in rows {
@@ -2135,4 +2135,60 @@ fn a_logged_row_of_an_accounted_identity_with_another_digest_is_refused_conflict
         "the identity check answers ahead of the release check and keeps the gate's rows"
     );
     assert_eq!(reopened.halt(), Some(Reason::Takeover));
+}
+
+#[test]
+fn a_copy_of_a_rollback_under_an_authorization_that_a_renewal_replaced_installs_nothing() {
+    let rollback = |until_us: u64| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us,
+        },
+        release: release(1, NEW),
+    };
+    let granted = |gate: &Gate| gate.installed().map(|(_, held)| held.until_us);
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![rollback(1_000_000)]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    world.later(1);
+    let renewed = tick(&mut gate, &mut world, vec![rollback(2_000_000)]);
+    assert_eq!(renewed.decisions, [Decision::Accepted]);
+    assert_eq!(granted(&gate), Some(2_000_000));
+    world.later(1);
+    take(&mut world, 2);
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&halted), TAKEOVER);
+    world.later(1);
+    let copied = tick(&mut gate, &mut world, vec![rollback(1_000_000)]);
+    assert_eq!(copied.decisions, [Decision::Accepted]);
+    assert_eq!(read(&copied), TAKEOVER, "the copy leaves the newer halt");
+    assert_eq!(
+        granted(&gate),
+        Some(2_000_000),
+        "and the renewed authorization"
+    );
+
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    reopened.rebuild([], [], [], None, world.now_us).unwrap();
+    world.later(1);
+    let carried = tick(&mut reopened, &mut world, vec![rollback(1_000_000)]);
+    assert_eq!(carried.decisions, [Decision::Accepted]);
+    assert_eq!(
+        read(&carried),
+        TAKEOVER,
+        "the reopen's gate reads the copy so too"
+    );
+    world.later(1);
+    let later = tick(&mut reopened, &mut world, vec![rollback(3_000_000)]);
+    assert_eq!(later.decisions, [Decision::Accepted]);
+    assert_eq!(
+        reopened.halt(),
+        None,
+        "a renewal with a later expiry installs"
+    );
 }

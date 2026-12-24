@@ -1216,7 +1216,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   [RB-rollback](RB-rollback.md) step 2 alone governs; a renewal of the installed release admits nothing. A
   `Start` of an
   earlier color of the installed release, and a repeat of the installed release and authorization, read
-  `Accepted` and leave the installed authorization, so the hold stays. `moved` clears when another release id
+  `Accepted` and leave the installed authorization, so the hold stays. So does a `Start` or `Rollback` of the installed release for the installed color under an authorization that expires no later than the installed one: the gate takes it for a copy of an authorization that the installed one replaced, so the renewal that clears an `authorization` hold carries a later expiry than the authorization it replaces (`Gate::start_head`). `moved` clears when another release id
   replaces the canary's release, after an `Abandon` of the canary when it is still unreleased (step 7; until then
   the gate refuses the other release `busy`), or, for a resumed action whose record moved, by an `Abandon` of
   that action (step 7). A `moved` that stands because the tick holds no record of the canary's shard clears by

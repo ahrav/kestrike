@@ -448,7 +448,7 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     let mut world = solo();
     let extra = crowd_reported(&mut world);
     let mut gate = gate();
-    let first = tick(&mut gate, &mut world, vec![rollback(u64::MAX)]);
+    let first = tick(&mut gate, &mut world, vec![rollback(u64::MAX - 1)]);
     assert_eq!(first.decisions, [Decision::Accepted]);
     world.later(1);
     world.inputs.store_alarm = true;
@@ -458,14 +458,14 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     let mut reopened = Gate::succeeding(bounds(), &gate);
     reopened.rebuild([], [], [], None, 0).unwrap();
     world.later(1);
-    let fitting = tick(&mut reopened, &mut world, vec![rollback(u64::MAX)]);
+    let fitting = tick(&mut reopened, &mut world, vec![rollback(u64::MAX - 1)]);
     assert_eq!(
         (read(&fitting), fitting.decisions),
         (standing, vec![Decision::Accepted])
     );
     world.omitted.clone_from(&extra);
     world.later(1);
-    let commands = vec![rollback(u64::MAX), rollback(u64::MAX - 1)];
+    let commands = vec![rollback(u64::MAX - 1), rollback(u64::MAX)];
     let over = tick(&mut reopened, &mut world, commands);
     let refused = Decision::Refused(Reason::Inventory);
     assert_eq!(

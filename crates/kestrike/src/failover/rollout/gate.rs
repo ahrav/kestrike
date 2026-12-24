@@ -2886,9 +2886,8 @@ impl Gate {
                 let Some(at) = self.abandon_target(id) else {
                     return (Decision::Refused(Reason::Unknown), None);
                 };
-                let abandoned = |admitted: &&Admitted| {
-                    matches!(admitted.progress, Progress::Abandoned { .. })
-                };
+                let abandoned =
+                    |admitted: &&Admitted| matches!(admitted.progress, Progress::Abandoned { .. });
                 let full = self.actions.iter().filter(abandoned).count() >= MAX_HOSTS;
                 let admitted = &mut self.actions[at];
                 if admitted.progress == Progress::Unverified && full {
@@ -3229,13 +3228,20 @@ impl Gate {
                 let color = started.authorization.wave.color;
                 started.release.colors.iter().position(|&at| at == color)
             });
-        if installed.is_some_and(|at| order < at) {
+        let replaced = |held: &Release, granted: &Authorization| {
+            held == release
+                && granted.wave == authorization.wave
+                && authorization.until_us <= granted.until_us
+        };
+        let copied = (self.wave.as_ref())
+            .is_some_and(|started| replaced(&started.release, &started.authorization));
+        if installed.is_some_and(|at| order < at) || copied {
             return Head::Decided(Decision::Accepted);
         }
         let repeats = (self.carried()).is_some_and(|(held, granted)| {
             let color = granted.wave.color;
             let at = held.colors.iter().position(|&each| each == color);
-            held == release && (granted == authorization || at.is_some_and(|at| order < at))
+            replaced(held, granted) || (held == release && at.is_some_and(|at| order < at))
         });
         match repeats {
             true => Head::Decided(Decision::Accepted),

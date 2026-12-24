@@ -108,7 +108,7 @@
           "Two rollbacks read `Accepted` and change nothing, a latched halt included",
           "a repeat of the installed release under the installed authorization",
           "a rollback of an earlier color of the installed release",
-          "The gate of a reopened phase that carries a release under a halt answers a rollback that repeats the carried release and authorization, and a rollback of an earlier color of the carried release, the same way (`Gate::start_head`). An `Accepted` of any of the four shows no compatibility and no install."]},
+          "The gate of a reopened phase that carries a release under a halt answers a rollback that repeats the carried release and authorization, and a rollback of an earlier color of the carried release, the same way (`Gate::start_head`). An `Accepted` of any of the four shows no compatibility and no install. A rollback of the installed or the carried release for the same color, under an authorization that expires no later than the one the gate holds, reads `Accepted` the same way: the gate takes it for a copy of an authorization that the held one replaced. So a renewal that is to install, and to clear a halt, carries a later expiry than the authorization it replaces (`Gate::start_head`)."]},
   {"case": "a_committed_rollback_proves_what_the_gate_checks_and_names_the_accepted_commands_that_keep_a_halt",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "2"}, {"after": "**Target proof:**"}, {"before": "- **Action:**"}],
@@ -1027,5 +1027,8 @@
    "region": [{"written": true}],
    "in": ["keeps the earlier reader until no reconciler executable that a zone's deployment can start seals its schema and",
           "the evaluator has read each status sealed in it or that status is discarded on record"],
-   "out": ["until no reconciler seals its schema", "waits for collection"]}
+   "out": ["until no reconciler seals its schema", "waits for collection"]},
+  {"case": "a_committed_copy_of_a_replaced_authorization_installs_nothing", "document": "docs/runbooks/failover/RB-rollback.md", "region": [{"section": "## What the code does"}], "in": ["A rollback of the installed or the carried release for the same color, under an authorization that expires no later than the one the gate holds, reads `Accepted` the same way: the gate takes it for a copy of an authorization that the held one replaced.", "So a renewal that is to install, and to clear a halt, carries a later expiry than the authorization it replaces (`Gate::start_head`)."]},
+  {"case": "a_committed_copy_of_a_replaced_authorization_installs_nothing", "document": "docs/runbooks/failover/RB-wave.md", "region": [{"step": "4", "field": "Action"}], "in": ["So does a `Start` or `Rollback` of the installed release for the installed color under an authorization that expires no later than the installed one: the gate takes it for a copy of an authorization that the installed one replaced, so the renewal that clears an `authorization` hold carries a later expiry than the authorization it replaces (`Gate::start_head`)."]},
+  {"case": "a_committed_copy_of_a_replaced_authorization_installs_nothing", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "    fn start_head("}, {"before": "\n    fn start(\n"}], "in": ["&& authorization.until_us <= granted.until_us", "if installed.is_some_and(|at| order < at) || copied {", "replaced(held, granted) || (held == release && at.is_some_and(|at| order < at))"]}
 ]}
