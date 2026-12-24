@@ -664,6 +664,11 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         let read = Stored::read(&failures, &name)?.ok_or_else(|| unrecorded(&name))?;
         stored.push((name.into_owned(), read));
     }
+    if stored.is_empty() {
+        still(base, OsStr::new("failures"), &failures, || {
+            "failures gives another entry than the directory the repair listed".into()
+        })?;
+    }
     within(bounded(
         keys.keys().chain(stored.iter().map(|(_, read)| &read.key)),
     ))?;
@@ -1898,8 +1903,14 @@ impl Session<'_> {
             let Some(known) = known.flatten() else {
                 continue;
             };
-            if let Found::Directory(_) = run.found(&known).map_err(held)? {
-                directories.push(name);
+            match run.found(&known).map_err(held)? {
+                Found::Directory(_) => directories.push(name),
+                Found::Other => {}
+                Found::Vacant => {
+                    return Err(Error::Held(format!(
+                        "runs/{number}/{text} left its name behind the run directory's listing"
+                    )));
+                }
             }
         }
         directories.sort();
@@ -1908,13 +1919,15 @@ impl Session<'_> {
             let failure = failure.under(self.root, &["runs", &number]);
             self.drained(&origin, &failure, pen.filter(|_| same))?;
         }
-        Ok(())
+        standing_under(self.root, &["runs", &number], &run)
     }
 
-    /// Files `failure` under the root while its directory holds a
-    /// failure's file, once per failing input, and returns the first
-    /// filing. A filing under [`OTHER`] that left its files in place
-    /// ends it.
+    /// Files `failure` under the root once for each failing input while
+    /// its directory holds a failure's file, and returns the first
+    /// filing. The loop ends at a filing under [`OTHER`] that left its
+    /// files in place. At a directory that holds no failure's file, the
+    /// loop ends once [`Failure::standing`] finds the directory at its
+    /// name.
     pub(super) fn drained(
         &self,
         origin: &Origin<'_>,
@@ -1922,7 +1935,11 @@ impl Session<'_> {
         pen: Option<(&Arc<Pen>, &Slot)>,
     ) -> Result<Option<Filed>, Error> {
         let mut first = None;
-        while failing(&failure.artifacts)? {
+        loop {
+            if !failing(&failure.artifacts)? {
+                failure.standing()?;
+                break;
+            }
             let filed = self.intake(&self.base(), origin, failure, pen)?;
             self.settled()?;
             let left = filed.key == OTHER && filed.rerun.is_none();

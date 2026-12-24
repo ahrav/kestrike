@@ -2436,6 +2436,108 @@ fn a_start_files_no_directory_whose_handoff_the_killed_run_refused() {
     assert_eq!(names(&aside.join("w0")), ["first-failure.claim"]);
 }
 
+#[test]
+fn a_start_holds_where_a_killed_run_s_empty_listing_is_of_a_directory_that_left_its_name() {
+    use crate::step::Step;
+    for (displaced, reason) in [
+        ("moved", Some("runs/0 gives another entry")),
+        ("exchanged", Some("w0 left its name")),
+        ("vacant", Some("runs/0/w0 left its name")),
+        ("absent", None),
+    ] {
+        let _processes = processes();
+        let case = Case::new();
+        let plan = plan(&case, 1);
+        let worker = worker(&case, "worker.sh", PASSING, COPYING);
+        let locked = claim(&plan.root).unwrap();
+        let killed = started(&plan, &worker, PEN, &locked).unwrap();
+        let claim = [("first-failure.claim", "a claim\n")];
+        let (run, aside) = (killed.directory.clone(), case.root.join("aside"));
+        let full = match displaced {
+            "exchanged" => {
+                left(&killed, "w0", &[]);
+                left_at(&case.root.join("full"), &claim)
+            }
+            _ => left(&killed, "w0", &claim),
+        };
+        drop(killed);
+        let next = opened(&plan, &worker, PEN, &locked).unwrap();
+        let before = read(&plan.root).unwrap().unwrap();
+        let kept = match displaced {
+            "vacant" => aside.clone(),
+            _ => run.join("w0"),
+        };
+        let (from, mut stage) = (run.clone(), 0);
+        let observe = move |step| match (displaced, stage, step) {
+            ("moved", 0, Step::List) => {
+                stage = 1;
+                std::fs::rename(&from, &aside).unwrap();
+                std::fs::create_dir(&from).unwrap();
+                std::fs::rename(aside.join("w0"), from.join("w0")).unwrap();
+            }
+            ("exchanged", 0, Step::Check) | ("exchanged", 1, Step::Open) => stage += 1,
+            ("exchanged", 2, _) => {
+                stage = 3;
+                std::fs::rename(from.join("w0"), &aside).unwrap();
+                std::fs::rename(&full, from.join("w0")).unwrap();
+            }
+            ("vacant", 0, Step::Check) => {
+                stage = 1;
+                std::fs::rename(from.join("w0"), &aside).unwrap();
+            }
+            _ => {}
+        };
+        if displaced == "absent" {
+            std::fs::remove_dir_all(&run).unwrap();
+        }
+        let advanced = crate::store::fixture::observed(observe, || next.advance(None));
+        let Some(reason) = reason else {
+            advanced.unwrap();
+            assert_eq!(read(&plan.root).unwrap().unwrap().next, 2);
+            continue;
+        };
+        assert!(
+            matches!(&advanced, Err(Error::Held(text)) if text.contains(reason)),
+            "{displaced}: {advanced:?}"
+        );
+        assert_eq!(read(&plan.root).unwrap().unwrap(), before, "{displaced}");
+        assert_eq!(before.last.as_ref().map(|last| last.run), Some(0));
+        assert_eq!(names(&kept), ["first-failure.claim"]);
+        assert!(findings(&plan.root).is_empty(), "{displaced}");
+    }
+}
+
+#[test]
+fn a_repair_holds_where_failures_left_its_name_behind_an_empty_or_staged_only_listing() {
+    use crate::step::Step;
+    for staged in [false, true] {
+        session!(case, plan, worker, session);
+        let (failures, away) = (plan.root.join("failures"), case.root.join("away"));
+        let other = case.root.join("other");
+        recorded_at(&other, "a claim");
+        std::fs::create_dir(&failures).unwrap();
+        if staged {
+            std::fs::create_dir(failures.join("staged.tmp")).unwrap();
+        }
+        let mut keys = BTreeMap::new();
+        repaired(session.root, &mut keys).unwrap();
+        let mut listing = true;
+        let observe = move |step| {
+            if step == Step::List && std::mem::take(&mut listing) {
+                std::fs::rename(&failures, &away).unwrap();
+                std::fs::rename(other.join("failures"), &failures).unwrap();
+            }
+        };
+        let held = crate::store::fixture::observed(observe, || repaired(session.root, &mut keys));
+        assert!(
+            matches!(&held, Err(Error::Held(text)) if text.contains("the repair listed")),
+            "{staged}: {held:?}"
+        );
+        assert!(keys.is_empty(), "{staged}: {keys:?}");
+        assert!(findings(&plan.root).is_empty(), "{staged}");
+    }
+}
+
 /// Opening a FIFO read-only in blocking mode waits for a writer. If
 /// intake stalls there, opening and dropping the writer lets intake
 /// observe EOF and the test join its thread. Following a claim symlink
