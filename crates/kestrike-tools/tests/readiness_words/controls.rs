@@ -464,6 +464,33 @@ fn a_field_ends_at_text_left_of_its_item_behind_a_nested_block_that_closed() {
     );
 }
 
+/// A page ends a paragraph at a quote mark that stands alone or ahead of a heading or a thematic
+/// break, and reads a hashtag and a run of seven `#` as a paragraph's text.
+#[test]
+fn a_field_ends_at_text_left_of_its_item_where_the_line_above_leaves_no_paragraph_open() {
+    let page = |line: &str| {
+        format!(
+            "### Step 3: Watch\n- **Action:** read the gate\n{line}\nThe order stands here.\n- \
+             **Evidence:** the tick.\n"
+        )
+    };
+    let action = |page: &str| text(cut_all(page, &[field("3", "Action")]));
+    for line in ["  > # Order", "  >", "  > ***", "  > - # Order"] {
+        assert_eq!(
+            action(&page(line)),
+            format!("read the gate {}", line.trim()),
+            "the line {line:?} leaves no paragraph open"
+        );
+    }
+    for line in ["  #tick each time.", "  ####### Order", "  > #tick"] {
+        assert_eq!(
+            action(&page(line)),
+            format!("read the gate {} The order stands here.", line.trim()),
+            "the line {line:?} is a paragraph's text"
+        );
+    }
+}
+
 #[test]
 fn a_section_runs_from_its_heading_line_to_the_next_line_that_opens_with_two_hashes() {
     let section = |heading: &str| Cut::Section(heading.to_owned());
