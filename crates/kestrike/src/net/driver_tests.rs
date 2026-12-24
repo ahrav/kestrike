@@ -1,6 +1,6 @@
 //! The request driver over the simulated link against the simulated owner.
 //!
-//! Every case turns one [`Driver`] over a [`LinkEnd`], which the driver reaches as its transport parameter alone, beside an owner started from a fixed boot nonce, in rounds of 100 microseconds of simulated time. The scenario holds the first obligation: a put, a get of the exact bytes, a miss and an acknowledged invalidate, with equal delivery logs for equal seeds. The endings table holds the second: each operation under each way a request can end writes one terminal by the first turn at or after its deadline. The unsettled-put rows hold the third. The late-return case runs the scenario's put and get over a link that returns a source buffer only behind its fragment's receipt, beside a control whose link returns each at delivery.
+//! Every case turns one [`Driver`] over a [`LinkEnd`], which the driver reaches as its transport parameter alone, beside an owner started from a fixed boot nonce, in rounds of 100 microseconds of simulated time. The scenario holds the first obligation: a put, a get of the exact bytes, a miss and an acknowledged invalidate, with equal delivery logs for equal seeds. The endings table holds the second: each operation under each way a request can end writes one terminal by the first turn at or after its deadline. The unsettled-put rows hold the third. The late-return case runs the scenario's put and get over a link that returns a source buffer only behind its fragment's receipt, beside a control whose link returns each at delivery. The two send-ahead cases hold a put's fragments to the datagrams behind its PREPARE: the owner acknowledges them in the round of its READY, and a put whose READY the link lost publishes by that ACK.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -1122,6 +1122,75 @@ fn the_scenario_runs_over_the_link_and_equal_seeds_give_equal_delivery_logs() {
 fn negative_control_a_copy_out_that_drops_the_last_fragment_fails_the_byte_comparison() {
     let _planted = plant(Plant::LastFragmentDropped);
     run(SEEDS[0]);
+}
+
+/// The rounds, counted from a put's submit, behind which the owner's first READY and its first ACK of the put's key stood on the link toward the driver, and the rounds to the put's terminal; the put is of `len` bytes, under a link that loses the owner's first READY where `ready_lost`.
+fn put_replies(len: usize, ready_lost: bool) -> (Option<u64>, Option<u64>, u64, Terminal) {
+    let mut read = None;
+    scene(SEEDS[0], |mut scene| {
+        scene.open(1);
+        if ready_lost {
+            let lost = Rule::new(Selector::Kind(Kind::PutReady), Effect::Drop).window(0, 1);
+            let chain =
+                Chain::new(vec![lost], &[], &MANIFEST).expect("a chain within the manifest");
+            scene.net.borrow_mut().set_rules(chain);
+        }
+        let object = payload(len, 61);
+        let put = Request::Put {
+            version: CacheVersion(7),
+            metadata_len: 0,
+            body_len: len as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(9), put, &object, 5_000_000);
+        let (mut ready, mut ack) = (None, None);
+        for round in 1..=100u64 {
+            scene.round();
+            let mut seen = Vec::new();
+            sent_by_the_owner(&scene, &mut seen);
+            for header in seen.iter().filter(|header| header.key == key(9)) {
+                match header.kind {
+                    Kind::PutReady => ready = ready.or(Some(round)),
+                    Kind::PutAck => ack = ack.or(Some(round)),
+                    _ => {}
+                }
+            }
+            if let Taken::Done(terminal) = scene.take(id) {
+                read = Some((ready, ack, round, terminal));
+                break;
+            }
+        }
+        scene.drain();
+    });
+    read.expect("the put ends within 100 rounds")
+}
+
+/// A put sends its fragments beside its PREPARE: the owner's first ACK of them stands on the link in the round of its READY, since the DATA reached the owner in the datagrams behind the PREPARE, and the put publishes. A driver that supplied its fragments only behind the READY it read has the owner's ACK two rounds behind the READY, one round to read the READY and one to send the DATA, and fails here.
+#[test]
+fn a_put_s_fragments_leave_beside_its_prepare_and_are_acknowledged_in_the_round_of_its_ready() {
+    let (ready, ack, _, terminal) = put_replies(2 * FRAGMENT_LEN as usize, false);
+    assert_eq!(terminal.outcome, Outcome::Published);
+    assert!(ready.is_some(), "the owner sent its READY");
+    assert_eq!(
+        ack, ready,
+        "the ACK of the fragments sent beside the PREPARE stands in the READY's round"
+    );
+}
+
+/// A put whose READY the link lost goes on at the ACK of the fragments it sent beside its PREPARE and publishes ahead of its PREPARE's resend, three milliseconds or thirty rounds behind the PREPARE under the fixtures' upload. A driver that waited for a READY ends this put behind that resend, later than thirty rounds, and fails here.
+#[test]
+fn a_put_whose_ready_was_lost_publishes_by_the_ack_of_the_fragments_it_sent_ahead() {
+    let (ready, ack, rounds, terminal) = put_replies(2 * FRAGMENT_LEN as usize, true);
+    assert_eq!(terminal.outcome, Outcome::Published);
+    assert!(
+        rounds < 30,
+        "the put ended in {rounds} rounds, ahead of its PREPARE's resend"
+    );
+    assert!(ack.is_some(), "the owner acknowledged the fragments");
+    assert_eq!(
+        ready, None,
+        "the link lost the one READY, and the put ended ahead of a second"
+    );
 }
 
 /// Rounds the late-return script's link withholds the source buffers of fragments the receipt has passed, and rounds it withholds the last of them past the put's terminal: longer than the fixtures' upload retry interval, so the first wait spans a resend by the engine.

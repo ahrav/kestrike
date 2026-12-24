@@ -639,7 +639,7 @@ impl Operation {
         replied
     }
 
-    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
+    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer; a put declares its lengths once the owner's authority arrived, asks the engine to send ahead of the owner's READY, and then copies its fragments, in order, into the source slots the engine has free and takes; a sent invalidate has nothing to move.
     fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
         match &mut self.engine {
@@ -705,9 +705,11 @@ impl Operation {
                 if (client.prepare(*id, metadata_len, body_len, ttl_ms)).is_err() {
                     return None;
                 }
+                // A put holds its whole object from its submit, so it sends ahead: the engine takes the fragments below the grant it expects of the owner's READY, and they leave beside the PREPARE. The call sets that grant while the put waits for its READY and changes nothing behind it.
+                client.send_ahead(*id);
                 let total = u64::from(metadata_len) + u64::from(body_len);
                 let count = FragmentGeometry::fragments(total);
-                // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and the next turn offers it again.
+                // One copy a fragment, into a source slot. Ahead of the owner's READY the engine takes the fragments below the grant it expects of that READY, and every other fragment once the READY arrived, into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and the next turn offers it again.
                 while u64::from(*supplied) < count {
                     let range = FragmentGeometry::fragment(*supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];

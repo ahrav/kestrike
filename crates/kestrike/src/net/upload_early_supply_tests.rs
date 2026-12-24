@@ -1,6 +1,7 @@
 //! `supply` in every phase of an upload before READY.
 //!
-//! Input before READY copies nothing.
+//! Input before READY copies nothing, for an upload whose caller did not ask it to send ahead; the
+//! cases behind [`sent`] hold one that asked.
 //!
 //! The scenario drives one upload core over a client namespace with no network. The upload is a
 //! three-fragment object, and the core has three source slots, so every fragment has a free slot in
@@ -20,6 +21,13 @@
 //! - The counterpart plays the same phases and supplies nothing before READY. It shows the same frames in
 //!   every phase and the same supplies, slots and DATA after READY, so the refused supplies left nothing
 //!   behind.
+//! - Sending ahead ([`UploadCore::send_ahead`]): the plays of [`sent`] prepare an upload of whole
+//!   fragments under the session's window of four, with or without the call, supply every fragment and
+//!   then take scripted replies at scripted times. They show that the fragments below the expected
+//!   grant leave beside the PREPARE and beside its resend, that a READY no ACK follows resends them one
+//!   answer time later, that a READY with a narrower grant holds the fragments past it for the ACK that
+//!   grants them, and that an ACK ahead of the READY stands for it, each beside the upload that did not
+//!   ask or the reply that changes the reading.
 //!
 //! Each test gathers its observations into plain values inside `played`, which drops the core, the
 //! namespace and the arena before it returns, and asserts afterwards, so a failed check ends in libtest's
@@ -362,5 +370,259 @@ fn an_upload_that_supplies_only_after_ready_reads_the_same_in_every_phase() {
         last,
         &after_ready(),
         "the supplies after READY without earlier input"
+    );
+}
+
+/// One input of a play behind `prepare`: its time, and the owner's reply taken there, by kind, receipt
+/// base and grant, or none.
+type Input = (u64, Option<(Kind, u32, u32)>);
+
+/// What an upload showed behind one input: whether the core took the input's reply, the control frames
+/// the tick and the poll behind it staged, the fragments the DATA round behind them staged, and the
+/// receipt base and the grant the core then held for the upload.
+#[derive(Debug, PartialEq, Eq)]
+struct Shown {
+    took: Option<bool>,
+    staged: Vec<Kind>,
+    data: Vec<u32>,
+    base: u32,
+    grant: u32,
+}
+
+/// [`Shown`] from its five members in order.
+fn shown(took: Option<bool>, staged: &[Kind], data: &[u32], base: u32, grant: u32) -> Shown {
+    Shown {
+        took,
+        staged: staged.to_vec(),
+        data: data.to_vec(),
+        base,
+        grant,
+    }
+}
+
+/// Plays an upload of `fragments` whole fragments, with a source slot for each, under [`SESSION`] and
+/// its window of four: BEGIN sent at [`BEGIN_SENT`], AUTHORITY taken at [`AUTHORITY`], then `prepare`,
+/// with `ahead` the call of `send_ahead`, and a supply of every fragment in order. Returns each supply's
+/// result and what each of `inputs` showed.
+fn sent(
+    fragments: u32,
+    ahead: bool,
+    inputs: &[Input],
+) -> (Vec<Result<usize, SupplyRefused>>, Vec<Shown>) {
+    let object = payload(fragments as usize * FRAGMENT, 31);
+    let shared = arena(fragments);
+    let mut budget = EngineBudget::new(1 << 20);
+    let slots = sources(&shared, fragments, &mut budget).unwrap();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests =
+        ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let config = UploadConfig {
+        retry_us: RETRY_US,
+        attempts: 3,
+    };
+    let mut core = UploadCore::new(config, slots, &mut requests, &mut budget).unwrap();
+    let id = core
+        .put(
+            &mut requests,
+            SESSION,
+            key(7),
+            CacheVersion(0),
+            BEGIN_SENT,
+            1_000_000,
+        )
+        .unwrap();
+    core.poll(&mut requests, BEGIN_SENT, 8, |_, _| true);
+    let authority = reply(id, &requests, Kind::PutAuthority, |_| {});
+    assert!(
+        core.receive(&mut requests, SESSION, &authority, AUTHORITY),
+        "premise: the AUTHORITY is taken"
+    );
+    core.prepare(&mut requests, id, 0, object.len() as u32, TTL_MS)
+        .expect("premise: the upload takes its lengths behind the AUTHORITY");
+    if ahead {
+        assert!(
+            core.send_ahead(&mut requests, id),
+            "premise: a prepared upload takes the call"
+        );
+    }
+    let supplied = (0..fragments)
+        .map(|index| {
+            let at = index as usize * FRAGMENT;
+            core.supply(&mut requests, id, index, &object[at..at + FRAGMENT])
+        })
+        .collect();
+    let mut seen = Vec::new();
+    for &(now_us, input) in inputs {
+        let took = input.map(|(kind, base, grant)| {
+            let frame = reply(id, &requests, kind, |reply| {
+                reply.index = base;
+                reply.grant = grant;
+            });
+            core.receive(&mut requests, SESSION, &frame, now_us)
+        });
+        core.tick(&mut requests, now_us);
+        let mut staged = Vec::new();
+        core.poll(&mut requests, now_us, 8, |_, header| {
+            staged.push(header.kind);
+            true
+        });
+        let mut data = Vec::new();
+        core.data(&mut requests, 8, |_, header, _, _| {
+            data.push(header.index);
+            true
+        });
+        let (_, base, grant) = core.receipt(&requests, id).expect("the live upload");
+        seen.push(Shown {
+            took,
+            staged,
+            data,
+            base,
+            grant,
+        });
+    }
+    (supplied, seen)
+}
+
+/// The lengths a taken supply of each of three whole fragments returns.
+const TAKEN: [Result<usize, SupplyRefused>; 3] = [Ok(FRAGMENT), Ok(FRAGMENT), Ok(FRAGMENT)];
+
+/// An upload that sends ahead takes its fragments behind `prepare`, and their DATA leaves in the round
+/// that stages the PREPARE, behind it, with no READY read; the PREPARE's resend carries them again. The
+/// same play without the call supplies nothing and stages the PREPARE alone, twice. A core that staged
+/// no DATA ahead of READY for the upload that asked, or some for the one that did not, fails here.
+#[test]
+fn an_upload_that_sends_ahead_sends_its_data_beside_the_prepare_and_one_that_does_not_sends_none() {
+    let inputs = [
+        (PREPARE_SENT, None),
+        (PREPARE_UNANSWERED, None),
+        (PREPARE_RESENT, None),
+        (RESEND_UNANSWERED, None),
+    ];
+    let prepare = [Kind::PutPrepare];
+    let (supplied, seen) = sent(3, true, &inputs);
+    assert_eq!(supplied, TAKEN, "the fragments below the expected grant");
+    assert_eq!(
+        seen,
+        [
+            shown(None, &prepare, &[0, 1, 2], 0, 3),
+            shown(None, &[], &[], 0, 3),
+            shown(None, &prepare, &[0, 1, 2], 0, 3),
+            shown(None, &[], &[], 0, 3),
+        ],
+        "the DATA leaves beside the PREPARE and again beside its resend"
+    );
+    let (supplied, seen) = sent(3, false, &inputs);
+    assert_eq!(supplied, [Err(SupplyRefused::NotReady); 3]);
+    assert_eq!(
+        seen,
+        [
+            shown(None, &prepare, &[], 0, 0),
+            shown(None, &[], &[], 0, 0),
+            shown(None, &prepare, &[], 0, 0),
+            shown(None, &[], &[], 0, 0),
+        ],
+        "an upload that did not ask sends its PREPARE alone"
+    );
+}
+
+/// A READY that finds fragments sent ahead and no receipt past them leaves nothing due for one answer
+/// time, the ten microseconds from the BEGIN to its AUTHORITY, and at that time the PREPARE and the
+/// fragments are due again: an owner whose attempt was not ready when they reached it dropped them, and
+/// its READY says so by the ACK that does not follow. An ACK inside that time restores the retry to
+/// `retry_us` behind it. A core that waited `retry_us` behind the lone READY, or that resent beside an
+/// ACK that passed the base, fails here.
+#[test]
+fn a_ready_no_ack_follows_resends_one_answer_time_later_and_an_ack_restores_the_retry() {
+    let answer_us = AUTHORITY - BEGIN_SENT;
+    let (at, ready) = (PREPARE_UNANSWERED, Some((Kind::PutReady, 0, 3)));
+    let lone = [
+        (PREPARE_SENT, None),
+        (at, ready),
+        (at + answer_us - 1, None),
+        (at + answer_us, None),
+    ];
+    let (_, seen) = sent(3, true, &lone);
+    assert_eq!(
+        seen[1..],
+        [
+            shown(Some(true), &[], &[], 0, 3),
+            shown(None, &[], &[], 0, 3),
+            shown(None, &[Kind::PutPrepare], &[0, 1, 2], 0, 3),
+        ],
+        "one answer time behind a READY with no ACK the fragments leave again"
+    );
+    let acked = [
+        (PREPARE_SENT, None),
+        (at, ready),
+        (at + 1, Some((Kind::PutAck, 1, 3))),
+        (at + answer_us, None),
+        (at + RETRY_US, None),
+        (at + 1 + RETRY_US, None),
+    ];
+    let (_, seen) = sent(3, true, &acked);
+    assert_eq!(
+        seen[1..],
+        [
+            shown(Some(true), &[], &[], 0, 3),
+            shown(Some(true), &[], &[], 1, 3),
+            shown(None, &[], &[], 1, 3),
+            shown(None, &[], &[], 1, 3),
+            shown(None, &[Kind::PutPrepare], &[1, 2], 1, 3),
+        ],
+        "an ACK that passes the base restores the retry to `retry_us` behind it"
+    );
+}
+
+/// Ahead of READY an upload takes the fragments below the session's window of four and no other, and
+/// sends them beside the PREPARE. A READY that grants two leaves fragments 2 and 3 due, to leave once
+/// an ACK grants them, and sends none of them again at once. A core that expected the whole fragment
+/// count, or that left a fragment the owner dropped for its grant marked as sent, fails here.
+#[test]
+fn the_expected_grant_is_the_session_s_window_and_a_narrower_ready_holds_the_rest_for_its_ack() {
+    let at = PREPARE_UNANSWERED;
+    let inputs = [
+        (PREPARE_SENT, None),
+        (at, Some((Kind::PutReady, 0, 2))),
+        (at + 1, Some((Kind::PutAck, 2, 4))),
+    ];
+    let (supplied, seen) = sent(6, true, &inputs);
+    let refused = Err(SupplyRefused::NotReady);
+    assert_eq!(
+        supplied,
+        [TAKEN[0], TAKEN[0], TAKEN[0], TAKEN[0], refused, refused],
+        "the window's four fragments are taken ahead of READY and the two past it are not"
+    );
+    assert_eq!(
+        seen,
+        [
+            shown(None, &[Kind::PutPrepare], &[0, 1, 2, 3], 0, 4),
+            shown(Some(true), &[], &[], 0, 2),
+            shown(Some(true), &[], &[2, 3], 2, 4),
+        ],
+        "the READY's grant of two holds fragments 2 and 3, and the ACK that grants them sends them"
+    );
+}
+
+/// An ACK that reaches an upload that sent ahead and still stands in `Prepared` is taken as the READY
+/// it follows, with its receipt and its grant, so an upload whose READY the network lost goes on at the
+/// ACK of the fragments it sent beside the PREPARE. An upload that sent nothing ahead drops an ACK in
+/// `Prepared`. A core that dropped the first ACK, or took the second, fails here.
+#[test]
+fn an_ack_ahead_of_the_ready_stands_for_it_where_the_upload_sent_ahead() {
+    let inputs = [
+        (PREPARE_SENT, None),
+        (PREPARE_UNANSWERED, Some((Kind::PutAck, 4, 6))),
+    ];
+    let (_, seen) = sent(6, true, &inputs);
+    assert_eq!(
+        seen[1],
+        shown(Some(true), &[], &[], 4, 6),
+        "the ACK passes the four fragments sent ahead and grants the rest"
+    );
+    let (_, seen) = sent(6, false, &inputs);
+    assert_eq!(
+        seen[1],
+        shown(Some(false), &[], &[], 0, 0),
+        "an upload that sent nothing ahead takes no ACK ahead of its READY"
     );
 }

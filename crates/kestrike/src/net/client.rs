@@ -619,6 +619,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             .prepare(&mut self.requests, id, metadata_len, body_len, ttl_ms)
     }
 
+    /// Lets prepared upload `id` take and send fragments ahead of the owner's READY, as [`UploadCore::send_ahead`] states; a caller that never asks sends no PUT DATA ahead of READY.
+    pub fn send_ahead(&mut self, id: RequestId) -> bool {
+        self.upload.send_ahead(&mut self.requests, id)
+    }
+
     pub fn supply(
         &mut self,
         id: RequestId,
