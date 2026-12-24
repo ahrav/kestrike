@@ -6018,6 +6018,7 @@ fn cited_alone(source: &Path, name: &str) -> Result<bool, crate::selector::Error
 
 fn defines(path: &Path, name: &str) -> bool {
     let text = super::read(path).expect("the source reads");
+    assert!(text.len() <= super::CITED_BYTES, "{}", path.display());
     let tokens = super::tokens_of(path, &text).expect("the source tokenizes");
     let all = tokens.entries();
     (0..all.len()).any(|at| {
