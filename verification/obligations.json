@@ -26577,6 +26577,7 @@
         "failover::zone_loop::tests::survey::the_plans_refused_ends_leave_out_a_stuck_entry_whose_end_has_an_instance_to_bind",
         "failover::zone_loop::tests::turns::three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn",
         "failover::zone_loop::tests::turns::an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_release",
+        "failover::zone_loop::tests::turns::an_attach_step_whose_listing_fails_leaves_the_release_of_the_same_call_unlisted",
         "failover::zone_loop::tests::turns::five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_two_calls_a_tick",
         "failover::zone_loop::tests::turns::five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_one_call_a_tick",
         "failover::zone_loop::tests::turns::two_fresh_needs_that_retry_with_no_unit_leave_a_listed_detach_its_turn_at_two_calls_a_tick",
