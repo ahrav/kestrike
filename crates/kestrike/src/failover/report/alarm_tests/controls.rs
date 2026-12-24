@@ -420,6 +420,11 @@ pub(crate) fn quorum_unreachable() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+/// One shard whose named standby no accepted report shows waiting, and none.
+pub(crate) fn standby_silent() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One lost active volume, and none.
 pub(crate) fn volume_lost() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -799,7 +804,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 76] = [
+    let rows: [(&'static str, Build); 78] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1122,6 +1127,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             }
             steps
         }),
+        ("status_late", |row, f| {
+            let window = row["window"]["us"].as_u64().unwrap();
+            let mut steps = zones(2, |_, _| {});
+            let silent = window / STEP - 1 + u64::from(f);
+            steps.extend((0..silent).map(|_| Step::Tick));
+            steps.extend(zones(1, |_, z| z.tick = 3));
+            steps
+        }),
         ("budget_attempts", |row, f| {
             let attempts = budget_attempts().pick(f);
             zones(span(row), |_, z| z.budgets.attempts = attempts)
@@ -1215,6 +1228,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 z.standby[slot(STANDBYS, Standby::Enrolling)] = 1;
                 z.enrolling_past = past;
+            })
+        }),
+        ("standby_silent", |row, f| {
+            let silent = standby_silent().pick(f);
+            let at = Blocker::StandbySilent.position();
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances) = (true, true);
+                z.blockers[at] = silent
             })
         }),
         ("retirement_parked_fresh", |row, f| {
