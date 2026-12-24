@@ -64,6 +64,63 @@ pub(crate) fn uptime(text: &str) -> Option<Duration> {
     Some(Duration::new(whole.parse().ok()?, cents * 10_000_000))
 }
 
+pub(crate) fn occupied(directory: &Path) -> bool {
+    occupied_in(Path::new("/proc"), directory)
+}
+
+/// `occupied_in` returns whether a numbered entry of `table` holds a `cwd` link to `directory`.
+/// It follows a link only where the link's text is the canonical path of `directory`, and
+/// counts the link where it leads to the device and inode of `directory`. `occupied_in` skips
+/// the entry when `read_link` returns `NotFound`, `ESRCH`, `PermissionDenied`, or
+/// `ENAMETOOLONG`.
+///
+/// # Panics
+///
+/// `occupied_in` panics if metadata lookup or canonicalization fails for `directory`, if opening
+/// `table` fails, or if iteration yields an entry error. It panics on every other `read_link`
+/// error, and on a metadata error other than `NotFound` and `ESRCH` for a followed link.
+pub(crate) fn occupied_in(table: &Path, directory: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let place = |path: &Path| fs::metadata(path).map(|found| (found.dev(), found.ino()));
+    let here = place(directory).expect("the directory");
+    let named = fs::canonicalize(directory).expect("the directory's path");
+    let ended = |error: &io::Error| {
+        error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+    };
+    let within = |id: u32| {
+        let link = table.join(id.to_string()).join("cwd");
+        match fs::read_link(&link) {
+            Ok(text) if text == named => {}
+            Ok(_) => return false,
+            Err(error) if ended(&error) => return false,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return false,
+            Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => return false,
+            Err(error) => panic!("the working directory of process {id}: {error}"),
+        }
+        match place(&link) {
+            Ok(there) => there == here,
+            Err(error) if ended(&error) => false,
+            Err(error) => panic!("the working directory of process {id}: {error}"),
+        }
+    };
+    let listed = fs::read_dir(table).expect("the process table");
+    let mut ids = listed.filter_map(|entry| {
+        let name = entry.expect("the process table").file_name();
+        name.to_str()?.parse::<u32>().ok()
+    });
+    ids.any(within)
+}
+
+/// `vacated` checks `occupied(directory)` once more after polling stops, so it can report a
+/// directory that emptied after the 30 s cutoff.
+pub(crate) fn vacated(directory: &Path) -> bool {
+    let cutoff = Instant::now() + Duration::from_secs(30);
+    while occupied(directory) && Instant::now() < cutoff {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    !occupied(directory)
+}
+
 /// `alone` returns true in the process that runs the case `name` of `module` alone, and starts that
 /// process otherwise. A case runs its body in a process with one thread to prevent a concurrent fork
 /// from inheriting a descriptor the body holds: a writable descriptor for an executable the body

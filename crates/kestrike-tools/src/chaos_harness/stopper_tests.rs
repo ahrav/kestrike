@@ -1,11 +1,11 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::chaos_harness::tests::wait_gone;
+use crate::chaos_harness::tests::{occupied, occupied_in, vacated, wait_gone};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -57,6 +57,108 @@ echo "$!" > "$PWD/sleeper"
 while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02; done
 : > "$PWD/ready"
 while :; do /usr/bin/sleep 0.05; done"#;
+
+/// The command and the member of its group ignore SIGTERM and run until SIGKILL.
+const STRAYS: &str = r#"trap '' TERM
+(while :; do /usr/bin/sleep 0.05; done) &
+: > "$PWD/ready"
+while :; do /usr/bin/sleep 0.05; done"#;
+
+/// The nested path makes `read_link` on `/proc/<pid>/cwd` return `ENAMETOOLONG`.
+const DEEP: &str = r#"name=$(printf '%0250d' 0)
+i=0
+while [ "$i" -lt 20 ]; do /usr/bin/mkdir "$name" && cd -P "$name" || exit 3; i=$((i+1)); done
+: > "$1"
+exec /usr/bin/sleep 30"#;
+
+#[test]
+fn a_stop_leaves_no_process_in_the_benchs_directory() {
+    let bench = Bench::new(STRAYS);
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::within(&interrupt, &seconds(60), Duration::from_millis(200));
+    let exit = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(bench.ready(), "the command and its member run");
+            assert!(
+                occupied(&bench.0.0),
+                "the scan finds the running command in the bench's directory"
+            );
+            interrupt.record(libc::SIGTERM);
+        });
+        bench.run(&mut stopper, "sweep")
+    });
+    assert_eq!(exit, Ok(Some(-9)));
+    assert_eq!(stopper.signal(), Some(libc::SIGTERM));
+    assert!(
+        vacated(&bench.0.0),
+        "a process of the command's group runs on in the bench's directory"
+    );
+}
+
+#[test]
+fn the_scan_finds_a_command_by_its_working_directory_and_passes_over_a_path_too_long_to_read() {
+    let bench = Bench::new("exit 0");
+    assert!(!occupied(&bench.0.0), "a new bench holds no process");
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg("30").current_dir(&bench.0.0);
+    command.stdin(Stdio::null());
+    let command = started(command, &Vec::new(), true).expect("the start");
+    let found = occupied(&bench.0.0);
+    ended(&command, Reach::Group).expect("the command is killed and reaped");
+    assert!(found, "the scan finds the command in the bench's directory");
+    assert!(
+        vacated(&bench.0.0),
+        "the scan finds no process behind the reap"
+    );
+    let deep = Bench::new(DEEP);
+    let mut command = Command::new(deep.path("campaign"));
+    command.arg(deep.path("ready")).current_dir(&deep.0.0);
+    command.stdin(Stdio::null());
+    let command = started(command, &Vec::new(), true).expect("the start");
+    let stood = deep.ready();
+    let link = format!("/proc/{}/cwd", command.child.id());
+    let unread = fs::read_link(link).map_err(|error| error.raw_os_error());
+    let found = stood.then(|| occupied(&bench.0.0));
+    ended(&command, Reach::Group).expect("the command is killed and reaped");
+    assert!(stood, "the command stands below its nested directories");
+    assert_eq!(
+        unread,
+        Err(Some(libc::ENAMETOOLONG)),
+        "the kernel refuses the text of the command's working directory"
+    );
+    assert_eq!(found, Some(false), "the scan passes over that command");
+}
+
+#[test]
+fn the_scan_follows_a_link_only_where_its_text_names_the_benchs_directory() {
+    use std::os::unix::fs::symlink;
+    let bench = Bench::new("exit 0");
+    let table = Scratch::new("chaos-harness-table");
+    let entry = |id: &str, target: &Path| {
+        fs::create_dir(table.0.join(id)).expect("the entry's directory");
+        symlink(target, table.0.join(id).join("cwd")).expect("the entry's link");
+    };
+    entry("7", Path::new("cwd"));
+    entry("self", &bench.0.0);
+    let looped = fs::metadata(table.0.join("7").join("cwd")).map_err(|error| error.raw_os_error());
+    assert_eq!(
+        looped.map(drop),
+        Err(Some(libc::ELOOP)),
+        "a link that names itself cannot be followed"
+    );
+    assert!(
+        !occupied_in(&table.0, &bench.0.0),
+        "the scan follows a link whose text names another place, or reads an entry with no number"
+    );
+    entry(
+        "8",
+        &fs::canonicalize(&bench.0.0).expect("the bench's path"),
+    );
+    assert!(
+        occupied_in(&table.0, &bench.0.0),
+        "the scan finds the link whose text names the bench's directory"
+    );
+}
 
 #[test]
 fn a_command_runs_in_its_own_session_with_the_given_variables_and_its_output_in_new_files() {
