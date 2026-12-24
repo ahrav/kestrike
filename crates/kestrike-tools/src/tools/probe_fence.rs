@@ -147,8 +147,11 @@ mod recorder {
     const LIMIT: Duration = Duration::from_secs(120);
     const _: () = assert!(LIMIT.as_secs() > DEADLINE.as_secs());
 
-    /// An ending with no receipt for a cause other than the probe's own answer: exit 2 with
-    /// `reason` behind the tool's name.
+    /// An ending for a cause other than the probe's own answer: exit 2 with `reason` behind the
+    /// tool's name. Ahead of the removal it leaves an earlier receipt as it stands, and behind
+    /// it the fence has no receipt, but where a write failed behind its rename, which leaves
+    /// the new receipt. A removal that cannot be synced is such an ending behind the removal
+    /// that starts no command.
     fn unrecorded(reason: impl Into<String>) -> Stop {
         Stop {
             code: 2,

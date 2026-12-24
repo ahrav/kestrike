@@ -92,10 +92,17 @@ the identity the campaign runs as, and writes the fence's receipt. The tool star
 the row's `probe.identity` and `probe.command` as written, with the campaign's
 credentials, and removes the earlier receipt first. It writes a receipt only for a
 probe that was refused with the row's expected text, so a probe that was not refused
-leaves the fence with no receipt, which the contract check reports as `probe-missing`;
-the check's message for it still names "scripts/probe_fence.py", the script this tool
-replaces, since the message stands in `crates/kestrike-tools/src/chaos_contract/receipts.rs`,
-a path the contract freezes, and waits for its own change.
+leaves the fence with no receipt, which the contract check reports as `probe-missing`.
+Three texts under paths the contract freezes still name the script this tool replaces,
+and each waits for the route that `chaos/approval-policy.md` states for an edit under
+`frozen_paths`: the check's message for `probe-missing`, which names
+"scripts/probe_fence.py" and stands in
+`crates/kestrike-tools/src/chaos_contract/receipts.rs`; the line of `trusted_base` in
+`chaos/project.yaml` on the installed "probe_fence.py" that writes each fence receipt;
+and the stop of `chaos/approval-policy.md` on a new or changed probe string and on a new
+or changed file that the probe's launcher builds or runs, which names "probe_fence.py"
+as what runs behind the review. Until that route has changed them, that stop reads as
+covering the tool `probe-fence`.
 For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
@@ -145,7 +152,9 @@ the tool itself took SIGINT, SIGTERM or SIGHUP and ended the command it had star
 where one ran. Each writes one line of cause on standard error; the line of exit 1
 holds what the probe printed, and the line of a failed identity what the identity
 printed. Exit 1 leaves the fence with no receipt, and so does an exit 2, or an exit at
-a signal, behind the tool's removal of the earlier receipt. An exit at a signal whose
+a signal, behind the tool's removal of the earlier receipt. Two exits 2 behind the
+removal differ from the others: a write that failed behind its rename leaves the new
+receipt, and a removal that could not be synced started no command. An exit at a signal whose
 line reads `ahead of its removal` leaves an earlier receipt as it stands, and so does
 an exit 2 ahead of the removal, which starts no command: the tool could not read its
 words, the ledger or the row, the ledger is
@@ -159,7 +168,9 @@ not be removed. The tool judges that directory a second time ahead of its write:
 the directory was moved or put behind a link while the commands ran, exit 2 comes behind
 both commands, with the earlier receipt gone and none written. Behind an exit 2 whose line reads
 `cannot write`, list `chaos/receipts/fences/`: a failed write can leave its new file,
-`.<fence-id>.json.new`, there or, where it failed behind the rename, the receipt.
+`.<fence-id>.json.new`, there or, where it failed behind the rename, the receipt. The
+new file's name starts with a dot, so a plain listing hides it, and the contract check
+names it `unexpected-receipt-file`.
 Exit 120 means the tool could not write its own line; where that is the line on
 standard output, a valid receipt stands behind it.
 A receipt records
