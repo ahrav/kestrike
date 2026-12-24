@@ -5139,8 +5139,8 @@ fn at_declared_length(
             );
             continue;
         };
-        let log = fixture.logs[fixture.cases[at].log].clone();
-        let tail = fixture.tails[fixture.cases[at].tail].clone();
+        let log = &fixture.logs[fixture.cases[at].log];
+        let tail = &fixture.tails[fixture.cases[at].tail];
         let held = log.lines().filter(|l| header.is_match(l)).count();
         if held == declared || (floor && held > declared) {
             continue;
@@ -5149,12 +5149,10 @@ fn at_declared_length(
         let states = (1..=declared).map(|at| format!("State {at}: fixture\n"));
         let count = format!("\"trace\": {held}");
         assert!(tail.contains(&count), "{}: {tail}", f.name);
-        fixture
-            .logs
-            .push(head.map(str::to_owned).chain(states).collect());
-        fixture
-            .tails
-            .push(tail.replace(&count, &format!("\"trace\": {declared}")));
+        let lengthened: String = head.map(str::to_owned).chain(states).collect();
+        let counted = tail.replace(&count, &format!("\"trace\": {declared}"));
+        fixture.logs.push(lengthened);
+        fixture.tails.push(counted);
         fixture.cases[at].log = fixture.logs.len() - 1;
         fixture.cases[at].tail = fixture.tails.len() - 1;
         moved.push((f.name.clone(), held, declared));
