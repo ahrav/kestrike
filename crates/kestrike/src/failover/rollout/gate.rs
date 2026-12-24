@@ -1891,9 +1891,7 @@ impl Gate {
                 if row.retry > 0 && row.volume != parent.action.volume {
                     return Err(RebuildError::Volume(row.id));
                 }
-                let follows = row.host == parent.action.host
-                    && row.shard == parent.action.shard
-                    && row.kind == parent.action.kind;
+                let follows = follows(&parent.action, row);
                 // The rebuild treats a matching first retry as a conflict for a verified or abandoned parent only
                 // when the retry is newly added.
                 let settled = matches!(
@@ -1903,7 +1901,8 @@ impl Gate {
                 if follows && settled && by >= self.actions.len() {
                     return Err(RebuildError::Conflict(row.id));
                 }
-                let replaced = follows && row.retry == 1 && parent.progress == Progress::Unverified;
+                let replaced =
+                    replaces(&parent.action, row) && parent.progress == Progress::Unverified;
                 if replaced {
                     actions[at].progress = Progress::Replaced;
                 }
@@ -4517,13 +4516,12 @@ fn retry_identity(parent: ExitOperation, retry: u8) -> ExitOperation {
     nonzero(hash)
 }
 
+fn follows(parent: &Action, row: &Action) -> bool {
+    row.host == parent.host && row.shard == parent.shard && row.kind == parent.kind
+}
+
 fn replaces(parent: &Action, row: &Action) -> bool {
-    parent.retry == 0
-        && row.retry == 1
-        && row.host == parent.host
-        && row.shard == parent.shard
-        && row.kind == parent.kind
-        && row.volume == parent.volume
+    parent.retry == 0 && row.retry == 1 && follows(parent, row) && row.volume == parent.volume
 }
 
 fn nonzero(hash: Sha256) -> ExitOperation {
