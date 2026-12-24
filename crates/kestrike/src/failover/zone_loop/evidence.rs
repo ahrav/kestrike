@@ -45,6 +45,7 @@
 //!   gap, loss based on a dwell or an absence count stays unknown. Retirement establishes loss, and an ended
 //!   instance establishes loss when the host meets the silence condition. A directory that names another instance
 //!   for the host restarts its dwells and its silence.
+//! - LISTING-FRESH: the tick periods of the listing gap count from [`gap_origin`] of the earlier listing.
 //! - Each tick, the caller passes its tick number and loop time to every observation, and reads the memories with
 //!   that tick number. A read of a tick without a complete listing finds instance evidence `Unlisted` and volume
 //!   health `None`, and a dwell counts up to the tick's listing. A second listing in the same tick applies contrary
@@ -77,7 +78,12 @@ use crate::net::ownership::Shard;
 
 /// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
 /// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
+/// The tick periods count from [`gap_origin`] of the earlier listing.
 pub const LISTING_GAP_TICKS: u64 = 2;
+
+pub fn gap_origin(read_us: u64, ended_us: u64, tick_us: u64) -> u64 {
+    read_us.max(ended_us.saturating_sub(tick_us))
+}
 
 /// `volume_health` requires at least `max(loss_ticks, LOSS_TICKS_MIN)` consecutive complete observations of
 /// `error` before returning `Health::Lost`.
@@ -365,14 +371,17 @@ pub fn volume_health(
 struct Sample {
     tick: u64,
     at_us: u64,
+    ended_us: Option<u64>,
 }
 
 impl Sample {
-    fn continued_by(self, tick: u64, now_us: u64, gap_us: u64) -> bool {
+    fn continued_by(self, tick: u64, now_us: u64, tick_us: u64, gap_us: u64) -> bool {
         let ticks = tick.checked_sub(self.tick);
-        let elapsed_us = now_us.checked_sub(self.at_us);
+        let ended_us = self.ended_us.unwrap_or(self.at_us);
+        let origin_us = gap_origin(self.at_us, ended_us, tick_us);
         ticks.is_some_and(|ticks| ticks <= LISTING_GAP_TICKS)
-            && elapsed_us.is_some_and(|elapsed_us| elapsed_us <= gap_us)
+            && self.at_us.max(ended_us) <= now_us
+            && now_us.saturating_sub(origin_us) <= gap_us
     }
 }
 
@@ -631,11 +640,13 @@ impl ReportMemory {
 
 #[derive(Debug, Clone)]
 pub struct InstanceMemory {
+    tick_us: u64,
     gap_us: u64,
     hosts: BTreeMap<Host, (InstanceId, Dwell)>,
     last: Option<Sample>,
     /// The tick of the last complete listing, which a failed listing keeps.
     counted: Option<u64>,
+    dwelt_us: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -650,7 +661,7 @@ enum Dwell {
 }
 
 impl Dwell {
-    fn next(self, seen: Option<&Instance>, now_us: u64, repeat: bool) -> Self {
+    fn next(self, seen: Option<&Instance>, dwelt_us: u64, repeat: bool) -> Self {
         let Some(seen) = seen else {
             return match self {
                 Self::Absent(ticks) if repeat => Self::Absent(ticks),
@@ -676,9 +687,9 @@ impl Dwell {
         Self::Listed {
             state: seen.state,
             checks,
-            stopped_since_us: stopping(seen.state).then(|| stopped_before.unwrap_or(now_us)),
+            stopped_since_us: stopping(seen.state).then(|| stopped_before.unwrap_or(dwelt_us)),
             impaired_since_us: (checks == StatusCheck::Impaired)
-                .then(|| impaired_before.unwrap_or(now_us)),
+                .then(|| impaired_before.unwrap_or(dwelt_us)),
         }
     }
 }
@@ -686,10 +697,23 @@ impl Dwell {
 impl InstanceMemory {
     pub fn new(bounds: &ZoneBounds) -> Self {
         Self {
+            tick_us: bounds.config().tick_us,
             gap_us: listing_gap_us(bounds),
             hosts: BTreeMap::new(),
             last: None,
             counted: None,
+            dwelt_us: 0,
+        }
+    }
+
+    /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
+    /// the start of the next read's freshness window.
+    pub fn ended(&mut self, tick: u64, ended_us: u64) {
+        if let Some(last) = &mut self.last
+            && last.tick == tick
+            && last.ended_us.is_none()
+        {
+            last.ended_us = Some(ended_us);
         }
     }
 
@@ -705,24 +729,34 @@ impl InstanceMemory {
             self.last = None;
             return Err(Unlisted);
         };
-        let last = (self.last).filter(|last| last.continued_by(tick, now_us, self.gap_us));
+        let (tick_us, gap_us) = (self.tick_us, self.gap_us);
+        let last = (self.last).filter(|last| last.continued_by(tick, now_us, tick_us, gap_us));
         let repeat = self.counted == Some(tick);
         let mut kept = std::mem::take(&mut self.hosts);
-        if last.is_none() {
-            kept.clear();
+        match last {
+            Some(last) => {
+                let credit_us = now_us.saturating_sub(last.at_us).min(gap_us);
+                self.dwelt_us = self.dwelt_us.saturating_add(credit_us);
+            }
+            None => {
+                kept.clear();
+                self.dwelt_us = 0;
+            }
         }
+        let dwelt_us = self.dwelt_us;
         let mut next = |entry: &HostEntry| {
             let dwell = (kept.remove(&entry.host))
                 .filter(|&(instance, _)| instance == entry.instance)
                 .map_or(Dwell::Absent(0), |(_, dwell)| dwell);
             let seen = listed.get(&entry.instance).copied().flatten();
-            let dwell = dwell.next(seen.as_ref(), now_us, repeat);
+            let dwell = dwell.next(seen.as_ref(), dwelt_us, repeat);
             (entry.host, (entry.instance, dwell))
         };
         self.hosts = directory.zone_hosts().map(&mut next).collect();
         self.last = Some(Sample {
             tick,
             at_us: now_us,
+            ended_us: None,
         });
         self.counted = Some(tick);
         Ok(())
@@ -730,10 +764,11 @@ impl InstanceMemory {
 
     pub fn evidence(&self, host: Host, tick: u64) -> InstanceEvidence {
         let last = self.last.filter(|last| last.tick == tick);
-        let (Some((_, dwell)), Some(last)) = (self.hosts.get(&host), last) else {
+        let (Some((_, dwell)), Some(_)) = (self.hosts.get(&host), last) else {
             return InstanceEvidence::Unlisted;
         };
-        let since = |start: Option<u64>| start.map_or(0, |start| last.at_us.saturating_sub(start));
+        let since =
+            |start: Option<u64>| start.map_or(0, |start| self.dwelt_us.saturating_sub(start));
         match *dwell {
             Dwell::Absent(ticks) => InstanceEvidence::Absent { ticks },
             Dwell::Listed {
@@ -772,6 +807,7 @@ fn tracked_rows<P>(
 #[derive(Debug, Clone)]
 pub struct VolumeMemory {
     loss_ticks: u32,
+    tick_us: u64,
     gap_us: u64,
     volumes: BTreeMap<VolumeId, (VolumeCondition, u32)>,
     last: Option<Sample>,
@@ -888,10 +924,22 @@ impl VolumeMemory {
     pub fn new(bounds: &ZoneBounds) -> Self {
         Self {
             loss_ticks: bounds.config().loss_ticks,
+            tick_us: bounds.config().tick_us,
             gap_us: listing_gap_us(bounds),
             volumes: BTreeMap::new(),
             last: None,
             counted: None,
+        }
+    }
+
+    /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
+    /// the start of the next read's freshness window.
+    pub fn ended(&mut self, tick: u64, ended_us: u64) {
+        if let Some(last) = &mut self.last
+            && last.tick == tick
+            && last.ended_us.is_none()
+        {
+            last.ended_us = Some(ended_us);
         }
     }
 
@@ -901,7 +949,8 @@ impl VolumeMemory {
         tick: u64,
         now_us: u64,
     ) -> Result<(), Unlisted> {
-        let last = (self.last).filter(|last| last.continued_by(tick, now_us, self.gap_us));
+        let (tick_us, gap_us) = (self.tick_us, self.gap_us);
+        let last = (self.last).filter(|last| last.continued_by(tick, now_us, tick_us, gap_us));
         let repeat = self.counted == Some(tick);
         let mut prior = std::mem::take(&mut self.volumes);
         self.last = None;
@@ -922,6 +971,7 @@ impl VolumeMemory {
         self.last = Some(Sample {
             tick,
             at_us: now_us,
+            ended_us: None,
         });
         self.counted = Some(tick);
         Ok(())
