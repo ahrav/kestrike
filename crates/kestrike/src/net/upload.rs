@@ -25,7 +25,10 @@
 //!   behind that READY falls due one answer time later, in place of
 //!   `retry_us`: the time from the upload's one BEGIN to its AUTHORITY, at
 //!   most `retry_us`, which stands where a BEGIN was sent twice. An ACK that
-//!   passes the base ahead of that retry restores `retry_us`. An ACK that
+//!   passes every fragment sent ahead restores `retry_us`; one that passes
+//!   some of them keeps the answer time for the rest, which the owner dropped
+//!   where they reached it ahead of the PREPARE, until that retry sent them
+//!   again. An ACK that
 //!   reaches such an upload still in `Prepared` is taken as the READY it
 //!   follows: the owner acknowledges only DATA a ready attempt took. A
 //!   PREPARE resend of such an upload carries its held fragments with it, as
@@ -187,6 +190,8 @@ pub struct Upload {
     window: u32,
     /// Microseconds from the upload's one BEGIN send to its AUTHORITY, the answer time of a frame the owner answers in the turn that reads it; zero where a BEGIN was sent again, since the AUTHORITY then names no one send.
     answer_us: u64,
+    /// One past the highest fragment the upload had sent ahead of its READY, below the READY's grant, that no receipt had passed there, while none of them was sent again: a fragment below it that no receipt has passed may have reached the owner ahead of the PREPARE and been dropped. Zero for an upload that sent nothing ahead, and from the first retry behind its READY.
+    ahead: u32,
     cancelled: bool,
     abandoned: bool,
     /// The first and last source slots this upload holds, a chain linked through each slot ascending by fragment index.
@@ -589,6 +594,7 @@ impl<'a> UploadCore<'a> {
                 grant: 0,
                 window: session.caps.window,
                 answer_us: 0,
+                ahead: 0,
                 cancelled: false,
                 abandoned: false,
                 first: None,
@@ -942,9 +948,9 @@ impl<'a> UploadCore<'a> {
         }
     }
 
-    /// Brings an upload that sent fragments ahead of its READY under the grant `upload.grant` now holds, the owner's own: a held fragment at or past it that was sent is due again, since the owner dropped it, and waits for an ACK to grant it. Returns whether a fragment below the grant was sent and is not passed by the receipt, which the owner took only where its attempt was ready by then.
+    /// Brings an upload that sent fragments ahead of its READY under the grant `upload.grant` now holds, the owner's own: a held fragment at or past it that was sent is due again, since the owner dropped it, and waits for an ACK to grant it. Sets `upload.ahead` one past the highest fragment below the grant that was sent and is not passed by the receipt, and returns whether there is one: the owner took such a fragment only where its attempt was ready by then.
     fn regrant(slots: &mut [SourceSlot<'_>], upload: &mut Upload) -> bool {
-        let mut unpassed = false;
+        let mut ahead = 0;
         let mut at = upload.first;
         while let Some(here) = at {
             let slot = &mut slots[here as usize];
@@ -952,14 +958,16 @@ impl<'a> UploadCore<'a> {
             if slot.index() < upload.base || slot.due {
                 continue;
             }
+            // The chain ascends by index, so the last sent fragment below the grant is the highest.
             if slot.index() < upload.grant {
-                unpassed = true;
+                ahead = slot.index() + 1;
             } else {
                 slot.due = true;
             }
         }
+        upload.ahead = ahead;
         upload.cursor = first_due(slots, upload.first);
-        unpassed
+        ahead > 0
     }
 
     /// Stages at most `budget` PUT DATA frames: one pass over the uploads with a fragment due, from the cursor, stages one fragment each, and further passes over the uploads that staged share the rest of the budget in turn. `send` seals and stages a frame from the slot it names, or returns false for a send the session or sequence refused, which ends the upload.
@@ -1154,7 +1162,12 @@ impl<'a> UploadCore<'a> {
                 }
                 upload.sends = 0;
                 if header.index > upload.base {
-                    upload.retry_us = now_us.saturating_add(retry_us);
+                    // A receipt that leaves a fragment sent ahead unpassed keeps the answer time: the owner dropped each such fragment that reached it ahead of the PREPARE, and its ACK names none of them.
+                    let wait = match header.index < upload.ahead {
+                        true => upload.ahead_wait(retry_us),
+                        false => retry_us,
+                    };
+                    upload.retry_us = now_us.saturating_add(wait);
                 }
                 upload.grant = upload.grant.max(header.grant);
                 upload.due &= upload.cancelled;
@@ -1279,6 +1292,8 @@ impl<'a> UploadCore<'a> {
                 } else {
                     upload.due = true;
                     upload.retry_us = now_us.saturating_add(retry_us);
+                    // The retry sends each held fragment again, so none stands as sent ahead alone.
+                    upload.ahead = 0;
                     self.marked.set(slot as u16);
                     // A retry of an upload that takes data, in `Ready` or sent ahead in `Prepared`, resends every held fragment the receipt has not passed, with the PREPARE it queued.
                     if upload.takes_data() {

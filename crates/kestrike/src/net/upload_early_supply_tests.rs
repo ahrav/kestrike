@@ -25,9 +25,10 @@
 //!   fragments under the session's window of four, with or without the call, supply every fragment and
 //!   then take scripted replies at scripted times. They show that the fragments below the expected
 //!   grant leave beside the PREPARE and beside its resend, that a READY no ACK follows resends them one
-//!   answer time later, that a READY with a narrower grant holds the fragments past it for the ACK that
-//!   grants them, and that an ACK ahead of the READY stands for it, each beside the upload that did not
-//!   ask or the reply that changes the reading.
+//!   answer time later and an ACK that passes some of them resends the rest so, that a READY with a
+//!   narrower grant holds the fragments past it for the ACK that grants them, and that an ACK ahead of
+//!   the READY stands for it, each beside the upload that did not ask or the reply that changes the
+//!   reading.
 //!
 //! Each test gathers its observations into plain values inside `played`, which drops the core, the
 //! namespace and the arena before it returns, and asserts afterwards, so a failed check ends in libtest's
@@ -528,12 +529,15 @@ fn an_upload_that_sends_ahead_sends_its_data_beside_the_prepare_and_one_that_doe
 /// A READY that finds fragments sent ahead and no receipt past them leaves nothing due for one answer
 /// time, the ten microseconds from the BEGIN to its AUTHORITY, and at that time the PREPARE and the
 /// fragments are due again: an owner whose attempt was not ready when they reached it dropped them, and
-/// its READY says so by the ACK that does not follow. An ACK inside that time restores the retry to
-/// `retry_us` behind it. A core that waited `retry_us` behind the lone READY, or that resent beside an
-/// ACK that passed the base, fails here.
+/// its READY says so by the ACK that does not follow. An ACK that passes one of three such fragments
+/// keeps the answer time for the other two, which the owner dropped where they reached it ahead of the
+/// PREPARE. An ACK that passes every fragment sent ahead restores the retry to `retry_us` behind it. A
+/// core that waited `retry_us` behind the lone READY or behind the ACK of one fragment, or that sent
+/// again behind the ACK of all four, fails here.
 #[test]
-fn a_ready_no_ack_follows_resends_one_answer_time_later_and_an_ack_restores_the_retry() {
+fn a_fragment_sent_ahead_that_no_receipt_passed_is_sent_again_one_answer_time_later() {
     let answer_us = AUTHORITY - BEGIN_SENT;
+    let prepare = [Kind::PutPrepare];
     let (at, ready) = (PREPARE_UNANSWERED, Some((Kind::PutReady, 0, 3)));
     let lone = [
         (PREPARE_SENT, None),
@@ -547,29 +551,47 @@ fn a_ready_no_ack_follows_resends_one_answer_time_later_and_an_ack_restores_the_
         [
             shown(Some(true), &[], &[], 0, 3),
             shown(None, &[], &[], 0, 3),
-            shown(None, &[Kind::PutPrepare], &[0, 1, 2], 0, 3),
+            shown(None, &prepare, &[0, 1, 2], 0, 3),
         ],
         "one answer time behind a READY with no ACK the fragments leave again"
     );
-    let acked = [
+    let passed_one = [
         (PREPARE_SENT, None),
         (at, ready),
         (at + 1, Some((Kind::PutAck, 1, 3))),
         (at + answer_us, None),
-        (at + RETRY_US, None),
-        (at + 1 + RETRY_US, None),
+        (at + 1 + answer_us, None),
     ];
-    let (_, seen) = sent(3, true, &acked);
+    let (_, seen) = sent(3, true, &passed_one);
     assert_eq!(
         seen[1..],
         [
             shown(Some(true), &[], &[], 0, 3),
             shown(Some(true), &[], &[], 1, 3),
             shown(None, &[], &[], 1, 3),
-            shown(None, &[], &[], 1, 3),
-            shown(None, &[Kind::PutPrepare], &[1, 2], 1, 3),
+            shown(None, &prepare, &[1, 2], 1, 3),
         ],
-        "an ACK that passes the base restores the retry to `retry_us` behind it"
+        "one answer time behind an ACK that passed one fragment of three, the other two leave again"
+    );
+    let passed_all = [
+        (PREPARE_SENT, None),
+        (at, Some((Kind::PutReady, 0, 4))),
+        (at + 1, Some((Kind::PutAck, 4, 6))),
+        (at + 1 + answer_us, None),
+        (at + RETRY_US, None),
+        (at + 1 + RETRY_US, None),
+    ];
+    let (_, seen) = sent(6, true, &passed_all);
+    assert_eq!(
+        seen[1..],
+        [
+            shown(Some(true), &[], &[], 0, 4),
+            shown(Some(true), &[], &[], 4, 6),
+            shown(None, &[], &[], 4, 6),
+            shown(None, &[], &[], 4, 6),
+            shown(None, &prepare, &[], 4, 6),
+        ],
+        "an ACK that passes every fragment sent ahead restores the retry to `retry_us` behind it"
     );
 }
 
