@@ -13,8 +13,8 @@ use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_receipt::Outcome;
 use super::super::starts::Starts;
 use super::{
-    HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, Loom, RERUN_BUILD, WORKFLOW_VALUES, bound, library,
-    overridden, reruns,
+    BEHIND_THE_LANE, HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, Loom, RERUN_BUILD, WORKFLOW_VALUES,
+    bound, bracketed, library, overridden, reruns,
 };
 use crate::environ::{self, Environ};
 use crate::json::{self, Text, Value};
@@ -383,4 +383,34 @@ fn the_recipe_is_the_loom_job_s_steps_under_the_workflow_s_own_values() {
             .unwrap_or_else(|| panic!("the loom job holds, in order: {held}"));
         rest = behind;
     }
+}
+
+#[test]
+fn the_cargo_configuration_is_read_ahead_of_the_lane_and_again_behind_its_steps() {
+    let ran = |readings: &[bool], stopped: Option<&str>| {
+        let (mut asked, mut started) = (Vec::new(), false);
+        let ended = bracketed(
+            |at| {
+                asked.push(at.to_owned());
+                match readings[asked.len() - 1] {
+                    true => Ok(()),
+                    false => Err(super::refusal(format!("{at}: a LOOM_ entry"))),
+                }
+            },
+            || {
+                started = true;
+                Ok(stopped.map(str::to_owned))
+            },
+        );
+        let ended = ended.map_err(|refused| refused.reason().to_string());
+        (ended, asked.len(), started)
+    };
+    assert_eq!(ran(&[true, true], None), (Ok(None), 2, true));
+    let behind = format!("{BEHIND_THE_LANE}: a LOOM_ entry");
+    assert_eq!(ran(&[true, false], None), (Err(behind), 2, true));
+    let ahead = "no lane run: a LOOM_ entry".to_owned();
+    assert_eq!(ran(&[false, true], None), (Err(ahead), 1, false));
+    let stopped = Some("signal 15 stopped the lane's run");
+    let interrupted = Ok(stopped.map(str::to_owned));
+    assert_eq!(ran(&[true, false], stopped), (interrupted, 1, true));
 }

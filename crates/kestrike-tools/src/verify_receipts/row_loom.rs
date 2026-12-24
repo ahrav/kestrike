@@ -156,6 +156,18 @@ fn bound(listing: &Value, package: &str, target: &str, module: &str) -> Result<S
     )))
 }
 
+fn bracketed(
+    mut reading: impl FnMut(&str) -> Result<(), Fault>,
+    lane: impl FnOnce() -> Result<Option<String>, Fault>,
+) -> Result<Option<String>, Fault> {
+    reading("no lane run")?;
+    let stopped = lane()?;
+    if stopped.is_none() {
+        reading(BEHIND_THE_LANE)?;
+    }
+    Ok(stopped)
+}
+
 fn reruns<'a>(run: &Run<'a>, package: &'a str) -> Result<Vec<Rerun<'a>>, Fault> {
     let tests: Vec<&'a str> = match &run.judge.selection {
         Selection::Exact { tests, .. } => tests.clone(),
@@ -241,11 +253,13 @@ impl Arm for Loom {
         }
         let tree = copy.tree();
         unlocked(&environ, &tree)?;
-        configured(&environ, &tree, "no lane run")?;
-        if let Some(stopped) = stepped(copy, &environ, &HOSTED_STEPS, Some(module))? {
-            return Ok(Some(stopped));
+        let stopped = bracketed(
+            |at| configured(&environ, &tree, at),
+            || stepped(copy, &environ, &HOSTED_STEPS, Some(module)),
+        )?;
+        if stopped.is_some() {
+            return Ok(stopped);
         }
-        configured(&environ, &tree, BEHIND_THE_LANE)?;
         let checkout = Checkout::read(&tree)?;
         let (job, module) = (Text::from(LOOM), Text::from(module));
         let revision = Text::from(run.commit);
