@@ -848,7 +848,9 @@ impl Interrupted {
                  record states one of those two alone"
             ));
         }
-        let hold = record.as_ref().filter(|record| record.ask.is_none());
+        // A record whose word is an instant's states a hold, a parked owner's or a pass instant's, whatever ask's
+        // number it carries; an answer's word is no instant's.
+        let hold = (record.as_ref()).filter(|record| Instant::parse(&record.instant).is_some());
         if let Some(hold) = hold {
             let Some(armed) = &armed else {
                 return Err(format!(

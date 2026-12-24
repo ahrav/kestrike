@@ -3230,6 +3230,80 @@ fn a_hold_s_record_of_a_start_with_no_armed_record_refuses_the_reuse_and_the_che
     );
 }
 
+#[test]
+fn a_pass_instant_s_hold_that_states_an_ask_s_number_stands_only_at_a_start_armed_with_its_word() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let name = record_name("instant", 1);
+    let (unarmed, other, own) = behind_a_kill(&cycle, || {
+        // The case writes this record by its own hand, since no command here asks an owner that a pass instant
+        // arms: the answer to the fill's ask under the word of `walk-done`, with that ask's number kept.
+        let answer = Record::read(dir, base, 1).unwrap();
+        let mut hold = answer.expect("the answer to the fill's ask");
+        assert!(hold.ask.is_some_and(|number| number > 0), "{hold:?}");
+        hold.instant = Instant::WalkDone.word().to_owned();
+        state::publish(dir, &name, line(&hold).as_bytes()).unwrap();
+        let reuse = || {
+            let made = Cell::new(false);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                made.set(true);
+                commands::remote(exercise, acts, opening)
+            };
+            let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+            let record = state::read(dir, &record_name("reuse", 2)).unwrap();
+            (exit, made.get(), record.is_some())
+        };
+        let report = || {
+            let text = state::read(dir, &record_name("check", 2)).unwrap();
+            serde_json::from_str::<Value>(text.expect("the check report").trim_end()).unwrap()
+        };
+        let judged = || (reuse(), check(exercise), report());
+        let unarmed = judged();
+        arm(dir, base, 1, Instant::SuffixWrite);
+        let other = judged();
+        arm(dir, base, 1, Instant::WalkDone);
+        (unarmed, other, judged())
+    });
+    let refused = [
+        (
+            unarmed,
+            "cell-instant.1 states a hold, and start 1 holds no armed record",
+        ),
+        (
+            other,
+            "cell-instant.1 states a hold at walk-done, and start 1 was armed with suffix-write-outstanding",
+        ),
+    ];
+    for ((reused, (exit, out), report), refusal) in refused {
+        assert_eq!(
+            reused,
+            (2, false, false),
+            "{refusal}: the reuse connects to no owner and leaves no record"
+        );
+        assert_eq!(
+            (exit, out.as_str(), result_of(&report)),
+            (1, "", &Value::Null),
+            "{refusal}: the check prints no RESULT: {report}"
+        );
+        let why = report["no_result"].as_str().unwrap_or_default();
+        assert!(why.contains(refusal), "{report}");
+    }
+    let (reused, (exit, out), report) = own;
+    assert_eq!(
+        reused,
+        (0, true, true),
+        "the same record beside the armed record of its word is read: the reuse tries each key"
+    );
+    assert_eq!(
+        (exit, out.as_str(), result_of(&report)),
+        (1, "", &Value::Null),
+        "a cycle armed with a pass instant stays no result: {report}"
+    );
+    let why = report["no_result"].as_str().unwrap_or_default();
+    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
+    assert!(why.contains(unjudged), "{report}");
+}
+
 /// `behind_two_kills` runs the first tenure of `cycle` to the end of a fill with no instant and kills it, kills
 /// the second tenure with no command sent, and runs `commands` in the third, which stands behind two
 /// interruptions. It returns what `commands` returned.

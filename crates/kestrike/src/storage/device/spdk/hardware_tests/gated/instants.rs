@@ -843,14 +843,13 @@ impl Record {
             (Some(instant), None) => instant.held() || instant.pass(),
             (Some(instant), Some(number)) => number > 0 && instant.pass(),
         };
-        // A pass instant's record states a hold that parks no owner, which `held` does not read.
-        let parks = |record: &Self| Instant::parse(&record.instant).is_some_and(Instant::held);
         match record {
             Some(record) if !paired(&record) => Err(format!(
                 "{} states a word that its ask's number does not pair with",
                 record_name("instant", ordinal)
             )),
-            Some(record) if parks(&record) && !record.held() => Err(format!(
+            // A pass instant's record states a hold that parks no owner, which `held` does not read.
+            Some(record) if record.parks() && !record.held() => Err(format!(
                 "{} states a hold that no hold writes",
                 record_name("instant", ordinal)
             )),
@@ -860,6 +859,15 @@ impl Record {
             )),
             record => Ok(record),
         }
+    }
+
+    /// Whether the record's word is a held instant's, the word of a hold that parks its owner. A record is
+    /// classed by its word, which states the turn that wrote it: [`Record::read`] pairs a held instant's word
+    /// with no ask's number, so a record it returned is a parked owner's hold exactly where `parks` reads true.
+    /// An answer states [`ASKED`], and behind a pass instant's hold the owner serves on, whatever number that
+    /// record states: `parks` reads false for both.
+    pub(crate) fn parks(&self) -> bool {
+        Instant::parse(&self.instant).is_some_and(Instant::held)
     }
 
     /// Whether the record states what a hold at its word writes: no reuse, since a tenure behind an earlier start
