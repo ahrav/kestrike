@@ -150,6 +150,61 @@ fn the_peak_bound_fails_on_an_empty_list_of_processes_where_the_script_s_list_pa
     }
 }
 
+/// A later write to a read-only name ends the lane, so the value a reader of the script's text
+/// takes from a declaration is the value the lane ran with.
+#[test]
+fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_later_write_ends_the_script()
+ {
+    let script = lane_script();
+    let group = [
+        "LIBRARY_PEAK_MIB",
+        "LIBRARY_TREE_PEAK_MIB",
+        "UNIT_TEST_PROCESSES",
+    ];
+    for (name, write) in [
+        ("CONTRACT_CASE", "printf -v CONTRACT_CASE x"),
+        ("LIBRARY_PEAK_MIB", "(( LIBRARY_PEAK_MIB += 1 ))"),
+        ("LIBRARY_TREE_PEAK_MIB", "LIBRARY_TREE_PEAK_MIB\\\n=1"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[0]=x"),
+        ("MOUNT_CASE", "read -r MOUNT_CASE <<< x"),
+    ] {
+        let declared = format!("\n{name}=");
+        assert_eq!(script.matches(&declared).count(), 1, "{name}");
+        let from = script.find(&declared).expect("the declaration") + 1;
+        let mut block = String::new();
+        let mut lines = script[from..].lines();
+        let mut open = false;
+        let locked = lines.by_ref().find(|line| {
+            block.push_str(line);
+            block.push('\n');
+            let other = group
+                .iter()
+                .any(|other| line.starts_with(&format!("{other}=")));
+            open = (open || line.ends_with('(')) && *line != ")";
+            let kept = block.lines().count() == 1 || open || *line == ")";
+            !(kept || other || line.starts_with('#') || line.starts_with("  "))
+        });
+        let locked = locked.unwrap_or_else(|| panic!("{name}: no line behind the declaration"));
+        let words: Vec<&str> = locked.split(' ').collect();
+        assert!(
+            words[0] == "readonly" && words[1..].contains(&name),
+            "{name}: {locked}"
+        );
+        let lane = Lane::new();
+        let mut bash = lane.command("bash");
+        bash.args([
+            "-c",
+            &format!("set -Eeuo pipefail\n{block}{write}\necho survived\n"),
+        ]);
+        let ran = lane.run_within(bash, Duration::from_secs(30));
+        assert!(
+            ran.code != Some(0) && !ran.stdout.contains("survived"),
+            "{name}: {ran:?}"
+        );
+        assert!(ran.stderr.contains("readonly variable"), "{name}: {ran:?}");
+    }
+}
+
 #[test]
 fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
     let Some(host) = tool::host() else { return };

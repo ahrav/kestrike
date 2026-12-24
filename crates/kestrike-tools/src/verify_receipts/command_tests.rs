@@ -239,6 +239,17 @@ fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
     let untold = LANE.replace("LIBRARY_TREE_PEAK_MIB=128\n", "");
     let bounds = declared("bounds-no-tree", &untold).expect("the tree's bound may be absent");
     assert_eq!(bounds.tree_mib, None);
+    let returned = format!("{untold}# a comment\rLIBRARY_TREE_PEAK_MIB=4096\n");
+    let bounds = declared("bounds-returned-tree", &returned).expect("a comment declares nothing");
+    assert_eq!(bounds.tree_mib, None);
+    let returned = format!("{LANE}# a comment\rLIBRARY_PEAK_MIB=1\n");
+    let bounds = declared("bounds-returned-peak", &returned).expect("a comment assigns nothing");
+    assert_eq!(bounds.peak_mib, 64u64.into());
+    let ended = LANE.replace("LIBRARY_PEAK_MIB=64\n", "LIBRARY_PEAK_MIB=64\r\n");
+    assert_eq!(
+        declared("bounds-returned-end", &ended).map(|_| ()),
+        Err("AttributeError: scripts/rust-lane.sh declares no LIBRARY_PEAK_MIB".to_owned())
+    );
     let listed = "('replay-[0-9a-f]+' 'other-[0-9a-f]+')";
     assert_eq!(LANE.matches(listed).count(), 1);
     for empty in ["()", "( )", "(\n)"] {
@@ -332,6 +343,17 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             "UNIT_TEST_PROCESSES",
             "UNIT_TEST_PROCESSES[${#UNIT_TEST_PROCESSES[@]}]+='else-[0-9a-f]+'\n",
         ),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[\"]\"]=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[\"[\"]=x\n"),
+        (
+            "UNIT_TEST_PROCESSES",
+            "UNIT_TEST_PROCESSES[${at[0]:-0}]=x\n",
+        ),
+        ("UNIT_TEST_PROCESSES", ": \"${UNIT_TEST_PROCESSES[5]=x}\"\n"),
+        (
+            "LIBRARY_PEAK_MIB",
+            "echo \"$LIBRARY_PEAK_MIB\"; LIBRARY_PEAK_MIB=1\n",
+        ),
     ] {
         let fault = format!("AttributeError: scripts/rust-lane.sh assigns {name} on 2 lines");
         for script in [format!("{LANE}{second}"), format!("{second}{LANE}")] {
@@ -361,6 +383,7 @@ fn a_process_list_in_another_form_than_single_quoted_patterns_is_a_fault() {
         "('replay-[0-9a-f]+'\r'other-[0-9a-f]+')",
         "('replay-[0-9a-f]+'\r\n'other-[0-9a-f]+')",
         "('replay-[0-9a-f]+'\u{b}'other-[0-9a-f]+')",
+        "('replay-[0-9a-f]+' 'other-\r[0-9a-f]+')",
     ] {
         let refused = declared("bounds-list", &LANE.replace(listed, other)).map(|_| ());
         assert_eq!(refused, Err(fault.to_owned()), "{other:?}");

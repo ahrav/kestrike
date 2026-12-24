@@ -48,9 +48,7 @@ static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]*)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
 static LISTED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"^[ \t\n]*(?:'[^']+'(?:[ \t\n]+'[^']+')*[ \t\n]*)?$"));
-static RETURNED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?:^|[\r\n])UNIT_TEST_PROCESSES=\([^()]*\r[^()]*\)"));
+    LazyLock::new(|| compiled(r"^[ \t\n]*(?:'[^'\r]+'(?:[ \t\n]+'[^'\r]+')*[ \t\n]*)?$"));
 const SETTINGS: [&str; 4] = [
     "CONTRACT_CASE",
     "LIBRARY_PEAK_MIB",
@@ -62,22 +60,12 @@ fn assigned(script: &str, name: &str) -> usize {
     let assigns = |line: &str, at: usize| {
         let part = |c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric();
         let behind = &line[at + name.len()..];
-        let behind = match behind.strip_prefix('[') {
-            Some(subscript) => {
-                let mut depth = 1usize;
-                let end = subscript.find(|c| {
-                    depth = match c {
-                        '[' => depth + 1,
-                        ']' => depth - 1,
-                        _ => depth,
-                    };
-                    depth == 0
-                });
-                end.map_or("", |end| &subscript[end + 1..])
-            }
-            None => behind,
-        };
-        !line[..at].ends_with(part) && (behind.starts_with('=') || behind.starts_with("+="))
+        let element = behind.starts_with('[')
+            && !behind.starts_with("[@]")
+            && !behind.starts_with("[*]")
+            && (behind.contains("]=") || behind.contains("]+="));
+        let whole = behind.starts_with('=') || behind.starts_with("+=");
+        !line[..at].ends_with(part) && (element || whole)
     };
     script
         .lines()
@@ -103,8 +91,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         String::from_utf8(bytes)
             .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
     })?;
-    let returned = RETURNED.is_match(&read);
-    let script = crate::text::newlines(read);
+    let script = read.as_str();
     let missing = |name: &str| {
         Fault::new(
             "AttributeError",
@@ -112,7 +99,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         )
     };
     for name in SETTINGS {
-        let lines = assigned(&script, name);
+        let lines = assigned(script, name);
         if lines > 1 {
             return Err(Fault::new(
                 "AttributeError",
@@ -121,22 +108,22 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         }
     }
     let contract_case = CONTRACT_CASE
-        .captures(&script)
+        .captures(script)
         .ok_or_else(|| missing("CONTRACT_CASE"))?[1]
         .to_owned();
     let peak = PEAK_MIB
-        .captures(&script)
+        .captures(script)
         .ok_or_else(|| missing("LIBRARY_PEAK_MIB"))?;
     let peak_mib = python::decimal(&peak[1]).map_err(|reason| Fault::new("ValueError", reason))?;
     let tree_mib = TREE_MIB
-        .captures(&script)
+        .captures(script)
         .map(|tree| python::decimal(&tree[1]))
         .transpose()
         .map_err(|reason| Fault::new("ValueError", reason))?;
     let listed = PROCESSES
-        .captures(&script)
+        .captures(script)
         .ok_or_else(|| missing("UNIT_TEST_PROCESSES"))?;
-    if returned || !LISTED.is_match(&listed[1]) {
+    if !LISTED.is_match(&listed[1]) {
         return Err(Fault::new(
             "ValueError",
             format!(
@@ -154,7 +141,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         peak_mib,
         tree_mib,
         processes,
-        script,
+        script: crate::text::newlines(read),
     })
 }
 

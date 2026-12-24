@@ -9,7 +9,7 @@ use super::fault::Fault;
 use super::workspace::bound_bytes;
 use crate::json::{Integer, Text, Value};
 use crate::peak_rss::{own_verdict, unrun};
-use crate::selector::executable_of;
+use crate::selector::{executable_of, read_bytes, target_of};
 use crate::text::text;
 
 const RECORD: &str = "peak-rss.txt";
@@ -22,6 +22,7 @@ const UNDECLARED: &str = "scripts/rust-lane.sh declares no LIBRARY_TREE_PEAK_MIB
                           process of a test process's tree";
 const UNLISTED: &str = "scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES";
 const UNBOUND_LOG: &str = "the receipt binds no run.txt that names the executables the run started";
+const UNREAD_LOG: &str = "the bound run.txt is no text that the selection judge reads";
 
 /// `peak_gap` returns `None` when the receipt binds `peak-rss.txt`, `tree_bound` is `Some`, and
 /// [`own_verdict`] returns zero under `bound` and `tree_bound` for every pattern in a nonempty
@@ -69,11 +70,15 @@ pub fn run_gap(
     let Some(log) = bound_bytes(evidence, inputs, LOG)? else {
         return Ok(Some(text!(gap, ": ", UNBOUND_LOG)));
     };
-    let log = String::from_utf8_lossy(&log);
+    let Ok(log) = read_bytes(LOG, log) else {
+        return Ok(Some(text!(gap, ": ", UNREAD_LOG)));
+    };
     let ran: Vec<&str> = log
-        .lines()
+        .to_str()
+        .unwrap_or_default()
+        .split('\n')
         .map(str::trim)
-        .filter(|header| header.starts_with("Running "))
+        .filter(|header| header.starts_with("Running ") && target_of(header).is_some())
         .filter_map(executable_of)
         .map(|path| path.rsplit('/').next().unwrap_or(path))
         .collect();

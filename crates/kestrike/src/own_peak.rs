@@ -94,8 +94,9 @@ extern "C" fn write_own() {
     shielded(|| unsafe { sent(place, digits) });
 }
 
-/// `sent` attempts one `write` of `digits` if `place` opens and `fstat` identifies a regular
-/// file. It returns true only if that `write` fails with `EFBIG`.
+/// `sent` attempts one `write` of `digits` if `place` opens, `fstat` identifies a regular file
+/// and the soft `RLIMIT_FSIZE` admits `digits.len()` bytes. It returns true only if that
+/// `write` fails with `EFBIG`.
 ///
 /// # Safety
 ///
@@ -104,8 +105,8 @@ pub(crate) unsafe fn sent(place: *const libc::c_char, digits: &[u8]) -> bool {
     let flags =
         libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
     // SAFETY: `place` is NUL-terminated. `fstat` writes one `stat` through a pointer to
-    // `status`. `write` reads `digits.len()` bytes of `digits`. `close` takes the descriptor
-    // `open` returned.
+    // `status` and `getrlimit` one `rlimit` through a pointer to `limit`. `write` reads
+    // `digits.len()` bytes of `digits`. `close` takes the descriptor `open` returned.
     unsafe {
         let file = libc::open(place, flags);
         if file < 0 {
@@ -114,7 +115,11 @@ pub(crate) unsafe fn sent(place: *const libc::c_char, digits: &[u8]) -> bool {
         let mut status = MaybeUninit::<libc::stat>::zeroed();
         let regular = libc::fstat(file, status.as_mut_ptr()) == 0
             && status.assume_init().st_mode & libc::S_IFMT == libc::S_IFREG;
+        let mut limit = MaybeUninit::<libc::rlimit>::zeroed();
+        let admitted = libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()) == 0
+            && limit.assume_init().rlim_cur >= digits.len() as libc::rlim_t;
         let raised = regular
+            && admitted
             && libc::write(file, digits.as_ptr().cast(), digits.len()) < 0
             && std::io::Error::last_os_error().raw_os_error() == Some(libc::EFBIG);
         libc::close(file);
@@ -124,7 +129,8 @@ pub(crate) unsafe fn sent(place: *const libc::c_char, digits: &[u8]) -> bool {
 
 /// `shielded` blocks `SIGXFSZ` in the calling thread and runs `write`. If the signal was
 /// unblocked at entry, `shielded` polls once for `SIGXFSZ` when `write` returns true, then
-/// unblocks `SIGXFSZ` alone.
+/// unblocks `SIGXFSZ` alone. A poll that fails with an error other than `EAGAIN` leaves the
+/// signal blocked.
 pub(crate) fn shielded(write: impl FnOnce() -> bool) {
     let mut limit = MaybeUninit::<libc::sigset_t>::zeroed();
     let mut held = MaybeUninit::<libc::sigset_t>::zeroed();
@@ -144,7 +150,12 @@ pub(crate) fn shielded(write: impl FnOnce() -> bool) {
                     tv_sec: 0,
                     tv_nsec: 0,
                 };
-                libc::sigtimedwait(limit.as_ptr(), std::ptr::null_mut(), &raw const none);
+                let polled =
+                    libc::sigtimedwait(limit.as_ptr(), std::ptr::null_mut(), &raw const none);
+                let failed = std::io::Error::last_os_error().raw_os_error();
+                if polled < 0 && failed != Some(libc::EAGAIN) {
+                    return;
+                }
             }
             libc::pthread_sigmask(libc::SIG_UNBLOCK, limit.as_ptr(), std::ptr::null_mut());
         }

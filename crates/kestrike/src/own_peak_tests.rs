@@ -4,11 +4,12 @@
 
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::bind::{Word, raw};
 use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 use crate::own_peak::{LINE_MAX, line, process_id, sent, shielded};
 use crate::scratch::own_dir;
@@ -52,18 +53,20 @@ fn no_file_size() {
 /// from a set the caller gives. It returns the calling thread's previous mask.
 fn masked(how: libc::c_int, set: Option<u64>) -> u64 {
     let mut had = 0u64;
-    let set = set.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-    // SAFETY: `rt_sigprocmask` reads one 8-byte set through a non-null `set` and writes one
-    // through `had`.
-    let changed = unsafe {
-        libc::syscall(
-            libc::SYS_rt_sigprocmask,
-            how,
-            set,
-            &raw mut had,
-            size_of::<u64>(),
-        )
-    };
+    let set = set
+        .as_ref()
+        .map_or(0, |set| std::ptr::from_ref(set).expose_provenance());
+    let words = [
+        Word::from(how),
+        set as Word,
+        (&raw mut had).expose_provenance() as Word,
+        size_of::<u64>() as Word,
+        0,
+        0,
+    ];
+    // SAFETY: `rt_sigprocmask` reads one 8-byte set through a nonzero `set` and writes one
+    // through `had`, and both live through the call.
+    let changed = unsafe { raw(libc::SYS_rt_sigprocmask, words) };
     assert_eq!(changed, 0, "{}", std::io::Error::last_os_error());
     had
 }
@@ -310,9 +313,27 @@ fn the_shield_takes_the_signal_its_write_raised_and_unblocks_that_signal_alone()
     });
     assert_eq!(DELIVERED.load(Ordering::Relaxed), 1, "another sender's");
     no_file_size();
-    // SAFETY: `raised` is a NUL-terminated path.
-    shielded(|| unsafe { sent(raised.as_ptr(), b"7\n") });
-    assert_eq!(DELIVERED.load(Ordering::Relaxed), 1, "the write's own");
+    shielded(|| {
+        // SAFETY: `SIGXFSZ` is a valid signal number, and `raised.as_ptr()` points to a
+        // NUL-terminated path.
+        unsafe {
+            assert_eq!(libc::raise(libc::SIGXFSZ), 0);
+            sent(raised.as_ptr(), b"7\n")
+        }
+    });
+    assert_eq!(
+        DELIVERED.load(Ordering::Relaxed),
+        2,
+        "beside a refused line"
+    );
+    shielded(|| {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(scratch.join("raised"));
+        let wrote = file.expect("the file opens").write(b"7\n");
+        matches!(wrote, Err(error) if error.raw_os_error() == Some(libc::EFBIG))
+    });
+    assert_eq!(DELIVERED.load(Ordering::Relaxed), 2, "the write's own");
     let mask = masked(libc::SIG_BLOCK, None);
     assert_eq!(mask & (reserved | LIMIT), reserved, "{mask:#x}");
 }

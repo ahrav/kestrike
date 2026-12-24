@@ -245,13 +245,29 @@ pub fn unrun(data: &[u8], record: &OsStr, name: &OsStr, ran: &[&str]) -> Option<
         ));
     }
     let mut started = ran.iter().filter(|name| pattern.is_match(name));
-    started.find(|name| !rows.contains(name)).map(|name| {
-        text!(
+    if let Some(name) = started.find(|name| !rows.contains(name)) {
+        return Some(text!(
             record,
             " holds no row of ",
             *name,
             ", which a Running line of the run names"
-        )
+        ));
+    }
+    let count = |names: &[&str], name: &str| names.iter().filter(|other| **other == name).count();
+    rows.iter().find_map(|row| {
+        let (held, named) = (count(&rows, row), count(ran, row));
+        (held != named).then(|| {
+            text!(
+                record,
+                " names ",
+                *row,
+                " in ",
+                held,
+                " rows, and the Running lines of the run name it ",
+                named,
+                " times"
+            )
+        })
     })
 }
 

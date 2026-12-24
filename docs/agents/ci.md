@@ -60,14 +60,20 @@ Pull requests and pushes to `main` run, in dependency order:
    the message names that process's figures; credit refuses the same
    records, and a lane script that declares no `LIBRARY_TREE_PEAK_MIB`
    is a gap of a completed workspace receipt. Credit also holds the
-   rows of the five patterns to the run: a row whose executable no
-   `Running` line of the bound `run.txt` names, an executable of those
-   lines that one of the patterns matches and no row names, and a
-   receipt that binds no `run.txt` are each such a gap, and so is an
-   empty `UNIT_TEST_PROCESSES`. Credit reads the lane's four settings
-   for the workspace job alone, and a setting that the script assigns
-   on two lines, at any place of a line, is a fault of that job's
-   credit. The two bounds sum to
+   rows of the five patterns to the run by file name: a row whose
+   executable no `Running` line of the bound `run.txt` names, an
+   executable of those lines that one of the patterns matches and no
+   row names, a name whose rows and `Running` lines differ in number,
+   and a receipt that binds no `run.txt` are each such a gap. A record
+   of another run that holds the same names in the same numbers passes
+   this rule. An empty `UNIT_TEST_PROCESSES` fails the lane and is a
+   gap at credit. Credit reads the lane's four settings
+   for the workspace job alone, and a line of the script that holds a
+   second assignment of one, in the forms that `assigned` of the
+   verifier counts, is a fault of that job's credit. The script makes
+   the four settings and `MOUNT_CASE` read-only behind their
+   declarations, so a later write of one in any form ends the lane.
+   The two bounds sum to
    11264 MiB, 1024 MiB under the 12288 MiB at which a build runner's
    service ends a step, so a full test process and the largest process
    it starts fit a runner together. The tree's figure also holds each
