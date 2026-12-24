@@ -1836,6 +1836,16 @@
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub fn single_reach",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "fn count",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/replace.rs",
+     "symbol": "fn reject",
+     "sha256": null
     }
    ],
    "alarms": [

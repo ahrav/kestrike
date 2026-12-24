@@ -300,6 +300,7 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) named: Option<Read<ShardRecord>>,
 }
 
+/// `Enrollment::read` carries the version committed by the acknowledged shard write.
 #[derive(Debug, Clone)]
 pub(crate) struct Enrollment(Enrolled);
 

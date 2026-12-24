@@ -2583,3 +2583,73 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     );
     cell.clean();
 }
+
+#[test]
+fn a_fence_whose_volume_listing_stays_unread_behind_the_end_alarms_fence_at_the_bound() {
+    for sent in [0, 1] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby;
+        let (fence_us, tick_us) = (cell.bounds.fence_us(), cell.bounds.config().tick_us);
+        cell.lose(owner.get());
+        run(&mut cell, standby, TICKS, |cell| {
+            let latest = cell.volume(1).latest(owner).map(|(_, entry)| entry.kind);
+            latest == Some(EventKind::Ended) && detach_calls(cell, owner) == sent
+        });
+        assert_eq!(detach_calls(&cell, owner), sent, "premise: the detaches");
+        cell.fixture.world.faults.volumes = true;
+        let from = cell.now_us;
+        let seen = run(&mut cell, standby, TICKS, |cell| {
+            cell.now_us > from + fence_us + 4 * tick_us
+        });
+        let alarm = first_at(&seen, alarmed(owner, Reason::Fence)).expect("the fence's alarm");
+        assert!(
+            alarm + tick_us >= from + fence_us && alarm <= from + fence_us + 2 * tick_us,
+            "{sent} detaches: the alarm at {alarm}, the listing unread from {from}"
+        );
+        assert_eq!(detach_calls(&cell, owner), sent, "no detach unlisted");
+        assert!(!marked(&cell.volume(1), owner), "no mark unlisted");
+        cell.fixture.world.faults.volumes = false;
+        run(&mut cell, standby, TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        assert!(marked(&cell.volume(1), owner), "{sent} detaches: no mark");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_fence_reads_the_directory_row_of_an_unbound_entry_s_host_in_another_zone() {
+    for third in [true, false] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby;
+        let elsewhere = if third { bystander(&cell) } else { owner };
+        let own = instance(elsewhere.get()).as_str().to_owned();
+        plant_volume(&cell, 1, |held| {
+            if third {
+                (held.push(EventKind::Attach, elsewhere, crate::failover::records::ERA)).unwrap();
+            }
+            let seq = held.live(elsewhere).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+        });
+        if third {
+            attachments(&mut cell).push(own);
+        }
+        let mut listing = super::directory::listing(cell.fixture.hosts, cell.fixture.shards);
+        let row = (listing.hosts.iter_mut()).find(|entry| entry.host == elsewhere);
+        row.unwrap().placement.zone = crate::failover::standbys::Zone(2);
+        cell.fixture.listing = Some(listing);
+        cell.restart();
+        let seen = run(&mut cell, standby, TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+        let foreign = outcomes.find(|outcome| alarmed(owner, Reason::Foreign)(outcome));
+        assert_eq!(foreign, None, "third {third}: {elsewhere:?} elsewhere");
+        assert!(
+            marked(&cell.volume(1), owner),
+            "third {third}: no mark within {TICKS} ticks"
+        );
+        cell.clean();
+    }
+}
