@@ -303,6 +303,11 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
     assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
     #[cfg(target_os = "linux")]
     assert_eq!(crate::control_text::roots_tests::opens(&mut at_fifo), 0);
+    let top = scratch.0.clone();
+    let late = answered_within(&path, case, move || {
+        unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
+    });
+    assert_eq!(late, Err("fifo.qnt is no regular file".into()));
 }
 
 /// After the `FIFO_READS` timeout, `FIFO_RELEASE` sets the deadline for release attempts.
@@ -498,7 +503,10 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
         unfollowed(&scratch.0, OsStr::new("link.qnt")).map(|_| ()),
         Err("link.qnt: not a regular file".into())
     );
-    assert!(!into.join("link.qnt").exists());
+    let raw = OsStr::from_bytes(b"m\xff.qnt");
+    fs::write(scratch.0.join(raw), b"module raw {}\n").unwrap();
+    assert_eq!(staged(&scratch.0, raw, &into), Ok(()));
+    assert_eq!(fs::read(into.join(raw)).unwrap(), b"module raw {}\n");
     let missing = staged(&scratch.0, "missing.qnt", &into).unwrap_err();
     assert!(missing.starts_with("missing.qnt: "), "{missing}");
     assert_eq!(
@@ -617,6 +625,14 @@ fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
     assert!(refusal.contains("exists"), "{refusal}");
     assert_eq!(fs::read(&taken).unwrap(), b"taken");
     assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
+    fs::remove_file(&taken).unwrap();
+    fs::remove_file(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+    let refusal = restaged(&from, "model.qnt", &into).unwrap_err();
+    let named = format!("{}: ", copy.display());
+    assert!(refusal.starts_with(&named), "{refusal}");
+    assert!(!refusal.contains("restaging"), "{refusal}");
+    assert_eq!(names(&into), ["model.qnt", "target.qnt"]);
 }
 
 #[test]
