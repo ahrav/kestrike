@@ -1121,3 +1121,64 @@ fn a_write_that_fails_ends_the_tool_with_no_receipt() {
     assert_eq!(made(&tree.0), [ASKED, STARTED]);
     assert_eq!(receipts(&tree.0), [staged]);
 }
+
+/// Each ending ahead of the tool's removal leaves what stands at the receipt's path and starts
+/// no command. The rows: a start with SIGCHLD ignored, which `env` sets ahead of the tool; a
+/// row whose expected text is empty; and a directory at the receipt's path, which the tool
+/// cannot remove. Each ends the tool with status 2 and one line that holds its cause: the
+/// refusal's own sentence, the member's name, the words `cannot remove`. The receipt of an
+/// earlier attempt holds its bytes, or the directory stands, and neither stand-in made its
+/// file. A tool that removes the earlier receipt ahead of its read of the row's texts or of its
+/// look at SIGCHLD leaves the fence with no receipt, and one that goes on behind a removal that
+/// failed starts both commands.
+#[test]
+fn each_ending_ahead_of_the_removal_leaves_the_receipt_s_path_and_starts_no_command() {
+    let ignored = "SIGCHLD is ignored, so the child's exit cannot be read";
+    let rows = [
+        ("a start with SIGCHLD ignored", EXPECT, true, false, ignored),
+        (
+            "a row with an empty expected text",
+            "",
+            false,
+            false,
+            "expect",
+        ),
+        (
+            "a directory at the receipt's path",
+            EXPECT,
+            false,
+            true,
+            "cannot remove",
+        ),
+    ];
+    for (row, expect, ignoring, directory, said) in rows {
+        let tree = tree(IDENTITY, REFUSED, expect);
+        let place = tree.0.join(PLACE);
+        if directory {
+            fs::create_dir(&place).expect("the directory at the receipt's path is made");
+        } else {
+            earlier(&tree.0);
+        }
+        let mut command = Command::new("/usr/bin/env");
+        if ignoring {
+            command.arg("--ignore-signal=CHLD");
+        }
+        command
+            .arg(BINARY)
+            .arg(&tree.0)
+            .arg("probe-fence")
+            .arg(tree.0.join("chaos/ledger.json"))
+            .arg(FENCE);
+        let ran = bounded(command, RUN);
+        stopped(&ran, 2, row);
+        let cause = text(&ran.stderr);
+        assert!(cause.contains(said), "{row}: {cause}");
+        let stands = if directory {
+            place.is_dir()
+        } else {
+            kept(&tree.0, PLACE).as_deref() == Some("{}\n")
+        };
+        assert!(stands, "{row}: the receipt's path holds what stood there");
+        assert_eq!(made(&tree.0), NONE, "{row}");
+    }
+}
