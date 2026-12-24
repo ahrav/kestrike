@@ -1315,9 +1315,10 @@ fn the_readiness_admission_confirms_the_exports_record_on_its_pinned_seal_and_th
     );
 }
 
-/// A witness row removed after the export's seal, its count lowered in `coverage.json` and the directory sealed
-/// again: the game-day judge reads the new seal as it reads the first, and the readiness admission refuses the record
-/// it wrote against the seal pinned before the change.
+/// The case removes a witness row after the export's seal, lowers the row count in `coverage.json` and seals the
+/// directory again. The game-day judge writes a record under the new seal. The readiness admission grades that
+/// record `MISSING`, because the record's seal differs from the seal pinned before the change. The case removes
+/// the evidence directory before admission to verify that the seal mismatch alone yields `MISSING`.
 #[test]
 fn control_a_resealed_export_is_refused_against_the_seal_pinned_before_its_collection_changed() {
     let mut files = export(&root_one());
@@ -1332,7 +1333,7 @@ fn control_a_resealed_export_is_refused_against_the_seal_pinned_before_its_colle
     seal(&mut files, &sealed["time"]);
     let resealed = pinned_seal(&files);
     assert_ne!(resealed, pinned);
-    let admitted = admission(files, |_| {}, &pinned, false);
+    let admitted = admission(files, |_| {}, &pinned, true);
     assert_eq!(admitted["refused"]["grade"], "MISSING", "{admitted:#}");
     let reason = admitted["refused"]["reason"].as_str().expect("a reason");
     let words = format!("the record's seal {resealed} differs from the seal_sha256 {pinned}");
