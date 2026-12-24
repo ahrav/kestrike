@@ -1439,8 +1439,9 @@ fn the_mark_s_room_at_the_cap_counts_the_leading_run_under_the_end_s_listing() {
             (false, false) => Err(ReconcileError::Conflict),
         };
         assert_eq!(ended, expected, "{row}");
-        let wrote = commits(&store) != written;
-        assert_eq!(wrote, ended.is_ok(), "{row}: a refused End wrote");
+        let one = usize::from(ended.is_ok());
+        let expected = written.map(|commits| commits + one);
+        assert_eq!(commits(&store), expected, "{row}: volume and shard commits");
         assert_eq!(
             volume_now(&store).live(owner).is_none(),
             ended.is_ok(),

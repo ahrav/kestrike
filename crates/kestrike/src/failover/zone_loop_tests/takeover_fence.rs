@@ -1473,11 +1473,11 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
     let active = cell.shard(1).active;
     let shard = cell.shard(1).shard;
     assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
-    let written = volume_commits(&cell);
+    let written = commits(&cell);
     let refused = peer.record_standby(&gate, shard, active, third, ERA, &bounds, &binding);
     assert_eq!(refused.err(), Some(ReconcileError::Conflict));
     assert_eq!(cell.volume(1), before, "the refused call wrote");
-    assert_eq!(volume_commits(&cell), written, "the refused call wrote");
+    assert_eq!(commits(&cell), written, "the refused call wrote");
     let seen = cell.run_until(TICKS, enrolled);
     let shed = |outcome: &&Outcome| {
         let record = matches!(outcome.step, Step::RecordAttach { .. });
@@ -1538,9 +1538,10 @@ fn a_marked_owner_s_repeat_detach_takes_its_turn_behind_another_shard_s_older_re
 
 type Planted = (EventKind, u64, bool);
 
-fn volume_commits(cell: &Cell) -> usize {
-    let key = Key::Volume(cell.shard(1).active);
-    cell.store().0.borrow().commit_count(&key)
+fn commits(cell: &Cell) -> [usize; 2] {
+    let record = cell.shard(1);
+    let store = cell.store().0.borrow();
+    [Key::Volume(record.active), Key::Shard(record.shard)].map(|key| store.commit_count(&key))
 }
 
 fn fronted_cell(front: &[Planted], behind: &[Planted]) -> (Cell, Host) {
@@ -1618,7 +1619,7 @@ fn a_front_that_no_writer_moves_keeps_the_one_entry_shed_and_then_refuses_the_en
         let mut held = Held::new(Owner::NoEntry);
         plant_front(&mut held.cell, front, &[]);
         let owner = held.owner;
-        let (before, written) = (held.cell.volume(1), volume_commits(&held.cell));
+        let (before, written) = (held.cell.volume(1), commits(&held.cell));
         held.overdue_from_three_settle_times(row, |_, at, outcomes| {
             assert!(
                 outcomes.iter().any(end_alarmed(owner, Reason::EntryCap)),
@@ -1627,7 +1628,7 @@ fn a_front_that_no_writer_moves_keeps_the_one_entry_shed_and_then_refuses_the_en
         });
         let cell = held.cell;
         assert_eq!(cell.volume(1), before, "{row}: a write");
-        assert_eq!(volume_commits(&cell), written, "{row}: a write");
+        assert_eq!(commits(&cell), written, "{row}: a write");
         assert_eq!(detach_calls(&cell, owner), 0, "{row}");
         cell.clean();
     }
@@ -1667,7 +1668,7 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
     use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
     use crate::failover::records::ERA;
     let (cell, third) = marked_past_a_bare_detach();
-    let (before, written) = (cell.volume(1), volume_commits(&cell));
+    let (before, written) = (cell.volume(1), commits(&cell));
     let peers = cell.fixture.directory().peers();
     let omits = cell.listed(1);
     let mut shows = omits.clone();
@@ -1688,7 +1689,7 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
     };
     assert_eq!(record(&shows), Err(ReconcileError::Conflict));
     assert_eq!(
-        (cell.volume(1), volume_commits(&cell)),
+        (cell.volume(1), commits(&cell)),
         (before.clone(), written),
         "a write under a listing of the instance"
     );
