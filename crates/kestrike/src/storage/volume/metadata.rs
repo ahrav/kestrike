@@ -513,6 +513,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 || (self.metadata.helpers.as_ref())
                     .is_some_and(super::helpers::Helpers::accepting);
         }
+        if self.bootstrap_shut_out() {
+            return true;
+        }
         let metadata = &self.metadata;
         debug_assert_eq!(
             metadata.staged as usize,
@@ -593,6 +596,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return gated;
             }
         }
+        if self.bootstrap_shut_out() {
+            self.hold_bootstrap();
+            return 0;
+        }
         if !self.metadata_staging_admitted() {
             return 0;
         }
@@ -633,6 +640,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         submitted
+    }
+
+    fn bootstrap_shut_out(&self) -> bool {
+        let metadata = &self.metadata;
+        !self.authority.machine.can_renew(self.authority.now)
+            && metadata.running()
+            && metadata.fenced.is_some()
+            && !(metadata.commands.iter().flatten()).any(Command::outstanding)
+            && !self.metadata_staging_admitted()
     }
 
     fn deadline_due(&self) -> bool {
