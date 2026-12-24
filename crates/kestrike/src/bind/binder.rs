@@ -31,8 +31,8 @@ use std::time::Duration;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
-    ENA_DRIVER, ENA_PCI, Eni, EniError, HostRoutes, IP_SHOW, IpShows, NetState, Sighting, held_as,
-    link_index, parse_mac, replay_order,
+    ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
+    NetState, Sighting, held_as, link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -48,6 +48,26 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
+
+/// `formed_boot_id` returns `true` for the kernel's boot ID form: five
+/// groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits joined by
+/// hyphens.
+fn formed_boot_id(text: &str) -> bool {
+    let mut groups = text.split('-');
+    let formed = |width: usize| {
+        (groups.next()).is_some_and(|group| {
+            group.len() == width
+                && (group.bytes())
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+    };
+    [8, 4, 4, 4, 12].into_iter().all(formed) && groups.next().is_none()
+}
+
+/// A recorded device at a release: its address, the original driver its
+/// record names, the kernel driver of its kind, and the PCI pairs the
+/// record admits at the address.
+type Recorded<'m> = (&'m String, &'m String, &'static str, &'m [(u16, u16)]);
 /// Lookups release makes, `NETDEV_INTERVAL` apart, for the ENI's network
 /// device to return under its MAC, and the reruns of its network replay
 /// after the device's name changes. One replay is the link listing, the
@@ -100,6 +120,48 @@ pub struct DeviceState {
     pub driver_override: Option<String>,
 }
 
+/// The outcome of a release that removed its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Released {
+    /// Every recorded device is bound to its recorded driver with its
+    /// recorded override, and the ENI holds its recorded network state.
+    Restored,
+    Cleared {
+        /// The boot ID the record held.
+        boot: String,
+    },
+}
+
+/// `EarlierBoot` identifies the condition that prevented the release from
+/// clearing a record from an earlier boot of this instance. [`BindError`]
+/// prints it as `Mappings(Boot)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EarlierBoot {
+    /// The recorded boot ID or the host's boot ID differs from the kernel's
+    /// form: five groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits
+    /// joined by hyphens.
+    BootId,
+    /// The device at the recorded address `bdf` fails the clear's device
+    /// rule. The rule requires a PCI vendor and device pair the record
+    /// admits, and the driver `kernel` both as the target of the device's
+    /// driver link and as the record's original driver.
+    Device {
+        bdf: String,
+        /// The kernel driver of the device's kind: `nvme` for the
+        /// controller and `ena` for the ENI.
+        kernel: &'static str,
+        /// The original driver the record names for the device.
+        recorded: String,
+        /// The PCI pair read at the address. `None` means that the read of
+        /// the vendor ID or of the device ID failed, as at an empty address.
+        pci: Option<(u16, u16)>,
+        /// The driver link read at the address. `None` means that the read
+        /// of the link failed, and `Some(None)` means an absent link, the
+        /// state of an unbound device.
+        driver: Option<Option<String>>,
+    },
+}
+
 /// Why a bind or release refused or failed.
 #[derive(Debug)]
 pub enum BindError {
@@ -148,7 +210,9 @@ pub enum BindError {
     Host,
     /// The mappings file is unreadable, malformed, or from another instance
     /// or boot; or another owner's given state directory, or the mappings
-    /// file in it, is unreadable or malformed.
+    /// file in it, is unreadable or malformed. A file that holds a
+    /// well-formed value the read refuses is malformed here, under the
+    /// field's name.
     Mappings(MappingsError),
     /// Release checks the PCI vendor and device IDs at the recorded address:
     /// a controller's must equal the recorded pair, which a row of the
@@ -157,6 +221,7 @@ pub enum BindError {
     /// `vfio-pci`, or bound to the recorded original driver. A mismatch
     /// yields `NotRecorded`.
     NotRecorded(DeviceState),
+    EarlierBoot(EarlierBoot),
     /// The ENI's device did not return under its MAC after release, so its network state was not restored.
     Network(DeviceState),
     /// A bind failed with the first error, and restoring the devices it moved failed with the second; the record stays for `--release`.
@@ -170,7 +235,7 @@ pub enum BindError {
     /// the group device sysfs names and the file opened as it, `status` for
     /// the group's status.
     VfioGroup(&'static str),
-    /// A driver step failed; `state` is the device's actual state afterwards.
+    /// A driver step or the record's `mappings` step failed; `state` is the device's actual state afterwards.
     Step {
         step: &'static str,
         error: Option<io::Error>,
@@ -226,6 +291,7 @@ impl fmt::Display for BindError {
             Self::Host => f.write_str("Host"),
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
+            Self::EarlierBoot(_) => f.write_str("Mappings(Boot)"),
             Self::Network(state) => write!(f, "Network({state:?})"),
             Self::Unrestored(pair) => write!(f, "Unrestored({pair:?})"),
             Self::VfioInUse => f.write_str("VfioInUse"),
@@ -285,6 +351,22 @@ pub struct Binder<K: Kernel> {
 /// The mappings file under `state_dir`.
 pub fn mappings_path(state_dir: &Path) -> PathBuf {
     state_dir.join(MAPPINGS_NAME)
+}
+
+pub fn shell_word(path: &Path) -> Option<String> {
+    let plain = |text: &str| {
+        !text.is_empty()
+            && (text.bytes())
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
+    };
+    let text = path.to_str()?;
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(match plain(text) {
+        true => text.to_owned(),
+        false => format!("'{}'", text.replace('\'', r"'\''")),
+    })
 }
 
 /// Checks that only root or `owner` can write `state_dir` or any directory
@@ -805,17 +887,18 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         seen: Option<&Sighting>,
         ip: Option<IpShows<'_>>,
+        read: &Cell<Listings>,
     ) -> Result<(Eni, NetState, Sighting), BindError> {
+        read.take();
         let ip = Cell::new(ip);
-        let (found, net, seen) =
-            self.host
-                .resolve_eni_while(&self.kernel, request.metadata, request.id, seen, |netdev| {
-                    match ip.take() {
-                        Some(ip) => self.host.net_state_from(ip, netdev),
-                        None => self.host.net_state(&self.kernel, netdev),
-                    }
-                })
-                .map_err(BindError::Eni)?;
+        let (found, net, seen) = self
+            .host
+            .resolve_eni_while(&self.kernel, request.metadata, request.id, seen, |netdev| {
+                let (state, kept) = (self.host).net_state_listed(&self.kernel, ip.take(), netdev);
+                read.set(kept);
+                state
+            })
+            .map_err(BindError::Eni)?;
         self.vfio_ready(&found.bdf, posture)?;
         Ok((found, net.map_err(BindError::Eni)?, seen))
     }
@@ -842,9 +925,10 @@ impl<K: Kernel> Binder<K> {
         &self,
         eni: &EniRequest<'_>,
         posture: VfioPosture,
+        read: &Cell<Listings>,
     ) -> Result<EniChecked, BindError> {
         let ip = self.start_ip();
-        let (found, net, seen) = self.eni_preflight(eni, posture, None, ip)?;
+        let (found, net, seen) = self.eni_preflight(eni, posture, None, ip, read)?;
         if !net.holds(found.ipv4) {
             return Err(BindError::Eni(EniError::Attribute("local-ipv4s")));
         }
@@ -871,6 +955,7 @@ impl<K: Kernel> Binder<K> {
         eni: &EniRequest<'_>,
         posture: VfioPosture,
         checked: EniChecked,
+        read: &Cell<Listings>,
     ) -> Result<(), BindError> {
         // The `ip` programs start here, beside this check's metadata round,
         // so their 30-second run deadlines from spawn exclude the bind's
@@ -883,7 +968,7 @@ impl<K: Kernel> Binder<K> {
             driver: Some(binding.original_driver.clone()),
             driver_override: binding.original_override.clone(),
         };
-        let (again, net, _) = self.eni_preflight(eni, posture, Some(&seen), ip)?;
+        let (again, net, _) = self.eni_preflight(eni, posture, Some(&seen), ip, read)?;
         if again != *found
             || !net.same_configuration(&binding.net)
             || self.original_state(&found.bdf) != Some(original)
@@ -921,10 +1006,17 @@ impl<K: Kernel> Binder<K> {
     /// or when, around a read that finds no record in a directory of
     /// `request.others`, a lookup of the record's name
     /// fails, or that directory then has another device or inode, all
-    /// before any neighbor change. A refusal before the record is
+    /// before any neighbor change. A file of `request.others` whose
+    /// `eni.next_hops`, `eni.ipv4` or `eni.mac` holds a well-formed value
+    /// the read refuses is such a malformed file. A refusal before the record is
     /// written writes no driver attribute;
     /// one in or after the next-hop resolution can leave the ENI's neighbor
-    /// entries refreshed. Driver writes
+    /// entries refreshed. `Step` naming `mappings` with an `InvalidInput`
+    /// error where the bind's own record does not read back through the
+    /// read, as where its discovery and its next hops pass for an ENI
+    /// whose MAC names no single station: that refusal stands behind the
+    /// next-hop resolution and ahead of every driver write, and leaves no
+    /// record. Driver writes
     /// start only after a device's second check resolves it in the state the
     /// first check recorded, and the controller's only after the count's
     /// second claim read the size a first open sets: the kernel's count of
@@ -955,16 +1047,46 @@ impl<K: Kernel> Binder<K> {
         &self,
         request: &BindRequest<'_>,
     ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
+        let (bound, kept, _) = self.bind_captured(request);
+        (bound, kept)
+    }
+
+    pub fn bind_listed(
+        &self,
+        request: &BindRequest<'_>,
+    ) -> (
+        Result<Mappings, BindError>,
+        Vec<super::KeptStaging>,
+        EniClasses,
+    ) {
+        let (bound, kept, read) = self.bind_captured(request);
+        (bound, kept, read.classes())
+    }
+
+    fn bind_captured(
+        &self,
+        request: &BindRequest<'_>,
+    ) -> (
+        Result<Mappings, BindError>,
+        Vec<super::KeptStaging>,
+        Listings,
+    ) {
+        let read = Cell::default();
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.bound(request, lock), kept)
+                (self.bound(request, lock, &read), kept, read.take())
             }
-            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+            Err(error) => (Err(BindError::Lock(error)), Vec::new(), read.take()),
         }
     }
 
-    fn bound(&self, request: &BindRequest<'_>, lock: OwnerLock) -> Result<Mappings, BindError> {
+    fn bound(
+        &self,
+        request: &BindRequest<'_>,
+        lock: OwnerLock,
+        read: &Cell<Listings>,
+    ) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
             match lock.directory().link_metadata(record) {
@@ -1000,7 +1122,7 @@ impl<K: Kernel> Binder<K> {
                     })
                     .transpose()?;
                 let eni = request.eni.map(|eni| {
-                    self.eni_first_check(&eni, request.posture)
+                    self.eni_first_check(&eni, request.posture, read)
                         .map(|checked| (eni, checked))
                 });
                 Ok((controller, eni.transpose()?))
@@ -1095,7 +1217,7 @@ impl<K: Kernel> Binder<K> {
             state: self.state(mappings.first_bdf()),
         })?;
         let mut moved = Vec::new();
-        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved) {
+        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read) {
             let error = match self.restore_moved(&mappings, &moved) {
                 Ok(()) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
@@ -1138,6 +1260,7 @@ impl<K: Kernel> Binder<K> {
         controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
         moved: &mut Vec<String>,
+        read: &Cell<Listings>,
     ) -> Result<(), BindError> {
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
@@ -1167,7 +1290,7 @@ impl<K: Kernel> Binder<K> {
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
             checkpoint::step("secondCapture", &bdf, || {
-                self.eni_second_check(&eni, request.posture, checked)
+                self.eni_second_check(&eni, request.posture, checked, read)
             })?;
             self.host
                 .check_wc_loaded(request.wc)
@@ -1186,7 +1309,8 @@ impl<K: Kernel> Binder<K> {
     /// Refuses with `OtherOwner` when a mappings file in one of `others`
     /// records one of `bdfs`, and with `Mappings` when one of `others` is
     /// not a readable directory or holds a mappings file that is
-    /// unreadable, malformed or of another format version. It visits
+    /// unreadable, malformed or of another format version, a file with a
+    /// well-formed value the read refuses among the malformed. It visits
     /// `others` in order, reads each present mappings file once, matches
     /// every address in `bdfs` against it, and returns the first refusal. The
     /// caller holds every device lock of `bdfs`, so each other owner that
@@ -1676,7 +1800,18 @@ impl<K: Kernel> Binder<K> {
     /// ENI with its network state, then removes the mappings file. Its
     /// validation is the one [`RELEASE_SCOPE`] states.
     ///
-    /// Before its first write, release checks the running kernel and the
+    /// For a record of this instance and an earlier boot, release runs the
+    /// clear. The clear checks that the recorded boot ID and the host's
+    /// boot ID have the kernel's form. It acquires every recorded device's
+    /// lock and checks `others` for those devices. It checks that each
+    /// recorded device, at its recorded address, has a PCI pair the record
+    /// admits and is bound to the kernel driver of its kind, and that the
+    /// record names that driver as the original driver. The clear then
+    /// removes the mappings file. Driver bindings, overrides and network
+    /// settings stay unchanged. The restore runs the manifest check and
+    /// holds the VFIO guards.
+    ///
+    /// Before its first write, the restore checks the running kernel and the
     /// loaded VFIO modules against the recorded manifest, then opens a VFIO
     /// group guard for every recorded device on `vfio-pci`. It holds the
     /// guards and the device locks through every unbind and restore, so no
@@ -1700,7 +1835,7 @@ impl<K: Kernel> Binder<K> {
     /// when, in that check, a lookup of another owner's record finds an
     /// entry and its read returns `NotFound`; `Mappings` for an unreadable
     /// or malformed file, a file of another format version, or a file
-    /// from another instance or boot, and for one of `others` that is not
+    /// from another instance, and for one of `others` that is not
     /// a readable directory or holds an unreadable, malformed or
     /// other-version file;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
@@ -1720,15 +1855,37 @@ impl<K: Kernel> Binder<K> {
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
+    ///
+    /// A record that the mappings read refuses for a well-formed value is a
+    /// malformed file here: `Mappings(Format(..))` naming `eni.next_hops`,
+    /// `eni.ipv4` or `eni.mac`. Behind the owner lock and its sweep, the
+    /// read of the release's own record returns it ahead of the checks of
+    /// the record, the host and the devices and of every restore, and the
+    /// check of the other owners' records returns it for a record of
+    /// `others`. Release then writes no driver file and keeps its record.
+    /// The field names the test that failed and not the line at fault: a
+    /// wrong `eni.cidr` is refused as `eni.ipv4` or as `eni.next_hops`,
+    /// and an `eni.addresses` that lacks the address as `eni.ipv4`.
+    /// The refusal does not say whether the release's own record or a
+    /// record of `others` was refused. The refusal changes nothing, and
+    /// the record stays as it is. A record that an older build wrote is
+    /// released by that build's own checked release, with the full list
+    /// of the other owners. The bind runbook
+    /// (`docs/runbooks/failover/RB-bind-volume.md`) holds no procedure
+    /// for a release. Every other case goes, with the record as it is,
+    /// to the owner that runbook's Escalation row names, and
+    /// nothing is restored by hand on the record's word: a record that
+    /// does not read can name a PCI address that another device holds
+    /// now.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
-        self.release_kept(others).0
+        self.release_kept(others).0.map(drop)
     }
 
     /// `release_kept` returns the staging entries the owner lock's sweep retained, even if release later fails.
     pub fn release_kept(
         &self,
         others: &[PathBuf],
-    ) -> (Result<(), BindError>, Vec<super::KeptStaging>) {
+    ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
@@ -1738,28 +1895,22 @@ impl<K: Kernel> Binder<K> {
         }
     }
 
-    fn released(&self, others: &[PathBuf], lock: OwnerLock) -> Result<(), BindError> {
+    fn released(&self, others: &[PathBuf], lock: OwnerLock) -> Result<Released, BindError> {
         let mappings =
             checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
-        mappings
-            .check_current(&instance, &boot)
-            .map_err(BindError::Mappings)?;
-        self.host
-            .check_wc_running(&mappings.wc)
-            .map_err(BindError::Wc)?;
-        let nvme = mappings
-            .nvme
-            .iter()
-            .map(|n| (&n.original_driver, KERNEL_DRIVER));
-        let eni = mappings
-            .eni
-            .iter()
-            .map(|e| (&e.original_driver, ENA_DRIVER));
-        if nvme.chain(eni).any(|(recorded, bound)| recorded != bound) {
-            return Err(BindError::Mappings(MappingsError::Format(
-                "original_driver",
-            )));
+        let earlier = match mappings.check_current(&instance, &boot) {
+            Ok(()) => false,
+            Err(MappingsError::Boot) => true,
+            Err(error) => return Err(BindError::Mappings(error)),
+        };
+        if earlier && !(formed_boot_id(&mappings.boot) && formed_boot_id(&boot)) {
+            return Err(BindError::EarlierBoot(EarlierBoot::BootId));
+        }
+        if !earlier {
+            self.host
+                .check_wc_running(&mappings.wc)
+                .map_err(BindError::Wc)?;
         }
         // Release requires a host identity row matching both the recorded
         // controller kind and PCI ID pair.
@@ -1767,18 +1918,20 @@ impl<K: Kernel> Binder<K> {
         let controller = (mappings.nvme.as_ref())
             .filter(|n| (rows.iter()).any(|row| row.kind == n.kind && row.identity.pci == n.pci))
             .map(|n| n.pci);
-        let devices: Vec<_> = mappings
-            .nvme
-            .iter()
-            .map(|n| (&n.bdf, &n.original_driver, controller.as_slice()))
-            .chain(
-                mappings
-                    .eni
-                    .iter()
-                    .map(|e| (&e.eni.bdf, &e.original_driver, &ENA_PCI[..])),
-            )
-            .collect();
-        let bdfs: Vec<&str> = devices.iter().map(|(bdf, _, _)| bdf.as_str()).collect();
+        let nvme = (mappings.nvme.iter()).map(|n| {
+            let ids = controller.as_slice();
+            (&n.bdf, &n.original_driver, KERNEL_DRIVER, ids)
+        });
+        let eni = (mappings.eni.iter())
+            .map(|e| (&e.eni.bdf, &e.original_driver, ENA_DRIVER, &ENA_PCI[..]));
+        let devices: Vec<Recorded<'_>> = nvme.chain(eni).collect();
+        let named = |&(_, recorded, kernel, _): &Recorded<'_>| recorded == kernel;
+        if !earlier && !devices.iter().all(named) {
+            return Err(BindError::Mappings(MappingsError::Format(
+                "original_driver",
+            )));
+        }
+        let bdfs: Vec<&str> = devices.iter().map(|(bdf, ..)| bdf.as_str()).collect();
         let locks = bdfs
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
@@ -1786,11 +1939,64 @@ impl<K: Kernel> Binder<K> {
         checkpoint::step("releaseConsult", "", || {
             self.check_unrecorded(&lock, &bdfs, others)
         })?;
+        let released = match earlier {
+            true => {
+                self.check_clear(&devices)?;
+                let boot = mappings.boot.clone();
+                Released::Cleared { boot }
+            }
+            false => {
+                self.restore_checked(&mappings, &devices)?;
+                Released::Restored
+            }
+        };
+        // The record goes before the device locks, so a bind that takes a
+        // released device's lock finds no stale record of it.
+        let discarded = checkpoint::step("unlink", "", || {
+            Mappings::discard_in(lock.directory(), OsStr::new(MAPPINGS_NAME))
+        })
+        .map_err(|error| BindError::Step {
+            step: "mappings",
+            error: Some(error),
+            state: self.state(mappings.first_bdf()),
+        });
+        drop(locks);
+        discarded.map(|()| released)
+    }
+
+    /// The caller must hold each recorded device's lock throughout
+    /// `check_clear`.
+    fn check_clear(&self, devices: &[Recorded<'_>]) -> Result<(), BindError> {
+        for &(bdf, recorded, kernel, ids) in devices {
+            let (pci, driver) = (self.host.pci_id(bdf), self.host.driver_link(bdf));
+            let admitted = pci.is_some_and(|id| ids.contains(&id));
+            let bound = matches!(&driver, Some(Some(driver)) if driver == kernel);
+            if !(admitted && bound && recorded == kernel) {
+                return Err(BindError::EarlierBoot(EarlierBoot::Device {
+                    bdf: bdf.clone(),
+                    kernel,
+                    recorded: recorded.clone(),
+                    pci,
+                    driver,
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// `restore_checked` guards the VFIO group of each recorded device on
+    /// `vfio-pci` and restores every recorded device while the caller holds
+    /// the device locks.
+    fn restore_checked(
+        &self,
+        mappings: &Mappings,
+        devices: &[Recorded<'_>],
+    ) -> Result<(), BindError> {
         if mappings.eni.is_some() {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
         }
         let mut on_vfio = Vec::new();
-        for (bdf, original, ids) in devices {
+        for &(bdf, original, _, ids) in devices {
             let state = self.state(bdf);
             let driver_ok = self.host.driver_link(bdf).is_some_and(|driver| {
                 matches!(driver.as_deref(), None | Some(VFIO)) || driver.as_ref() == Some(original)
@@ -1806,20 +2012,9 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::guard(bdf, || self.host.guard_group(&self.kernel, bdf)))
             .collect::<Result<Vec<File>, _>>()?;
-        self.restore_recorded(&mappings, &on_vfio)?;
+        self.restore_recorded(mappings, &on_vfio)?;
         drop(guards);
-        // The record goes before the device locks, so a bind that takes a
-        // released device's lock finds no stale record of it.
-        let discarded = checkpoint::step("unlink", "", || {
-            Mappings::discard_in(lock.directory(), OsStr::new(MAPPINGS_NAME))
-        })
-        .map_err(|error| BindError::Step {
-            step: "mappings",
-            error: Some(error),
-            state: self.state(mappings.first_bdf()),
-        });
-        drop(locks);
-        discarded
+        Ok(())
     }
 }
 
