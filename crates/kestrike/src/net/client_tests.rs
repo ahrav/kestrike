@@ -2926,6 +2926,68 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
     assert_eq!(bytes, source, "the GET delivered the owner's exact bytes");
 }
 
+#[test]
+fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
+    let source = object(4_000, 89);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let (link, end) = (&net, &mut owner_end);
+    let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let crc = Crc32c::detect();
+    let mut queued = Vec::new();
+    for turn in start..start + 100 {
+        net.borrow_mut().advance(turn);
+        let _ = client.poll(turn * 100);
+        owner.turn(&mut owner_end, turn * 100);
+        net.borrow_mut().retain(0, |frame| {
+            queued.push(frame.to_vec());
+            false
+        });
+        if queued.len() >= 2 {
+            break;
+        }
+    }
+    let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
+    let sent: Vec<Kind> = queued.iter().map(kinds).collect();
+    assert_eq!(sent, [Kind::Start, Kind::Data], "premise: the reply");
+    let honest = parse(crc, &queued[1], false).unwrap();
+    let (header, body) = (honest.header(), [honest.raw_body(), &[]]);
+    let mut encoded = [0u8; HEADER_LEN];
+    let wrong = honest.body_crc() ^ 1;
+    super::frame::encode_with_body_crc(crc, &header, body, wrong, &mut encoded).unwrap();
+    let mut digest = [0; 16];
+    let sealing = (ENDPOINT, Direction::OwnerToClient);
+    let input = (owner.ring).mac_input(PeerId(0), &encoded, body, sealing, &mut digest);
+    let tag = owner.ring.tag(PeerId(0), &input.unwrap()).unwrap();
+    seal(&mut encoded, tag);
+    let sealed = [&encoded[..], body[0]].concat();
+    let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
+    assert!(refused.is_err(), "premise: the body fails its crc");
+    let now = (start + 100) * 100;
+    net.borrow_mut().inject(0, &queued[0]);
+    let report = client.poll(now);
+    assert_eq!((report.accepted, client.admitted(id)), (1, 1), "the START");
+    net.borrow_mut().inject(0, &sealed);
+    let report = client.poll(now + 100);
+    assert_eq!((report.accepted, report.dropped), (0, 1));
+    assert_eq!(client.admitted(id), 1, "the count leaves the DATA out");
+    let duplicates = client.session_report().duplicate;
+    net.borrow_mut().inject(0, &queued[1]);
+    let _ = client.poll(now + 200);
+    assert_eq!(
+        client.session_report().duplicate,
+        duplicates + 1,
+        "premise: the session admitted the sealed frame's sequence"
+    );
+}
+
 /// A logical request's account in the campaign's ledger: the client's terminal observation, a refusal at
 /// admission, a generator that never handed the request to the client, or an admitted request still undecided
 /// at the cutoff.

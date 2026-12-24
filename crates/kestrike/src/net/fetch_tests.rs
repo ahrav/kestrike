@@ -2312,6 +2312,120 @@ fn an_owner_s_miss_behind_a_bound_start_ends_the_request_missing_with_its_start_
     );
 }
 
+#[test]
+fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_and_no_other_frame() {
+    #[derive(Clone, Copy)]
+    enum Names {
+        Get,
+        Manifest,
+        Session,
+        Key,
+        Request,
+    }
+    use Names::{Get, Key, Manifest, Request, Session};
+    let (start, data, error) = (
+        (Kind::Start, 0, Get),
+        (Kind::Data, 0, Get),
+        (Kind::Error, 0, Get),
+    );
+    let arms: [(&str, &[(Kind, u32, Names)], u32); 17] = [
+        ("a START sent again", &[start, start], 2),
+        (
+            "a START of another manifest",
+            &[start, (Kind::Start, 0, Manifest)],
+            2,
+        ),
+        ("a DATA ahead of its START", &[data], 1),
+        ("a DATA sent again", &[start, data, data], 3),
+        ("a DATA past the window", &[start, (Kind::Data, 9, Get)], 2),
+        (
+            "a DATA of another manifest",
+            &[start, (Kind::Data, 0, Manifest)],
+            2,
+        ),
+        ("a PARKED", &[(Kind::Parked, 0, Get)], 0),
+        ("a COMPLETE", &[start, (Kind::Complete, 0, Get)], 1),
+        ("an ERROR", &[start, error], 1),
+        ("a START behind the GET's end", &[start, error, start], 1),
+        ("a DATA behind the GET's end", &[start, error, data], 1),
+        (
+            "a START of another session",
+            &[(Kind::Start, 0, Session)],
+            0,
+        ),
+        ("a DATA of another session", &[(Kind::Data, 0, Session)], 0),
+        ("a START of another key", &[(Kind::Start, 0, Key)], 0),
+        ("a DATA of another key", &[(Kind::Data, 0, Key)], 0),
+        (
+            "a START of another request",
+            &[(Kind::Start, 0, Request)],
+            0,
+        ),
+        ("a DATA of another request", &[(Kind::Data, 0, Request)], 0),
+    ];
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(8, 2).unwrap();
+    for (arm, frames, counted) in arms {
+        let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut client = client(&releases, 1, 8, 8);
+        let id = client
+            .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+            .expect("an admitted GET");
+        let get = last_sent(&mut client, 0);
+        for &(kind, index, names) in frames {
+            let own = start_for(&get, 10 * 8192);
+            let (session, named) = match names {
+                Get => (SESSION, own),
+                Manifest => (
+                    SESSION,
+                    Header {
+                        allocation: own.allocation + 1,
+                        ..own
+                    },
+                ),
+                Session => (
+                    Admitted {
+                        epoch: SESSION.epoch + 1,
+                        ..SESSION
+                    },
+                    own,
+                ),
+                Key => (
+                    SESSION,
+                    Header {
+                        key: [8; 32],
+                        ..own
+                    },
+                ),
+                Request => (
+                    SESSION,
+                    Header {
+                        request: own.request + 1,
+                        ..own
+                    },
+                ),
+            };
+            let status = Status::Missing as u16;
+            match kind {
+                Kind::Start => client.start(session, &named, 0),
+                Kind::Data => deliver(&mut client, &pool, crc, session, &named, index),
+                Kind::Complete => client.complete(session, &Header { kind, ..named }),
+                Kind::Error => client.error(
+                    session,
+                    &Header {
+                        kind,
+                        status,
+                        ..get
+                    },
+                ),
+                _ => client.parked(session, &Header { kind, ..get }),
+            }
+        }
+        let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+        assert_eq!(admitted, Some(counted), "{arm}");
+    }
+}
+
 /// Wire statuses 1 through 24, plus 0 and `u16::MAX`, which lie outside the named range 1 through 28, end a request as the table says: `Incomplete` whenever a fragment was handed out; before that a miss for `Missing` and `Expired`, pressure for the pressure statuses, and failure for the rest. The client reads 0 and `u16::MAX` as `InvalidRequest`; the test spells that status literally, so a decoding that maps either value to a status other than `InvalidRequest` fails the comparison.
 #[test]
 fn every_error_status_maps_to_its_outcome() {
