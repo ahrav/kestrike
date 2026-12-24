@@ -156,12 +156,15 @@ fn probe(plain: Option<&str>) -> String {
             "static" => "static",
             _ => panic!("unknown link-plan line {line}"),
         };
-        rustc
-            .arg(format!("-Lnative={}", path.parent().unwrap().display()))
-            .arg(format!(
-                "-l{modifier}={}",
-                crate::metadata::checked_name(name)
-            ));
+        // The probe searches as the build does: an archive's own directory is a search path
+        // only where the build handed on no digest of the install.
+        if env!("SPDK_SYS_INSTALL_PATCHES").is_empty() {
+            rustc.arg(format!("-Lnative={}", path.parent().unwrap().display()));
+        }
+        rustc.arg(format!(
+            "-l{modifier}={}",
+            crate::metadata::checked_name(name)
+        ));
     }
     assert_eq!(
         plain_archives,
