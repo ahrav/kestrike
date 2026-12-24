@@ -12,7 +12,7 @@ use kestrike::failover::zone_loop::directory::{
 };
 use serde_json::json;
 
-use super::{ConfigError, load};
+use super::{ConfigError, load, target};
 use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::fixture::Scratch;
@@ -394,7 +394,7 @@ fn a_configuration_record_written_as_an_array_is_refused() {
             config[record] = serde_json::Value::Array(values.collect());
         });
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("expected a JSON object")),
+            matches!(&error, ConfigError::Syntax(message) if message.starts_with("a value of the wrong type at line 1 column ")),
             "{record}: {error:?}"
         );
     }
@@ -426,13 +426,52 @@ fn a_zero_number_or_a_malformed_instance_is_refused_by_its_field() {
     }
 }
 
+/// A parse error of the configuration file prints no value of the file: a marker string in the place of
+/// `format`, of a number, of a number outside its field's range and of a record reads as the error's kind with
+/// its line and column, through `load` and through `target`, the loader of `check`. An unknown field keeps
+/// the name the file gives it.
+#[test]
+fn a_parse_error_of_the_configuration_prints_no_value_of_the_file() {
+    const MARKER: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    let scratch = Scratch::new("no-value");
+    let wrong = "configuration file: a value of the wrong type at line 1 column ";
+    let range = "configuration file: a value its field does not take at line 1 column ";
+    for (field, value, kind) in [
+        ("format", json!(MARKER), wrong),
+        ("zone", json!(MARKER), wrong),
+        ("owner", json!(MARKER), wrong),
+        ("pages", json!(0), range),
+        ("zone", json!(70_000), range),
+    ] {
+        let path = scratch.config(|config| config[field] = value.clone());
+        let loaded = load(&path).err().expect("the configuration is refused");
+        let targeted = target(&path).expect_err("the configuration is refused");
+        for text in [loaded.to_string(), targeted.to_string()] {
+            assert!(text.starts_with(kind), "{field}: {text}");
+            let place = text.strip_prefix(kind).unwrap();
+            assert!(
+                place.bytes().all(|byte| byte.is_ascii_digit()),
+                "{field}: {text}"
+            );
+            assert!(!text.contains(MARKER), "{field}: {text}");
+        }
+    }
+    let unknown = refusal(&scratch, |config| config[MARKER] = json!(1));
+    assert!(
+        unknown.to_string().starts_with(&format!(
+            "configuration file: unknown field `{MARKER}`, expected one of "
+        )),
+        "{unknown}"
+    );
+}
+
 #[test]
 fn a_null_optional_limit_is_refused() {
     let scratch = Scratch::new("null-limit");
     for field in ["population_cap", "host_hold", "tick_us"] {
         let error = refusal(&scratch, |config| config[field] = serde_json::Value::Null);
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("invalid type: null")),
+            matches!(&error, ConfigError::Syntax(message) if message.starts_with("a value of the wrong type at line 1 column ")),
             "{field}: {error:?}"
         );
     }
@@ -701,4 +740,21 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
     );
     assert_eq!(super::seconds(0), "0 s");
     assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");
+}
+
+/// The tick floor is 1,000 microseconds: a `tick_us` one below it is refused, and the floor itself loads.
+#[test]
+fn a_tick_of_999_microseconds_is_refused_and_one_of_1000_loads() {
+    let scratch = Scratch::new("tick-floor");
+    let loaded = |tick_us: u64| {
+        let path = scratch.config(|config| config["tick_us"] = json!(tick_us));
+        load(&path)
+            .map(|service| service.bounds.config().tick_us)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(
+        loaded(999),
+        Err("zone configuration refused: TickFloor".to_owned())
+    );
+    assert_eq!(loaded(1_000), Ok(1_000));
 }

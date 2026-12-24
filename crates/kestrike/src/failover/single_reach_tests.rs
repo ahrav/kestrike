@@ -265,11 +265,6 @@ impl LocalRecords for Locals {
         self.markers += 1;
         Ok(())
     }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        self.markers += 1;
-        Ok(())
-    }
 }
 
 impl HoldRecords for Locals {

@@ -562,6 +562,38 @@ mod init {
         }
     }
 
+    /// `/proc/self/root` names the process's root, so the path reaches the configuration file through links of
+    /// procfs. `init` and `run` load by the walk, which refuses such a link by name, ahead of the state
+    /// directory's creation. `verdict` loads as the kernel resolves the path, so it reads the file and refuses
+    /// the zero tick the file holds, ahead of any listing.
+    #[test]
+    fn init_and_run_refuse_a_configuration_path_through_a_link_of_procfs_that_verdict_loads() {
+        let scratch = Scratch::new("procfs");
+        let config = scratch.config(|config| config["tick_us"] = json!(0));
+        let through = Path::new("/proc/self/root").join(config.strip_prefix("/").unwrap());
+        assert_eq!(fs::read(&through).unwrap(), fs::read(&config).unwrap());
+        let line = format!(
+            "kestrike-reconciler: {}: configuration file: the path passes a symbolic link of procfs, which can \
+             name an object and no path\n",
+            through.display()
+        );
+        for name in ["init", "run"] {
+            let output = command(name, &through);
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+            assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
+        }
+        let output = command("verdict", &through);
+        assert_eq!(output.status.code(), Some(2));
+        let line = format!(
+            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs)\n",
+            through.display()
+        );
+        assert_eq!(stderr(&output), line);
+    }
+
     #[test]
     fn init_and_run_refuse_an_input_file_inside_the_state_directory_with_exit_2() {
         let scratch = Scratch::new("aliased");
@@ -573,8 +605,8 @@ mod init {
         fs::rename(scratch.path().join("directory.json"), &inside).unwrap();
         let before = fs::read(&inside).unwrap();
         let line = format!(
-            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {}, \
-             which the service writes\n",
+            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {} \
+             or is reached through it, which the service writes\n",
             state.display()
         );
         for name in ["init", "run"] {
@@ -583,6 +615,38 @@ mod init {
             assert!(output.stdout.is_empty(), "{name}: {output:?}");
             assert_eq!(stderr(&output), line, "{name}");
             assert_eq!(fs::read(&inside).unwrap(), before, "{name}");
+        }
+    }
+
+    /// `init` and `run` reject an input file inside the state directory before the staging sweep. The staged
+    /// watermark ends each command with exit 4 while every input is outside the state directory.
+    #[test]
+    fn init_and_run_refuse_an_input_file_inside_the_state_directory_ahead_of_a_staged_watermark_they_keep()
+     {
+        let scratch = Scratch::new("aliased-staged");
+        let state = scratch.path().join("state");
+        let config = scratch.config(|_| {});
+        assert_eq!(command("init", &config).status.code(), Some(0));
+        let staged = state.join("watermark.tmp");
+        fs::write(&staged, b"a cut watermark").unwrap();
+        for name in ["init", "run"] {
+            let swept = command(name, &config);
+            assert_eq!(swept.status.code(), Some(4), "{name}: {}", stderr(&swept));
+        }
+        let inside = state.join("status.json");
+        scratch.config(|config| config["directory"] = json!(inside));
+        fs::rename(scratch.path().join("directory.json"), &inside).unwrap();
+        let line = format!(
+            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {} \
+             or is reached through it, which the service writes\n",
+            state.display()
+        );
+        for name in ["init", "run"] {
+            let output = command(name, &config);
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            assert_eq!(fs::read(&staged).unwrap(), b"a cut watermark", "{name}");
         }
     }
 
@@ -823,6 +887,91 @@ mod runs {
             stderr(&linked),
             format!("{named}the file `watermark`: {refused}\n")
         );
+    }
+
+    /// `sha256sum` prints these digests for the first 32 bytes of a 64-slot watermark header under versions 1
+    /// and 4: `WMRK`, the version and the slot count as big-endian integers, and 22 zero bytes.
+    const UNREAD_HEADERS: [(u16, &str); 2] = [
+        (
+            1,
+            "59590de13b9084dffd05e2007199afc610e78db9128e79f306f083154bd07f11",
+        ),
+        (
+            4,
+            "23e922103897cf5e4d46eebadbbbb7305370013ddb553a9828dc9d6c4c8c15d6",
+        ),
+    ];
+
+    #[test]
+    fn run_over_a_watermark_of_an_unread_version_exits_4_naming_the_version_and_its_writer() {
+        let mut rows: Vec<(String, Vec<u8>, String, String)> = UNREAD_HEADERS
+            .iter()
+            .map(|(version, digest)| {
+                let mut file = MARKED.to_vec();
+                file[4..6].copy_from_slice(&version.to_be_bytes());
+                for (byte, pair) in file[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
+                    *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+                }
+                let cause =
+                    format!("format version {version}, this build reads versions 2 and 3");
+                let line = format!(
+                    "the file `watermark`: {cause}; run the binary that wrote it; the file stands as it was \
+                     written\n"
+                );
+                (format!("version {version}"), file, line, cause)
+            })
+            .collect();
+        let mut torn = MARKED.to_vec();
+        torn[70] ^= 1;
+        let damaged = "the file `watermark` does not decode as a watermark\n".to_owned();
+        let case = "a changed byte in a slot".to_owned();
+        rows.push((case, torn, damaged, "invalid data".to_owned()));
+        for (case, file, line, cause) in rows {
+            let scratch = Scratch::new("unread-watermark");
+            let config = scratch.config(|_| {});
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+            let state = scratch.path().join("state");
+            let watermark = state.join("watermark");
+            fs::write(&watermark, &file).unwrap();
+            let run = command("run", &config);
+            let stands = fs::read(&watermark).unwrap() == file;
+            let line = format!(
+                "kestrike-reconciler: state directory {}: {line}",
+                state.display()
+            );
+            assert_eq!(
+                (run.status.code(), stderr(&run), stands),
+                (Some(4), line, true),
+                "(the exit, standard error, the watermark holds its bytes): {case}"
+            );
+            stage_marked(&state);
+            let staged = command("run", &config);
+            let said = stderr(&staged);
+            let beside = format!(
+                "the log \"watermark\" beside it does not load: {cause}; with the service stopped"
+            );
+            let writer_first = "keep the `watermark` and each kept staging entry in place and run the binary \
+                                that wrote the `watermark`";
+            let aside_first = "move each kept staging entry aside by hand";
+            let unread = cause.starts_with("format version");
+            let stand = (
+                fs::read(&watermark).unwrap() == file,
+                fs::read(state.join("watermark.tmp")).unwrap() == MARKED,
+            );
+            assert_eq!(
+                (
+                    staged.status.code(),
+                    said.contains(&beside),
+                    (said.contains(writer_first), said.contains(aside_first)),
+                    stand
+                ),
+                (Some(4), true, (unread, !unread), (true, true)),
+                "(the exit, the kept line names the cause, (its step sends an unread version to its writer \
+                 with the stage in place, its step moves the stage aside), both files hold their bytes): \
+                 {case}: {said}"
+            );
+        }
     }
 
     /// The child process: runs the scenario [`SCENARIO`] names over the scratch directory [`CHILD`] names and
