@@ -243,8 +243,8 @@ fn stamped(fill: bool, stamps: [u64; 4], outcome: Outcome) -> Request {
 /// two other fills were first tried 20 and 10 behind their misses' ends.
 ///
 /// The hit at 4,100 is of a key outside the population, which a fill has made a hit, and the
-/// miss at 5,000 is of a key of the population: a row's outcome alone says whether it is a
-/// hit.
+/// miss at 5,000 is of a key of the population, as is the fill that answers it: a row's
+/// outcome alone says whether it is a hit.
 ///
 /// The case rejects a reading in which no fill holds, one in which a refused fill holds,
 /// one in which a failed fill does not, one in which a failed GET holds, one that takes
@@ -265,6 +265,10 @@ fn the_reading_holds_the_volume_by_outcome_and_reads_equal_stamps_and_first_atte
         absent: false,
         ..miss(5_000)
     };
+    let refilled = Request {
+        absent: false,
+        ..stamped(true, [5_000, 5_110, 5_110, 6_000], Outcome::Refused)
+    };
     let rows = vec![
         miss(1_000),
         stamped(true, [1_000, 1_110, 1_150, 2_000], Outcome::Acked),
@@ -273,7 +277,7 @@ fn the_reading_holds_the_volume_by_outcome_and_reads_equal_stamps_and_first_atte
         stamped(true, [3_000, 3_120, 3_120, 4_000], Outcome::Error),
         outside,
         inside,
-        stamped(true, [5_000, 5_110, 5_110, 6_000], Outcome::Refused),
+        refilled,
         hit([6_100, 6_100, 6_100, 6_350]),
         stamped(false, [6_400, 6_400, 6_400, 7_500], Outcome::Error),
         hit([7_000, 7_000, 7_000, 7_200]),

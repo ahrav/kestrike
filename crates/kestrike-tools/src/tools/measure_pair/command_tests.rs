@@ -17,7 +17,7 @@ use super::super::fixtures::{
     gate_of, held, latencies, member, noted, number, recorded, rows, stamp, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{Ended, created, linked, written};
+use super::{Behind, Ended, created, linked, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -2247,6 +2247,38 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     }
 }
 
+/// A standard output that is closed is an error of the streams' comparison: the two streams
+/// read as not compared, the state in which the command writes its notes and no
+/// observation, and a text for standard output behind that comparison is refused with that
+/// error, the system's text for a descriptor that is not open. The case's thread holds a
+/// descriptor table of its own, a copy of the test process's, and closes its copy of
+/// descriptor 1 there, so the test process's standard output stays open.
+///
+/// The case rejects a comparison that takes a stream whose status is not read for a stream
+/// of another file than standard error's, which reads the two as compared.
+#[test]
+fn a_closed_standard_output_is_an_error_of_the_streams_comparison() {
+    let apart = std::thread::spawn(|| {
+        // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
+        // copy of the descriptor table, which ends with the thread.
+        let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+        assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+        // SAFETY: `close` takes a descriptor's number. This thread's table holds at 1 its
+        // copy of the process's standard output, which no value of this thread owns, and the
+        // close leaves the shared table's descriptor open.
+        let closed = unsafe { libc::close(libc::STDOUT_FILENO) };
+        assert_eq!(closed, 0, "{}", io::Error::last_os_error());
+        let err = Behind::new(io::stderr());
+        let written = err.output()("a line\n");
+        (err.compared(), written.map_err(|error| error.to_string()))
+    });
+    let (compared, written) = apart.join().expect("the thread ends");
+    assert!(!compared, "a closed stream is not compared");
+    let unread = "standard output is not compared with standard error: Bad file descriptor (os \
+                  error 9)";
+    assert_eq!(written, Err(unread.to_owned()));
+}
+
 /// A record's path whose directory does not exist is refused with the system's text of the
 /// directory's open; an empty path is refused with the same words, which the publication
 /// gives it ahead of any open; a path that names a directory, one that ends in a slash or
@@ -2482,7 +2514,7 @@ fn a_plan_s_spans_are_the_workload_file_s_steady_and_saturation_spans() {
         ("\"saturation_s\": 1", "\"saturation_s\": 2"),
         ("\"restart_span_s\": 8", "\"restart_span_s\": 7"),
         ("\"refill_cap_s\": 1", "\"refill_cap_s\": 3"),
-        ("\"volume_gib\": 1", "\"volume_gib\": 2"),
+        ("\"volume_gib\": 1", "\"volume_gib\": 5"),
     ] {
         apart = edited(apart, from, to);
     }

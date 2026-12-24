@@ -16,19 +16,16 @@
 //! sentences and its observations and no line.
 
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
-use std::mem::ManuallyDrop;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::rc::Rc;
 
-/// A standard stream as a file, made of the stream's own descriptor. The file is never dropped, so it
-/// never closes descriptor 1 or 2: a closed standard stream loses every later line of the run.
-type Stream = ManuallyDrop<File>;
+use crate::stream::emit;
 
-/// What comparing the two streams gave: standard error and standard output where the two are one regular
-/// file, `None` where they are not, and the error where a stream was not read for what it is.
-type Pair = io::Result<Option<(Stream, Stream)>>;
+/// What comparing the two streams gave: whether standard error and standard output are one regular file,
+/// and the error where a stream was not read for what it is.
+type Compared = io::Result<bool>;
 
 /// Standard error, behind what standard output holds where the two are one regular file under an offset
 /// each, as a caller that opens one file for each stream gives them: ahead of each write, an offset of
@@ -36,7 +33,7 @@ type Pair = io::Result<Option<(Stream, Stream)>>;
 /// overwrites a line. Streams of one open file description share one offset, and nothing moves. Where an
 /// offset of such a file is not read or not moved, the write is not made and returns that error. Where the
 /// streams were not compared, the write goes to standard error where its own offset stands.
-pub(crate) struct Behind(io::Stderr, Rc<Pair>);
+pub(crate) struct Behind(io::Stderr, Rc<Compared>);
 
 impl Behind {
     /// `err` with what comparing standard error and standard output gives, compared here once.
@@ -61,14 +58,14 @@ impl Behind {
     /// written at standard output's own offset could then stand over a sentence; an offset that is not
     /// read or not moved; the duplicate's; and the write's own, as of a write that a file size limit stops.
     pub(crate) fn output(&self) -> impl FnOnce(&str) -> io::Result<()> + use<> {
-        let pair = Rc::clone(&self.1);
-        move |text| match &*pair {
-            Ok(Some((err, out))) => {
-                raised(out, err)?;
-                let mut out: &File = out;
-                out.write_all(text.as_bytes())
+        let compared = Rc::clone(&self.1);
+        move |text| match &*compared {
+            Ok(true) => {
+                let (out, err) = (io::stdout(), io::stderr());
+                raised(out.as_fd(), err.as_fd())?;
+                emit(out.as_fd(), text)
             }
-            Ok(None) => {
+            Ok(false) => {
                 let mut out = File::from(io::stdout().as_fd().try_clone_to_owned()?);
                 out.write_all(text.as_bytes())
             }
@@ -81,31 +78,56 @@ impl Behind {
     }
 }
 
-/// Compares what standard error and standard output are, each read through its own descriptor, so the
+/// Compares what standard error and standard output are, each by the status of its own descriptor, so the
 /// comparison takes no descriptor.
-fn one() -> Pair {
-    // SAFETY: the descriptor is a standard stream's, and the file is never dropped, so nothing
-    // closes the stream through it; a stream that is not open fails the read of its status.
-    let held = |stream: RawFd| ManuallyDrop::new(unsafe { File::from_raw_fd(stream) });
-    let err = held(io::stderr().as_raw_fd());
-    let out = held(io::stdout().as_raw_fd());
-    let (on, of) = (err.metadata()?, out.metadata()?);
-    Ok((on.is_file() && (on.dev(), on.ino()) == (of.dev(), of.ino())).then_some((err, out)))
+fn one() -> Compared {
+    let (on, of) = (status(io::stderr().as_fd())?, status(io::stdout().as_fd())?);
+    let regular = on.st_mode & libc::S_IFMT == libc::S_IFREG;
+    Ok(regular && (on.st_dev, on.st_ino) == (of.st_dev, of.st_ino))
+}
+
+/// The status of the file under `stream`, read through the borrowed descriptor.
+fn status(stream: BorrowedFd<'_>) -> io::Result<libc::stat> {
+    let mut found = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fstat` writes one `stat` at the pointer, which `found` has room for, and keeps
+    // neither the pointer nor the descriptor.
+    if unsafe { libc::fstat(stream.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstat` returned 0, so it wrote the whole `stat`.
+    Ok(unsafe { found.assume_init() })
 }
 
 /// Moves the offset of `short` up to the offset of `held` where it stands below it.
-fn raised(mut short: &File, mut held: &File) -> io::Result<()> {
-    let (at, end) = (short.stream_position()?, held.stream_position()?);
+fn raised(short: BorrowedFd<'_>, held: BorrowedFd<'_>) -> io::Result<()> {
+    let (at, end) = (
+        sought(short, 0, libc::SEEK_CUR)?,
+        sought(held, 0, libc::SEEK_CUR)?,
+    );
     if at < end {
-        short.seek(SeekFrom::Start(end))?;
+        sought(short, end, libc::SEEK_SET)?;
     }
     Ok(())
 }
 
+/// The offset of `stream` behind a seek to `offset` from `whence`.
+fn sought(
+    stream: BorrowedFd<'_>,
+    offset: libc::off_t,
+    whence: libc::c_int,
+) -> io::Result<libc::off_t> {
+    // SAFETY: `lseek` takes a descriptor and two integers and touches no memory of the caller.
+    let at = unsafe { libc::lseek(stream.as_raw_fd(), offset, whence) };
+    if at < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(at)
+}
+
 impl Write for Behind {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Ok(Some((err, out))) = &*self.1 {
-            raised(err, out)?;
+        if let Ok(true) = &*self.1 {
+            raised(self.0.as_fd(), io::stdout().as_fd())?;
         }
         self.0.write(bytes)
     }

@@ -810,8 +810,12 @@ fn created(
     };
     let wrote = file.metadata().map_err(unknown)?;
     let links = io::Error::other(format!("its link count is {}", wrote.nlink()));
+    // The two files' numbers are compared at one width: the system's type of an inode number
+    // is narrower than the standard library's on a target of 32 bits.
+    let named = (u128::from(found.st_dev), u128::from(found.st_ino));
+    let own = (u128::from(wrote.dev()), u128::from(wrote.ino()));
     match look {
-        None if (found.st_dev, found.st_ino) == (wrote.dev(), wrote.ino()) => resynced(),
+        None if named == own => resynced(),
         Some(look) if !none(&look) => Err(unknown(look)),
         _ if wrote.nlink() == 0 => Err(unwritten(error)),
         _ => Err(unknown(links)),

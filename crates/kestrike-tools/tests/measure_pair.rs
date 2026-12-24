@@ -223,9 +223,10 @@ fn a_record_of_one_name_stands_in_the_working_directory() {
 ///
 /// With a limit of 16 bytes more than the output file holds, the first write of the lines is
 /// short and succeeds, and the write behind it stops at the limit: the binary exits 3 with the
-/// same two lines on standard error, the output file holds those 16 bytes more and no whole
-/// line, and the record stands. The second run rejects a command that takes a write of part
-/// of the lines for the lines written, which exits 0 there.
+/// same two lines on standard error, the output file holds those 16 bytes more, the opening
+/// of the first line, `MEASURE {"target`, and no whole line, and the record stands. The
+/// second run rejects a command that takes a write of part of the lines for the lines
+/// written, which exits 0 there.
 #[test]
 fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
     lines_past_the_limit(0);
@@ -268,8 +269,10 @@ fn lines_past_the_limit(room: u64) {
         ),
         (Some(3), unwritten.to_owned())
     );
-    let length = fs::metadata(&lines).expect("the output file's length reads");
-    assert_eq!(length.len(), OUTPUT_BYTES + room, "no whole line");
+    let held = fs::read(&lines).expect("the output file reads");
+    let more = held.get(usize::try_from(OUTPUT_BYTES).expect("a length")..);
+    let opening = &b"MEASURE {\"target"[..usize::try_from(room).expect("a count of bytes")];
+    assert_eq!(more, Some(opening), "the lines' opening and no whole line");
     let written = fs::read_to_string(&record).expect("the record reads");
     assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
     assert!(written.ends_with("}\n"), "{written}");

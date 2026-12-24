@@ -497,7 +497,9 @@ fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
 /// at exit 0.
 ///
 /// With a limit of two descriptors beyond the three streams, as many as the run's reads hold at once, and
-/// `--record`, the file holds the same three in turn and the record stands: the comparison reads the two
+/// `--record`, the file holds the same three in turn and the record stands, byte for byte the record of a
+/// run of the same words with each stream on a pipe of its own and no such limit: the comparison reads the
+/// two
 /// streams through their own descriptors and takes none, so the record's open finds one free. A command
 /// that holds a duplicate of each stream from the comparison on leaves none for the record, which is then
 /// not created: exit 1.
@@ -565,8 +567,19 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
     let record = scratch.0.join("record.json");
     let fewest = run("fewest", opened("fewest"), (None, Some(2)), Some(&*record));
     assert_eq!(fewest, turned);
-    let stands = fs::metadata(&record).expect("the record stands");
-    assert!(stands.len() > 0, "the record holds its text");
+    let control = scratch.0.join("control.json");
+    let mut unlimited = lines(&scratch.0, Some(&*control));
+    started(&mut unlimited, libc::SIG_DFL, None);
+    let unlimited = bounded(unlimited, WITHIN);
+    assert_eq!(unlimited.status.code(), Some(0), "{}", unlimited.status);
+    let stands = fs::read_to_string(&record).expect("the record stands");
+    let whole = fs::read_to_string(&control).expect("the control's record stands");
+    let opening = "{\"kind\":\"io2\",\"volume\":";
+    assert!(
+        whole.starts_with(opening) && whole.ends_with("}\n"),
+        "{whole}"
+    );
+    assert_eq!(stands, whole, "the record holds its text");
 }
 
 /// The child starts with `free` descriptor numbers free below its soft limit on open descriptors, which the
