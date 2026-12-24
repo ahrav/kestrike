@@ -179,9 +179,9 @@
   where the journal read whole and holds no such line, and a first status above 0 where `journalctl` failed,
   which is no read of the journal. Exactly one printed line is the read: a run prints the line once
   (`announced` in `crates/kestrike-reconciler/src/run.rs`). Where the match prints two lines or more, record
-  the schema as unread with the lines: `-o cat` prints a message that holds a line break as separate lines, so
-  a line of the run that quotes a text it was given can stand in this form, and the match takes it as it
-  takes the run's own. The
+  the schema as unread with the lines: the journal takes each line of the unit's output as an entry of its
+  own, so a text with a line break that a line of the run quotes can stand as a whole line of this form, and
+  the match takes it as it takes the run's own. The
   line is the running service's, and the start is that run's, only where both replies read `active` and print
   one `InvocationID` and one start. Each start
   of the unit is one

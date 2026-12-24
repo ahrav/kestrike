@@ -3412,6 +3412,7 @@
    "document": "docs/agents/reconciler.md",
    "region": [{"section": "### A tick that runs over"}],
    "in": ["mean read time, for a tick whose every store read answered, which",
+          "one read for the census, one for each row that reads `Initial` and three for each other row.",
           "One tick can print all four lines.",
           "in this order: the overrun line, the line on a slow publish, then the line on no progress or the line on a failed reading of the clock.",
           "A line and a document are of one tick where both are of one run and those numbers are equal.",
