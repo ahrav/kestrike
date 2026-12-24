@@ -10,6 +10,7 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -235,6 +236,127 @@ fn a_writerless_fifo_is_refused_without_blocking() {
         "{stderr}"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() {
+    let run = |words: &[&str]| {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        inspect(&args)
+    };
+    let ran = run(&["bind-starts", "--ran", "30", "--span", "1"]);
+    assert_eq!(status(&ran), Some(0));
+    assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
+    let stdout = String::from_utf8(ran.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "{stdout}");
+    assert!(
+        lines[0].starts_with("series: ") && lines[0].contains(" readings over "),
+        "{stdout}"
+    );
+    assert!(
+        lines[1].starts_with("longest span with no start: "),
+        "{stdout}"
+    );
+    assert_eq!(
+        lines[2],
+        "window: 100 ms, the 30000 ms the command ran over 300"
+    );
+    assert!(lines[3].starts_with("span: "), "{stdout}");
+    let usage = "give bind-starts --ran <seconds> [--span <seconds>]";
+    for (words, said) in [
+        (
+            &["bind-starts"][..],
+            "--ran needs seconds from 30 with at most three decimals, as 44.1",
+        ),
+        (
+            &["bind-starts", "--ran", "29.999"],
+            "--ran needs seconds from 30 with at most three decimals, as 44.1",
+        ),
+        (
+            &["bind-starts", "--ran", "44.1", "--span", "0"],
+            "--span needs whole seconds from 1 to 9999",
+        ),
+        (
+            &["bind-starts", "--ran", "44.1", "--ran", "3"],
+            "--ran is given twice",
+        ),
+        (&["bind-starts", "44.1"], "unknown argument 44.1"),
+    ] {
+        let refused = run(words);
+        assert_eq!(status(&refused), Some(2), "{words:?}");
+        assert_eq!(refused.stdout, b"", "{words:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            format!("kestrike-inspect: bind-starts: {said}; {usage}\n")
+        );
+    }
+}
+
+#[test]
+fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_its_form() {
+    let base = std::env::var_os("HOME")
+        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .join(".tmp/kestrike-inspect-cli-tests");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    kestrike::bind::prepare_state_dir(&base, owner).unwrap();
+    let dir = scratch::own_dir(&fs::canonicalize(&base).unwrap(), "bind-record", 0o700);
+    let volume = "vol-0123456789abcdef0";
+    let run = |words: &[&OsStr]| inspect(&[&[OsStr::new("bind-record")], words].concat());
+    let ran = run(&[
+        "--state-dir".as_ref(),
+        dir.as_os_str(),
+        "--volume".as_ref(),
+        volume.as_ref(),
+        "--address".as_ref(),
+        "0000:00:1f.0".as_ref(),
+    ]);
+    assert_eq!(status(&ran), Some(0));
+    assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        format!("record: none: {dir:?} holds no mappings record\n")
+    );
+    let usage = "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+    for (words, said) in [
+        (
+            &["--state-dir", "/run/kestrike", "--volume", volume][..],
+            "--state-dir, --volume and --address are required",
+        ),
+        (
+            &[
+                "--state-dir",
+                "/run/kestrike",
+                "--volume",
+                volume,
+                "--address",
+                "0000:00:1F.0",
+            ],
+            "--address is no PCI address, as 0000:00:1f.0",
+        ),
+        (
+            &[
+                "--state-dir",
+                "/run/kestrike",
+                "--volume",
+                "vol-",
+                "--address",
+                "0000:00:1f.0",
+            ],
+            "--volume is no volume ID, as vol-0123456789abcdef0",
+        ),
+        (&["/run/kestrike"], "unknown argument /run/kestrike"),
+    ] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let refused = run(&args);
+        assert_eq!(status(&refused), Some(2), "{words:?}");
+        assert_eq!(refused.stdout, b"", "{words:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            format!("kestrike-inspect: bind-record: {said}; {usage}\n")
+        );
+    }
+    fs::remove_dir(&dir).unwrap();
 }
 
 /// `kestrike-inspect clock-probe` over a segment and a marker device that each case writes in a scratch

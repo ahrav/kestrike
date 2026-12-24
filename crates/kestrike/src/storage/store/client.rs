@@ -54,6 +54,7 @@ use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::FormatId;
+use crate::storage::checkpoint::suffix_spent;
 
 mod volume_memo;
 
@@ -205,6 +206,7 @@ pub enum Alarm {
     /// held was absent or failed to decode at or below the marked version, or a create or exact-version write
     /// committed at a version other than the one it names.
     Regression,
+    /// A shard record triggered [`Regression::Checkpoint`].
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
@@ -572,7 +574,7 @@ impl Tracked for ShardRecord {
     fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encode();
         match Self::decode(&bytes) {
-            Ok(decoded) if decoded == *self && decoded.names(key) => Ok(bytes),
+            Ok(decoded) if decoded == *self && decoded.names(key) && self.storable() => Ok(bytes),
             Ok(_) => Err(CodecError::Field),
             Err(error) => Err(error),
         }
@@ -863,9 +865,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Reads each of `keys` in order as [`Client::read`] does, and makes every mark the reads raised durable with one
-    /// log write after the last read; the results return after that write completes. Once a result withdraws the
-    /// client, every later key returns [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the
-    /// client before the unwind leaves the call.
+    /// log write after the last read; the results return after that write completes. It is [`Client::read_until`]
+    /// under a caller that refuses no result. Once a result withdraws the client, every later key returns
+    /// [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the client before the unwind leaves
+    /// the call.
     ///
     /// # Errors
     ///
@@ -873,7 +876,42 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// client withdraws and replaces every `Ok` result whose key is among the raised keys with [`StoreError::Log`],
     /// including a read of a repeated key that raised nothing itself.
     pub fn read_all<R: Tracked>(&mut self, keys: &[Key]) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| keys.iter().map(|&key| client.read_one(key)).collect());
+        self.read_until(keys, |_| false)
+    }
+
+    /// Reads `keys` in order as [`Client::read_all`] does and shows each result to `refuses` as its read returns,
+    /// ahead of the log write: the first result for which `refuses` answers `true` ends the reads, and no later key
+    /// is read. One log write then makes every mark those reads raised durable, the refused result's among them,
+    /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
+    /// refused one last. `refuses` sees the record a read returned, or the read's error, and no [`Read`]: no witness
+    /// of a read stands ahead of the log write that makes its mark durable. What a caller decides from a record it
+    /// was shown stands only with the returned result of the same key. A read or a `refuses` that unwinds withdraws
+    /// the client before the unwind leaves the call.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Client::read_all`] for the keys read: a failed log write replaces each `Ok` result of a raised
+    /// key with [`StoreError::Log`], the refused result where its key is among them. A refused result whose key
+    /// raised no mark returns as it was read, so the log's error shows in the results of the raised keys and not
+    /// always in the refused one.
+    pub(in crate::storage) fn read_until<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let results = self.batch(|client| {
+            let mut results = Vec::with_capacity(keys.len());
+            for &key in keys {
+                let read = client.read_one(key);
+                let shown = read.as_ref().map(|(read, _)| read.value());
+                let refused = refuses(shown.map_err(|&error| error));
+                results.push(read);
+                if refused {
+                    break;
+                }
+            }
+            results
+        });
         self.settle(results)
     }
 
@@ -1361,7 +1399,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
-    /// Some(refused)` or the replacement fails `cleared`.
+    /// Some(refused)` or the replacement fails `cleared`. It returns the same error before any request when
+    /// [`suffix_spent`] holds for `read.value` and `session`.
     pub(crate) fn drop_checkpoint(
         &mut self,
         read: &Read<ShardRecord>,
@@ -1369,7 +1408,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         refused: NamedCheckpoint,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
-        if !identity(&read.value, session) {
+        if !identity(&read.value, session) || suffix_spent(&read.value, session.get()) {
             return Err(StoreError::Stale(Stale::Target));
         }
         let next = dropped(&read.value, session.target(), refused)?;
