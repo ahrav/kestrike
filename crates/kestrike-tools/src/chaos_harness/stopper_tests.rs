@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::chaos_harness::tests::{occupied, occupied_in, vacated, wait_gone};
+use crate::chaos_harness::tests::{occupied, occupied_in, up, uptime, vacated, wait_gone};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -64,6 +64,14 @@ const STRAYS: &str = r#"trap '' TERM
 : > "$PWD/ready"
 while :; do /usr/bin/sleep 0.05; done"#;
 
+const STAMPED: &str = r#"trap 'read -r at rest < /proc/uptime; echo "$at" >> "$PWD/term-ups"' TERM
+(trap 'echo term >> "$PWD/group-terms"' TERM; : > "$PWD/member"
+ while :; do /usr/bin/sleep 0.05; done) &
+echo "$!" > "$PWD/sleeper"
+while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02; done
+read -r up idle < /proc/uptime; echo "$up" > "$PWD/ready"
+while :; do /usr/bin/sleep 0.05; done"#;
+
 /// The nested path makes `read_link` on `/proc/<pid>/cwd` return `ENAMETOOLONG`.
 const DEEP: &str = r#"name=$(printf '%0250d' 0)
 i=0
@@ -92,6 +100,40 @@ fn a_stop_leaves_no_process_in_the_benchs_directory() {
     assert!(
         vacated(&bench.0.0),
         "a process of the command's group runs on in the bench's directory"
+    );
+}
+
+#[test]
+fn the_deadlines_sigterm_comes_no_sooner_than_the_deadline_and_behind_the_stand_ins_readiness() {
+    let name = "the_deadlines_sigterm_comes_no_sooner_than_the_deadline_and_behind_the_stand_ins_readiness";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new(STAMPED);
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(400));
+    let started = up();
+    assert_eq!(bench.run(&mut stopper, "sweep"), Ok(Some(-9)));
+    assert!(stopper.deadline_fired() && stopper.signal().is_none());
+    let stamps = |name: &str| -> Vec<Duration> {
+        let file = bench.file(name);
+        let lines = file.strip_suffix('\n').map(|lines| lines.split('\n'));
+        let stamps = lines.and_then(|lines| lines.map(uptime).collect());
+        stamps.unwrap_or_else(|| panic!("{name} holds {file:?}, which is no list of uptimes"))
+    };
+    let (ready, terms) = (stamps("ready"), stamps("term-ups"));
+    let ([ready], [term]) = (&ready[..], &terms[..]) else {
+        panic!("one readiness and one SIGTERM of the deadline: {ready:?} and {terms:?}");
+    };
+    assert!(
+        ready < term,
+        "both traps stood {ready:?} into the kernel's uptime, and SIGTERM came at {term:?}"
+    );
+    let waited = term.checked_sub(started);
+    assert!(
+        waited.is_some_and(|waited| waited >= Duration::from_secs(1)),
+        "SIGTERM came {waited:?} of the kernel's uptime behind the run's start, under a deadline \
+         of 1 s"
     );
 }
 

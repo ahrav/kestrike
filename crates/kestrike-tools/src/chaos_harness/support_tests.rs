@@ -64,6 +64,12 @@ pub(crate) fn uptime(text: &str) -> Option<Duration> {
     Some(Duration::new(whole.parse().ok()?, cents * 10_000_000))
 }
 
+pub(crate) fn up() -> Duration {
+    let read = fs::read_to_string("/proc/uptime").expect("the kernel's uptime");
+    let first = read.split(' ').next().and_then(uptime);
+    first.unwrap_or_else(|| panic!("/proc/uptime holds {read:?}"))
+}
+
 pub(crate) fn occupied(directory: &Path) -> bool {
     occupied_in(Path::new("/proc"), directory)
 }
