@@ -176,6 +176,27 @@ fn a_port_the_wire_refuses_is_refused_with_the_wires_keys() {
     );
 }
 
+/// A registrant bound whose report passes one 2 MiB hugepage is refused by the arena's own constructor with
+/// the key the reservation pool is sized from: a report of 32,767 registrants takes 64 * 32,769 = 2,097,216
+/// bytes, which rounds up to a 4 MiB buffer; one of 32,766 registrants takes 2 MiB to the byte and is planned.
+#[test]
+fn a_report_the_arena_refuses_is_refused_with_the_registrant_key() {
+    let limits = |registrants| {
+        ReservationLimits::new(registrants, RESERVATION_COMMANDS, 100_000, 200_000).unwrap()
+    };
+    let fits = Config {
+        limits: limits(32_766),
+        ..configured()
+    };
+    assert!(planned(&fits).is_ok());
+    let past = Config {
+        limits: limits(32_767),
+        ..configured()
+    };
+    let words = "arena config: MisalignedBufferLen { kind: Reservation, buffer_len: 4194304 }";
+    assert_eq!(refusal(&past), (vec!["registrant_max"], words.to_owned()));
+}
+
 /// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's
 /// words: a volume the metadata prefix fills, a volume off the storage's unit, a key count whose entry cap
 /// passes its type and an object above the storage's ceiling.

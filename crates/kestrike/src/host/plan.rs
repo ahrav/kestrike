@@ -50,8 +50,9 @@ use crate::storage::{
 
 /// The three keys of the configuration that size the storage.
 const SIZING: [&str; 3] = ["volume_bytes", "keys_max", "object_bytes"];
-/// The two keys the reservation pool is built from.
-const RESERVATIONS: [&str; 2] = ["registrant_max", "report_deadline_us"];
+/// The key the reservation pool is sized from: its buffers hold a report with a row for each registrant. Its
+/// count is the command reserve, which no key of the configuration states.
+const RESERVATIONS: [&str; 1] = ["registrant_max"];
 /// The keys the wire's addressing is built from; `client` stands for each `client.<n>`.
 const WIRE: [&str; 2] = ["port", "client"];
 
@@ -276,7 +277,7 @@ impl Plan {
     /// # Errors
     ///
     /// In this order, each with the keys it names (KEYS-NAMED): the sizing keys for a layout, a storage
-    /// configuration, an index or an engine charge its constructor refuses; the reservation keys for arena
+    /// configuration, an index or an engine charge its constructor refuses; the reservation pool's key for arena
     /// pools [`BufferConfig::validate`] refuses; and the wire's keys for a port or a client address
     /// [`Wire::new`] refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
