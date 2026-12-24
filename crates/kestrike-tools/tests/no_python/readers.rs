@@ -891,7 +891,9 @@ fn a_kept_parent_s_rows_are_charged_ahead_of_the_lists_of_the_commit_above_it() 
 /// line, and so does `true` beside the empty list, in which no commit shows where the base's
 /// history ends. A range that takes each reply but `true` for a whole history gives the
 /// second its verdict, and one that reads the empty list as a history with no cut gives the
-/// third its verdict.
+/// third its verdict. A reply of `false` with an empty line behind it is neither word as
+/// well: a range that takes every white space off the reply reads it for a whole history
+/// and gives the verdict.
 #[test]
 fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_its_ends() {
     let repo = passing("no-python-range-reply");
@@ -914,6 +916,7 @@ fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_
     let neither = "git rev-parse --is-shallow-repository: the reply is neither `true` nor \
                    `false`, so the range has no verdict";
     assert_eq!(since("--is-shallow-repository"), Err(neither.to_owned()));
+    assert_eq!(since("false\n"), Err(neither.to_owned()));
     let endless = format!(
         "git rev-list --max-parents=0: the reply names no commit at which the history of the \
          base {base} ends, so the range has no verdict"

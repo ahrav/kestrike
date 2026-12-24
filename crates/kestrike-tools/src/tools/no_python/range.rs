@@ -93,12 +93,13 @@ pub fn chain(
     // descends from each such boundary commit cannot stand below one, and each listed commit
     // descends from the oldest.
     if let Some((oldest, _)) = commits.first() {
-        // Git answers `true` or `false`. Another reply shows neither a whole history nor a
-        // cut one, and a shallow history in which no commit of the base's stands without a
-        // parent shows no place where it could be cut.
+        // Git answers `true` or `false` on a line of its own. Another reply, one with more
+        // behind that line among them, shows neither a whole history nor a cut one, and a
+        // shallow history in which no commit of the base's stands without a parent shows no
+        // place where it could be cut.
         let shallow = output(start, &["rev-parse", "--is-shallow-repository"])?;
         let mut cut = Vec::new();
-        let ends = match shallow.trim_ascii() {
+        let ends = match shallow.strip_suffix(b"\n").unwrap_or(&shallow) {
             b"false" => Vec::new(),
             b"true" => {
                 let ends = output(start, &["rev-list", "--max-parents=0", base])?;
