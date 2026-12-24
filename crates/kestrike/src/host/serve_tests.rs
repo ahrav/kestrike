@@ -501,6 +501,109 @@ fn a_report_basis_bring_up_under_a_closed_authority_ends_held_at_the_next_turn()
     });
 }
 
+#[test]
+fn a_report_basis_bring_up_whose_last_reset_completes_behind_an_ended_authority_ends_held() {
+    use crate::failover::serving::{Cause, Event, State};
+    for end in [Event::Close, Event::Withdraw(Cause::Planned)] {
+        let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        let registry = shared_table(Vec::new());
+        let (disk, control) = crate::host::fencer_tests::host(&registry, fresh_own(), 1);
+        let arena = arena_with(16, 9);
+        let clock = Driving::new(&control, []);
+        let tenure = tenure(recovered(Role::Fresh, &store, disk, &arena, &clock));
+        let gate = HostGate::qualified();
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        inline(|| {
+            let mut time = 0;
+            let mut now = || {
+                control.tick(64);
+                time += 100;
+                time
+            };
+            let mut writes = Vec::new();
+            for _ in 0..4_000 {
+                let rising = stepped(&gate, &mut owner, &mut now);
+                assert_eq!(rising, Rising::Initializing, "premise: the format runs");
+                for command in control.held() {
+                    if command.operation == Operation::Write && !writes.contains(&command.token) {
+                        writes.push(command.token);
+                    }
+                }
+                if writes.len() == 2 {
+                    break;
+                }
+            }
+            let last = *writes
+                .get(1)
+                .expect("premise: the second RESET was submitted");
+            control.hold(last);
+            assert_eq!(
+                (owner.window_basis(), owner.authority_state()),
+                (Some(crate::storage::Basis::Report), State::Recovering),
+                "premise: a standing Report-basis authority"
+            );
+            owner.authority_event(end, 0);
+            let closed = owner.authority_state() == State::Closed;
+            assert!(
+                closed || owner.authority_state() == State::Withdrawn,
+                "premise: {end:?} ends the authority"
+            );
+            let held = Rising::Short(Exit::Held {
+                recovery: owner.tenure().target(),
+            });
+            let waiting = if closed {
+                Rising::Initializing
+            } else {
+                held.clone()
+            };
+            for _ in 0..4 {
+                assert_eq!(
+                    stepped(&gate, &mut owner, &mut now),
+                    waiting,
+                    "{end:?}: the device holds the second RESET"
+                );
+            }
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Bootstrapping,
+                "premise: {end:?}: the second RESET is outstanding"
+            );
+            control.release(last);
+            let turned = stepped(&gate, &mut owner, &mut now);
+            assert_eq!(
+                owner.volume_metadata_outcome() == MetadataOutcome::Open,
+                closed,
+                "premise: {end:?}: the closed owner's turn polls and applies the RESET's terminal"
+            );
+            owner.poll(now());
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Open,
+                "premise: {end:?}: the second RESET's terminal applied"
+            );
+            let again = stepped(&gate, &mut owner, &mut now);
+            assert_eq!(
+                (turned, again),
+                (held.clone(), held),
+                "{end:?}: the turn behind the second RESET ends the bring-up held, and so does the next"
+            );
+            assert_ne!(owner.readiness(), Readiness::Live, "{end:?}");
+        });
+    }
+}
+
 /// `start_up` draws the owner's boot nonce from the operating system, so two starts carry two nonces, and
 /// `start_up_with_nonce` gives the owner the nonce its caller fills.
 #[test]
