@@ -31,21 +31,13 @@ pub fn unix_ms() -> u64 {
 }
 
 pub fn now_ms() -> u64 {
-    clock_ms(libc::CLOCK_MONOTONIC)
-}
-
-pub fn boot_ms() -> u64 {
-    clock_ms(libc::CLOCK_BOOTTIME)
-}
-
-fn clock_ms(clock: libc::clockid_t) -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: `now` is a valid `timespec` for the call to fill.
-    let read = unsafe { libc::clock_gettime(clock, &mut now) };
-    assert_eq!(read, 0, "the clock reads");
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    assert_eq!(read, 0, "the monotonic clock reads");
     u64::try_from(now.tv_sec).unwrap_or(0) * 1000
         + u64::try_from(now.tv_nsec).unwrap_or(0) / 1_000_000
 }
@@ -155,7 +147,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "start", "command": command, "index": index, "t": now_ms(),
-                "boot_ms": boot_ms(),
+                "boot_ms": sim_host::host::boot_ms(),
                 "args": args, "program": std::env::args().next(),
                 "pid": std::process::id(), "parent": std::os::unix::process::parent_id()}),
     );
@@ -163,7 +155,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     let code = match (command.as_str(), root) {
         ("sweep", Some(root)) => sweep(case, args, &root, index, code),
         ("confirm", Some(root)) => confirm(case, &root, index, code),
-        ("dispose", None) => dispose(case, args, code),
+        ("dispose", None) => dispose(args, code),
         _ => 2,
     };
     let terminated = TERMINATED.load(Ordering::SeqCst);
@@ -178,6 +170,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "exit", "command": command, "index": index, "t": now_ms(),
+                "boot_ms": sim_host::host::boot_ms(),
                 "code": code, "terminated": terminated}),
     );
     code
@@ -240,23 +233,12 @@ fn disposed(state: &Path, text: String) -> String {
     if changed { listing.to_string() } else { text }
 }
 
-fn dispose(case: &Path, args: &[String], code: u64) -> u64 {
+fn dispose(args: &[String], code: u64) -> u64 {
     if code != 0 {
         eprintln!("campaign dispose: a scripted failure with code {code}");
         return code;
     }
     let finding = flag(args, "--finding").unwrap_or_default();
-    let listed = fs::read_to_string(case.join("findings.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .is_some_and(|listing| {
-            let rows = listing["findings"].as_array();
-            rows.is_some_and(|rows| rows.iter().any(|row| row["id"] == finding.as_str()))
-        });
-    if !listed {
-        eprintln!("campaign dispose: no finding {finding}");
-        return 2;
-    }
     let state = PathBuf::from(flag(args, "--state").unwrap_or_default());
     let evidence = flag(args, "--evidence").unwrap_or_default();
     fs::write(disposition(&state, &finding), &evidence).expect("the disposition is written");

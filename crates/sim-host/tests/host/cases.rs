@@ -682,6 +682,10 @@ pub const CASES: &[(&str, fn())] = &[
         "retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3",
         retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3,
     ),
+    (
+        "retire_refuses_both_forms_when_the_instance_id_does_not_read",
+        retire_refuses_both_forms_when_the_instance_id_does_not_read,
+    ),
 ];
 
 const SIM_HOST: &str = env!("CARGO_BIN_EXE_sim-host");
@@ -2281,7 +2285,6 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
     case.wait_for("the first stint", |case| {
         !case.events("sweep", "start").is_empty()
     });
-    let before = fake::boot_ms();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
@@ -2293,17 +2296,21 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
     let until = case.current()["retry"]["until_ms"]
         .as_u64()
         .expect("the failed start's stored deadline");
-    let after = fake::boot_ms();
+    let after = sim_host::host::boot_ms();
     let started = case.events("sweep", "start").len();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
     case.wait_for("the retry", |case| {
         case.events("sweep", "start").len() > started
     });
     stop(runner);
+    let ended = case.events("sweep", "exit")[0]["boot_ms"]
+        .as_u64()
+        .expect("the first sweep's boot clock reading at its exit");
     assert!(
-        (before + 2_000..=after + 2_000).contains(&until),
-        "the deadline stands one stint of 2 s behind the failed start, which came between \
-         {before} and {after} boot ms: {until}"
+        (ended + 2_000..=after + 2_000).contains(&until),
+        "the stored deadline {until} stands a stint of 2 s or more behind the first sweep's \
+         exit at {ended} boot ms, which precedes the failed start, and at most a stint behind \
+         {after}, read after the failure showed"
     );
     let retried = case.events("sweep", "start")[started]["boot_ms"]
         .as_u64()
@@ -7325,6 +7332,7 @@ fn paused_beside_a_confirm(case: &Case) -> (Running, Value) {
 }
 
 fn record_behind_the_confirm(case: &Case, runner: &mut Running) -> Value {
+    let until = Instant::now() + WAIT;
     loop {
         let record = case.health_now();
         if record["exits"]["confirm"].is_number() && record["phase"] != "stopped" {
@@ -7335,6 +7343,11 @@ fn record_behind_the_confirm(case: &Case, runner: &mut Running) -> Value {
         assert!(
             !ended,
             "no record stands between the confirm's end and the stopped record: {record:#}"
+        );
+        assert!(
+            Instant::now() < until,
+            "no record held the confirm's exit within {WAIT:?}: {record:#}; the log: {:#?}",
+            case.log()
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -7398,16 +7411,22 @@ fn a_restart_whose_stored_build_left_the_disk_sweeps_once_a_build_is_usable() {
     case.wait_for("the orphaned children to end", all_children_ended);
     fs::remove_dir_all(sim_host::build::dir(&case.state(), &first)).expect("the build leaves");
     let second = case.build("two");
-    case.script(&format!("aws.delay.builds_{second}_archive.tar"), "1500");
+    case.script("aws.hold.key", &format!("builds/{second}/archive.tar"));
     case.assign(&second, &["a"], 60);
     let mut runner = case.start();
+    let held = case.dir.join("aws.held");
+    case.wait_on(&mut runner, "the held download of the new build", |_| {
+        held.exists()
+    });
     case.wait_on(&mut runner, "the blocked wait", |case| {
         case.health_now()["phase"] == "blocked"
     });
     let blocked = case.health_now();
+    fs::remove_file(&held).expect("the download returns");
     assert_eq!(
-        blocked["stint_seconds"], 3_600,
-        "the stored copy is in force and sets the wait: {blocked:#}"
+        (&blocked["phase"], &blocked["stint_seconds"]),
+        (&json!("blocked"), &json!(3_600)),
+        "the stored copy is in force and sets the wait while the fetch runs: {blocked:#}"
     );
     case.wait_on(&mut runner, "a sweep of the new copy", |case| {
         case.events("sweep", "start").len() >= 2
@@ -9658,7 +9677,7 @@ fn retiring(name: &str) -> Retiring {
     }
 }
 
-fn retire(case: &Case, build: &str, disposal: Option<(&str, &str)>) -> Output {
+fn retire_command(case: &Case, build: &str, disposal: Option<(&str, &str)>) -> Command {
     let state = case.state();
     let mut args = vec![
         "retire",
@@ -9670,7 +9689,13 @@ fn retire(case: &Case, build: &str, disposal: Option<(&str, &str)>) -> Output {
     if let Some((root, finding)) = disposal {
         args.extend(["--root", root, "--finding", finding]);
     }
-    case.command(&args).output().expect("retire runs")
+    case.command(&args)
+}
+
+fn retire(case: &Case, build: &str, disposal: Option<(&str, &str)>) -> Output {
+    retire_command(case, build, disposal)
+        .output()
+        .expect("retire runs")
 }
 
 fn listed_roots(listed: &Output) -> Value {
@@ -9744,15 +9769,7 @@ fn retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved()
 }
 
 fn copy_in_force(case: &Case) -> Value {
-    let state = read_lenient(&case.state().join("state.json"));
-    state["assignment"].as_str().map_or(Value::Null, |digest| {
-        read_lenient(
-            &case
-                .state()
-                .join("assignments")
-                .join(format!("{digest}.json")),
-        )
-    })
+    read_lenient(&stored_copy(case))
 }
 
 fn retire_writes_nothing_once_the_copy_in_force_names_the_build_again() {
@@ -9793,8 +9810,7 @@ fn retire_writes_nothing_once_the_copy_in_force_names_the_build_again() {
     stop(runner);
 }
 
-fn retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3() {
-    let case = Case::new("retire-busy");
+fn moved_state(case: &Case) -> (String, String, PathBuf) {
     let first = case.install("one");
     let second = sim_host::file::sha256(b"two");
     let state = case.state();
@@ -9819,7 +9835,12 @@ fn retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3() {
     fs::write(state.join("state.json"), recorded.to_string()).expect("state.json");
     let confirm = state.join("roots").join(&old).join("confirm").join("state");
     fs::create_dir_all(&confirm).expect("the old root's confirm state");
-    fs::write(case.dir.join("findings.json"), UNRESOLVED).expect("an unresolved finding");
+    (first, old, confirm)
+}
+
+fn retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3() {
+    let case = Case::new("retire-busy");
+    let (first, old, confirm) = moved_state(&case);
     case.script("dispose.codes", "3");
     let busy = retire(&case, &first, Some((&old, "f1")));
     assert_eq!(
@@ -9843,5 +9864,36 @@ fn retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3() {
         fs::read_dir(&confirm).expect("the confirm state").count(),
         0,
         "a dispose that found the lock held wrote nothing"
+    );
+}
+
+fn retire_refuses_both_forms_when_the_instance_id_does_not_read() {
+    let case = Case::new("retire-no-instance");
+    let (first, old, _) = moved_state(&case);
+    let listed = retire(&case, &first, None);
+    assert_eq!(
+        listed_roots(&listed)[0]["campaign"],
+        old.as_str(),
+        "the state passes every check while the instance id reads"
+    );
+    let unidentified = Metadata::serve(None);
+    for disposal in [None, Some((old.as_str(), "f1"))] {
+        let mut command = retire_command(&case, &first, disposal);
+        command.env(sim_host::instance::METADATA, &unidentified.address);
+        let refused = command.output().expect("retire runs");
+        let printed = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(
+            (refused.status.code(), refused.stdout.as_slice()),
+            (Some(2), &[][..]),
+            "{disposal:?}: an id that does not read lists no root and writes nothing: {printed}"
+        );
+        assert!(
+            printed.starts_with("sim-host retire: instance metadata at "),
+            "{disposal:?}: the refusal names the instance metadata: {printed}"
+        );
+    }
+    assert!(
+        case.events("dispose", "start").is_empty(),
+        "no dispose starts without the instance id"
     );
 }
