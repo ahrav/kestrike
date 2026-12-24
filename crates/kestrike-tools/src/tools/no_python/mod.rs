@@ -118,7 +118,7 @@ fn help() -> String {
          a commit of the range, and where it cuts BASE's history at a commit from which the\n\
          range's oldest commit does not descend. Fetch the history below the commit or\n\
          below BASE and run again.\n\n\
-         Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
+         Exit 0 with one line on standard output for each tree judged. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
          reads, where the rule would hold more than {WHOLE} bytes of one file, where the\n\
