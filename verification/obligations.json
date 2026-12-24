@@ -27185,6 +27185,7 @@
         "failover::zone_loop::tests::reclaim::an_end_binds_an_unbound_entry_by_the_row_of_a_host_the_directory_places_in_another_zone",
         "failover::zone_loop::tests::reclaim::a_first_record_binds_an_unbound_entry_by_the_row_of_a_host_the_directory_places_in_another_zone",
         "failover::zone_loop::tests::reclaim::an_end_that_waits_unlisted_leaves_the_ticks_one_write_to_another_shard_s_reservation",
+        "failover::zone_loop::tests::reclaim::an_end_that_writes_nothing_returns_one_write_and_no_second",
         "failover::zone_loop::tests::reclaim::an_end_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_write",
         "failover::zone_loop::tests::reclaim::a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the_end_is_admitted",
         "failover::zone_loop::tests::reclaim::an_ended_entry_turns_gone_beside_an_end_that_the_listing_refuses",
