@@ -337,9 +337,10 @@ the tick's publish, the print of its lines and the line on a slow publish,
 ahead of its wait. An end for another tick than the last complete
 listing's changes nothing, and a second end for one tick changes nothing.
 A tick's own length therefore leaves
-its listing inside the gap. A zone whose every tick runs over prints the first line on every tick
-and the second on none, and its loss evidence grows from tick to tick. A
-loop that stood still between two ticks prints the second line: for more
+its listing inside the gap. A zone whose every tick runs over prints the
+overrun line on every tick and the gap line on none, and its loss evidence
+grows from tick to tick. A loop that stood still between two ticks prints
+the gap line: for more
 than one tick period behind a tick that ran over, or so that two tick
 starts stand more than two tick periods apart behind one that did not. A
 failed listing and one that names a row in two forms restart the dwells
@@ -353,7 +354,7 @@ the tick. A tick whose longest time is at most two listings' deadlines
 (20 s) and one tick period reports its end: 3,001 reads of 7 ms do, a
 read that fails at its deadline does, and at a `tick_us` of 1 ms so does
 a listing that ends 10 ms or 20 ms behind its deadline. A tick whose longest time is above
-that bound prints the fourth line and reports no end, as a host that
+that bound prints the line on no progress and reports no end, as a host that
 suspends or a process that is stopped for an hour between two reads
 gives. Its listing then keeps the bound of two tick periods from the
 tick's start: at a `tick_us` of 20 s or less the next listing restarts the
