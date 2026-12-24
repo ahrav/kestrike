@@ -10,6 +10,7 @@ use std::rc::Rc;
 use crate::ownership::{self, PathError};
 use crate::paths::pure;
 use crate::rust_text::{Lexeme, lexemes};
+use crate::rust_tokens::{interpreted, shebang_end};
 use crate::text::Text;
 
 use super::cfg::word_of;
@@ -427,6 +428,12 @@ fn unread(source: &Path, words: String) -> PathError {
     PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
 }
 
+fn interpreter_runs_on(text: &str) -> bool {
+    let line = shebang_end(text);
+    let mut ahead = lexemes(text).into_iter();
+    interpreted(text) && ahead.any(|(_, start, end)| start < line && line < end)
+}
+
 fn absent(source: &Path, files: &[&Path]) -> PathError {
     let named: Vec<String> = files
         .iter()
@@ -727,6 +734,11 @@ fn walked(
                     format!("module path reaches the depth limit of {DEPTH_LIMIT}"),
                 ),
             ));
+        }
+        if listing && opens_file && interpreter_runs_on(&body) {
+            let words = "the file's interpreter line opens a comment or a literal that ends \
+                         below it, and the compiler reads the file without that line";
+            return Err(unread(&source, words.to_owned()));
         }
         if listing && names.is_empty() && body.contains("/*") {
             let unclosed = |item: &(Lexeme, usize, usize)| item.0 == Lexeme::Unclosed;

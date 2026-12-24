@@ -1104,6 +1104,52 @@ fn an_inline_module_named_with_a_combining_mark_is_read_by_its_brace_group() {
 }
 
 #[test]
+fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_the_file() {
+    let scratch = Scratch::new("lane-interpreter-line");
+    written(
+        &scratch,
+        &[
+            (
+                "m.rs",
+                b"#!/usr/bin/env tool /*\n#![cfg(any())] // */\n#[test]\nfn t() {}\n",
+            ),
+            (
+                "quoted.rs",
+                b"#!/usr/bin/env tool \"\n#![cfg(any())] // \"\n#[test]\nfn t() {}\n",
+            ),
+            (
+                "plain.rs",
+                b"#!/usr/bin/env tool // note\n#![cfg(any())]\n#[test]\nfn t() {}\n",
+            ),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new("mod m;\nmod quoted;\nmod plain;\n", &scratch.0, &source);
+    let words = "the file's interpreter line opens a comment or a literal that ends below it";
+    let told_so = |fault: &Fault, module: &str| {
+        let reason = told(fault).1;
+        let named = reason.ends_with(&format!("/{module}.rs'"));
+        reason.starts_with(words) && named && !unweighed(fault) && !no_scope(fault)
+    };
+    for module in ["m", "quoted"] {
+        let test = format!("{module}::t");
+        let compiled = Arch::LANE.map(|arch| {
+            let answer = root.lane_compiles(&test, arch, false);
+            answer.map_err(|fault| told_so(&fault, module))
+        });
+        assert_eq!(compiled, [Err(true), Err(true)], "{module}");
+        let found = Arch::LANE.map(|arch| {
+            let answer = root.lane_witness(module, arch);
+            answer.map_err(|fault| told_so(&fault, module))
+        });
+        assert_eq!(found, [Err(true), Err(true)], "{module}");
+    }
+    let compiled = both(|arch| root.lane_compiles("plain::t", arch, false));
+    assert_eq!(compiled, (false, false));
+    assert_eq!(both(|arch| root.lane_witness("plain", arch)), (None, None));
+}
+
+#[test]
 fn a_module_tree_that_includes_itself_ends_at_a_bound() {
     let scratch = Scratch::new("lane-bounds");
     written(
