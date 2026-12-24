@@ -492,6 +492,29 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
+commit_record() {
+  local top=${LAUNCHER%/scripts/tool.sh} found status
+  rm -f -- "$EVIDENCE/commit.txt"
+  LANE_COMMIT=
+  found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null) && [ "$found" -ef "$top" ] \
+    && found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
+    && [[ $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
+    && status=$(git -C "$top" -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
+    && [ -z "$status" ] || return 0
+  LANE_COMMIT=$found
+  printf '%s\n' "$LANE_COMMIT" > "$EVIDENCE/commit.txt"
+}
+
+commit_check() {
+  local top=${LAUNCHER%/scripts/tool.sh} found status
+  [ -n "$LANE_COMMIT" ] || return 0
+  found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
+  status=$(git -C "$top" -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=no 2>&1) \
+    || status="git status failed: $status"
+  [ "$found" = "$LANE_COMMIT" ] && [ -z "$status" ] \
+    || fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${status:+, and git status shows ${status%%$'\n'*}}; the run's evidence is of no one commit"
+}
+
 # pkg-config over the selected install's metadata alone.
 native_pc() {
   PKG_CONFIG_PATH="$SPDK_PKG_CONFIG_PATH" PKG_CONFIG_LIBDIR="$SPDK_PKG_CONFIG_PATH" pkg-config "$@"
@@ -963,6 +986,7 @@ workspace() {
   # one level in every selection `build` finds the three targets of the steps ahead of it built.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
+  commit_record
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
@@ -1322,6 +1346,7 @@ loom_crate() {
 
 loom() {
   local module=$1 version crate
+  commit_record
   toolchain_pins
   target_dir loom
   unset "${!LOOM_@}"
@@ -2480,6 +2505,7 @@ tlc_tools() {
 
 tlc() {
   local profile=$1 prefix workers code=0 verdict=0 argv jar output began limit allowance
+  commit_record
   prefix=$(tlc_prefix)
   step tlctools tlc_tools
   workers=$(bash scripts/tool.sh json-field verification/tlc/expected.json workers)
@@ -2519,6 +2545,7 @@ tlc() {
   esac
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
+  commit_check
   bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   echo "tlc-lane took $SECONDS s of its ${allowance}s allowance"
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
@@ -3327,6 +3354,7 @@ report() {
 # which command substitution strips.
 LOCK_PATH=
 LOCK_DIGEST=
+LANE_COMMIT=
 if [ -f Cargo.lock ] && [ ! -L Cargo.lock ]; then
   LOCK_PATH=$(pwd -P && printf .)
   LOCK_PATH=${LOCK_PATH%$'\n.'}/Cargo.lock
@@ -3381,3 +3409,4 @@ case "${1:-}" in
 esac
 
 lock_check
+commit_check

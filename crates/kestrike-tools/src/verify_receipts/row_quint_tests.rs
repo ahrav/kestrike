@@ -755,7 +755,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
         fs::write(directory.join("results.json"), "no JSON").expect("the results are written");
     };
     let bound = |evidence: &Path| {
-        let bound = Quint.bound(evidence);
+        let bound = Quint.bound("0123456789abcdef0123456789abcdef01234567", evidence);
         bound.map_err(|refused| refused.reason().to_string())
     };
     let stopped = made("stopped");

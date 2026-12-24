@@ -378,6 +378,37 @@ fn a_loom_lane_s_receipt_binds_the_record_of_the_loom_variables_its_environment_
 }
 
 #[test]
+fn the_receipt_step_binds_the_commit_record_of_its_revision_and_refuses_another() {
+    let planted = Planted::new(&[("commit.txt", "r1\n"), ("exit.txt", "0")]);
+    let receipt = planted.receipt("workspace").unwrap();
+    let bound = "fa347eb70a4d91f765ee8d48e892e3a7e07df3d4d76d1feb2a0feea19d9c83f6";
+    assert_eq!(
+        line(&receipt, &["inputs", "commit.txt"]),
+        format!("\"{bound}\"")
+    );
+    assert_eq!(line(&receipt, &["revision"]), "\"r1\"");
+    let moved = "0123456789abcdef0123456789abcdef01234567";
+    for (record, stated) in [
+        (format!("{moved}\n"), format!("{moved}\\n")),
+        ("r1".to_owned(), "r1".to_owned()),
+        ("r1\n\n".to_owned(), "r1\\n\\n".to_owned()),
+        ("R1\n".to_owned(), "R1\\n".to_owned()),
+        (String::new(), String::new()),
+    ] {
+        let planted = Planted::new(&[("commit.txt", &record), ("exit.txt", "0")]);
+        let refused = planted.receipt("workspace").unwrap_err();
+        let reason = format!(
+            "the evidence's commit.txt holds \"{stated}\", and the receipt's revision is 'r1': the lane ran on another commit than the receipt would name"
+        );
+        assert!(refused.contains(&reason), "{record:?}: {refused}");
+    }
+    let planted = Planted::new(&[("exit.txt", "0")]);
+    let receipt = planted.receipt("workspace").unwrap();
+    assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
+        if inputs.get("commit.txt").is_none()));
+}
+
+#[test]
 fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
     for name in ["exit.txt", "failure.txt", "pins.txt", "run.txt"] {
         let planted = Planted::new(&[("report.json", CREDITED), ("elsewhere", "0")]);

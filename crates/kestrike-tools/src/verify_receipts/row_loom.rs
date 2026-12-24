@@ -6,10 +6,9 @@ use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
-use super::evidence::{named, opened, read_open};
 use super::fault::Fault;
 use super::pointer_links::{Selection, record, texts};
-use super::row::{Arm, Run, Verdict};
+use super::row::{Arm, Run, Verdict, recorded};
 use super::row_copy::Scratch;
 use super::row_receipt::refusal;
 use super::row_workspace::{
@@ -32,7 +31,6 @@ pub(super) const LOOM: &str = "loom";
 const LOOM_VARIABLE_PREFIX: &str = "LOOM_";
 const LANE_ENVIRONMENT_RECORD: &str = "loom-env.txt";
 const LOOM_PIN_LINE: &str = "- loom v";
-const RECORD_LIMIT: u64 = 1 << 16;
 const BEHIND_THE_LANE: &str = "no verdict on the lane's run, whose Cargo configuration differs behind its steps from the one read ahead of them";
 const HOSTED_STEPS: [&str; 2] = [
     "exec timeout --kill-after=60s 90m bash scripts/rust-lane.sh loom \"$1\"",
@@ -98,13 +96,6 @@ pub(super) fn library<'a>(
             "{} packages of {INVENTORY} list the target {target} of the Loom module {module}, not one",
             packages.len()
         )),
-    }
-}
-
-fn recorded(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
-    match opened(evidence, name)? {
-        Some(file) => read_open(file, &named(evidence, name), RECORD_LIMIT).map(Some),
-        None => Ok(None),
     }
 }
 

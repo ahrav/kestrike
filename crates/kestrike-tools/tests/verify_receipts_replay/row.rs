@@ -1427,7 +1427,7 @@ pub(super) fn ran(case: &Case) -> Ran {
         fs::set_permissions(directory, private).expect("a directory is made private");
     }
     let git_directory = scratch.join("git");
-    let (head, evidence) = fixture(case, &top, &git_directory);
+    let (mut head, evidence) = fixture(case, &top, &git_directory);
     // A target of Git's event trace in the caller's own configuration, a file in the receipts'
     // directory, with no trace variable in the environment: a Git child that reads the
     // configuration appends its events there. The home directory's configuration is read by
@@ -1544,6 +1544,16 @@ pub(super) fn ran(case: &Case) -> Ran {
         panic!("the recorded run holds its evidence");
     };
     plant(&work, &evidence).expect("the recorded evidence is written");
+    let ran_on = case.revision.map_or_else(|| head.clone(), str::to_owned);
+    let record = Value::String(format!("{ran_on}\n").as_str().into());
+    planted(&work, "e/commit.txt", record);
+    if case.standin == "moved-checkout" {
+        let told = "the checkout moves behind the lane's run";
+        git(&top, &["commit", "-q", "--allow-empty", "-m", told]).expect("a later commit");
+        let moved = git(&top, &["rev-parse", "HEAD"]).expect("the later commit's id");
+        head = String::from_utf8_lossy(&moved).trim().to_owned();
+        assert_ne!(head, ran_on, "{}", case.name);
+    }
     // The file outside the commit that a link of the judged commit leads to: the caller's own.
     if ["absolute-link", "leaving-link"].contains(&case.standin) {
         planted(&work, PART, Value::String(":\n".into()));
@@ -1613,6 +1623,14 @@ pub(super) fn ran(case: &Case) -> Ran {
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         let held = Path::new(&receipt).parent().is_some_and(Path::is_dir);
         assert!(refused && unsaved && held, "{}: {credited:?}", case.name);
+    } else if case.standin == "moved-checkout" {
+        let said = String::from_utf8_lossy(&credited.stdout);
+        let moved = format!("and the receipt's revision is '{head}'");
+        let named = said.contains("the evidence's commit.txt holds") && said.contains(&ran_on);
+        let refused = credited.status.code() == Some(2) && named && said.contains(&moved);
+        let unsaved = fs::symlink_metadata(&receipt)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        assert!(refused && unsaved, "{}: {credited:?}", case.name);
     } else {
         let saved = Path::new(&receipt).is_file();
         assert!(saved, "{}: the lane's receipt is saved", case.name);
@@ -2297,10 +2315,14 @@ const CASES: &[Case] = &[
     Case { name: "a record the run did not judge",
         shows: "no credit without a judgment: exit 0 on a record the run did not judge",
         row: OTHER_JOB, said: "ledger-one: workspace unjudged: the lane's run did not judge the record", ..REFUSED },
-    Case { name: "a receipt of another revision",
-        shows: "one full commit: the evidence's revision is not the head",
+    Case { name: "a lane run and a receipt of another revision",
+        shows: "one full commit: the commit that the lane recorded and its receipt names is not the head",
         revision: Some(OTHER_REVISION),
-        said: "unit-one: workspace unbound-input: the imported receipt differs from the receipt derived from the evidence", ..REFUSED },
+        said: "the stored lane run is held to no commit that its tests ran on: its commit.txt holds \"0123456789abcdef0123456789abcdef01234567\\n\", and the judged commit is {head}", ..REFUSED },
+    Case { name: "a checkout that moved between the lane and the receipt step",
+        shows: "one full commit: the lane ran on one commit and the receipt step read a later one; the receipt step saves no receipt, and the row is refused by the commit the lane recorded",
+        standin: "moved-checkout",
+        said: "the stored lane run is held to no commit that its tests ran on: its commit.txt holds", ..REFUSED },
     Case { name: "a tracked change in the checkout",
         shows: "one full commit: the checkout's files are not the commit's",
         change: TRACKED, said: "the checkout holds a tracked change", ..REFUSED },

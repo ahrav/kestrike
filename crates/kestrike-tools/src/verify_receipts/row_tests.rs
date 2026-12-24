@@ -142,6 +142,47 @@ fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
     }
 }
 
+#[test]
+fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build() {
+    let scratch = Scratch::new("row-bound");
+    let evidence = scratch.0.as_path();
+    let ran = "89abcdef0123456789abcdef0123456789abcdef";
+    let judged = "0123456789abcdef0123456789abcdef01234567";
+    let unbound = "the stored lane run is held to no commit that its tests ran on: ";
+    let held = |job: &str, record: Option<&str>, ends: Result<(), String>| {
+        if let Some(text) = record {
+            fs::write(evidence.join("commit.txt"), text).expect("the lane's record");
+        }
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        let bound = arm.expect("the lane's arm").bound(judged, evidence);
+        let bound = bound.map_err(|refused| refused.reason().to_string());
+        let ends = ends.map_err(|why| format!("{unbound}{why}"));
+        assert_eq!(bound, ends, "{job}: {record:?}");
+    };
+    let absent = "its evidence holds no commit.txt, which the lane writes ahead of its first build in a checkout at one commit";
+    let other = |stated: &str| {
+        format!("its commit.txt holds \"{stated}\", and the judged commit is {judged}")
+    };
+    for job in [WORKSPACE, LOOM, TLC] {
+        held(job, None, Err(absent.to_owned()));
+    }
+    for job in [WORKSPACE, LOOM, TLC] {
+        held(
+            job,
+            Some(&format!("{ran}\n")),
+            Err(other(&format!("{ran}\\n"))),
+        );
+        held(job, Some(judged), Err(other(judged)));
+        let twice = format!("{judged}\n{judged}\n");
+        let shown = format!("{judged}\\n{}", &judged[..39]);
+        held(job, Some(&twice), Err(other(&shown)));
+        let spaced = format!(" {judged}\n");
+        held(job, Some(&spaced), Err(other(&format!(" {judged}\\n"))));
+        held(job, Some(""), Err(other("")));
+        held(job, Some(&format!("{judged}\n")), Ok(()));
+    }
+}
+
 /// Beside the command's six declared inputs, the manifest at the commit's top and the census's
 /// declaration, an arm names the files of the judged commit that
 /// its lane's judge reads by their paths in the checkout, and the command holds each to that
@@ -488,7 +529,12 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
     let scratch = Scratch::new("row-module-hand-over");
     let evidence = scratch.0.as_path();
-    for (name, text) in [("run.txt", "running 0 tests\n"), ("exit.txt", "0\n")] {
+    let ran_on = format!("{JUDGED}\n");
+    for (name, text) in [
+        ("run.txt", "running 0 tests\n"),
+        ("exit.txt", "0\n"),
+        ("commit.txt", &ran_on),
+    ] {
         fs::write(evidence.join(name), text).expect("the run's file is written");
     }
     let environ = Environ::new();

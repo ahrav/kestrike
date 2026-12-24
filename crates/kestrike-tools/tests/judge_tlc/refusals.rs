@@ -11,7 +11,8 @@ use kestrike_tools::judge_tlc::READ_BOUND;
 use kestrike_tools::python::hexdigest;
 
 use super::fixture::{
-    Fixture, Row, checkout, member, member_mut, object, parsed, put, refused_rows, text, texts,
+    Fixture, REVISION, Row, checkout, member, member_mut, object, parsed, put, refused_rows, text,
+    texts,
 };
 
 const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -566,6 +567,39 @@ fn an_unreadable_receipt_input_is_a_tool_failure_with_no_case() {
         let bounds = member(&judged.receipt, "bounds");
         assert_eq!(member(bounds, "cases"), &object(Vec::new()));
         assert_eq!(member(&judged.receipt, "completion"), &text("tool failure"));
+    }
+}
+
+#[test]
+fn a_commit_record_is_bound_by_its_digest_and_one_of_another_commit_credits_no_case() {
+    let mut fixture = Fixture::new();
+    fixture.write();
+    let record = fixture.evidence.join("commit.txt");
+    let bound = |judged: &super::fixture::Judged, digest: &str| {
+        let inputs = member(&judged.receipt, "inputs");
+        assert_eq!(member(inputs, "commit.txt"), &text(digest));
+    };
+    fs::write(&record, format!("{REVISION}\n")).expect("the lane's record");
+    let judged = fixture.judged();
+    assert_eq!(member(&judged.report, "credited"), &Value::Bool(true));
+    assert_eq!(member(&judged.receipt, "completion"), &text("completed"));
+    bound(
+        &judged,
+        "3ef4d655ed1629fe130e2db4fc2f8c81db29f4d724bcb84859139844e76e0df2",
+    );
+    let ran = "0123456789abcdef0123456789abcdef01234567";
+    for moved in [format!("{ran}\n"), REVISION.to_owned(), String::new()] {
+        fs::write(&record, &moved).expect("another record");
+        let judged = fixture.judged();
+        let reason = format!(
+            "commit.txt holds \"{}\", and the receipt's revision is '{REVISION}': the lane ran on another commit than the receipt would name",
+            moved.escape_default()
+        );
+        judged.refused(2, &reason);
+        assert_eq!(judged.reason(), reason);
+        assert_eq!(member(&judged.report, "cases"), &object(Vec::new()));
+        assert_eq!(member(&judged.receipt, "completion"), &text("tool failure"));
+        bound(&judged, &hexdigest(moved.as_bytes()));
     }
 }
 

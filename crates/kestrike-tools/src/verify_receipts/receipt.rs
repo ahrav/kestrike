@@ -24,7 +24,7 @@ use crate::text::{newlines, text};
 use crate::{ownership, python, selector};
 
 /// The receipt binds the digest of each listed file present in the lane's evidence directory.
-const INPUTS: [&str; 18] = [
+const INPUTS: [&str; 19] = [
     "list.txt",
     "ignored.txt",
     "run.txt",
@@ -43,7 +43,11 @@ const INPUTS: [&str; 18] = [
     "peak-rss.txt",
     ARCHIVE_ROWS,
     "loom-env.txt",
+    COMMIT_RECORD,
 ];
+
+/// The evidence file that names the commit a lane ran on: the commit's id and one line feed.
+pub(super) const COMMIT_RECORD: &str = "commit.txt";
 
 /// The members of a selection report in which a saved report can differ from the judged one.
 const VERDICT_FIELDS: [&str; 6] = ["code", "credited", "cfg", "module", "rows", "targets"];
@@ -213,6 +217,17 @@ fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, 
         Some(file) => read_open(file, &path, limit).map(Some),
         None => Ok(None),
     }
+}
+
+/// `other_commit` returns `None` when `record` is `revision` followed by one line feed, and
+/// otherwise returns `Some` containing up to 80 bytes from the start of `record`,
+/// ASCII-escaped and enclosed in double quotes.
+pub(super) fn other_commit(record: &[u8], revision: &[u8]) -> Option<String> {
+    if record.strip_suffix(b"\n") == Some(revision) {
+        return None;
+    }
+    let head = &record[..record.len().min(80)];
+    Some(format!("\"{}\"", head.escape_ascii()))
 }
 
 /// `Selected` holds the text the selector derives from a file's bytes or the error it returns
@@ -668,6 +683,20 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         },
     };
     let mut held = Held::new(evidence);
+    if let Some(record) = held.bytes(COMMIT_RECORD)?
+        && let Some(stated) = other_commit(&record, lane.revision.as_bytes())
+    {
+        let reason = text!(
+            "the evidence's ",
+            COMMIT_RECORD,
+            " holds ",
+            stated,
+            ", and the receipt's revision is ",
+            lane.revision.repr(),
+            ": the lane ran on another commit than the receipt would name"
+        );
+        return Err(Fault::new("Refusal", reason));
+    }
     let exit_text = held.text("exit.txt")?;
     let cfg_args = selection_args(lane.inventory, job, module)?;
     let exit_code = match &exit_text {
