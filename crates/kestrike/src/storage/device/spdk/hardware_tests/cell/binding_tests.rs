@@ -11749,8 +11749,42 @@ const LENT_TO: &str = "a handoff on another mount";
 
 /// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until the child is reaped.
 /// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and starts its child with no `LENT` in its environment.
+const PROBE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `namespaced` returns `Err` with a skip reason if `probe` exits unsuccessfully or fails to start with `NotFound` or `PermissionDenied`.
+///
+/// # Panics
+///
+/// `namespaced` panics if `probe` is still running at `limit` or fails to start with any other error.
+fn namespaced(mut probe: std::process::Command, limit: std::time::Duration) -> Result<(), String> {
+    use super::units::Ran;
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    probe.stderr(std::fs::File::create_new(&said).unwrap());
+    let absent = |why: &str| {
+        [": NotFound", ": PermissionDenied"]
+            .iter()
+            .any(|kind| why.ends_with(kind))
+    };
+    match super::units_tests::ran_within("the unshare probe", probe, false, limit) {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok(_) => {
+            let said = super::tools_tests::error_stream(&said);
+            Err(format!("unshare refuses its namespaces: {}", said.trim()))
+        }
+        Err(Ran::Unstarted(why)) if absent(&why) => Err(format!("unshare does not start: {why}")),
+        Err(ran) => panic!("{}", String::from(ran)),
+    }
+}
+
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
+    let caller = std::thread::current();
+    assert_eq!(
+        caller.name(),
+        Some(id),
+        "the test on this thread declares another ID"
+    );
     let passed = format!("passed {id}");
     if is_child(id) {
         report(&entered(id));
@@ -11764,13 +11798,8 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     let skipped = |premise: &str| eprintln!("skipped: {what}: {premise}");
     let mut probe = std::process::Command::new("unshare");
     probe.args(UNSHARE).arg("true");
-    match output_quiet(&mut probe) {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let said = String::from_utf8_lossy(&output.stderr);
-            return skipped(&format!("unshare refuses its namespaces: {}", said.trim()));
-        }
-        Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
+    if let Err(premise) = namespaced(probe, PROBE) {
+        return skipped(&premise);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let lent = (what == LENT_TO).then(Scratch::new);
@@ -11790,6 +11819,51 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
         }
         _ => panic!("{id} in a namespace child: {outcome:?}"),
     }
+}
+
+#[test]
+fn the_namespace_helper_refuses_an_id_its_calling_thread_does_not_carry() {
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "the_namespace_helper_refuses_an_id_its_calling_thread_does_not_carry",
+    );
+    let unentered = || -> Result<(), String> { panic!("the body runs in a child of the case") };
+    let misnamed = std::thread::Builder::new().name("another-case".to_owned());
+    let ended = std::thread::scope(|scope| {
+        let call = || in_namespaces(NAME, "a misnamed caller", unentered);
+        misnamed.spawn_scoped(scope, call).unwrap().join()
+    });
+    let refused = ended.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let refused = refused.err().flatten().unwrap_or_default();
+    let another = "the test on this thread declares another ID";
+    assert!(refused.contains(another), "the helper's end: {refused:?}");
+}
+
+#[test]
+fn the_namespace_probe_ends_at_its_limit_and_skips_for_a_refusal_or_an_absent_program_alone() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+    let began = Instant::now();
+    let mut stalled = Command::new("sleep");
+    stalled.arg("30");
+    let limited = std::panic::AssertUnwindSafe(|| namespaced(stalled, Duration::from_secs(1)));
+    let ended = std::panic::catch_unwind(limited);
+    let ended = ended.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let unfinished = Err(Some(
+        "the unshare probe: unfinished at the limit".to_owned(),
+    ));
+    assert_eq!(ended, unfinished, "a probe that outlasts its limit");
+    let waited = began.elapsed();
+    assert!(waited < Duration::from_secs(20), "the wait: {waited:?}");
+    let mut refusing = Command::new("sh");
+    refusing.args(["-c", "echo no namespace >&2; exit 1"]);
+    let refused = Err("unshare refuses its namespaces: no namespace".to_owned());
+    assert_eq!(namespaced(refusing, PROBE), refused, "a probe that exits 1");
+    let absent = Command::new("/kestrike-cell-case/absent/unshare");
+    let unstarted = Err("unshare does not start: the unshare probe: NotFound".to_owned());
+    assert_eq!(namespaced(absent, PROBE), unstarted, "an absent program");
+    let admitted = namespaced(Command::new("true"), PROBE);
+    assert_eq!(admitted, Ok(()), "a probe that exits 0");
 }
 
 #[test]

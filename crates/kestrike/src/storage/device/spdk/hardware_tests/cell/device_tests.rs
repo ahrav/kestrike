@@ -7904,8 +7904,10 @@ fn viewed_through_another_mount() -> Result<(), String> {
         };
         let view = other.path().join("view");
         std::fs::create_dir(&view).unwrap();
-        bind(outer.path(), &view).unwrap_or_else(|error| panic!("the view's bind mount: {error}"));
-        let viewed = view.join(source.strip_prefix(outer.path()).unwrap());
+        let view = View::at(&view);
+        let bound = view.bind(outer.path());
+        bound.unwrap_or_else(|error| panic!("the view's bind mount: {error}"));
+        let viewed = (view.over).join(source.strip_prefix(outer.path()).unwrap());
         let through = BuildScratch::directory(&viewed).unwrap();
         let named_at = BuildScratch::located(&source).unwrap();
         let mount = |dir: &std::fs::File| super::device::mount_id(dir).ok();
@@ -7962,7 +7964,8 @@ fn viewed_through_another_mount() -> Result<(), String> {
         let tree = root.is_dir().then(|| entries(&root));
         let found = (premise, left, calls.get(), tree);
         let stood = (true, vec![line], at + 1, whole);
-        unbind(&view).unwrap_or_else(|error| panic!("the view's unmount: {error}"));
+        let unbound = view.unbind();
+        unbound.unwrap_or_else(|error| panic!("the view's unmount: {error}"));
         if found != stood {
             unheld.push(format!(
                 "{entry:?} of {below:?}, {rebind:?}: the premise, the lines, the mount reads and the tree {found:?} for {stood:?}"
@@ -7971,7 +7974,56 @@ fn viewed_through_another_mount() -> Result<(), String> {
     }
     let none = Vec::<String>::new();
     assert_eq!(unheld, none, "the rows that do not hold");
+    let held = Cell::new(None);
+    let failing = std::panic::AssertUnwindSafe(|| {
+        let (source, other) = (BuildScratch::new(), BuildScratch::new());
+        let over = other.path().join("view");
+        std::fs::create_dir(&over).unwrap();
+        let view = View::at(&over);
+        view.bind(source.path()).unwrap();
+        held.set(Some(other.path().to_owned()));
+        panic!("premise: the case fails while its view is bound");
+    });
+    let failed = std::panic::catch_unwind(failing).is_err();
+    let held = held.take().filter(|_| failed);
+    let held = held.expect("premise: the panic stands behind the view's bind mount");
+    assert!(
+        absent(&held),
+        "the fixture that holds the view's mount point, behind the panic"
+    );
     Ok(())
+}
+
+/// If `bound` is true, `View` attempts to unmount `over` before the earlier-declared fixture drops, including during unwinding.
+struct View<'p> {
+    over: &'p Path,
+    bound: Cell<bool>,
+}
+
+impl<'p> View<'p> {
+    fn at(over: &'p Path) -> Self {
+        let bound = Cell::new(false);
+        Self { over, bound }
+    }
+
+    fn bind(&self, source: &Path) -> std::io::Result<()> {
+        bind(source, self.over)?;
+        self.bound.set(true);
+        Ok(())
+    }
+
+    fn unbind(&self) -> std::io::Result<()> {
+        match self.bound.replace(false) {
+            true => unbind(self.over),
+            false => Ok(()),
+        }
+    }
+}
+
+impl Drop for View<'_> {
+    fn drop(&mut self) {
+        let _ = self.unbind();
+    }
 }
 
 #[test]
@@ -8098,9 +8150,9 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
     let viewed = (Walked::Removal, "state", flat, 1, first("state"));
     let rows = rows.into_iter().map(|row| (row, false));
     let mut unheld = Vec::new();
-    for ((walked, below, files, at, tail), view) in rows.chain([(viewed, true)]) {
+    for ((walked, below, files, at, tail), rebinds) in rows.chain([(viewed, true)]) {
         let row = format!(
-            "{walked:?} of {below:?} over {files:?}, bound at read {at}, the read's descriptor rebound through the mount: {view}"
+            "{walked:?} of {below:?} over {files:?}, bound at read {at}, the read's descriptor rebound through the mount: {rebinds}"
         );
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
         let (root, held) = (scratch.path().to_owned(), scratch.anchored());
@@ -8113,7 +8165,7 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
             None => "fresh",
         };
         let (from, to) = (held.join(name), other.anchored().join("moved"));
-        let (calls, bound) = (Cell::new(0), Cell::new(false));
+        let (calls, view) = (Cell::new(0), View::at(&from));
         let stood = std::cell::RefCell::new(Entries::new());
         let binding = |dir: &std::fs::File| {
             let mounted = super::owner::mount_root(dir)?;
@@ -8121,9 +8173,8 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
                 *stood.borrow_mut() = entries(&from);
                 state::aside(&from, &to)?;
                 std::fs::create_dir(&from)?;
-                bind(&to, &from)?;
-                bound.set(true);
-                if view {
+                view.bind(&to)?;
+                if rebinds {
                     let (through, number) = (BuildScratch::directory(&from)?, dir.as_raw_fd());
                     // SAFETY: `through` holds the bound directory open through the mount. On success, `dup3` atomically replaces `dir`'s descriptor with that view; the walk's `File` retains ownership of `number`.
                     let placed =
@@ -8141,10 +8192,11 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
             Walked::Cleanup => scratch.walked(scratch.device, &binding, Walk::new()),
         };
         assert!(
-            bound.get(),
+            view.bound.get(),
             "premise: the reader bound the directory, {row}: {left:?}"
         );
-        unbind(&from).unwrap_or_else(|error| panic!("the unmount, {row}: {error}"));
+        let unbound = view.unbind();
+        unbound.unwrap_or_else(|error| panic!("the unmount, {row}: {error}"));
         let line = format!("{}/{tail}", root.display());
         let stood = stood.into_inner().into_iter().map(|(path, bytes)| {
             let path = to.join(path.strip_prefix(&from).unwrap());
