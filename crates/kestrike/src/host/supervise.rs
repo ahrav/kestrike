@@ -74,9 +74,10 @@
 //!   the run-behind bound counts from the last status the agent kept and not from the last one the child
 //!   published. A status of the ended incarnation that the agent receives after the end starts its count again
 //!   at that receipt, which shortens the silence the agent reads from then on and leaves the bound's interval
-//!   as it was. The run-behind bound is stated for the ends whose silence the agent counts, those whose last
-//!   kept status reads `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`: an end whose last kept
-//!   status reads `Parked` or `Closing`, and a held end, are outside it. The sum holds for one restart: a
+//!   as it was. The run-behind bound covers ends whose silence the agent counts. The agent exempts a `Parked`
+//!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold. The agent's count ends at
+//!   the successor's first status only among the first eight starts since the shard's last `Serving` status
+//!   (HOST-HEALTH), so the sum bounds the silence of those restarts. The sum holds for one restart: a
 //!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
 //!   child ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first
 //!   tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns
@@ -85,7 +86,7 @@
 //!   backoff.
 
 use super::agent::RESTART_GRACE_US;
-use super::link::{Incarnation, Status};
+use super::link::{Incarnation, Status, served as serves};
 use crate::failover::report::{Ended, Phase};
 
 /// A first backoff of 1 s.
@@ -102,11 +103,9 @@ pub struct Terms {
     pub backoff_us: u64,
     /// The longest backoff.
     pub cap_us: u64,
-    /// The longest time from the host agent's last receipt, at or before an incarnation's end, of a status of
-    /// that incarnation that the agent kept, to that end, over the ends whose last kept status reads `Starting`,
-    /// `Recovering`, `Standby`, `Serving` or `Withdrawn`. A status that was replaced untaken in the cell, or that
-    /// the agent dropped, is no such receipt, and an end whose last kept status reads `Parked` or `Closing`, and
-    /// a held end, are outside the bound (GRACE-SUM).
+    /// The longest time, over each end whose silence the agent counts, from the agent's last receipt at or
+    /// before the end of a status it kept from the ended incarnation to that end. The agent reads a held end as
+    /// a hold. Only statuses the agent takes from the cell and keeps qualify as receipts (GRACE-SUM).
     pub run_behind_us: u64,
     /// The longest time from the reading of the tick that an [`Output::Start`] answers to the host agent's
     /// receipt of that incarnation's first status, the caller's launch of the child included.
@@ -622,16 +621,7 @@ impl Core {
         } = &mut self.state
             && *running == incarnation
         {
-            *served |= match phase {
-                Phase::Serving => true,
-                Phase::Starting
-                | Phase::Recovering
-                | Phase::Held
-                | Phase::Standby
-                | Phase::Withdrawn
-                | Phase::Closing
-                | Phase::Parked => false,
-            };
+            *served |= serves(phase);
         }
     }
 
