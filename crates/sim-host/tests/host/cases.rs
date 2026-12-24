@@ -670,6 +670,18 @@ pub const CASES: &[(&str, fn())] = &[
         "a_state_directory_under_a_shared_parent_is_refused",
         a_state_directory_under_a_shared_parent_is_refused,
     ),
+    (
+        "retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved",
+        retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved,
+    ),
+    (
+        "retire_writes_nothing_once_the_copy_in_force_names_the_build_again",
+        retire_writes_nothing_once_the_copy_in_force_names_the_build_again,
+    ),
+    (
+        "retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3",
+        retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3,
+    ),
 ];
 
 const SIM_HOST: &str = env!("CARGO_BIN_EXE_sim-host");
@@ -9608,5 +9620,228 @@ fn a_failed_wait_for_watch_cycles_holds_the_watchs_standard_error() {
     assert!(
         errors.starts_with("sim-host watch: listing events/failure-: "),
         "the watch's first error follows: {line}"
+    );
+}
+
+const UNRESOLVED: &str = r#"{"findings":[{"id":"f1","resolved":false}],"release_blockers":[]}"#;
+
+struct Retiring {
+    case: Case,
+    runner: Running,
+    first: String,
+    second: String,
+    old: String,
+}
+
+fn retiring(name: &str) -> Retiring {
+    let case = Case::new(name);
+    let first = case.build("one");
+    let second = case.build("two");
+    fs::write(case.dir.join("findings.json"), UNRESOLVED).expect("an unresolved finding");
+    case.assign(&first, &["a"], 1);
+    case.script("sweep.suspects", "1");
+    let runner = case.start();
+    case.wait_for("an uploaded, confirmed first root", |case| {
+        root_of(case, &first).is_some_and(|root| uploaded(case, &root))
+    });
+    let old = root_of(&case, &first).expect("the first root");
+    case.assign(&second, &["a"], 1);
+    case.wait_for("a sweep of the second build", |case| {
+        root_of(case, &second).is_some()
+    });
+    Retiring {
+        case,
+        runner,
+        first,
+        second,
+        old,
+    }
+}
+
+fn retire(case: &Case, build: &str, disposal: Option<(&str, &str)>) -> Output {
+    let state = case.state();
+    let mut args = vec![
+        "retire",
+        "--state",
+        state.to_str().expect("a text path"),
+        "--build",
+        build,
+    ];
+    if let Some((root, finding)) = disposal {
+        args.extend(["--root", root, "--finding", finding]);
+    }
+    case.command(&args).output().expect("retire runs")
+}
+
+fn listed_roots(listed: &Output) -> Value {
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let document: Value = serde_json::from_slice(&listed.stdout).expect("a document");
+    document["roots"].clone()
+}
+
+fn old_root_row(old: &str, resolved: bool) -> Value {
+    json!([{
+        "campaign": old, "confirmation": "idle", "pending": false,
+        "listing": {"findings": [{"id": "f1", "resolved": resolved}], "release_blockers": []},
+    }])
+}
+
+fn retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved() {
+    let Retiring {
+        case,
+        runner,
+        first,
+        second,
+        old,
+    } = retiring("retire");
+    let listed = retire(&case, &first, None);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let document: Value = serde_json::from_slice(&listed.stdout).expect("a document");
+    assert_eq!(
+        document,
+        json!({"build": first, "assigned": second, "instance": "i-0000000a",
+               "roots": old_root_row(&old, false)}),
+        "the document names the build the host moved to and the old root's open finding"
+    );
+    let root = case.state().join("roots").join(&old);
+    let kept = sim_host::file::lock_dir(&root)
+        .expect("the old root's lock is free")
+        .expect("the old root's directory");
+    let disposed = retire(&case, &first, Some((&old, "f1")));
+    assert_eq!(disposed.status.code(), Some(0), "{disposed:?}");
+    let evidence = format!("the assignment moved to build {second}");
+    let line: Value = serde_json::from_slice(&disposed.stdout).expect("the stand-in's line");
+    assert_eq!(
+        line,
+        json!({"disposition": {"finding": "f1", "decision": "resolved", "evidence": evidence}})
+    );
+    let starts = case.events("dispose", "start");
+    assert_eq!(starts.len(), 1, "dispose starts once: {starts:?}");
+    let confirm = root.join("confirm").join("state");
+    assert_eq!(
+        starts[0]["args"],
+        json!([
+            "dispose",
+            "--state",
+            confirm.to_str().expect("a text path"),
+            "--finding",
+            "f1",
+            "--disposition",
+            "resolved",
+            "--evidence",
+            evidence
+        ]),
+        "the call writes under the old root of the case's state directory"
+    );
+    assert_eq!(
+        listed_roots(&retire(&case, &first, None)),
+        old_root_row(&old, true),
+        "the old root's listing shows the disposed finding resolved"
+    );
+    drop(kept);
+    case.wait_for("the deletion of the old root", |case| !recorded(case, &old));
+    stop(runner);
+}
+
+fn copy_in_force(case: &Case) -> Value {
+    let state = read_lenient(&case.state().join("state.json"));
+    state["assignment"].as_str().map_or(Value::Null, |digest| {
+        read_lenient(
+            &case
+                .state()
+                .join("assignments")
+                .join(format!("{digest}.json")),
+        )
+    })
+}
+
+fn retire_writes_nothing_once_the_copy_in_force_names_the_build_again() {
+    let Retiring {
+        case,
+        runner,
+        first,
+        second,
+        old,
+    } = retiring("retire-back");
+    assert_eq!(
+        copy_in_force(&case)["commit"]["build"],
+        second.as_str(),
+        "the host moved to build two"
+    );
+    assert_eq!(
+        listed_roots(&retire(&case, &first, None)),
+        old_root_row(&old, false)
+    );
+    case.assign(&first, &["a"], 1);
+    case.wait_for("the copy in force to name build one again", |case| {
+        copy_in_force(case)["commit"]["build"] == first.as_str()
+    });
+    let refused = retire(&case, &first, Some((&old, "f1")));
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!(
+            "sim-host retire: the copy in force names build {first}: the host has not moved \
+             to another build\n"
+        )
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        case.events("dispose", "start").is_empty(),
+        "a dispose would resolve a finding of the build the runner sweeps again"
+    );
+    stop(runner);
+}
+
+fn retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3() {
+    let case = Case::new("retire-busy");
+    let first = case.install("one");
+    let second = sim_host::file::sha256(b"two");
+    let state = case.state();
+    let mut document = Case::assignment(&second, &["a"], 1);
+    let members = document.as_object_mut().expect("an object");
+    members.remove("build").expect("a build");
+    let copy = json!({"document": document, "commit": commit(&second)}).to_string();
+    let digest = sim_host::file::sha256(copy.as_bytes());
+    let copies = state.join("assignments");
+    fs::create_dir_all(&copies).expect("the copies' directory");
+    fs::write(copies.join(format!("{digest}.json")), &copy).expect("the copy in force");
+    let nonce = "0".repeat(32);
+    let old = format!("sim.i-0000000a.{nonce}");
+    let root = json!({
+        "name": "sim", "instance": "i-0000000a", "nonce": nonce, "build": first,
+        "counts": {}, "confirm_slots": 1, "stints": 1, "failures": 0, "cpu_usec": 0,
+        "capacity_usec": 0, "alarm": false, "confirmation": {"state": "idle"},
+        "pending": false, "retry": null, "deleting": false,
+    });
+    let recorded = json!({"format": 1, "assignment": digest, "current": null,
+                          "roots": {old.as_str(): root}});
+    fs::write(state.join("state.json"), recorded.to_string()).expect("state.json");
+    let confirm = state.join("roots").join(&old).join("confirm").join("state");
+    fs::create_dir_all(&confirm).expect("the old root's confirm state");
+    fs::write(case.dir.join("findings.json"), UNRESOLVED).expect("an unresolved finding");
+    case.script("dispose.codes", "3");
+    let busy = retire(&case, &first, Some((&old, "f1")));
+    assert_eq!(
+        busy.status.code(),
+        Some(13),
+        "exit 3 of dispose reads as the held lock of the confirm state: {busy:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&busy.stderr),
+        "campaign dispose: a scripted failure with code 3\n",
+        "the stand-in's line is passed on alone"
+    );
+    assert!(busy.stdout.is_empty(), "{busy:?}");
+    let starts = case.events("dispose", "start");
+    assert_eq!(starts.len(), 1, "dispose starts once: {starts:?}");
+    assert_eq!(
+        arg(&starts[0], "--state"),
+        confirm.to_str().expect("a text path")
+    );
+    assert_eq!(
+        fs::read_dir(&confirm).expect("the confirm state").count(),
+        0,
+        "a dispose that found the lock held wrote nothing"
     );
 }

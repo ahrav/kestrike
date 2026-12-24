@@ -163,6 +163,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     let code = match (command.as_str(), root) {
         ("sweep", Some(root)) => sweep(case, args, &root, index, code),
         ("confirm", Some(root)) => confirm(case, &root, index, code),
+        ("dispose", None) => dispose(case, args, code),
         _ => 2,
     };
     let terminated = TERMINATED.load(Ordering::SeqCst);
@@ -209,9 +210,61 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
         return 2;
     }
     match fs::read_to_string(case.join("findings.json")) {
-        Ok(text) => print!("{text}"),
+        Ok(text) => print!("{}", disposed(&state, text)),
         Err(_) => print!(r#"{{"findings":[],"release_blockers":[]}}"#),
     }
+    0
+}
+
+fn disposition(state: &Path, finding: &str) -> PathBuf {
+    state.join(format!("{finding}.disposition"))
+}
+
+/// `disposed` sets `"resolved": true` on each finding whose
+/// `<id>.disposition` file exists under `state`. When zero findings match,
+/// `disposed` returns `text` unchanged.
+fn disposed(state: &Path, text: String) -> String {
+    let Ok(mut listing) = serde_json::from_str::<Value>(&text) else {
+        return text;
+    };
+    let mut changed = false;
+    for row in listing["findings"].as_array_mut().into_iter().flatten() {
+        let held = row["id"]
+            .as_str()
+            .is_some_and(|id| disposition(state, id).exists());
+        if held {
+            row["resolved"] = json!(true);
+            changed = true;
+        }
+    }
+    if changed { listing.to_string() } else { text }
+}
+
+fn dispose(case: &Path, args: &[String], code: u64) -> u64 {
+    if code != 0 {
+        eprintln!("campaign dispose: a scripted failure with code {code}");
+        return code;
+    }
+    let finding = flag(args, "--finding").unwrap_or_default();
+    let listed = fs::read_to_string(case.join("findings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|listing| {
+            let rows = listing["findings"].as_array();
+            rows.is_some_and(|rows| rows.iter().any(|row| row["id"] == finding.as_str()))
+        });
+    if !listed {
+        eprintln!("campaign dispose: no finding {finding}");
+        return 2;
+    }
+    let state = PathBuf::from(flag(args, "--state").unwrap_or_default());
+    let evidence = flag(args, "--evidence").unwrap_or_default();
+    fs::write(disposition(&state, &finding), &evidence).expect("the disposition is written");
+    println!(
+        "{}",
+        json!({"disposition": {"finding": finding, "evidence": evidence,
+                               "decision": flag(args, "--disposition")}})
+    );
     0
 }
 

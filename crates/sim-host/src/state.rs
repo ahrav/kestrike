@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::assignment::Assignment;
+
 pub const BOUND: u64 = 16 << 20;
 
 fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -136,6 +138,28 @@ pub fn assignment_path(state: &Path, digest: &str) -> PathBuf {
 
 pub fn roots(state: &Path) -> PathBuf {
     state.join("roots")
+}
+
+/// `copy` reads the stored assignment copy that `digest` names, within
+/// [`crate::assignment::COPY_BOUND`], and parses it.
+///
+/// # Errors
+///
+/// `copy` returns an error if the file is missing, the bounded read
+/// fails, the file's SHA-256 differs from `digest`, or
+/// [`Assignment::parse`] refuses the bytes.
+pub fn copy(state: &Path, digest: &str) -> Result<Assignment, String> {
+    let path = assignment_path(state, digest);
+    let bytes = crate::file::read(&path, crate::assignment::COPY_BOUND)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .ok_or_else(|| format!("{} is missing", path.display()))?;
+    if crate::file::sha256(&bytes) != digest {
+        return Err(format!(
+            "{} differs from its recorded digest",
+            path.display()
+        ));
+    }
+    Assignment::parse(&bytes)
 }
 
 fn check(state: &State) -> Result<(), String> {

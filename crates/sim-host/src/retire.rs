@@ -1,0 +1,268 @@
+//! [`moved`] loads `state.json` and the stored copy it names with the
+//! runner's parsers and checks the build with [`build::verify_recorded`].
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::capture::{self, Halt};
+use crate::cli::Retire;
+use crate::state::{Root, State};
+use crate::{build, instance, signal, snapshot, state};
+
+/// All root listings succeeded, or `campaign dispose` exited 0.
+pub const EXIT_DONE: u8 = 0;
+/// At least one root listing failed.
+pub const EXIT_UNLISTED: u8 = 1;
+/// `retire` refused the call before it started `campaign dispose`.
+pub const EXIT_REFUSED: u8 = 2;
+/// `campaign dispose` ended outside its exits 0, 2, 3 and 4, so the
+/// outcome of its write is unknown.
+pub const EXIT_UNKNOWN: u8 = 10;
+/// `campaign dispose` exited 2: it refused the call.
+pub const EXIT_DISPOSE_REFUSED: u8 = 12;
+/// `campaign dispose` exited 3 (busy).
+pub const EXIT_DISPOSE_BUSY: u8 = 13;
+/// `campaign dispose` exited 4 (held).
+pub const EXIT_DISPOSE_HELD: u8 = 14;
+
+const DISPOSE_WAIT: Duration = Duration::from_secs(600);
+
+/// The state directory `dir` after [`moved`] checked it for `build`.
+struct Moved {
+    dir: PathBuf,
+    state: State,
+    build: String,
+    instance: String,
+    /// The build that the copy in force names.
+    assigned: String,
+}
+
+/// `moved` loads `state.json` and the stored copy that `state.json`
+/// names, and checks `build` against its own record.
+///
+/// # Errors
+///
+/// `moved` returns the refusal when `state.json` or the copy fails its
+/// parser, when `state.json` names no copy, when the copy names `build`,
+/// or when [`build::verify_recorded`] returns an error.
+fn moved(dir: &Path, build: &str, instance: &str) -> Result<Moved, String> {
+    let state = state::load(dir)?;
+    let digest = state
+        .assignment
+        .as_deref()
+        .ok_or("state.json names no copy in force")?;
+    let assigned = state::copy(dir, digest)?.commit.build;
+    if assigned == build {
+        return Err(format!(
+            "the copy in force names build {build}: the host has not moved to another build"
+        ));
+    }
+    build::verify_recorded(dir, build)?;
+    Ok(Moved {
+        dir: dir.to_owned(),
+        state,
+        build: build.to_owned(),
+        instance: instance.to_owned(),
+        assigned,
+    })
+}
+
+impl Moved {
+    /// `retirable` returns the key and the record of `campaign` in
+    /// `state.json`.
+    ///
+    /// # Errors
+    ///
+    /// `retirable` returns a reason for refusal when `state.json` records
+    /// no such root, when the root's build or instance differs from this
+    /// call's, when the root is the current root, or when the root is
+    /// marked deleting.
+    fn retirable(&self, campaign: &str) -> Result<(&str, &Root), String> {
+        let (key, root) = self
+            .state
+            .roots
+            .get_key_value(campaign)
+            .ok_or_else(|| format!("state.json records no root {campaign:?}"))?;
+        if root.build != self.build {
+            return Err(format!(
+                "root {key} is of build {}, not of build {}",
+                root.build, self.build
+            ));
+        }
+        if root.instance != self.instance {
+            return Err(format!(
+                "root {key} is recorded under instance {}, and this instance is {}",
+                root.instance, self.instance
+            ));
+        }
+        if self.state.current.as_deref() == Some(key.as_str()) {
+            return Err(format!("root {key} is the current root"));
+        }
+        if root.deleting {
+            return Err(format!("root {key} is marked deleting"));
+        }
+        Ok((key, root))
+    }
+
+    /// `roots` returns the `state.json` entries that [`Moved::retirable`]
+    /// admits, in the order of their keys.
+    fn roots(&self) -> Vec<(&str, &Root)> {
+        self.state
+            .roots
+            .keys()
+            .filter_map(|campaign| self.retirable(campaign).ok())
+            .collect()
+    }
+
+    /// `dispose_args` returns the arguments of the `campaign dispose` call
+    /// that resolves `finding` of the root `campaign`. The `--state` path
+    /// is `<state directory>/roots/<key>/confirm/state`, where `<key>` is
+    /// the root's `state.json` key.
+    ///
+    /// # Errors
+    ///
+    /// `dispose_args` returns the refusal of [`Moved::retirable`].
+    fn dispose_args(&self, campaign: &str, finding: &str) -> Result<Vec<OsString>, String> {
+        let (key, _) = self.retirable(campaign)?;
+        let confirm = state::roots(&self.dir).join(key).join("confirm/state");
+        Ok(vec![
+            "dispose".into(),
+            "--state".into(),
+            confirm.into_os_string(),
+            "--finding".into(),
+            finding.into(),
+            "--disposition".into(),
+            "resolved".into(),
+            "--evidence".into(),
+            format!("the assignment moved to build {}", self.assigned).into(),
+        ])
+    }
+}
+
+/// `listed` returns a per-root listing report and a completeness flag.
+/// `listed` retains a row for every root that [`Moved::roots`] returns,
+/// including a root whose confirmed count or listing fails: that row
+/// carries the error in the listing's place and clears the flag.
+fn listed(moved: &Moved) -> (Value, bool) {
+    let program = build::campaign(&moved.dir, &moved.build);
+    let mut complete = true;
+    let roots: Vec<Value> = moved
+        .roots()
+        .into_iter()
+        .map(|(campaign, root)| {
+            let dir = state::roots(&moved.dir).join(campaign);
+            let listing = snapshot::confirmed(&dir)
+                .and_then(|confirmed| snapshot::listing(&program, &dir, confirmed, Halt::OnStop));
+            let mut row = json!({
+                "campaign": campaign,
+                "confirmation": root.confirmation.name(),
+                "pending": root.pending,
+            });
+            match listing {
+                Ok((_, listing)) => row["listing"] = listing,
+                Err(error) => {
+                    complete = false;
+                    row["error"] = json!(error);
+                }
+            }
+            row
+        })
+        .collect();
+    let document = json!({
+        "build": moved.build,
+        "assigned": moved.assigned,
+        "instance": moved.instance,
+        "roots": roots,
+    });
+    (document, complete)
+}
+
+fn disposed(program: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let mut command = Command::new(program);
+    command.args(args);
+    let ended = capture::run(
+        "campaign dispose",
+        &mut command,
+        DISPOSE_WAIT,
+        snapshot::OUTPUT_BOUND,
+        Halt::OnStop,
+    );
+    let output = match ended {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = writeln!(
+                err,
+                "sim-host retire: {error}; the outcome of the write is unknown"
+            );
+            return EXIT_UNKNOWN;
+        }
+    };
+    let passed = out.write_all(&output.stdout).and_then(|()| out.flush());
+    if let Err(error) = err.write_all(&output.stderr).and(passed) {
+        let _ = writeln!(
+            err,
+            "sim-host retire: the output of campaign dispose was not passed on: {error}"
+        );
+    }
+    match output.code {
+        0 => EXIT_DONE,
+        2 => EXIT_DISPOSE_REFUSED,
+        3 => EXIT_DISPOSE_BUSY,
+        4 => EXIT_DISPOSE_HELD,
+        code => {
+            let _ = writeln!(
+                err,
+                "sim-host retire: campaign dispose ended with code {code}, an exit code or 128 \
+                 plus a signal's number; the outcome of the write is unknown"
+            );
+            EXIT_UNKNOWN
+        }
+    }
+}
+
+fn retire(
+    options: &Retire,
+    instance: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<u8, String> {
+    let moved = moved(&options.state, &options.build, instance)?;
+    let Some(disposal) = &options.disposal else {
+        let (document, complete) = listed(&moved);
+        writeln!(out, "{document:#}").map_err(|error| format!("standard output: {error}"))?;
+        return Ok(if complete { EXIT_DONE } else { EXIT_UNLISTED });
+    };
+    let args = moved.dispose_args(&disposal.root, &disposal.finding)?;
+    let program = build::campaign(&moved.dir, &moved.build);
+    Ok(disposed(&program, &args, out, err))
+}
+
+pub fn run(options: &Retire) -> u8 {
+    let ended = signal::install()
+        .map_err(|error| format!("signal handlers: {error}"))
+        .and_then(|()| instance::instance_id())
+        .and_then(|instance| {
+            retire(
+                options,
+                &instance,
+                &mut std::io::stdout(),
+                &mut std::io::stderr(),
+            )
+        });
+    match ended {
+        Ok(code) => code,
+        Err(refusal) => {
+            eprintln!("sim-host retire: {refusal}");
+            EXIT_REFUSED
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "retire_tests.rs"]
+mod tests;

@@ -496,17 +496,7 @@ impl Runner {
         let Some(digest) = self.state.assignment.clone() else {
             return Ok(());
         };
-        let path = state::assignment_path(&self.options.state, &digest);
-        let bytes = file::read(&path, crate::assignment::COPY_BOUND)
-            .map_err(|error| format!("{}: {error}", path.display()))?
-            .ok_or_else(|| format!("{} is missing", path.display()))?;
-        if file::sha256(&bytes) != digest {
-            return Err(format!(
-                "{} differs from its recorded digest",
-                path.display()
-            ));
-        }
-        let assignment = Assignment::parse(&bytes)?;
+        let assignment = state::copy(&self.options.state, &digest)?;
         if self.on_disk(&assignment.commit) {
             self.probed.insert(Pair::of(&assignment), Verdict::Admitted);
         }
