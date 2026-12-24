@@ -898,6 +898,7 @@ fn a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit() 
     let kept = (service.facts["put"].len(), service.published.len());
     assert!((FRAME..FRAME + 64).contains(&kept.0), "{kept:?}");
     assert!((1..=kept.0 / 16).contains(&kept.1), "{kept:?}");
+    gate.released(&handle);
     // An object of another cycle, which no put above named: refused, it is not in the cache.
     assert_eq!(put(&mut service, 9, 0, 30_000), refused);
     assert_eq!((service.facts["put"].len(), service.published.len()), kept);

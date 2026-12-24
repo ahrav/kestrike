@@ -5,7 +5,7 @@
 use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -82,6 +82,8 @@ pub(crate) struct Gate {
     pub(crate) silent: AtomicBool,
     /// The `ReadResponse` buffers that were out of their pool at the last pass.
     sources: AtomicUsize,
+    /// The last pass counted the owner's active and draining requests.
+    owner_requests: AtomicU32,
     /// The PUT DATA frames the link took from the driver's sends.
     put_data: AtomicU64,
     /// What a link's polling thread read in its hook behind its last turn: the runtime's clock, and the time that turn returned for the thread to wait to.
@@ -366,6 +368,33 @@ impl Gate {
         let (from, began) = (self.passes.load(Ordering::SeqCst), Instant::now());
         while self.passes.load(Ordering::SeqCst) < from + more {
             assert!(began.elapsed() < PROMPT, "the polling thread turns");
+            thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    /// After `handle` first reports zero entries in use, `released` waits until it observes a higher `passes` count and zero `owner_requests`. A positive entry count restarts the wait.
+    ///
+    /// # Panics
+    ///
+    /// When `released` continues waiting after a poll and at least [`PROMPT`] has elapsed, it panics with the observed `entries_in_use` and `owner_requests` counts.
+    pub(crate) fn released(&self, handle: &Handle) {
+        let began = Instant::now();
+        let mut idle = None;
+        loop {
+            let entries = handle.counters().entries_in_use;
+            let passes = self.passes.load(Ordering::SeqCst);
+            let requests = self.owner_requests.load(Ordering::SeqCst);
+            if entries > 0 {
+                idle = None;
+            } else if idle.is_some_and(|from| passes > from) && requests == 0 {
+                return;
+            } else {
+                idle = idle.or(Some(passes));
+            }
+            assert!(
+                began.elapsed() < PROMPT,
+                "the runtime holds {entries} entries and the owner {requests} requests"
+            );
             thread::sleep(Duration::from_micros(200));
         }
     }
@@ -685,6 +714,7 @@ fn link_start(
                     }
                     gate.sources
                         .store((sources - free()) as usize, Ordering::SeqCst);
+                    (gate.owner_requests).store(owner.requests(), Ordering::SeqCst);
                     gate.pass();
                 },
             );

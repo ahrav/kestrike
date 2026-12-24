@@ -513,6 +513,12 @@ impl OwnerSide<'_, '_> {
         self.turn += 1;
     }
 
+    /// The count includes the owner's active and draining requests.
+    pub(crate) fn requests(&self) -> u32 {
+        let owner = self.owner.as_ref().expect("an owner stands");
+        owner.census().live()
+    }
+
     /// Ends the owner as a process that stops, which closes, drains in turns of its own side and shuts down, and starts another at its address under a session of shard `number` at generation 1, over a spare storage and from a boot nonce of its own. The driver takes no turn meanwhile.
     pub(crate) fn relaunch(&mut self, number: u32, now_us: u64) {
         let _ = (self.owner.as_mut())
