@@ -337,10 +337,18 @@ fn candidate<I: Image + ?Sized>(
 /// recorded extent index. `header` has passed `claim_header`, which bounds the index by the lengths' extent
 /// count.
 fn misplaced(header: &[u8]) -> Option<HeaderMismatch> {
-    let (metadata_len, body_len) = claimed_lengths(header)?;
-    let index = u32::from_le_bytes(*header[EXTENT_INDEX..].first_chunk()?);
-    let found = u64::from_le_bytes(*header[OFFSET..].first_chunk()?);
-    let len = u64::from(metadata_len) + u64::from(body_len);
+    let fields = || {
+        let (metadata_len, body_len) = claimed_lengths(header)?;
+        let index = u32::from_le_bytes(*header[EXTENT_INDEX..].first_chunk()?);
+        let found = u64::from_le_bytes(*header[OFFSET..].first_chunk()?);
+        Some((u64::from(metadata_len) + u64::from(body_len), index, found))
+    };
+    let Some((len, index, found)) = fields() else {
+        return Some(HeaderMismatch::Truncated {
+            len: header.len(),
+            needed: CHUNK_TABLE,
+        });
+    };
     let (expected, _) = extent_span(len, u64::from(index));
     (found != expected).then_some(HeaderMismatch::Offset { expected, found })
 }
