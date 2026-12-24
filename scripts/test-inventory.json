@@ -3283,7 +3283,10 @@
             "failover::reconcile_deposition_tests::a_second_displaced_host_ends_with_one_shard_write_back_and_its_retried_mark_writes_nothing",
             "failover::reconcile_deposition_tests::a_moved_tenure_or_standby_refuses_a_second_host_s_end_and_mark_stale",
             "failover::reconcile_deposition_tests::the_room_for_the_marks_counts_every_displaced_host_ahead_of_the_first_end",
-            "failover::restart::tests::a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it"
+            "failover::restart::tests::a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it",
+            "failover::restart::tests::a_recorded_ended_holder_that_report_2_shows_refuses_recorded_holder_at_the_bumped_target",
+            "failover::zone_loop::tests::takeover_set::behind_the_owner_s_mark_a_named_spare_defers_no_mark_of_a_second_displaced_host",
+            "failover::reconcile_deposition_tests::a_deposition_of_the_named_standby_refuses_conflict_beside_a_witness_of_another_host"
           ]
         },
         "inspect_cli": {
@@ -4700,7 +4703,8 @@
             "net::world_tests::recovery::tests::the_torn_table_plans_none_whole_and_sector_prefix_landings",
             "net::world_tests::replay::tests::a_panic_under_a_violation_is_never_kept",
             "net::world_tests::replay::tests::a_truncated_bundle_whose_rerun_completes_is_unreducible",
-            "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off"
+            "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off",
+            "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off"
           ]
         },
         "sim_worker": {
