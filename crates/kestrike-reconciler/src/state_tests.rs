@@ -37,10 +37,32 @@ impl Drop for Counted {
 pub(crate) fn spawned(
     command: &mut std::process::Command,
 ) -> std::io::Result<std::process::Output> {
+    spawned_noting(command, || ())
+}
+
+/// [`spawned`], calling `waiting` once ahead of its first wait, for another spawn's end or a held scratch directory.
+fn spawned_noting(
+    command: &mut std::process::Command,
+    waiting: impl FnOnce(),
+) -> std::io::Result<std::process::Output> {
     use std::time::{Duration, Instant};
-    let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut waiting = Some(waiting);
+    let mut note = || {
+        if let Some(waiting) = waiting.take() {
+            waiting();
+        }
+    };
+    let spawning = match SPAWNING.try_lock() {
+        Ok(spawning) => spawning,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            note();
+            SPAWNING.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    };
     let until = Instant::now() + Duration::from_secs(60);
     while HELD.load(Ordering::SeqCst) > 0 {
+        note();
         assert!(
             Instant::now() < until,
             "premise: every case of this process drops its scratch directory within 60 s"
