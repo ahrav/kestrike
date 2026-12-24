@@ -13,6 +13,8 @@
 //! volume left in flight stay the driver's: the stage's stop disables the
 //! controller under them.
 
+use std::mem::ManuallyDrop;
+
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
     LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach,
@@ -21,10 +23,12 @@ use crate::storage::{
 
 /// A stage's driver while the body's volume holds it. It owns the driver
 /// from [`lent`] to its drop, which moves the driver back into the stage's
-/// place, so the place is empty exactly while this value lives.
+/// place, so the place is empty exactly while this value lives. The driver
+/// stands in the value with its own layout, so a call through the value
+/// reaches it with no check on the way.
 pub(crate) struct Lent<'c, D> {
     /// The driver, which the drop alone takes.
-    disk: Option<D>,
+    disk: ManuallyDrop<D>,
     /// The stage's place for its driver.
     home: &'c mut Option<D>,
 }
@@ -32,23 +36,14 @@ pub(crate) struct Lent<'c, D> {
 /// Takes the driver out of `stage`'s place for the body's volume; `None`
 /// where the place holds no driver.
 pub(crate) fn lent<D>(stage: &mut Option<D>) -> Option<Lent<'_, D>> {
-    let disk = Some(stage.take()?);
+    let disk = ManuallyDrop::new(stage.take()?);
     Some(Lent { disk, home: stage })
-}
-
-impl<D> Lent<'_, D> {
-    fn driver(&self) -> &D {
-        self.disk.as_ref().expect("the drop alone takes the driver")
-    }
-
-    fn driver_mut(&mut self) -> &mut D {
-        self.disk.as_mut().expect("the drop alone takes the driver")
-    }
 }
 
 impl<D> Drop for Lent<'_, D> {
     fn drop(&mut self) {
-        *self.home = self.disk.take();
+        // SAFETY: a drop runs once, and nothing reads `disk` behind this take: the value is gone with the drop.
+        *self.home = Some(unsafe { ManuallyDrop::take(&mut self.disk) });
     }
 }
 
@@ -58,7 +53,7 @@ impl<D> Drop for Lent<'_, D> {
 // stops the driver and detaches it.
 unsafe impl<D: Disk> Disk for Lent<'_, D> {
     fn geometry(&self) -> DeviceGeometry {
-        self.driver().geometry()
+        self.disk.geometry()
     }
 
     unsafe fn submit_read(
@@ -68,7 +63,7 @@ unsafe impl<D: Disk> Disk for Lent<'_, D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.driver_mut().submit_read(token, device, memory) }
+        unsafe { self.disk.submit_read(token, device, memory) }
     }
 
     unsafe fn submit_write(
@@ -78,19 +73,19 @@ unsafe impl<D: Disk> Disk for Lent<'_, D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.driver_mut().submit_write(token, device, memory) }
+        unsafe { self.disk.submit_write(token, device, memory) }
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
-        self.driver().reservation_limits()
+        self.disk.reservation_limits()
     }
 
     fn single_reach(&self) -> Option<SingleReach<'_>> {
-        self.driver().single_reach()
+        self.disk.single_reach()
     }
 
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
-        self.driver().check_reservation_report(bytes)
+        self.disk.check_reservation_report(bytes)
     }
 
     unsafe fn submit_reservation(
@@ -100,39 +95,39 @@ unsafe impl<D: Disk> Disk for Lent<'_, D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
-        unsafe { self.driver_mut().submit_reservation(token, command, memory) }
+        unsafe { self.disk.submit_reservation(token, command, memory) }
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.driver_mut().pick_completions(sink);
+        self.disk.pick_completions(sink);
     }
 
     fn drained(&self) -> bool {
-        self.driver().drained()
+        self.disk.drained()
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {
-        self.driver_mut().admit_medium(gate);
+        self.disk.admit_medium(gate);
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
-        self.driver_mut().quiesce()
+        self.disk.quiesce()
     }
 
     fn service(&mut self) {
-        self.driver_mut().service();
+        self.disk.service();
     }
 
     fn lost(&self) -> bool {
-        self.driver().lost()
+        self.disk.lost()
     }
 
     fn loss_word(&self) -> Option<LossWord> {
-        self.driver().loss_word()
+        self.disk.loss_word()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
-        self.driver().attach_facts()
+        self.disk.attach_facts()
     }
 }
 
