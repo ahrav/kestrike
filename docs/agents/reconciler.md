@@ -8,13 +8,14 @@ call.
 
 ## Commands
 
-Each command takes one argument, the absolute path of the configuration
-file:
+`init`, `run` and `verdict` each take one argument, the absolute path of the
+configuration file, and `schema` takes none:
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler schema
 ```
 
 - `init` validates the configuration and every file it names, creates the
@@ -94,8 +95,18 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   process of its own: it loads the configuration file as it stands and
   holds no credentials at its start, where a running service keeps what it
   loaded and holds ([Verdict output](#verdict-output)).
+- `schema` prints one line on standard output, `status_schema=<n>`, the
+  schema this executable seals, and exits 0
+  ([The sealed status's schema](#the-sealed-statuss-schema)). It is the
+  line a run of the same executable prints. The command loads no
+  configuration, opens neither the state directory nor the store table and
+  sends no request, so it runs from the file ahead of the file's install,
+  as any user, on a host that can run the executable. A word behind
+  `schema` is refused with exit 2, and a standard output that refuses the
+  line ends the command with exit 1 and the refusal on standard error.
 
-Each command checks the configuration file, then the directory file, then
+Each of `init`, `run` and `verdict` checks the configuration file, then the
+directory file, then
 the zone values, then the status key file, then that the zone name extends
 the region's name, and stops at the first failed check, which the error
 message names. Every input file must be a regular file that belongs to root
