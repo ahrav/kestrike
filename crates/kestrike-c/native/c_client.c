@@ -8,18 +8,19 @@
  *   c_client stop --state <dir> -- <the service manager's stop of the unit>
  *
  * `serve` builds the record from its words, takes the lock of its state
- * directory, removes the records `end` and `ready` and the socket `requests`
- * there, reads the free hugepages of the words' page size, starts the runtime,
- * reads them again, publishes `ready`, listens on `requests`, prints its
- * `READY` line and, where NOTIFY_SOCKET names the service manager's socket,
- * sends `READY=1` there; it reads no other variable. It then answers the
- * request words of `kestrike-client` (`fill`, `put`, `get`, `miss`,
- * `concurrent-gets`, `status`), one line each way for each connection, until
- * SIGTERM or SIGINT, stops the runtime, reads the free hugepages a third time,
- * publishes `end` and prints its `END` line. It ends at 0 only where it
- * reported ready, its listener did not fail, the stop held no stage, and the
- * second count is lower than the first and than the third, which is not above
- * the first.
+ * directory, on the entry `c_client.lock`, at one try, removes the records
+ * `end` and `ready` and the socket `requests` there, reads the free hugepages
+ * of the words' page size, starts the runtime, reads them again, publishes
+ * `ready`, listens on `requests`, prints its `READY` line and, where
+ * NOTIFY_SOCKET names the service manager's socket, sends `READY=1` there; it
+ * reads no other variable. It then answers the request words of
+ * `kestrike-client` (`fill`, `put`, `get`, `miss`, `concurrent-gets`,
+ * `status`), one line each way for each connection, until SIGTERM or SIGINT,
+ * stops the runtime, reads the free hugepages a third time, publishes `end`
+ * and prints its `END` line. It ends at 0 only where it reported ready, its
+ * listener did not fail, the stop held no stage, the second count is lower
+ * than the first and than the third, which is not above the first, and its
+ * `end` record was published.
  *
  * `stop` runs the words behind `--`, waits for the service's exit on the state
  * directory's lock, which a `serve` holds from ahead of its first removal to
@@ -29,24 +30,24 @@
  * bound of its own: a service that keeps itself alive keeps the lock.
  *
  * A record holds `key=value` pairs, one a line, and a line the same pairs a
- * space apart: `format`, `word`, `run` (the start's identity), `first`,
- * `second` and `start_us` in `ready`; in `end` also `ready`, `failed` (`none`,
- * or `Service` for a listener that failed), `held` (`none`, or the number of
- * the release stage the stop's report holds), `third` and, last, `ok`. A count
- * reads `<size>kB:<pages>`, or `unread`. Each count is the number the program
- * read at its instant: ahead of kestrike_start, behind its return, and behind
- * the return of kestrike_stop. The records hold no count behind a stage of the
- * start, which no call of the header gives, so the hosted program's `stop` and
- * `check` do not read them.
+ * space apart. `format`, `word` and `run` (the start's identity) open both;
+ * `ready` adds `first`, `second` and `start_us`; `end` adds `ready`, `failed`
+ * (`none`, or `Service` for a listener that failed), `held` (`none`, or the
+ * number of the release stage the stop's report holds), `first`, `second`,
+ * `third` and, last, `ok`. A count reads `<size>kB:<pages>`, or `unread`. Each
+ * count is the number the program read at its instant: ahead of
+ * kestrike_start, behind its return, and behind the return of kestrike_stop.
+ * The records hold no count behind a stage of the start, which no call of the
+ * header gives, so the hosted program's `stop` and `check` do not read them.
  *
  * Words the program refuses end it at status 2 with the usage line, ahead of
  * any effect. A `serve` that cannot start ends at 1 with its reason on the
  * error stream, or keeps itself alive where the header's table "When the
- * process may end" reads "stays alive": behind such an answer of the start,
- * behind a stop that did not return KESTRIKE_OK, and behind a stop that left a
- * stage held with no outcome, whose `end` record it attempts first. The
- * program makes no copy of its process while it holds the runtime; a `stop`
- * holds none.
+ * process may end" reads "stays alive": behind such an answer of the start and
+ * behind a stop that left a stage held with no outcome, whose `end` record it
+ * attempts first. It keeps itself alive as well behind a stop that did not
+ * return KESTRIKE_OK, which shows no runtime down. The program makes no copy
+ * of its process while it holds the runtime; a `stop` holds none.
  */
 
 #define _GNU_SOURCE
@@ -59,6 +60,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <sys/file.h>
@@ -221,9 +223,7 @@ static uint64_t keyed(struct object object, uint8_t *key)
 /* Object `place` of the fill set of `seed`, from 0. */
 static struct object filled(uint32_t seed, unsigned place)
 {
-	struct object object = { (uint8_t)(place + 1), seed, FILL[place] };
-
-	return object;
+	return (struct object){ (uint8_t)(place + 1), seed, FILL[place] };
 }
 
 /*
@@ -250,7 +250,7 @@ static const char *const CAUSE[] = {
 	"Gone", "RefusedBusy", "RefusedInvalid", "RefusedStopped", "RefusedContained",
 };
 
-/* The longest fact of one request, with its end. */
+/* A bound on the fact of one request, with its end. */
 #define READING 104
 
 /*
@@ -302,14 +302,16 @@ static void completed(const kestrike_completion *completion, struct object objec
 
 /*
  * A put through `handle`: a lend, its write of the `METADATA + body` bytes at
- * `bytes` and its put under `key`. Returns what the first call that did not
- * answer KESTRIKE_OK returned, or KESTRIKE_OK with the put's answer in
- * `submitted`, where a refused lend reads as its cause.
+ * `bytes` and its put under `key`. Returns what the lend, the clock's read or
+ * the put returned where one did not answer KESTRIKE_OK, the write's answer
+ * unread, or KESTRIKE_OK with the put's answer in `submitted`, where a refused
+ * lend reads as its cause.
  */
 static int32_t lent_put(kestrike_handle_token handle, const uint8_t *key, const uint8_t *bytes,
 			uint32_t body, uint64_t deadline_us, kestrike_submit_result *submitted)
 {
-	kestrike_put put = { key, VERSION, 0, deadline_us, METADATA, body, TTL_MS };
+	kestrike_put put = { .key = key, .version = VERSION, .deadline_us = deadline_us,
+			     .metadata_len = METADATA, .body_len = body, .ttl_ms = TTL_MS };
 	kestrike_lend_result lent;
 	uint64_t written;
 	int32_t answer = kestrike_lend(handle, &lent);
@@ -372,7 +374,7 @@ static void settled(kestrike_handle_token handle, struct object object, int put,
 
 	for (at = 0; put && at < METADATA + object.body; at++)
 		bytes[at] = generated(&written);
-	for (;;) {
+	do {
 		kestrike_submit_result submitted;
 		kestrike_taken taken;
 		uint64_t now_us;
@@ -396,11 +398,9 @@ static void settled(kestrike_handle_token handle, struct object object, int put,
 			completed(&taken.completion, object, stream, ended);
 			(void)kestrike_completion_release(handle, submitted.ticket);
 		}
-		if ((ended->cause != KESTRIKE_CAUSE_BUSY &&
-		     ended->outcome != KESTRIKE_OUTCOME_OWNER_UNAVAILABLE) ||
-		    !again(handle, deadline_us))
-			return;
-	}
+	} while ((ended->cause == KESTRIKE_CAUSE_BUSY ||
+		  ended->outcome == KESTRIKE_OUTCOME_OWNER_UNAVAILABLE) &&
+		 again(handle, deadline_us));
 }
 
 /*
@@ -480,7 +480,9 @@ static int asked(char *line, uint64_t *value)
 		*rest++ = '\0';
 	while (step < STEPS && strcmp(name, STEP[step].name) != 0)
 		step++;
-	while (step < STEPS && rest != NULL) {
+	if (step == STEPS)
+		return -1;
+	while (rest != NULL) {
 		char *given = strchr(rest, ' ');
 
 		name = rest;
@@ -497,8 +499,6 @@ static int asked(char *line, uint64_t *value)
 			return -1;
 		text[word] = given;
 	}
-	if (step == STEPS)
-		return -1;
 	for (word = 0; word < ASKS; word++)
 		if ((STEP[step].words >> word & 1) &&
 		    (text[word] == NULL || !number(text[word], ASK[word].most, &value[word])))
@@ -519,12 +519,15 @@ enum { CONCURRENT, FILLED, GOT, MISSED, PUTS, FACTS };
 static const char *const FACT[FACTS] = { "concurrent", "fill", "get", "miss", "put" };
 static struct line facts[FACTS];
 /*
- * The objects this start's puts published, in their order. Each stands in the
- * puts' fact, whose entries take 16 bytes or more, and that fact is `over`
- * from a frame's length on, behind which no put runs.
+ * The objects this start's puts published, in their order. The puts' fact
+ * holds at most 256 of them below a frame's length, 15 bytes or more each and
+ * a comma between two; the put that takes the fact `over` stands here alone,
+ * and no put runs behind it.
  */
 static struct object published[FRAME / 16 + 1];
 static unsigned publishes;
+/* The facts a step has left so far, as bits: an empty fact is one too. */
+static unsigned kept;
 
 /* The instant `limit_ms` from now on the runtime's clock: a step's deadline. */
 static uint64_t deadline(kestrike_handle_token handle, uint64_t limit_ms)
@@ -537,34 +540,41 @@ static uint64_t deadline(kestrike_handle_token handle, uint64_t limit_ms)
 }
 
 /*
- * Runs one request of `object` and adds its fact to `text` and its time to
- * `us`, each behind a comma where the line holds one already.
+ * Runs one request of `object` for `step`, a put for the two steps that put
+ * and else a get, and adds its fact to `text` and its time to `us`, each
+ * behind a comma where the line holds one already. A get's fact holds its
+ * digest; a miss's holds none.
  */
-static struct ended ran(kestrike_handle_token handle, struct object object, int put, int digest,
+static struct ended ran(kestrike_handle_token handle, struct object object, int step,
 			uint64_t deadline_us, struct line *text, struct line *us)
 {
 	struct ended ended;
 	char fact[READING];
 
-	settled(handle, object, put, deadline_us, &ended);
-	stated(object, &ended, digest, fact);
+	settled(handle, object, step == FILL_SET || step == PUT_ONE, deadline_us, &ended);
+	stated(object, &ended, step == GET_ALL, fact);
 	add(text, "%s%s", text->length > 0 ? "," : "", fact);
 	add(us, "%s%" PRIu64, us->length > 0 ? "," : "", ended.us);
 	return ended;
 }
 
 /*
- * A step's reply: `ok` and its pairs where the step passed, else `failed`, the
- * code `check:` with `fact`, and the pairs: the fact and the times.
+ * Keeps a step's fact and forms its reply: `ok` and its pairs where the step
+ * passed, else `failed`, the code `check:` with the fact's name, and the
+ * pairs: the fact and the times. A start's puts stand in one fact, which
+ * their step joins itself; every other fact is as its last run left it.
  */
-static void answered(struct line *reply, int passed, const char *fact, const struct line *text,
+static void answered(struct line *reply, int passed, int fact, const struct line *text,
 		     const struct line *us)
 {
+	if (fact != PUTS)
+		facts[fact] = *text;
+	kept |= 1u << fact;
 	if (passed)
 		add(reply, "ok");
 	else
-		add(reply, "failed code=check:%s", fact);
-	add(reply, " %s=%s us=%s", fact, text->text, us->text);
+		add(reply, "failed code=check:%s", FACT[fact]);
+	add(reply, " %s=%s us=%s", FACT[fact], text->text, us->text);
 	reply->over |= text->over | us->over;
 }
 
@@ -577,7 +587,7 @@ static void answered(struct line *reply, int passed, const char *fact, const str
  * fits no frame and is kept as `over`.
  */
 #define READINGS 128
-struct tally {
+static struct tally {
 	pthread_mutex_t lock;
 	kestrike_handle_token handle;
 	uint64_t deadline_us;
@@ -587,11 +597,10 @@ struct tally {
 		char fact[READING];
 		uint32_t count;
 	} reading[READINGS];
-};
+} tally;
 
 /* One thread of the step: its number among the step's threads. */
 struct worker {
-	struct tally *tally;
 	pthread_t thread;
 	uint32_t number;
 	int started;
@@ -606,36 +615,35 @@ struct worker {
 static void *worked(void *given)
 {
 	struct worker *worker = given;
-	struct tally *tally = worker->tally;
 	uint64_t get, now_us;
 
-	for (get = worker->number; get < tally->gets; get += tally->threads) {
-		struct object object = filled(tally->seed, (unsigned)(get % 4));
+	for (get = worker->number; get < tally.gets; get += tally.threads) {
+		struct object object = filled(tally.seed, (unsigned)(get % 4));
 		struct ended ended;
 		char fact[READING];
 		uint32_t at = 0;
 
-		if (kestrike_now_us(tally->handle, &now_us) != KESTRIKE_OK ||
-		    now_us >= tally->deadline_us)
+		if (kestrike_now_us(tally.handle, &now_us) != KESTRIKE_OK ||
+		    now_us >= tally.deadline_us)
 			break;
-		settled(tally->handle, object, 0, tally->deadline_us, &ended);
+		settled(tally.handle, object, 0, tally.deadline_us, &ended);
 		stated(object, &ended, 1, fact);
-		pthread_mutex_lock(&tally->lock);
-		tally->exact += (uint32_t)ended.exact;
-		while (at < tally->readings && strcmp(tally->reading[at].fact, fact) < 0)
+		pthread_mutex_lock(&tally.lock);
+		tally.exact += (uint32_t)ended.exact;
+		while (at < tally.readings && strcmp(tally.reading[at].fact, fact) < 0)
 			at++;
-		if (at < tally->readings && strcmp(tally->reading[at].fact, fact) == 0) {
-			tally->reading[at].count++;
-		} else if (tally->readings == READINGS) {
-			tally->over = 1;
+		if (at < tally.readings && strcmp(tally.reading[at].fact, fact) == 0) {
+			tally.reading[at].count++;
+		} else if (tally.readings == READINGS) {
+			tally.over = 1;
 		} else {
-			memmove(&tally->reading[at + 1], &tally->reading[at],
-				(tally->readings - at) * sizeof *tally->reading);
-			strcpy(tally->reading[at].fact, fact);
-			tally->reading[at].count = 1;
-			tally->readings++;
+			memmove(&tally.reading[at + 1], &tally.reading[at],
+				(tally.readings - at) * sizeof *tally.reading);
+			strcpy(tally.reading[at].fact, fact);
+			tally.reading[at].count = 1;
+			tally.readings++;
 		}
-		pthread_mutex_unlock(&tally->lock);
+		pthread_mutex_unlock(&tally.lock);
 	}
 	return NULL;
 }
@@ -661,7 +669,6 @@ static int64_t since(const struct timespec *began)
 static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint64_t deadline_us,
 		       struct line *text, struct line *us, struct line *reply)
 {
-	static struct tally tally;
 	struct worker worker[ENTRIES];
 	struct timespec began;
 	uint32_t at;
@@ -675,7 +682,6 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 	tally.gets = (uint32_t)value[GETS];
 	clock_gettime(CLOCK_MONOTONIC, &began);
 	for (at = 0; at < tally.threads; at++) {
-		worker[at].tally = &tally;
 		worker[at].number = at;
 		worker[at].started =
 			pthread_create(&worker[at].thread, NULL, worked, &worker[at]) == 0;
@@ -690,8 +696,7 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 	for (at = 0; at < tally.readings; at++)
 		add(text, "%s%s:%" PRIu32, at > 0 ? "," : "", tally.reading[at].fact,
 		    tally.reading[at].count);
-	facts[CONCURRENT] = *text;
-	answered(reply, tally.exact == tally.gets, "concurrent", text, us);
+	answered(reply, tally.exact == tally.gets, CONCURRENT, text, us);
 }
 
 /*
@@ -715,47 +720,45 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 
 	text.length = us.length = reply->length = 0;
 	text.over = us.over = reply->over = 0;
+	text.text[0] = us.text[0] = '\0';
 	deadline_us = step < 0 ? 0 : deadline(handle, value[LIMIT_MS]);
 	if (step < 0) {
 		add(reply, "failed code=check:words");
 	} else if (step == FILL_SET) {
 		for (at = 0; at < 4; at++)
-			passed &= ran(handle, filled(seed, at), 1, 0, deadline_us, &text, &us).outcome ==
+			passed &= ran(handle, filled(seed, at), step, deadline_us, &text, &us).outcome ==
 				  KESTRIKE_OUTCOME_PUBLISHED;
-		facts[FILLED] = text;
-		answered(reply, passed, "fill", &text, &us);
+		answered(reply, passed, FILLED, &text, &us);
 	} else if (step == PUT_ONE && facts[PUTS].over) {
 		reply->over = 1;
 	} else if (step == PUT_ONE) {
 		object.number = (uint8_t)(PUT_FIRST + value[PLACE]);
 		object.generation = (uint32_t)(value[SEED] + value[CYCLE]);
 		object.body = PUT;
-		passed = ran(handle, object, 1, 0, deadline_us, &text, &us).outcome ==
+		passed = ran(handle, object, step, deadline_us, &text, &us).outcome ==
 			 KESTRIKE_OUTCOME_PUBLISHED;
 		if (passed)
 			published[publishes++] = object;
 		add(&facts[PUTS], "%s%s", facts[PUTS].length > 0 ? "," : "", text.text);
-		answered(reply, passed, "put", &text, &us);
+		answered(reply, passed, PUTS, &text, &us);
 	} else if (step == GET_ALL) {
 		for (at = 0; at < 4 + publishes; at++) {
 			if (kestrike_now_us(handle, &now_us) != KESTRIKE_OK || now_us >= deadline_us)
 				break;
 			object = at < 4 ? filled(seed, at) : published[at - 4];
-			passed &= ran(handle, object, 0, 1, deadline_us, &text, &us).exact;
+			passed &= ran(handle, object, step, deadline_us, &text, &us).exact;
 		}
-		facts[GOT] = text;
-		answered(reply, passed && at == 4 + publishes, "get", &text, &us);
+		answered(reply, passed && at == 4 + publishes, GOT, &text, &us);
 	} else if (step == MISS) {
-		passed = ran(handle, object, 0, 0, deadline_us, &text, &us).outcome ==
+		passed = ran(handle, object, step, deadline_us, &text, &us).outcome ==
 			 KESTRIKE_OUTCOME_MISSING;
-		facts[MISSED] = text;
-		answered(reply, passed, "miss", &text, &us);
+		answered(reply, passed, MISSED, &text, &us);
 	} else if (step == CONCURRENT_GETS) {
 		concurrent(handle, value, deadline_us, &text, &us, reply);
 	} else {
 		add(reply, "ok");
 		for (at = 0; at < FACTS; at++) {
-			if (facts[at].length == 0 && !facts[at].over)
+			if (!(kept >> at & 1))
 				continue;
 			add(reply, " %s=%s", FACT[at], facts[at].text);
 			reply->over |= facts[at].over;
@@ -765,8 +768,8 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		strcpy(reply->text, "failed code=check:frame");
 }
 
-/* Set by the handler of SIGTERM and of SIGINT: the stop was asked. */
-static volatile sig_atomic_t stopping;
+/* Set by the handler of SIGTERM and of SIGINT, on any thread: the stop was asked. */
+static atomic_int stopping;
 
 static void stop_asked(int signal)
 {
@@ -817,10 +820,12 @@ static int service(int listener, kestrike_handle_token handle)
 			length += (size_t)count;
 			end = memchr(line, '\n', length);
 		}
-		/* A whole line holds no NUL byte, and its asker still waits. */
-		if (end != NULL && memchr(line, '\0', (size_t)(end - line)) == NULL &&
-		    recv(asker, line + FRAME, 1, MSG_DONTWAIT | MSG_PEEK) != 0 && !stopping) {
+		/* The asker of a whole line still waits; a NUL byte's line names no step. */
+		if (end != NULL && recv(asker, line + FRAME, 1, MSG_DONTWAIT | MSG_PEEK) != 0 &&
+		    !stopping) {
 			*end = '\0';
+			if (strlen(line) != (size_t)(end - line))
+				line[0] = '\0';
 			answer(handle, line, &reply);
 			strcat(reply.text, "\n");
 			(void)send(asker, reply.text, strlen(reply.text), MSG_DONTWAIT | MSG_NOSIGNAL);
@@ -889,7 +894,7 @@ static int recorded(int state, const char *name, const char *pairs)
  * The datagram waits at most TOLD_MS on a socket whose queue is full, and a
  * send a signal interrupted goes again, so a stop that lands inside it leaves
  * ready reported. Returns whether ready is reported, which it is where the
- * variable names no socket.
+ * variable is unset.
  */
 static int notified(void)
 {
@@ -926,11 +931,26 @@ static int failed(const char *what, const char *reason)
 	return 1;
 }
 
+/* The entry of a state directory that a start locks to its exit. */
+#define LOCK "c_client.lock"
+
 /*
- * `serve`: one start of the hosted client through the library, its service of
- * the request words and its stop, with the three counts around them and the
- * two records, as the head of this file states them.
+ * Takes the lock of the held state directory `state` as `how` asks, for the
+ * process's life: a lock of its entry LOCK, a file closed to every other
+ * user, which is made where none stands. A lock of the directory itself is
+ * one that every user who can read the directory could hold against its
+ * owner. Returns whether the lock is in hand.
  */
+static int locked(int state, int how)
+{
+	int lock = openat(state, LOCK, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	struct stat entry;
+
+	return lock >= 0 && fstat(lock, &entry) == 0 && S_ISREG(entry.st_mode) &&
+	       (entry.st_mode & 077) == 0 && flock(lock, how) == 0;
+}
+
+/* `serve`, as the head of this file states it. */
 static int serve(struct start *start)
 {
 	uint64_t kilobytes = start->config.page == KESTRIKE_PAGE_2M ? 2048 : 1048576;
@@ -954,8 +974,8 @@ static int serve(struct start *start)
 	state = private_open(start->state, S_IFDIR, 022, &why);
 	if (state < 0)
 		return failed("--state: ", why);
-	if (flock(state, LOCK_EX | LOCK_NB) != 0)
-		return failed("another holder has the state directory's lock", "");
+	if (!locked(state, LOCK_EX | LOCK_NB))
+		return failed("the state directory's lock is another holder's, or no closed file", "");
 	/* The start's identity, which both its records hold. */
 	id = fopen("/proc/sys/kernel/random/uuid", "r");
 	if (id == NULL || fscanf(id, "%36s", run) != 1)
@@ -973,12 +993,17 @@ static int serve(struct start *start)
 	/*
 	 * The two signals a write can raise whose default action ends the
 	 * process are ignored, and the stop's two set a flag: the stop itself is
-	 * called in ordinary code, behind the step under way.
+	 * called in ordinary code, behind the step under way. Both are opened on
+	 * this thread, so a start launched with one blocked still takes its stop.
 	 */
 	asked.sa_handler = stop_asked;
 	asked.sa_flags = SA_RESTART;
+	sigemptyset(&asked.sa_mask);
+	sigaddset(&asked.sa_mask, SIGTERM);
+	sigaddset(&asked.sa_mask, SIGINT);
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
-	    sigaction(SIGTERM, &asked, NULL) != 0 || sigaction(SIGINT, &asked, NULL) != 0)
+	    sigaction(SIGTERM, &asked, NULL) != 0 || sigaction(SIGINT, &asked, NULL) != 0 ||
+	    pthread_sigmask(SIG_UNBLOCK, &asked.sa_mask, NULL) != 0)
 		return failed("the signals' actions could not be set", "");
 	/*
 	 * The socket is bound here, through the held directory, while the
@@ -1017,6 +1042,8 @@ static int serve(struct start *start)
 		printf("READY %s\n", pairs) > 0 && fflush(stdout) == 0 && notified();
 	if (ready)
 		served = service(listener, handle) == 0;
+	/* The socket takes no line from here on: an asker is refused at once. */
+	close(listener);
 
 	answer = kestrike_stop(result.runtime, &report);
 	if (answer != KESTRIKE_OK) {
@@ -1027,12 +1054,7 @@ static int serve(struct start *start)
 	third = counted(kilobytes, counts[2]);
 	if (report.held_present == KESTRIKE_PRESENT)
 		sprintf(held, "%" PRIu32, report.held);
-	/*
-	 * The start's own rule: it reported ready and served to its stop, the
-	 * stop held no stage, and the count read lower while the runtime was up
-	 * than ahead of the start and than behind the stop, where it is not above
-	 * the first.
-	 */
+	/* The start's own rule of its verdict, as the head of this file states it. */
 	ok = ready && served && report.held_present != KESTRIKE_PRESENT && second >= 0 &&
 	     second < first && second < third && third <= first;
 	snprintf(pairs, sizeof pairs,
@@ -1054,13 +1076,10 @@ static int serve(struct start *start)
 }
 
 /*
- * `stop`: runs `words` as the service manager's stop of the unit, whatever the
- * state directory at `path` reads, then waits for the service's exit on the
- * directory's lock and reads what that start left: its `end` record and,
- * behind its exit, the host's free hugepages of the record's page size. The
- * step holds no runtime, so its child is no copy of a process that holds one.
- * A `serve` removes the `end` record at its start, so one that stands ahead of
- * the words shows that no served start was up.
+ * `stop`, as the head of this file states it, for the state directory at
+ * `path` and the service manager's stop `words`. The step holds no runtime,
+ * so its child is no copy of a process that holds one, and the words run
+ * whatever the state directory reads.
  */
 static int stop(const char *path, char **words)
 {
@@ -1083,9 +1102,8 @@ static int stop(const char *path, char **words)
 		return failed("an end record stood ahead of the stop's words: no served start was up",
 			      "");
 	/* A start holds this lock to its exit: in hand, the start has ended. */
-	while (flock(state, LOCK_EX) != 0)
-		if (errno != EINTR)
-			return failed("the state directory's lock was not taken", "");
+	if (!locked(state, LOCK_EX))
+		return failed("the state directory's lock was not taken", "");
 	file = openat(state, "end", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 	if (file >= 0) {
 		length = read(file, record, RECORD);

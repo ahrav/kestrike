@@ -14,7 +14,7 @@
  * The record is the one the hosted client's program builds for the same
  * words: the members the words give and, for every other member, the value
  * that program states as a constant of its own, stated here again. The crate's
- * test target `c_client` holds each such line of this file to the declaration
+ * test target `c_client` holds each such line of this file to the Rust line
  * it follows.
  *
  * A source defines _GNU_SOURCE ahead of its first include and includes this
@@ -440,8 +440,8 @@ static const char *credential_read(struct start *start)
 	if (count < 0 || length == sizeof text)
 		return "it cannot be read or holds more than 65,536 bytes";
 	/* A line feed ends the one line, with a carriage return ahead of it. */
-	if (length > 0 && text[length - 1] == '\n' && --length > 0 && text[length - 1] == '\r')
-		length--;
+	if (length > 0 && text[length - 1] == '\n')
+		length -= length > 1 && text[length - 2] == '\r' ? 2 : 1;
 	text[length] = '\0';
 	why = "it does not hold the one line of the words' principal";
 	digits = strchr(text, '=');
@@ -474,10 +474,8 @@ static int start_holds(int32_t answer)
 
 /*
  * Keeps the process alive behind an answer for which the header's table reads
- * "stays alive": the device may still reach memory that an exit would hand
- * back, until the host or the device is contained from outside. It does not
- * return. A signal whose handler returns ends one pause, so the pause stands
- * in a loop.
+ * "stays alive". It does not return: a signal whose handler returns ends one
+ * pause, so the pause stands in a loop.
  */
 static void stay_alive(void)
 {

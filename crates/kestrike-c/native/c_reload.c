@@ -20,17 +20,19 @@
  * second start is asked where the reload stood and the first start returned a
  * number below the stages': it came up, or it was refused ahead of any native
  * step and the second reads that refusal again. The stop is asked where the
- * first start came up. The program ends at 0 only where the line reads
+ * first start came up and the second gave no cause to stay alive. The program
+ * ends at 0 only where the line reads
  * `first=0 reload=ok second=3 stop=0 held=none`, at 2 with its usage line for
  * words it refuses, ahead of any effect, and at 1 otherwise.
  *
  * Behind an answer for which the header's table "When the process may end"
  * reads "stays alive" the program keeps itself alive: a first or a second
- * start so answered, a second start that came up, which leaves two runtimes,
- * and a stop that did not return KESTRIKE_OK or left a stage held with no
- * outcome. It prints its line ahead of the hold, but for a first start so
- * answered, which holds with no line. The program reads the state directory's
- * word and uses none of that directory.
+ * start so answered and a stop that left a stage held with no outcome. It
+ * keeps itself alive as well behind a second start that came up, which leaves
+ * two runtimes, and behind a stop that did not return KESTRIKE_OK. It prints
+ * its line ahead of the hold, but for a first start so answered, which holds
+ * with no line. The program reads the state directory's word and uses none of
+ * that directory.
  */
 
 #define _GNU_SOURCE
@@ -56,7 +58,7 @@ static void *loaded(struct calls *calls)
 {
 	void *library = dlopen("libkestrike_c.so", RTLD_NOW | RTLD_LOCAL);
 	void *start = library == NULL ? NULL : dlsym(library, "kestrike_start");
-	void *stop = library == NULL ? NULL : dlsym(library, "kestrike_stop");
+	void *stop = start == NULL ? NULL : dlsym(library, "kestrike_stop");
 
 	if (start == NULL || stop == NULL) {
 		fprintf(stderr, "c_reload: %s\n", dlerror());
@@ -79,7 +81,8 @@ static const char *shown(char *text, int32_t answer)
 int main(int argc, char **argv)
 {
 	static struct start start;
-	kestrike_stop_report report = { KESTRIKE_ABSENT, KESTRIKE_ABSENT, 0, 0 };
+	kestrike_stop_report report = { .outcome_present = KESTRIKE_ABSENT,
+					.held_present = KESTRIKE_ABSENT };
 	int32_t first, second = -1, stopped = -1, held = -1;
 	kestrike_start_result result, again;
 	struct calls before, behind;
