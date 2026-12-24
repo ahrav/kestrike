@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
 | Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty; and an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops because a pre-send check of that step fails or cannot be completed, its format comparison record check, its current deployment check or its read of the two history lists and of the shard records with their stops, also where it reads `Halted`, `Held` or `Done` and no host is in flight, a stop that needs no alarm and no faulty release; and an installed wave that [RB-wave](RB-wave.md) step 3 or [RB-rollback](RB-rollback.md) step 3 stops ahead of a move of a host outside the gate, because that move's read of the two history lists and of the shard records failed or met a stop, because the hold of step 2's action was shown neither to stand nor to have ended as step 2 states, because a family of its compatibility comparison failed in either direction or could not be shown, or because its format comparison record check or its current deployment check failed or could not be completed, an owner the wave restarted that is found on a build other than the release's target and missing evidence that the checked deployment holds until the move has ended among those failures, also where the wave reads `Done` and no host is in flight. And an installed wave that [RB-wave](RB-wave.md) step 4's escalation of a hold `inventory` stops ahead of a directory change that lists an omitted shard again, also where the wave reads `Held` and no host is in flight, a stop that needs no alarm and no faulty release. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5), apart from an installed wave that one of those steps stops, whose halt stays latched. A halted wave whose `Resume` is withheld ([RB-wave](RB-wave.md) step 6, [RB-rollback](RB-rollback.md) step 3), because the read of the two history lists and of the shard records failed or met a stop, because the hold of step 2's action was shown neither to stand nor to have ended as step 2 states, or because an abandoned restart of it holds no proof of step 4, is stopped here with its halt left latched. A halted wave whose `Resume` is withheld there at a failed format comparison record check or current deployment check stays halted and is escalated there where none of those causes holds. A halted wave whose cause is repaired, with those two checks passed, both lists and the shard records read clear under a hold shown to stand, or to have ended as step 2 states, and no such restart, is resumed there and not stopped here, and a halt with no wave installed has no release target and takes neither that read nor this stop. |
@@ -72,7 +72,7 @@ abandoned action is accounted for.
   the requester, agrees.
 - **Target proof:** the controller's dispatch for `{zone_name}`, every color, with the installed wave, in flight,
   or `Halted`, `Held` or at `Done` where step 2 or step 3 of [RB-wave](RB-wave.md) or of [RB-rollback](RB-rollback.md)
-  stops it or step 6 of RB-wave or step 3 of RB-rollback withholds its `Resume` for this stop, and its authorization's `until_us`.
+  stops it or step 6 of RB-wave or step 3 of RB-rollback withholds its `Resume` for this stop, and its authorization's `until_us`, which `status.json` prints as `gate.release.until_us` from format 6 on ([reading the reconciler status](README.md#reading-the-reconciler-status)).
   An installed wave that reads `Held` with `inventory` and holds no action in flight, which
   [RB-wave](RB-wave.md) step 4's escalation stops ahead of a directory change, is such a wave too, read with
   its authorization's `until_us`.
@@ -92,7 +92,9 @@ abandoned action is accounted for.
   under this wave's authorization or an earlier one: each is an abandoned action of step 4, since a request sent
   for an action abandoned in an earlier wave can still reach its owner. That readback is `TBD - BLOCKS EXECUTION`,
   as step 2's target proof states; until it exists the controller's own abandons cannot be listed, so step 4
-  cannot let dispatch resume: keep it stopped and escalate to `{escalation_owner}`.
+  cannot let dispatch resume: keep it stopped and escalate to `{escalation_owner}`. `gate.abandoned` in
+  `status.json` lists the abandons that the gate now open holds and whose request can still run, the
+  controller's own among them (step 4). An abandon that an earlier gate took stands in that log alone.
 - **Expected invariant:** the controller sends no new renewal of the wave's authorization, and no deploy command
   of the zone leaves the controller. A `Start` or a `Rollback` of the release that the controller sent before
   the stop and whose decision is unread can still install a later authorization (`Gate::start`).
@@ -125,18 +127,21 @@ abandoned action is accounted for.
   was never queued and takes no decision; a queued command waits for its decision on a later deploy phase, across
   ticks that read no zone.
 - **Target proof:** the zone's `gate` and the ids of its unreleased actions. The readback of those ids:
-  `TBD - BLOCKS EXECUTION` (`gate` in `status.json` holds only `state` and `reason`; the ids are in the gate's
-  memory and the controller's action log). Do not abandon an action whose id and target you cannot verify.
+  `TBD - BLOCKS EXECUTION` (`gate` in `status.json` counts the unreleased actions as `gate.unreleased`, and the
+  transfers among them as `gate.transfers`, and prints the id of none; the ids are in the gate's memory and the
+  controller's action log). Do not abandon an action whose id and target you cannot verify.
 - **Action:** read the gate's clock as `observed_us` in `status.json`, the tick's start on the loop's clock
   (`fn document` in `crates/kestrike-reconciler/src/status.rs`); the deploy phase of that tick hands the gate a
   reading of the same clock at or above it (`fn admits` in `failover/zone_loop/actuate.rs`). `observed_at_us` is
   the wall clock, in microseconds since the Unix epoch, and no input of the gate: the loop's clock counts from the
   run's start, so against an `until_us` minted on it the wall clock shows a current authorization as ended. Once
-  `observed_us` reads at or above the `until_us` of the authorization the gate holds, with the decision of every
+  `observed_us` reads at or above the `until_us` of the authorization the gate holds, which the same document
+  prints as `gate.release.until_us` from format 6 on, with the decision of every
   command sent before the stop read (the Precondition), the gate admits no wave action and delivers no restart
   request of that release (`Authorization` and `fn deliverable` in `failover/rollout/gate.rs`). Where a `Start`
   or a `Rollback` of the release sent before the stop installed a later authorization (`Gate::start`), the gate
-  holds that one, and the `until_us` step 1 recorded is not the end. The document and the authorization must
+  holds that one, and the `until_us` step 1 recorded is not the end: `gate.release.until_us` reads the end the
+  gate held at that document's deploy phase. The document and the authorization must
   come from one run of the loop. The loop's clock starts again with each run of the reconciler's process, and
   `status.json` stays as the last tick that published left it (`fn publish` in
   `crates/kestrike-reconciler/src/status.rs`), so a document that an earlier run or a stopped loop left can
@@ -231,9 +236,17 @@ abandoned action is accounted for.
 - **Target proof:** for each action abandoned in the zone, by step 2 or by the controller before step 1's stop (the
   ids step 1 read from the controller's action log), the operation id the `Abandon` released (the retry's id
   where a retry had replaced the action), its owner host, its shard and its `(g, E)`; and the hosts in flight, from
-  their `entries.exit.status`.
+  their `entries.exit.status`. `gate.abandoned` in `status.json`, from format 6 on, prints those for each abandon
+  that the gate holds and whose request can still run: its `id`, `host`, `shard`, `generation` and `attempts`,
+  with `exiting`, whether a fresh report of that host shows the operation's exit in progress
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). The list holds the abandons of
+  the gate that published it, at most 32 with the rest counted in `gate.abandoned_omitted`; an abandon that an
+  earlier gate took reads from the controller's action log alone (step 1).
 - **Action:** keep the dispatch stopped and read, for each abandoned action of the target proof, the controller's
-  own included, until one of these shows:
+  own included, until one of these shows. An operation leaves `gate.abandoned` once a tick reads its shard's
+  record at a later tenure than the operation's: that is the record half of proof 2 as the loop read it, a
+  prompt for the reads below and no proof by itself, and `exiting` false or `null` shows nothing of a copy
+  still in transit. The proofs:
   1. its owner's report names that operation id in `entries.exit.operation` with a status `resumed-*`
      ([reading a host report](README.md#reading-a-host-report)): the tenure took the request and ended it in
      place, and a later copy of the operation is a repeat that starts nothing (`Ledger::admit` in
