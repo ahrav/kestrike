@@ -841,7 +841,10 @@ fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
                    disputed_blocks=0 second_reads=4";
     for (cause, code) in [
         (None, "LoadRefusal::Unreadable"),
-        (Some(LoadCause::Saved), "LoadRefusal::Unreadable cause=Saved"),
+        (
+            Some(LoadCause::Saved),
+            "LoadRefusal::Unreadable cause=Saved",
+        ),
     ] {
         let reason = OpenReason::Unread(LoadRefusal::Unreadable, cause, unread());
         assert_eq!(reason.to_string(), format!("{code} {account}"));

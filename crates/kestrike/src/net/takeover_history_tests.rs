@@ -7631,7 +7631,9 @@ fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let _ = world.judged_history();
     let unit = row_unit(world.a.named, 0);
     let corrupt = (unit, Lie::Corrupt);
-    world.lied.push((corrupt, 7, vec![(unit, world.unit(unit))]));
+    world
+        .lied
+        .push((corrupt, 7, vec![(unit, world.unit(unit))]));
     let stopped = refusal(|| {
         let _ = world.judged_history();
     });
