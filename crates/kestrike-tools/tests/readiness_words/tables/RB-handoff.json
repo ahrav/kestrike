@@ -819,7 +819,7 @@
   {"case": "a_committed_handoff_rebuild_holds_the_bound_of_receipts",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn staged("}, {"before": "\n    }\n"}],
-   "count": {"let mut receipts = self.receipts();": 1, "let receipt = place.is_none() && target(&action).is_some() && action.retry == 0;": 1, "if unverified >= MAX_HOSTS || (receipt && receipts >= MAX_HOSTS) {": 1}},
+   "count": {"let mut receipts = self.receipts();": 1, "let receipt = place.is_none() && target(&action).is_some() && action.retry == 0;": 1, "if receipt && receipts >= MAX_HOSTS {": 1}},
   {"case": "a_committed_handoff_rebuild_holds_the_bound_of_receipts",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "3", "field": "Deviation"}],

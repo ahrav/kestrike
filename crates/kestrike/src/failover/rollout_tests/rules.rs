@@ -6606,3 +6606,59 @@ fn control_finished_builds_unread_fails_the_finished_release_scenario() {
     );
     assert_eq!(refusals, [None; 6]);
 }
+
+#[test]
+fn a_rebuild_counts_and_compares_the_rows_that_stay_unverified_behind_its_retry_pass() {
+    let max = crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (world, action, retry) = retried();
+    let filler = |at: usize| Action {
+        id: ExitOperation::new((at as u128 + 1).to_be_bytes()).unwrap(),
+        ..action
+    };
+    let mut full = Gate::new(bounds());
+    let log: Vec<Action> = (std::iter::once(action).chain((1..max).map(filler))).collect();
+    assert_eq!(full.rebuild(log, [], [], None, world.now_us), Ok(()));
+    assert_eq!(
+        (
+            full.rebuild([retry], [], [], None, world.now_us),
+            full.unreleased().count()
+        ),
+        (Ok(()), max),
+        "a gate at one unverified row for each zone host takes the retry of a row it holds, in that row's place"
+    );
+    for log in [[action, retry], [retry, action]] {
+        let mut short = Gate::new(bounds());
+        let fillers = (1..max).map(filler);
+        assert_eq!(short.rebuild(fillers, [], [], None, world.now_us), Ok(()));
+        assert_eq!(
+            (
+                short.rebuild(log, [], [], None, world.now_us),
+                short.unreleased().count()
+            ),
+            (Ok(()), max),
+            "a gate one row below the bound takes an action and its retry of one log as one unverified row"
+        );
+    }
+    let mut world = world;
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([retry], [], [], None, world.now_us), Ok(()));
+    world.later(1);
+    let abandon = Command::Abandon { id: retry.id };
+    let ended = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    let mut record = world.records[&shard(1)];
+    record.attempts += 1;
+    world.put(record);
+    let newer = logged(&world, 9, 1);
+    assert_eq!(gate.rebuild([newer], [], [], None, world.now_us), Ok(()));
+    let unreleased: Vec<ExitOperation> = {
+        let later = gate.rebuild([newer, action], [], [], None, world.now_us);
+        assert_eq!(
+            later,
+            Ok(()),
+            "the action's abandoned retry replaces it, so it names no second predecessor of shard 1"
+        );
+        gate.unreleased().map(|row| row.id).collect()
+    };
+    assert_eq!(unreleased, [newer.id]);
+}

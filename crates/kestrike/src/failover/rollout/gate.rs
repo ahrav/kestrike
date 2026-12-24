@@ -1805,10 +1805,8 @@ impl Gate {
         let mut index: BTreeMap<[u8; 16], usize> = (actions.iter().enumerate())
             .map(|(at, admitted)| (admitted.action.id.bytes(), at))
             .collect();
-        let mut unverified = (actions.iter())
-            .filter(|admitted| admitted.progress == Progress::Unverified)
-            .count();
         let mut receipts = self.receipts();
+        let mut added = Vec::new();
         let mut handed = None;
         if let Some(canary) = canary {
             let logged_us = canary.action.admitted_us;
@@ -1837,7 +1835,7 @@ impl Gate {
             if row >= MAX_HOSTS {
                 return Err(RebuildError::Length);
             }
-            let (shard, generation, attempts) = action.shard;
+            let (_, _, attempts) = action.shard;
             if !action.well_formed() || action.seen.is_none() || attempts > ATTEMPTS_MAX {
                 return Err(RebuildError::Malformed(action.id));
             }
@@ -1852,25 +1850,18 @@ impl Gate {
                 None => None,
             };
             let receipt = place.is_none() && target(&action).is_some() && action.retry == 0;
-            if unverified >= MAX_HOSTS || (receipt && receipts >= MAX_HOSTS) {
+            if receipt && receipts >= MAX_HOSTS {
                 return Err(RebuildError::Length);
             }
-            unverified += 1;
             receipts += usize::from(receipt);
-            let before = (action.host, generation, attempts);
-            let differs = (actions.iter())
-                .filter(|admitted| admitted.progress == Progress::Unverified)
-                .map(|admitted| (admitted.action.shard, admitted.action.host))
-                .any(|((at, g, e), host)| at == shard && (host, g, e) != before);
-            if differs {
-                return Err(RebuildError::Predecessor(shard));
-            }
             if let Some(at) = place {
                 actions[at].progress = Progress::Unverified;
+                added.push(at);
                 continue;
             }
             self.one_digest(&actions, &action)?;
             index.insert(action.id.bytes(), actions.len());
+            added.push(actions.len());
             actions.push(Admitted {
                 action,
                 logged_us,
@@ -1907,6 +1898,23 @@ impl Gate {
                     replaces(&parent.action, row) && parent.progress == Progress::Unverified;
                 if replaced {
                     actions[at].progress = Progress::Replaced;
+                }
+            }
+        }
+        let flying = |admitted: &&Admitted| admitted.progress == Progress::Unverified;
+        if added.iter().any(|&at| flying(&&actions[at])) {
+            if actions.iter().filter(flying).count() > MAX_HOSTS {
+                return Err(RebuildError::Length);
+            }
+            let mut before = BTreeMap::new();
+            for admitted in actions.iter().filter(flying) {
+                let (shard, generation, attempts) = admitted.action.shard;
+                let tenure = (admitted.action.host, generation, attempts);
+                if before
+                    .insert(shard, tenure)
+                    .is_some_and(|held| held != tenure)
+                {
+                    return Err(RebuildError::Predecessor(shard));
                 }
             }
         }
