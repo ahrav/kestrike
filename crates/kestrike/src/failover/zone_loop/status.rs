@@ -390,6 +390,8 @@ pub struct ZoneStatus {
     pub unnamed: Option<u32>,
     /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
     pub gate: Option<(State, Option<Reason>)>,
+    /// `owed` counts the entries in the zone loop's `replace::Owed` at survey time.
+    pub owed: usize,
     /// The survey's sequence number in this loop, 1 for the first survey.
     pub tick: u64,
     /// The caller's elapsed time at the loop's first survey.
