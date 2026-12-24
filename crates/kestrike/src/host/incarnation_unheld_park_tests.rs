@@ -661,7 +661,11 @@ fn a_no_holder_park_whose_status_the_cell_never_takes_returns_it_unpublished() {
         Some(Exit::Stopped),
         "the park runs to its stop"
     );
-    assert_eq!(calls.get(), 4, "the callback runs twice a park call");
+    assert_eq!(
+        calls.get(),
+        4,
+        "two view periods of two park calls each, and the callback runs once a park call"
+    );
     let parked = unheld_parked(&holder, run(2));
     assert_eq!(ending.unpublished.as_deref(), Some(&parked));
     let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
@@ -690,4 +694,64 @@ fn a_no_holder_restart_whose_stop_is_unproven_runs_no_park_and_publishes_no_refu
     assert!(ending.unpublished.is_none());
     let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
     assert_eq!(link.status.take(), Some(starting));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    Own,
+    AnotherFirst,
+    AnotherBetween,
+}
+
+#[test]
+fn a_no_holder_park_keeps_its_refusal_and_stays_whatever_shard_the_volume_s_record_names() {
+    const PERIODS: u32 = 4;
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    for named in [Named::Own, Named::AnotherFirst, Named::AnotherBetween] {
+        let world = unheld();
+        name_lands(&world.store, holder.volume, shard);
+        let link: &'static Link = Box::leak(Box::default());
+        let (mut turn, turns) = watched(holder.host, &world.store, link);
+        let (at_stop, in_park) = (world.store.clone(), world.store.clone());
+        let mut calls = 0;
+        let mut park = || {
+            turn();
+            calls += 1;
+            match (named, calls) {
+                (Named::AnotherFirst, 1) | (Named::AnotherBetween, 2) => {
+                    name_lands(&in_park, holder.volume, shard);
+                }
+                (Named::AnotherBetween, 1) => name_lands(&in_park, holder.volume, another),
+                _ => {}
+            }
+        };
+        let drive = Drive {
+            stopping: Box::new(move || {
+                if named == Named::AnotherFirst {
+                    name_lands(&at_stop, holder.volume, another);
+                }
+            }),
+            park: &mut park,
+            park_periods: PERIODS,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let check = restart::Check::Unheld;
+        assert_eq!(
+            (ending.exit, ending.left),
+            (Exit::Refused(Refusal::Restart(check)), Some(Exit::Stopped)),
+            "{named:?}: the park stays to its stop request"
+        );
+        assert_eq!(calls, PERIODS, "{named:?}");
+        let parked = unheld_parked(&holder, run(2));
+        let took: Vec<_> = (turns.borrow().iter())
+            .map(|turn| turn.took.clone())
+            .collect();
+        assert_eq!(took, vec![vec![parked]; PERIODS as usize], "{named:?}");
+        let page = BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]);
+        assert_eq!(fired(&turns), page, "{named:?}");
+        assert_eq!(commands(&world.registry), ["report"], "{named:?}");
+    }
 }
