@@ -1,5 +1,6 @@
 //! The child samples `VmHWM` as a lower bound for the peak its exit handler writes.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::time::{Duration, Instant};
 
@@ -88,8 +89,6 @@ fn a_runner_s_id_is_one_to_ten_digits_of_a_positive_process_id() {
     }
 }
 
-/// A child whose `PEAK_RSS_RUNNER` names its parent writes a peak at least as large as the sampled `VmHWM` and
-/// less than 32 MiB above it. A child whose variable names its grandparent leaves the file empty.
 #[test]
 fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds_it() {
     if exact_child::is_child(CHILD) {
@@ -123,11 +122,10 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
     for (runner, writes) in [(parent.as_str(), true), (grandparent.as_str(), false)] {
         let place = scratch.join(format!("own-{writes}"));
         File::create_new(&place).expect("the file is made");
-        let named = place.to_str().expect("a UTF-8 path");
         let variables = [
-            ("PEAK_RSS_OWN", named),
-            ("PEAK_RSS_RUNNER", runner),
-            (LARGER, "1"),
+            ("PEAK_RSS_OWN", place.as_os_str()),
+            ("PEAK_RSS_RUNNER", OsStr::new(runner)),
+            (LARGER, OsStr::new("1")),
         ];
         let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
         let outcome = child.finish(Instant::now() + DEADLINE);
@@ -164,8 +162,8 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
     // SAFETY: `named` is a NUL-terminated path.
     assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
     let variables = [
-        ("PEAK_RSS_OWN", pipe.to_str().expect("a UTF-8 path")),
-        ("PEAK_RSS_RUNNER", parent.as_str()),
+        ("PEAK_RSS_OWN", pipe.as_os_str()),
+        ("PEAK_RSS_RUNNER", OsStr::new(&parent)),
     ];
     let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
     let outcome = child.finish(Instant::now() + DEADLINE);
@@ -173,9 +171,9 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
     let limited = scratch.join("own-limited");
     File::create_new(&limited).expect("the file is made");
     let variables = [
-        ("PEAK_RSS_OWN", limited.to_str().expect("a UTF-8 path")),
-        ("PEAK_RSS_RUNNER", parent.as_str()),
-        (LIMITED, "0"),
+        ("PEAK_RSS_OWN", limited.as_os_str()),
+        ("PEAK_RSS_RUNNER", OsStr::new(&parent)),
+        (LIMITED, OsStr::new("0")),
     ];
     let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
     let outcome = child.finish(Instant::now() + DEADLINE);
