@@ -2553,11 +2553,21 @@ fn a_finalizer_that_crosses_the_deadline_ahead_of_the_owner_s_disarm_ends_in_con
 /// The deadlines a step reserved over scripted clocks, in the order it reserved them.
 type Deadlines = Arc<Mutex<Vec<(Deadline, Clocked)>>>;
 
-fn allowed(deadline: Deadline) -> Duration {
-    match deadline {
-        Deadline::Attach | Deadline::Stop => PHASE,
-        Deadline::Teardown => TEARDOWN,
-    }
+#[test]
+fn the_mode_reserves_each_deadline_s_worker_at_the_bound_the_cases_time_it_by() {
+    let reserved = [Deadline::Attach, Deadline::Stop, Deadline::Teardown].map(|deadline| {
+        let worker = reserved(deadline).unwrap();
+        (deadline, deadline.bound(), worker.deadline())
+    });
+    assert_eq!(
+        reserved,
+        [
+            (Deadline::Attach, PHASE, PHASE),
+            (Deadline::Stop, PHASE, PHASE),
+            (Deadline::Teardown, TEARDOWN, TEARDOWN),
+        ],
+        "(the deadline, its bound, the deadline of the worker the mode reserves for it)"
+    );
 }
 
 /// # Panics
@@ -2579,7 +2589,7 @@ fn arming(
     supervisor: Arc<Contained>,
 ) -> impl Fn(Deadline) -> Result<Reserved, String> {
     move |deadline| {
-        let (reserved, clock) = reserved_for(allowed(deadline), supervisor.clone());
+        let (reserved, clock) = reserved_for(deadline.bound(), supervisor.clone());
         deadlines.lock().unwrap().push((deadline, clock));
         Ok(reserved)
     }
@@ -2625,6 +2635,7 @@ struct Stalled {
     /// The native call log as the stalled call read it, sent from inside that call.
     entered: std::sync::mpsc::Receiver<Vec<Call>>,
     held: std::sync::mpsc::Receiver<(String, Vec<Call>, Vec<UndoStep>)>,
+    ended: std::sync::mpsc::Receiver<(Result<Judged, Unjudged>, Vec<Call>, bool)>,
     locks: std::path::PathBuf,
 }
 
@@ -2651,6 +2662,7 @@ fn apart_live(
     let written = Arc::new(Mutex::new(Vec::new()));
     let (entering, entered) = std::sync::mpsc::channel();
     let (holding, held) = std::sync::mpsc::channel();
+    let (ending, ended) = std::sync::mpsc::channel();
     let (locating, located) = std::sync::mpsc::channel();
     let (armed, containing, out) = (deadlines.clone(), supervisor.clone(), written.clone());
     let stepping = std::thread::spawn(move || {
@@ -2675,7 +2687,7 @@ fn apart_live(
         HELD.set(Some(Box::new(move |why: &str| {
             holding.send((why.to_owned(), calls(), undone())).unwrap();
         })));
-        drop(step::<Scripted>(
+        let stepped = step::<Scripted>(
             setup.host(),
             &setup.lock,
             registration,
@@ -2684,7 +2696,13 @@ fn apart_live(
             limits().unwrap(),
             &mut Shared(out),
             arming(armed, containing),
-        ));
+        );
+        let outcome = match &stepped {
+            Ok(stepped) => Ok(stepped.judged),
+            Err(unjudged) => Err(unjudged.clone()),
+        };
+        drop(stepped);
+        let _ = ending.send((outcome, calls(), scripted_attached(bdf)));
     });
     let locks = located
         .recv_timeout(SETTLED)
@@ -2696,6 +2714,7 @@ fn apart_live(
         stepping,
         entered,
         held,
+        ended,
         locks,
     }
 }
@@ -2748,7 +2767,7 @@ impl Stalled {
     /// nanosecond short of `bound`, and at `bound` the supervisor is asked to contain once while the step stays
     /// inside its call.
     fn contains_at(&self, which: Deadline, bound: Duration) {
-        assert_eq!(allowed(which), bound, "the bound of {which:?}");
+        assert_eq!(which.bound(), bound, "the bound of {which:?}");
         let deadlines = self.deadlines.lock().unwrap();
         let (_, deadline) = deadlines
             .iter()
@@ -2764,15 +2783,7 @@ impl Stalled {
             "nothing is contained short of {bound:?}"
         );
         assert!(deadline.wake_at(bound), "the deadline expired at {bound:?}");
-        let containing = Instant::now();
-        while self.contained() == 0 {
-            assert!(
-                containing.elapsed() < SETTLED,
-                "the expiry asked for no containment"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(self.contained(), 1, "the supervisor contained once");
+        self.contained_once();
         assert!(
             !self.stepping.is_finished(),
             "the step returned from a call that never returns"
@@ -2904,6 +2915,69 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     let all = vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown];
                     assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))));
                 }
+            }
+        },
+    );
+}
+
+struct Probing<'a> {
+    locks: &'a Path,
+    bdf: &'a str,
+    held: Vec<bool>,
+}
+
+impl Sink for Probing<'_> {
+    fn print(&mut self, _record: String) -> std::io::Result<()> {
+        self.held.push(claimed(self.locks, self.bdf));
+        Ok(())
+    }
+}
+
+#[test]
+fn the_device_lock_is_free_inside_the_print_of_a_refused_attach_and_held_inside_the_print_of_an_attached_one()
+ {
+    child(
+        "the_device_lock_is_free_inside_the_print_of_a_refused_attach_and_held_inside_the_print_of_an_attached_one",
+        || {
+            let rows = [
+                (Live::Serial("vol0fedcba9876543210"), "0000:5d:04.0", false),
+                (Live::Recorded, "0000:5d:04.1", true),
+            ];
+            for (live, bdf, held) in rows {
+                let setup = recorded_attach(0, live, bdf);
+                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Probing {
+                    locks: &locks,
+                    bdf,
+                    held: Vec::new(),
+                };
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
+                    limits().unwrap(),
+                    &mut out,
+                    arming(deadlines, supervisor.clone()),
+                );
+                assert!(stepped.is_ok(), "{bdf}: {:?}", stepped.err());
+                assert_eq!(
+                    out.held,
+                    [held],
+                    "{bdf}: the device lock at the step's one print"
+                );
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
+                assert!(!claimed(&locks, bdf), "{bdf}: the step released the lock");
             }
         },
     );
@@ -4028,6 +4102,7 @@ fn cap_file_size() {
 
 const CAPPED_CHILD: &str = "soak::acceptance_tests::a_capped_notice_child";
 const CAPPED_DIR: &str = "KESTRIKE_CAPPED_NOTICE_DIR";
+const UNCAPPED: &str = "KESTRIKE_UNCAPPED_NOTICE";
 const CAPPED_BDF: &str = "0000:5d:06.0";
 const EXPIRED: &str = "the deadline expired";
 
@@ -4044,7 +4119,9 @@ fn a_capped_notice_child() {
     let notices = std::fs::File::create(dir.join("notices")).unwrap();
     // SAFETY: `notices` is a live descriptor, and this child process reserves descriptor 2 for the redirection.
     assert_eq!(unsafe { libc::dup2(notices.as_raw_fd(), 2) }, 2);
-    cap_file_size();
+    if std::env::var_os(UNCAPPED).is_none() {
+        cap_file_size();
+    }
     let watchdog = parking_watchdog(Duration::from_millis(20), EXPIRED).unwrap();
     let expiring = Instant::now();
     while !watchdog.expired() {
@@ -4058,32 +4135,42 @@ fn a_capped_notice_child() {
 
 #[test]
 fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
-    let dir = owner_lock_scratch("capped-notice");
-    let named = dir.as_os_str();
-    let mut child =
-        crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &[(CAPPED_DIR, named)]).unwrap();
-    let until = Instant::now() + SETTLED;
-    let reports: Vec<String> = (0..2).map_while(|_| child.next_report(until)).collect();
-    assert_eq!(
-        reports,
-        [
-            crate::exact_child::entered(CAPPED_CHILD),
-            EXPIRED.to_owned()
-        ]
-    );
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(
-        claimed(&dir, CAPPED_BDF),
-        "the parked child holds its device lock"
-    );
-    let outcome = child.finish(Instant::now() + Duration::from_secs(1));
-    assert!(
-        matches!(outcome, crate::exact_child::Outcome::Stalled { .. }),
-        "the child stays parked until the supervisor ends it: {outcome:?}"
-    );
-    let written = std::fs::metadata(dir.join("notices")).unwrap().len();
-    assert_eq!(written, 0, "the capped file took no byte of the notice");
-    std::fs::remove_dir_all(&dir).unwrap();
+    let notice = format!("kestrike: {EXPIRED}; custody stays held until the host is contained\n");
+    for (capped, written) in [(true, String::new()), (false, notice)] {
+        let dir = owner_lock_scratch("capped-notice");
+        let named = dir.as_os_str();
+        let mut given = vec![(CAPPED_DIR, named)];
+        if !capped {
+            given.push((UNCAPPED, std::ffi::OsStr::new("1")));
+        }
+        let mut child = crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &given).unwrap();
+        let until = Instant::now() + SETTLED;
+        let reports: Vec<String> = (0..2).map_while(|_| child.next_report(until)).collect();
+        assert_eq!(
+            reports,
+            [
+                crate::exact_child::entered(CAPPED_CHILD),
+                EXPIRED.to_owned()
+            ],
+            "capped {capped}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(
+            claimed(&dir, CAPPED_BDF),
+            "capped {capped}: the parked child holds its device lock"
+        );
+        let outcome = child.finish(Instant::now() + Duration::from_secs(1));
+        assert!(
+            matches!(outcome, crate::exact_child::Outcome::Stalled { .. }),
+            "capped {capped}: the child stays parked until the supervisor ends it: {outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("notices")).unwrap(),
+            written,
+            "capped {capped}: the bytes of the notice that the file on descriptor 2 took"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[test]
