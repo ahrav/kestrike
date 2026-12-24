@@ -32,7 +32,7 @@ const STATE: &str = "watchdogCase::watchdog::st";
 const TICK: Duration = Duration::from_secs(1);
 /// The model's deadline in ticks.
 const MODEL_DEADLINE: u32 = 2;
-const FIXTURES: [(&str, &str); 10] = [
+const FIXTURES: [(&str, &str); 11] = [
     (
         "idle_then_full_deadline",
         include_str!("replay_fixtures/idle_then_full_deadline.itf.json"),
@@ -55,6 +55,10 @@ const FIXTURES: [(&str, &str); 10] = [
     ("step_d", include_str!("replay_fixtures/step_d.itf.json")),
     ("step_e", include_str!("replay_fixtures/step_e.itf.json")),
     ("step_f", include_str!("replay_fixtures/step_f.itf.json")),
+    (
+        "disarm_at_deadline",
+        include_str!("replay_fixtures/disarm_at_deadline.itf.json"),
+    ),
 ];
 
 /// How the replay maps a model step to production calls.
@@ -62,7 +66,7 @@ const FIXTURES: [(&str, &str); 10] = [
 enum Driver {
     /// Every model action runs its production call.
     Faithful,
-    /// If `Rearmable::due` reports expiry, `Rearmable::disarm` must also report expiry.
+    /// `DueFirst` calls `Rearmable::due` before each disarm.
     DueFirst,
     /// The model's disarm runs nothing, so the deadline keeps running.
     DisarmDropped,
@@ -105,7 +109,7 @@ enum Reaction {
 /// or a containment past the first `entries`.
 fn settled(script: &Script, observer: &Observer, waits: usize, entries: usize) -> Option<Reaction> {
     let start = Instant::now();
-    let mut seen = script.waits.lock().unwrap();
+    let mut seen = script.hold.waits.lock().unwrap();
     loop {
         if observer.entries() > entries {
             return Some(Reaction::Contained);
@@ -117,6 +121,7 @@ fn settled(script: &Script, observer: &Observer, waits: usize, entries: usize) -
             return None;
         }
         seen = script
+            .hold
             .waited
             .wait_timeout(seen, Duration::from_millis(2))
             .unwrap()
@@ -184,6 +189,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             .map_err(|e| e.to_string())?;
     observer.watched.set(watchdog.shared());
     let mut clock = 0;
+    let mut held = false;
     let mut reached = Vec::new();
     for (i, state) in states.iter().enumerate() {
         let model = &state[STATE];
@@ -202,7 +208,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             clock += n(ev, "dt");
         }
         let now = TICK * u32::try_from(clock).map_err(|_| format!("clock at {i}: {clock}"))?;
-        let (waits, entries) = (script.waits.lock().unwrap().len(), observer.entries());
+        let (waits, entries) = (script.hold.waits.lock().unwrap().len(), observer.entries());
         let react = || {
             settled(&script, &observer, waits, entries).ok_or(format!(
                 "{act} at {i}: the worker neither waited nor contained"
@@ -214,6 +220,9 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 ""
             }
             "rearm" => {
+                if std::mem::take(&mut held) {
+                    script.release(&watchdog.shared());
+                }
                 if watchdog.rearm() {
                     react()?;
                     "Armed"
@@ -223,20 +232,37 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             }
             "disarm" if driver == Driver::DisarmDropped => res,
             "disarm" => {
-                let due = driver == Driver::DueFirst && watchdog.due();
-                let expired = watchdog.disarm();
-                if due && !expired {
-                    return Err(format!("disarm at {i}: a latched expiry was cleared"));
+                if driver == Driver::DueFirst {
+                    let due = watchdog.due();
+                    if due != (res == "Expired") {
+                        return Err(format!("disarm at {i}: due answered {due}, recorded {res}"));
+                    }
+                    if watchdog.expired() != due {
+                        return Err(format!(
+                            "disarm at {i}: due answered {due} and left the expiry flag {}",
+                            !due
+                        ));
+                    }
                 }
-                if expired { "Expired" } else { "Running" }
+                if watchdog.disarm() {
+                    "Expired"
+                } else {
+                    "Running"
+                }
             }
             "pass" => {
                 if driver != Driver::PassDropped {
-                    script.advance(now);
+                    if entries == 0 {
+                        script.cross(&watchdog.shared(), now);
+                        held = true;
+                    } else {
+                        script.advance(now);
+                    }
                 }
                 "Passed"
             }
             "wake" => {
+                held = false;
                 script.advance_and_wake(&watchdog.shared(), now);
                 if entries > 0 {
                     "Ended"
@@ -262,7 +288,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         if observer.entries() as i64 != n(model, "contained") {
             return Err(format!("contained at {i}: {}", observer.entries()));
         }
-        let seen = script.waits.lock().unwrap().clone();
+        let seen = script.hold.waits.lock().unwrap().clone();
         if seen.len() as i64 != n(model, "waits") {
             return Err(format!("waits at {i}: {}", seen.len()));
         }
@@ -286,9 +312,7 @@ fn committed_watchdog_traces_replay_and_reach_every_step_choice() {
     for (name, json) in FIXTURES {
         let steps =
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let checked =
-            replay(json, Driver::DueFirst).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(checked, steps, "{name}: a due check ahead of each disarm");
+        replay(json, Driver::DueFirst).unwrap_or_else(|error| panic!("{name}: {error}"));
         reached.extend(steps);
     }
     // `init` and every choice of the model's `step`.
@@ -325,6 +349,42 @@ fn fixture(name: &str) -> &'static str {
         .find(|(fixture, _)| *fixture == name)
         .unwrap()
         .1
+}
+
+/// When an arm first reaches its deadline with `expired == false`, `Rearmable::disarm` returns `Expired`
+/// and latches the expiry. The next disarm returns `Expired` and clears the latch; `contained` stays at 1.
+#[test]
+fn the_trace_of_a_disarm_at_the_deadline_expires_by_the_disarm_s_own_reading() {
+    let json = fixture("disarm_at_deadline");
+    let mut trace: Value = serde_json::from_str(json).unwrap();
+    plain(&mut trace);
+    let states = trace["states"].as_array().unwrap();
+    let state = |at: usize| &states[at][STATE];
+    let outcome = |at: usize| {
+        let ev = &state(at)["ev"];
+        (ev["act"].as_str().unwrap(), ev["res"].as_str().unwrap())
+    };
+    assert_eq!(states.len(), 5);
+    let (before, latching, second) = (state(2), state(3), state(4));
+    assert_eq!(
+        n(before, "now") - n(before, "armed"),
+        i64::from(MODEL_DEADLINE),
+        "the clock stands at the deadline"
+    );
+    assert_eq!(before["expired"], false, "the arm is unexpired");
+    assert_eq!(outcome(3), ("disarm", "Expired"));
+    assert_eq!(
+        (&latching["latched"], n(latching, "contained")),
+        (&true.into(), 1)
+    );
+    assert_eq!(outcome(4), ("disarm", "Expired"));
+    assert_eq!(
+        (&second["latched"], n(second, "contained")),
+        (&false.into(), 1)
+    );
+    for driver in [Driver::Faithful, Driver::DueFirst] {
+        replay(json, driver).unwrap();
+    }
 }
 
 /// Each wrong driver drops one production call a model step stands for, and

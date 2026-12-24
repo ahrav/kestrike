@@ -502,6 +502,10 @@ impl Drop for Watchdog {
 }
 
 #[cfg(test)]
+#[path = "watchdog_hold_tests.rs"]
+mod hold_tests;
+
+#[cfg(test)]
 #[path = "watchdog_latch_tests.rs"]
 mod latch_tests;
 

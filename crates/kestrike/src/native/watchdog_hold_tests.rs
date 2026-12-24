@@ -1,0 +1,103 @@
+//! `Rearmable::disarm` reads the clock and clears the deadline's stamp in one hold of the watchdog's lock.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
+
+use super::{Rearmable, Shared, State, Supervisor, Timer};
+
+const ROUNDS: usize = 16;
+/// `QUEUE` gives the notified worker time to contend for the watchdog's lock during the clock read.
+const QUEUE: Duration = Duration::from_millis(2);
+
+#[derive(Default)]
+struct Counting(AtomicUsize);
+
+impl Supervisor for Counting {
+    fn contain(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct Probe {
+    shared: OnceLock<Shared>,
+    owner: Mutex<Option<ThreadId>>,
+    read: AtomicBool,
+}
+
+impl Timer for Arc<Probe> {
+    fn now(&self) -> Duration {
+        let mut owner = self.owner.lock().unwrap();
+        if owner.is_some_and(|owner| owner == thread::current().id()) {
+            *owner = None;
+            let shared = self
+                .shared
+                .get()
+                .expect("the case handed the clock its watchdog");
+            shared.1.notify_all();
+            thread::sleep(QUEUE);
+            self.read.store(true, Ordering::SeqCst);
+        }
+        Duration::ZERO
+    }
+
+    fn wait<'a>(
+        &self,
+        state: MutexGuard<'a, State>,
+        wake: &Condvar,
+        _timeout: Duration,
+    ) -> MutexGuard<'a, State> {
+        wake.wait(state).unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn probe(shared: &Shared, clock: &Probe, started: &AtomicBool, stop: &AtomicBool) -> bool {
+    let mut stamped = false;
+    started.store(true, Ordering::SeqCst);
+    while !stop.load(Ordering::SeqCst) {
+        if let Ok(state) = shared.0.try_lock() {
+            stamped |= clock.read.load(Ordering::SeqCst) && state.armed.is_some();
+        }
+        std::hint::spin_loop();
+    }
+    stamped
+}
+
+/// A thread that takes the lock after the disarm's clock reading finds the stamp cleared.
+#[test]
+fn a_disarm_holds_the_lock_from_its_reading_of_the_clock_to_its_clear_of_the_stamp() {
+    for round in 0..ROUNDS {
+        let clock = Arc::new(Probe::default());
+        let supervisor = Arc::new(Counting::default());
+        let deadline = Duration::from_secs(3600);
+        let mut watchdog =
+            Rearmable::idle_with(deadline, supervisor.clone(), clock.clone()).unwrap();
+        let shared = watchdog.shared();
+        assert!(clock.shared.set(shared.clone()).is_ok());
+        assert!(watchdog.rearm(), "round {round}");
+        let (started, stop) = (AtomicBool::new(false), AtomicBool::new(false));
+        let stamped = thread::scope(|scope| {
+            let prober = scope.spawn(|| probe(&shared, &clock, &started, &stop));
+            while !started.load(Ordering::SeqCst) {
+                thread::yield_now();
+            }
+            *clock.owner.lock().unwrap() = Some(thread::current().id());
+            let expired = watchdog.disarm();
+            stop.store(true, Ordering::SeqCst);
+            assert!(!expired, "round {round}: the reading finds time left");
+            prober.join().unwrap()
+        });
+        assert!(
+            clock.read.load(Ordering::SeqCst),
+            "round {round}: the disarm read the clock"
+        );
+        assert!(
+            !stamped,
+            "round {round}: the lock was free between the disarm's reading and its clear of the stamp"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "round {round}");
+    }
+}
