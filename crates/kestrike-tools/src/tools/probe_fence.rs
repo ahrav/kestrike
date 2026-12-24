@@ -23,8 +23,8 @@
 //! expanded. The tool splits both strings and encodes each word ahead of the removal: a string
 //! that ends inside a quotation or behind a backslash, and a word that holds a surrogate no
 //! byte encodes or a NUL, can never start, so either ends the tool there. A string's words are
-//! started by `execve` alone, with no shell, in the checkout's top, with
-//! the tool's own environment and standard input. A command's output is its standard output with
+//! started by `execve` alone, with no shell, in the checkout's top, with the tool's own
+//! environment and standard input. A command's output is its standard output with
 //! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
 //! sequence and cut to its first 4,000 code points. A command that the tool does not see end
 //! within 120 seconds of its start ends the tool, which stops the command it started and no
@@ -47,21 +47,19 @@
 //! the contract's validator reads a refusal from. A command whose end gives no exit status, one
 //! that a signal ended or that stopped under the tool's trace, is no refusal and no identity: it
 //! ends the tool with exit 2, the signal's number in its line and no receipt, the identity
-//! command and the probe alike. Every other ending
-//! behind the removal leaves the fence with no receipt, a failed write apart, so a receipt the
-//! tool wrote records its row's two strings as the tool started them and a refusal. An ending
-//! ahead of the removal starts no command and leaves an earlier receipt as it stands: words, an
-//! id, a ledger or a row the tool cannot read, a ledger that is not the checkout's own or whose
-//! place cannot be resolved, a fence the ledger does not hold or holds more than once, a string
-//! of the row that can never start, signal handlers the tool cannot install, a start with
-//! SIGCHLD ignored, a receipts' directory that is absent or that stands outside its place or
-//! behind a link, a signal recorded by then, and a receipt the tool cannot remove. The judgment
-//! of the receipts'
-//! directory comes a second time, ahead of the write: where the directory was moved, replaced by
-//! another directory or put behind a link while the commands ran, the tool ends there with exit
-//! 2, behind both commands,
-//! with the earlier receipt gone and none written. The tool compares no receipt with a row:
-//! whether a stored receipt is stale is the validator's judgment.
+//! command and the probe alike. Every other ending behind the removal leaves the fence with no
+//! receipt, a failed write apart, so a receipt the tool wrote records its row's two strings as
+//! the tool started them and a refusal. An ending ahead of the removal starts no command and
+//! leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool cannot read,
+//! a ledger that is not the checkout's own or whose place cannot be resolved, a fence the ledger
+//! does not hold or holds more than once, a string of the row that can never start, signal
+//! handlers the tool cannot install, a start with SIGCHLD ignored, a receipts' directory that is
+//! absent or that stands outside its place or behind a link, a signal recorded by then, and a
+//! receipt the tool cannot remove. The judgment of the receipts' directory comes a second time,
+//! ahead of the write: where the directory was moved, replaced by another directory or put behind
+//! a link while the commands ran, the tool ends there with exit 2, behind both commands, with the
+//! earlier receipt gone and none written. The tool compares no receipt with a row: whether a
+//! stored receipt is stale is the validator's judgment.
 //!
 //! The tool records SIGINT, SIGTERM and SIGHUP through the handlers of the crate's module
 //! `process`, which it installs ahead of its first thread and which leave a signal that was
@@ -84,24 +82,23 @@
 //!
 //! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
 //! probe that was not refused, and 2 for a run on another system than Linux, a start where
-//! SIGXFSZ cannot be caught, words it cannot read, an id of another form than the ledger's ids,
-//! a ledger that is not the checkout's own, a ledger or a row it cannot read, a fence the ledger
+//! SIGXFSZ cannot be caught, words it cannot read, an id of another form than the ledger's ids, a
+//! ledger that is not the checkout's own, a ledger or a row it cannot read, a fence the ledger
 //! does not hold or holds more than once, a string of the row that can never start, signal
 //! handlers it cannot install, a start with SIGCHLD ignored, a receipts' directory out of its
-//! place, a receipt it cannot remove or write,
-//! a removal it cannot sync, a command that does not start, that it does not see end within 120
-//! seconds or whose end gives no exit status, and an identity command that fails or prints
-//! nothing, which ends the tool ahead of the probe. It exits 128 plus the signal's number for a
-//! SIGINT, SIGTERM or SIGHUP it recorded. Each of those exits writes one line on standard
-//! error. The line of exit 1 holds the probe's output, and the line of an identity command that
-//! fails or prints nothing the identity's, each cut as a receipt keeps it and written as
-//! `Text::repr` of the crate's module `text` writes a text, with each line end as its escape,
-//! so that the line stays one line. Each line the tool builds then passes through `escaped` of
-//! that module ahead of its line feed, which writes each code point that ends a line or that
-//! does not print as its escape: an id that ends in a line feed, which the ledger's form of an
-//! id admits, a path and an error's words so leave the line one line. The id stands as it is in
-//! the lookup of the row, in the receipt's name and in the receipt. A write that fails can
-//! leave its new file,
+//! place or replaced while the commands ran, a receipt it cannot remove or write, a removal it
+//! cannot sync, a command that does not start, that it does not see end within 120 seconds or
+//! whose end gives no exit status, and an identity command that fails or prints nothing, which
+//! ends the tool ahead of the probe. It exits 128 plus the signal's number for a SIGINT, SIGTERM
+//! or SIGHUP it recorded. Each of those exits writes one line on standard error. The line of exit
+//! 1 holds the probe's output, and the line of an identity command that fails or prints nothing
+//! the identity's, each cut as a receipt keeps it and written as `Text::repr` of the crate's
+//! module `text` writes a text, with each line end as its escape, so that the line stays one
+//! line. Each line the tool builds then passes through `escaped` of that module ahead of its line
+//! feed, which writes each code point that ends a line or that does not print as its escape: an
+//! id that ends in a line feed, which the ledger's form of an id admits, a path and an error's
+//! words so leave the line one line. The id stands as it is in the lookup of the row, in the
+//! receipt's name and in the receipt. A write that fails can leave its new file,
 //! `.<fence-id>.json.new`, in the receipts' directory; where it fails behind the rename, at the
 //! directory's sync, the receipt stands whole behind exit 2. An ending whose own line cannot be
 //! written exits 120, behind a receipt where the tool wrote one.
