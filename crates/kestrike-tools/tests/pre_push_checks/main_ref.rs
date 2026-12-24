@@ -3,7 +3,7 @@
 //! remote-tracking ref, and a clone without that ref whose listing still prints a line ends with exit 2.
 
 use super::admit_base::{taught, words};
-use super::push::{ADMISSION, ADMIT, Fixture, VERUS_PACKAGE, ZERO, reconcile_line};
+use super::push::{ADMISSION, ADMIT, Fixture, VERUS_PACKAGE, ZERO, masked, reconcile_line};
 use super::sent::tracks_an_unrelated_root;
 
 const FULL: &str = "refs/remotes/origin/main";
@@ -181,6 +181,7 @@ impl History {
                     .stderr
                     .lines()
                     .filter(|line| line.contains(" --base ") && !line.contains(": failed: "))
+                    .filter(|line| masked(line) == **line)
                     .map(str::to_owned)
                     .collect();
                 let reconciled = run
