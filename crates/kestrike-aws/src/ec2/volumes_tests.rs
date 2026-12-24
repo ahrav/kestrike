@@ -2280,6 +2280,8 @@ fn an_error_code_is_held_only_as_64_letters_digits_and_periods() {
         code: None,
     };
     let refused_codes = [
+        "Unauthorized&#10;Operation".to_owned(),
+        "Unauthorized\u{9b}31mOperation".to_owned(),
         "A".repeat(65),
         "Unauthorized Operation".to_owned(),
         "Unauthorized\u{1b}[31m".to_owned(),
