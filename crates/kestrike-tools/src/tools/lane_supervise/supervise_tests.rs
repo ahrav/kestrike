@@ -2488,7 +2488,7 @@ fn end_text(path: &Path) -> String {
 }
 
 #[test]
-fn a_read_of_an_end_file_keeps_to_the_opened_file_and_to_its_first_bytes() {
+fn a_read_of_an_end_file_keeps_to_the_opened_file_and_its_first_bytes_and_refuses_another_entry() {
     let scratch = Scratch::new("lane-supervise");
     let (end, other) = (scratch.0.join("end"), scratch.0.join("other"));
     std::fs::write(&end, "exit 5\n").expect("the end file is written");
@@ -2519,8 +2519,9 @@ fn a_read_of_an_end_file_keeps_to_the_opened_file_and_to_its_first_bytes() {
     let refused = end_file(&scratch.0).expect_err("a directory opens");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     let fifo = scratch.0.join("fifo");
-    let made = Command::new("mkfifo").arg(&fifo).status();
-    assert!(made.is_ok_and(|status| status.success()), "premise: a FIFO");
+    let kind = rustix::fs::FileType::Fifo;
+    let made = rustix::fs::mknodat(rustix::fs::CWD, &fifo, kind, 0o600.into(), 0);
+    assert!(made.is_ok(), "premise: a FIFO: {made:?}");
     let refused = end_file(&fifo).expect_err("a FIFO with no writer opens");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
 }

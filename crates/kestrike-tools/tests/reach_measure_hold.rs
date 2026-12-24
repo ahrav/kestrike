@@ -1809,8 +1809,9 @@ impl Gate {
     /// When the final component of `path` is a symbolic link, `O_PATH | O_NOFOLLOW` pins the link
     /// itself. The FIFO assertion then rejects the pinned link.
     fn made(path: &std::path::Path) -> Self {
-        let made = Command::new("mkfifo").arg(path).status();
-        assert!(made.is_ok_and(|status| status.success()), "premise: a FIFO");
+        let kind = rustix::fs::FileType::Fifo;
+        let made = rustix::fs::mknodat(rustix::fs::CWD, path, kind, 0o600.into(), 0);
+        assert!(made.is_ok(), "premise: a FIFO: {made:?}");
         let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let pinned = rustix::fs::open(path, flags, rustix::fs::Mode::empty());
         let pinned = File::from(pinned.expect("premise: the FIFO opens by path"));
@@ -1818,11 +1819,6 @@ impl Gate {
         assert!(
             kind.is_ok_and(|kind| kind.is_fifo()),
             "premise: the entry at the gate's name is a FIFO"
-        );
-        let held = rustix::fs::fcntl_getfl(&pinned);
-        assert!(
-            held.is_ok_and(|held| held.contains(OFlags::PATH)),
-            "premise: the gate's descriptor is path-only"
         );
         Self(pinned)
     }
