@@ -2060,9 +2060,21 @@ fn a_transfer_outcome_ends_in_one_exit_or_one_restart() {
         ShardRecord::decode(&target_named.encode()),
         Ok(target_named)
     );
-    for (outcome, later, reason) in [
-        (TRANSFER_REFUSED, TRANSFER_UNKNOWN, Restart::TransferRefused),
-        (TRANSFER_UNKNOWN, TRANSFER_REFUSED, Restart::TransferUnknown),
+    let (overtaken, exited) = (ExitStatus::Overtaken, ExitStatus::Exited);
+    assert_eq!(acknowledged.status(), exited);
+    for (outcome, later, reason, status) in [
+        (
+            TRANSFER_REFUSED,
+            TRANSFER_UNKNOWN,
+            Restart::TransferRefused,
+            overtaken,
+        ),
+        (
+            TRANSFER_UNKNOWN,
+            TRANSFER_REFUSED,
+            Restart::TransferUnknown,
+            exited,
+        ),
     ] {
         let mut other = withdrawn.clone();
         assert_eq!(other.step(c[outcome]), Step::Wait);
@@ -2072,6 +2084,7 @@ fn a_transfer_outcome_ends_in_one_exit_or_one_restart() {
         let mut own = other.clone();
         assert_eq!(other.step(Input::Record(target_named)), Step::Exit);
         assert_eq!(other.state(), State::Exited);
+        assert_eq!(other.status(), status, "{reason:?}");
         assert_eq!(own.step(c[RECORD]), Step::Restart(reason));
         assert_eq!(own.step(c[RECORD]), Step::Wait, "one restart");
     }
@@ -2199,7 +2212,7 @@ fn the_status_follows_the_state() {
         ("refused", ExitStatus::Withdrawn),
         ("restart withdrawn", ExitStatus::Withdrawn),
         ("transferred", ExitStatus::Exited),
-        ("exited", ExitStatus::Exited),
+        ("exited", ExitStatus::Overtaken),
         ("resumed", ExitStatus::Resumed(Resume::Standby)),
         ("restarting", ExitStatus::Restarting(Restart::Planned)),
     ];

@@ -1553,6 +1553,17 @@ impl VolumeEntry {
         activated && refused && *self == held
     }
 
+    pub(crate) fn folded(self) -> Self {
+        let exit = self.exit.map(|exit| match exit.status {
+            ExitStatus::Overtaken if SCHEMA == 5 => Exit {
+                status: ExitStatus::Exited,
+                ..exit
+            },
+            _ => exit,
+        });
+        Self { exit, ..self }
+    }
+
     fn fits_5(&self) -> bool {
         let counted = |kept: Retention| {
             kept.installed.is_some() && kept.omitted.is_some() && kept.expired.is_none()
@@ -2787,6 +2798,7 @@ pub struct ExitTracker {
     host: Host,
     /// The request, and the shard generation and attempt counter `E` it was received at.
     last: Option<(Exit, (ShardGeneration, u32))>,
+    refused: Option<bool>,
 }
 
 impl ExitTracker {
@@ -2796,6 +2808,7 @@ impl ExitTracker {
             shard,
             host,
             last: None,
+            refused: None,
         }
     }
 
@@ -2812,7 +2825,12 @@ impl ExitTracker {
             };
             let (g, a) = authority.tenure;
             self.last = Some((exit, (g, a.get() / 2)));
+            self.refused = None;
         }
+    }
+
+    pub fn transfer_answered(&mut self, refused: bool) {
+        self.refused.get_or_insert(refused);
     }
 
     /// Records that retirement admission refused `operation`, while it is the last request and not ended.
@@ -2878,6 +2896,7 @@ impl ExitTracker {
         shard: Option<&ShardRecord>,
         handoff: bool,
     ) {
+        let overtaken = self.refused == Some(true);
         let Some((exit, (generation, attempts))) =
             self.last.as_mut().filter(|(exit, ..)| !ended(exit))
         else {
@@ -2901,6 +2920,7 @@ impl ExitTracker {
             serving::State::Withdrawn | serving::State::Closed
         );
         exit.status = match exit.status {
+            _ if successor && withdrawn && overtaken => ExitStatus::Overtaken,
             _ if successor && withdrawn => ExitStatus::Exited,
             status if withdrawn && pending(status) => ExitStatus::Withdrawn,
             ExitStatus::Withdrawn if at_receipt => ExitStatus::Waiting,

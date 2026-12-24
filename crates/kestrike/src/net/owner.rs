@@ -5139,6 +5139,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         named
     }
 
+    pub fn transfer_answered(&mut self, refused: bool) {
+        if let Some(exit) = self.exit.as_mut() {
+            exit.transfer_answered(refused);
+        }
+    }
+
     /// Clears the planned transfer once its driver decided the exit or the restart.
     pub fn transfer_settled(&mut self) {
         self.handoff = None;

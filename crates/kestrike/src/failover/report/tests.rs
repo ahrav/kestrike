@@ -4920,6 +4920,45 @@ fn a_draining_exit_withdraws_and_a_resumed_one_keeps_its_reason() {
     assert_eq!(status(&resumed), store, "a resumed exit has ended");
 }
 
+#[test]
+fn a_later_tenure_reads_overtaken_only_behind_a_first_answer_that_refused() {
+    let serving = authority(serving::State::Serving, 2, None);
+    let planned = authority(serving::State::Withdrawn, 2, Some(Cause::Planned));
+    let later = ShardRecord {
+        attempts: 2,
+        ..shard_record(3)
+    };
+    let status = |tracker: &ExitTracker| tracker.last().map(|exit| exit.status);
+    let rows: [(&[bool], ExitStatus); 5] = [
+        (&[], ExitStatus::Exited),
+        (&[false], ExitStatus::Exited),
+        (&[true], ExitStatus::Overtaken),
+        (&[false, true], ExitStatus::Exited),
+        (&[true, false], ExitStatus::Overtaken),
+    ];
+    for (answers, expected) in rows {
+        let mut tracker = ExitTracker::new(later.shard, later.owner);
+        tracker.received(operation(0xC3), &serving);
+        tracker.observe_handoff(&planned, None);
+        for &refused in answers {
+            tracker.transfer_answered(refused);
+        }
+        assert_eq!(status(&tracker), Some(ExitStatus::Withdrawn), "{answers:?}");
+        tracker.observe_handoff(&planned, Some(&later));
+        assert_eq!(status(&tracker), Some(expected), "{answers:?}");
+        tracker.transfer_answered(true);
+        tracker.observe_handoff(&planned, Some(&later));
+        assert_eq!(status(&tracker), Some(expected), "{answers:?}");
+        tracker.received(operation(0xD4), &serving);
+        tracker.observe_handoff(&planned, Some(&later));
+        assert_eq!(
+            status(&tracker),
+            Some(ExitStatus::Exited),
+            "a second request"
+        );
+    }
+}
+
 /// Under a handoff a record of the tracked shard at the receipt's generation and owner but a later `E` supersedes the
 /// withdrawn tenure and exits the request, and only the receipt's own `(g, owner, E)` sets it waiting. Outside a
 /// handoff the same later record of this host sets the withdrawn request waiting, as a same-host restart's does.

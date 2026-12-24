@@ -267,12 +267,15 @@ enum Answer {
     /// The store commits and acknowledges it.
     Commit,
     /// The reply is lost; the write commits when `commit`.
-    Unknown { commit: bool },
+    Unknown {
+        commit: bool,
+    },
     /// Another writer moved the record's version first, so the write fails its condition.
     Moved,
     /// The standby's own takeover compare-and-swap committed first, naming it owner at `E + 1`, so the transfer
     /// fails its condition.
     TakenOver,
+    TakenOverUnknown,
     /// The class documents that the principal may not make the write, which does not commit.
     Denied,
     /// The write commits and its reply names a version past the next one, which the client reads as a regression
@@ -380,6 +383,13 @@ impl crate::storage::store::Store for Answering {
                     crate::failover::takeover::tests::rewrite(&self.inner, |record| {
                         crate::failover::takeover::tests::taken(&record, record.standby.unwrap())
                     })
+                }
+                Answer::TakenOverUnknown => {
+                    crate::failover::takeover::tests::rewrite(&self.inner, |record| {
+                        crate::failover::takeover::tests::taken(&record, record.standby.unwrap())
+                    });
+                    let lost = crate::storage::store::sim::Arm::Timeout { commit: false };
+                    self.inner.schedule(lost);
                 }
             }
         }
@@ -1764,6 +1774,42 @@ fn a_takeover_that_races_the_transfer_leaves_one_successor() {
         (Some(0), Some(0), Some(0))
     );
     standby_serves(&left).unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+#[test]
+fn a_later_tenure_reads_overtaken_behind_a_refused_transfer_and_exited_behind_a_lost_reply() {
+    use crate::failover::report::{ExitStatus, Restart};
+    let rows = [
+        (Answer::Commit, ExitStatus::Exited, Exit::Stopped),
+        (
+            Answer::Unknown { commit: true },
+            ExitStatus::Exited,
+            Exit::Deposed,
+        ),
+        (Answer::TakenOver, ExitStatus::Overtaken, Exit::Deposed),
+        (Answer::TakenOverUnknown, ExitStatus::Exited, Exit::Deposed),
+        (
+            Answer::Moved,
+            ExitStatus::Restarting(Restart::TransferRefused),
+            Exit::Rerun(crate::host::Rerun::Planned),
+        ),
+    ];
+    let c = crate::failover::takeover::tests::c_host();
+    for (answer, status, exit) in rows {
+        let left = requested(
+            (warm(), transfer_request, at_open),
+            answer,
+            super::roll_tests::deadline(),
+            |_| {},
+        );
+        assert_eq!(
+            (left.status, &left.exit),
+            (Some(status), &exit),
+            "{answer:?}"
+        );
+        let moved = exit != Exit::Rerun(crate::host::Rerun::Planned);
+        assert_eq!(left.record.owner == c, moved, "{answer:?}");
+    }
 }
 
 /// Ends C's latest attach entry in `store`'s volume record by one exact-version write, keeping its pair recorded.

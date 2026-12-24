@@ -352,6 +352,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 | StoreError::Withdrawn,
             ) => return Some(Exit::Rerun(Rerun::Withdrawn)),
         };
+        owner.transfer_answered(outcome == Transferred::Refused);
         if let Some(roll) = self.rolling.as_mut() {
             roll.transferred = Some(outcome);
             if outcome != Transferred::Acknowledged {

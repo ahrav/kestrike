@@ -348,3 +348,27 @@ fn a_schema_5_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness
         assert_eq!(sealed, Err(SealError::Field(ReportError::Field)));
     }
 }
+
+#[test]
+fn a_writer_of_schema_5_seals_an_overtaken_exit_as_exited() {
+    let exit = |status| Exit {
+        operation: ExitOperation::new([7; 16]).unwrap(),
+        status,
+    };
+    let overtaken = VolumeEntry {
+        exit: Some(exit(ExitStatus::Overtaken)),
+        ..bare("vol-0a", RecordedRole::Owner)
+    };
+    let folded = overtaken.folded();
+    let expected = match SCHEMA {
+        5 => ExitStatus::Exited,
+        _ => ExitStatus::Overtaken,
+    };
+    assert_eq!(folded.exit, Some(exit(expected)));
+    assert_eq!(folded.encode().map(|_| ()), Ok(()));
+    let waiting = VolumeEntry {
+        exit: Some(exit(ExitStatus::Waiting)),
+        ..overtaken
+    };
+    assert_eq!(waiting.folded(), waiting);
+}
