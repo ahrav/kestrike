@@ -319,7 +319,7 @@ mod program {
     /// every check. Where a service is up, the hosted program's by its
     /// lock or this program's by its own, the start is refused with every
     /// entry as it stood, and so it is with a lock's entry that is open to
-    /// others.
+    /// others or has a second name.
     #[test]
     fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
         let scene = Scene::made();
@@ -369,6 +369,9 @@ mod program {
         drop(own);
         let entry = scene.state.join("c_client.lock");
         keyed(&entry, "", 0o644);
+        assert_eq!(ran(client(), &words), closed);
+        keyed(&entry, "", 0o600);
+        fs::hard_link(&entry, scene.own.join("a second name")).expect("the entry's second name");
         assert_eq!(ran(client(), &words), closed);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }

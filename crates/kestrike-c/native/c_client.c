@@ -897,8 +897,9 @@ static int64_t counted(uint64_t kilobytes, char *text)
 /*
  * Publishes `pairs`, a record's pairs a space apart, as the entry `name` of
  * the state directory `state`, one pair a line: staged under the name's
- * `.tmp`, synced and renamed, and the directory synced. Returns whether the
- * record stands.
+ * `.tmp`, an entry removed and then made anew so that no entry another left
+ * there is written through, synced and renamed, and the directory synced.
+ * Returns whether the record stands.
  */
 static int recorded(int state, const char *name, const char *pairs)
 {
@@ -910,7 +911,9 @@ static int recorded(int state, const char *name, const char *pairs)
 		text[at] = pairs[at] == ' ' ? '\n' : pairs[at];
 	text[length++] = '\n';
 	snprintf(staged, sizeof staged, "%s.tmp", name);
-	file = openat(state, staged, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (unlinkat(state, staged, 0) != 0 && errno != ENOENT)
+		return 0;
+	file = openat(state, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (file < 0)
 		return 0;
 	written = write(file, text, length) == (ssize_t)length && fsync(file) == 0;
@@ -980,9 +983,10 @@ static int failed(const char *what, const char *reason)
 /*
  * Takes the lock of the held state directory `state` as `how` asks, for the
  * process's life: a lock of its entry `c_client.lock`, a file of this user's
- * that is closed to every other, made where none stands, with its owner's two
- * bits set anew, whatever mask made it. Only its owner and root can open it,
- * so only they can hold its lock. Returns whether the lock is in hand.
+ * with one name that is closed to every other, made where none stands, with
+ * its owner's two bits set anew, whatever mask made it. Only its owner and
+ * root can open it, so only they can hold its lock. Returns whether the lock
+ * is in hand.
  */
 static int locked(int state, int how)
 {
@@ -990,7 +994,7 @@ static int locked(int state, int how)
 	struct stat entry;
 
 	return lock >= 0 && fstat(lock, &entry) == 0 && S_ISREG(entry.st_mode) &&
-	       entry.st_uid == geteuid() && (entry.st_mode & 077) == 0 &&
+	       entry.st_nlink == 1 && entry.st_uid == geteuid() && (entry.st_mode & 077) == 0 &&
 	       fchmod(lock, 0600) == 0 && flock(lock, how) == 0;
 }
 
