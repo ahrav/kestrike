@@ -18,6 +18,7 @@ use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
+use crate::storage::device::MAX_COMMAND;
 use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, hold, stop};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
@@ -110,11 +111,11 @@ impl Input {
     }
 
     /// A Report is conclusive for a volume record's pairs under a `KESTRIKE_N_REG` of 8 or more
-    /// ([`MAX_REGISTRANTS`](crate::failover::bounds::MAX_REGISTRANTS)); the run admits every count from 1 to 32766.
+    /// ([`MAX_REGISTRANTS`](crate::failover::bounds::MAX_REGISTRANTS)); the run admits every count from 1 to 4094.
     pub(super) const fn bound(self) -> &'static str {
         match self {
             Self::Registrants => {
-                "a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report; the attach of an ebs volume also refuses a Report above the device's largest transfer, which is at most 262144 bytes, or 4094 registrants"
+                "a count of 1 to 4094 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits the driver's largest command of 262144 bytes, and at least 8 for a conclusive Report; the attach also refuses a Report above the largest transfer the device grants"
             }
             Self::Commands => "a count of exactly 2 reservation commands",
             Self::ReportDeadline | Self::PreemptDeadline | Self::ReportPeriod => {
@@ -129,9 +130,9 @@ impl Input {
     }
 }
 
-/// The Extended Report must fit one arena hugepage, which bounds
-/// `KESTRIKE_N_REG`.
+/// A reservation buffer holds one Extended Report of at most [`MAX_COMMAND`] bytes.
 pub(super) const HUGEPAGE: HugepageSize = HugepageSize::TwoMiB;
+const _: () = assert!(MAX_COMMAND as usize <= HUGEPAGE.bytes());
 
 pub(super) type Read<'r> = &'r dyn Fn(&'static str) -> Result<String, OperatorInputError>;
 
@@ -178,7 +179,7 @@ pub(super) fn operator_reservations(
     if limits.commands() != COMMANDS {
         return Err(OperatorInputError::Invalid(Input::Commands));
     }
-    if limits.report_bytes() as usize > HUGEPAGE.bytes() {
+    if limits.report_bytes() > MAX_COMMAND {
         return Err(OperatorInputError::Invalid(Input::Registrants));
     }
     Ok(limits)
@@ -314,6 +315,12 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
         .pressure
         .checked_add(read_ops + 1)
         .ok_or("pressure: past the address space")?;
+    if held > OBJECT_RIGHTS {
+        return Err(format!(
+            "pressure: {} leases and the attach shape's {read_ops} read operations on one key leave none of its {OBJECT_RIGHTS} rights for the read the volume refuses",
+            config.pressure
+        ));
+    }
     if config.capacity <= held {
         return Err(format!(
             "capacity: {} at or below the {held} entries that {} leases, the attach shape's {read_ops} read operations and one fill hold at once",
@@ -323,7 +330,6 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
     let reachable = bound
         .slots
         .checked_mul(OBJECT_RIGHTS)
-        .and_then(|leases| leases.checked_add(read_ops))
         .ok_or("slots: past the address space")?;
     if config.capacity > reachable {
         return Err(format!(
@@ -570,7 +576,7 @@ pub(super) fn storage_indexed<P: Platform>(
     })
 }
 
-/// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit one arena hugepage.
+/// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit the driver's largest command, [`MAX_COMMAND`] bytes.
 /// KESTRIKE_T_REPORT and KESTRIKE_T_PA are positive, in the owner's clock unit.
 /// KESTRIKE_N_RETRY must be positive. The run validates every reservation and serving input, including KESTRIKE_SERVING_WINDOW_US, KESTRIKE_REPORT_PERIOD_US and KESTRIKE_CLOCK_ERROR_US, before it takes the owner lock.
 ///
@@ -1484,7 +1490,7 @@ mod operator_input_tests {
     }
 
     #[test]
-    fn a_report_of_32766_registrants_is_the_largest_the_input_check_admits() {
+    fn a_report_of_4094_registrants_is_the_largest_the_input_check_admits() {
         let registrants = |value: &'static str| {
             operator_reservations(move |field| match field {
                 "KESTRIKE_N_REG" => Ok(value.to_owned()),
@@ -1492,13 +1498,17 @@ mod operator_input_tests {
             })
         };
         assert_eq!(
-            registrants("32766").map(|limits| limits.report_bytes()),
-            Ok(2 << 20)
+            registrants("4094").map(|limits| limits.report_bytes()),
+            Ok(crate::storage::device::MAX_COMMAND),
+            "the Report of 4094 registrants fills the driver's largest command"
         );
-        assert_eq!(
-            registrants("32767"),
-            Err(OperatorInputError::Invalid(Input::Registrants))
-        );
+        for past in ["4095", "32766", "32767"] {
+            assert_eq!(
+                registrants(past),
+                Err(OperatorInputError::Invalid(Input::Registrants)),
+                "KESTRIKE_N_REG={past}"
+            );
+        }
     }
 
     #[test]

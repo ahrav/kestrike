@@ -159,17 +159,17 @@ what to do. What follows states the soak's inputs and lines as its code holds th
 - Its two paths: `KESTRIKE_MAPPINGS`, the `mappings` file of the state directory of this bind, named by that
   last component with no slash behind it, and `KESTRIKE_SOAK_RECEIPT`, a file outside the soak store under a
   name no record of the state directory takes.
-- Its eight required bounds: `KESTRIKE_N_REG`, a count of registrants from 1 to 32,766, so the Extended Report
-  of `64 + 64 * (N_REG + 1)` bytes fits one 2 MiB page, and 8 or more for a Report that is conclusive for a
-  volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
+- Its eight required bounds: `KESTRIKE_N_REG`, a count of registrants from 1 to 4,094, so the Extended Report
+  of `64 + 64 * (N_REG + 1)` bytes fits the driver's largest command of 262,144 bytes, and 8 or more for a
+  Report that is conclusive for a volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
   `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each; `KESTRIKE_CLOCK_ERROR_US`, 0 or more;
   `KESTRIKE_SERVING_WINDOW_US`, above the period plus `T_REPORT` plus the clock error. The five times are
   microseconds of the boot clock (`CLOCK_BOOTTIME`), which counts suspended time and never steps back;
   `T_PA` counts from the serving clock's reading ahead of a Register's or an Acquire's submit, and a missing
   or falling reading defers the step. A value outside its bound exits 2 ahead of the owner lock on a line that
-  names the input and its bound. A second limit on `KESTRIKE_N_REG` is read later: the attach of an `ebs`
-  volume, behind the soak store's spent attempt, refuses a Report above the driver's largest usable transfer,
-  at most 262,144 bytes, which holds 4,094 registrants. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
+  names the input and its bound. A second limit on `KESTRIKE_N_REG` is read later: the attach, behind
+  the soak store's spent attempt, refuses a Report above the largest transfer the device grants, where that
+  is below 262,144 bytes. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
   `KESTRIKE_SOAK_SEED` 1, and `KESTRIKE_ALLOW_NO_IOMMU` off unless it reads `1`. The gated owner case's
   values are the starting values (`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a
   window of 10,000,000, a period of 100,000, a clock error of 0); no run on a device has measured a pass

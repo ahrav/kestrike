@@ -664,7 +664,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
         )
     );
     assert!(SMOKE.capacity > held, "the smoke ledger holds the shape");
-    for (pressure, capacities) in [(4, [12, 13, 14]), (6, [14, 15, 16])] {
+    for (pressure, capacities) in [(3, [11, 12, 13]), (4, [12, 13, 14])] {
         let held = pressure + 9;
         for capacity in capacities {
             let config = SoakConfig {
@@ -697,24 +697,22 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
 
 #[test]
 fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error() {
-    let reachable = SMOKE_BOUND.slots * OBJECT_RIGHTS + EBS.read_ops as usize;
-    assert_eq!(reachable, 64 * 13 + 8, "64 slots of 13 rights and 8 reads");
+    let reachable = SMOKE_BOUND.slots * OBJECT_RIGHTS;
+    assert_eq!(reachable, 64 * 13, "64 slots of 13 rights");
     let at = SoakConfig {
         capacity: reachable,
         ..SMOKE
     };
     assert_eq!(admit(&at, &SMOKE_BOUND), Ok(()));
-    let past = SoakConfig {
-        capacity: reachable + 1,
-        ..SMOKE
-    };
-    assert_eq!(
-        admit(&past, &SMOKE_BOUND),
-        Err(format!(
-            "capacity: {} past the {reachable} leases and reads the volume can hold",
-            reachable + 1
-        ))
-    );
+    for capacity in [reachable + 1, reachable + EBS.read_ops as usize] {
+        let past = SoakConfig { capacity, ..SMOKE };
+        assert_eq!(
+            admit(&past, &SMOKE_BOUND),
+            Err(format!(
+                "capacity: {capacity} past the {reachable} leases and reads the volume can hold"
+            ))
+        );
+    }
     let slots = BoundConfig {
         slots: usize::MAX,
         ..SMOKE_BOUND
@@ -913,32 +911,57 @@ fn the_smoke_ledger_leaves_a_read_past_every_held_entry_to_the_volume_s_own_refu
 
 #[test]
 fn a_pressure_burst_on_one_key_reaches_the_volume_s_refusal_with_a_read_on_every_read_operation() {
-    let mut storage = smoke_storage();
-    let arena = sim_arena();
-    {
-        let (mut soak, _control, _registry) = reserved_soak(&storage, &arena, PATIENT);
-        publish(&mut soak, 0);
-        assert_eq!(
-            (soak.unsettled(), soak.witnesses().queue_full),
-            (0, false),
-            "premise: an empty ledger and no refusal yet"
-        );
-        assert_eq!(soak.pressure(0), Ok(()));
-        assert_eq!(
-            (soak.reads.len(), soak.leases.len()),
-            (EBS.read_ops as usize, 0),
-            "the burst holds a read on every read operation and has released its leases"
-        );
-        assert!(
-            soak.witnesses().queue_full,
-            "the volume refused the next read for its read operations"
-        );
-        assert_eq!(soak.failure(), None);
-        let ended = soak.close();
-        assert_eq!(ended.failure, None);
-        assert!(matches!(ended.closed, Closed::Drained(_)));
+    let floor = OBJECT_RIGHTS - EBS.read_ops as usize;
+    assert_eq!(
+        (SMOKE.pressure, floor),
+        (4, 5),
+        "premise: the smoke's pressure is the largest below the floor"
+    );
+    for pressure in [SMOKE.pressure, floor] {
+        let reaches = pressure < floor;
+        let config = SoakConfig {
+            pressure,
+            ..PATIENT
+        };
+        let admitted = admit(&config, &SMOKE_BOUND);
+        if reaches {
+            assert_eq!(admitted, Ok(()), "pressure {pressure}");
+        } else {
+            assert_eq!(
+                admitted,
+                Err(format!(
+                    "pressure: {pressure} leases and the attach shape's 8 read operations on one key leave none of its 13 rights for the read the volume refuses"
+                ))
+            );
+        }
+        let mut storage = smoke_storage();
+        let arena = sim_arena();
+        {
+            let (mut soak, _control, _registry) = reserved_soak(&storage, &arena, config);
+            publish(&mut soak, 0);
+            assert_eq!(
+                (soak.unsettled(), soak.witnesses().queue_full),
+                (0, false),
+                "pressure {pressure}: premise: an empty ledger and no refusal yet"
+            );
+            assert_eq!(soak.pressure(0), Ok(()));
+            assert_eq!(
+                (soak.reads.len(), soak.leases.len()),
+                (EBS.read_ops as usize, 0),
+                "pressure {pressure}: the burst holds a read on every read operation and has released its leases"
+            );
+            assert_eq!(
+                soak.witnesses().queue_full,
+                reaches,
+                "pressure {pressure}: whether the read past every read operation reached the volume"
+            );
+            assert_eq!(soak.failure(), None, "pressure {pressure}");
+            let ended = soak.close();
+            assert_eq!(ended.failure, None, "pressure {pressure}");
+            assert!(matches!(ended.closed, Closed::Drained(_)));
+        }
+        assert_eq!(drain(&mut storage), Ok(()), "pressure {pressure}");
     }
-    assert_eq!(drain(&mut storage), Ok(()));
 }
 
 #[test]

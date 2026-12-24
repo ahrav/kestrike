@@ -100,9 +100,9 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
     let rows = [
         (
             "KESTRIKE_N_REG",
-            "32767",
+            "4095",
             format!(
-                "{reservation} KESTRIKE_N_REG: a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report; the attach of an ebs volume also refuses a Report above the device's largest transfer, which is at most 262144 bytes, or 4094 registrants"
+                "{reservation} KESTRIKE_N_REG: a count of 1 to 4094 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits the driver's largest command of 262144 bytes, and at least 8 for a conclusive Report; the attach also refuses a Report above the largest transfer the device grants"
             ),
         ),
         (
@@ -229,6 +229,26 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
         );
     }
     assert!(entries(&dir).is_empty(), "{:?}", entries(&dir));
+}
+
+#[test]
+fn the_largest_registrant_count_passes_the_input_checks_and_reaches_the_owner_lock() {
+    let dir = scratch("largest-registrants");
+    let output = soak_command(&dir.join("mappings"), &dir.join("receipt"), "1")
+        .env("KESTRIKE_N_REG", "4094")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        entries(&dir).iter().any(|entry| entry == "bind.lock"),
+        "the run took the owner lock: {:?}: {stderr}",
+        entries(&dir)
+    );
+    assert!(
+        stderr.contains("inputs in force: ") && stderr.contains("KESTRIKE_N_REG=4094 (given)"),
+        "the run opened its receipt behind the input checks: {stderr}"
+    );
 }
 
 #[test]
@@ -858,7 +878,7 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
             usage,
             concat!(
                 "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
-                "KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for an ebs volume> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
+                "KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
                 "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> ",
                 "KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + ",
                 "KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> ",

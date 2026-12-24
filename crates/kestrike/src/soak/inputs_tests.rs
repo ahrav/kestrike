@@ -210,12 +210,15 @@ fn the_binary_s_source_and_its_help_text_each_name_the_inputs_of_the_list_and_no
 fn the_help_text_states_each_input_s_bound_the_defaults_and_the_starting_values() {
     let whole = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
     for phrase in [
-        "KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for ebs> \\ KESTRIKE_N_RESV=2 \\",
+        "KESTRIKE_N_REG=<registrants, 1 to 4094> \\ KESTRIKE_N_RESV=2 \\",
         "KESTRIKE_T_REPORT=<microseconds, 1 or more> \\ KESTRIKE_T_PA=<microseconds, 1 or more> \\",
         "KESTRIKE_N_RETRY=<count, 1 to 4294967295> \\",
         "[KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] \\ [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] \\",
-        "KESTRIKE_N_REG a count of registrants from 1 to 32,766, so the Extended Report of `64 + 64 * (N_REG + 1)` bytes fits one 2 MiB page. A Report is conclusive for a volume record's pairs when `N_REG >= 8`.",
-        "largest transfer, which is at most 262,144 bytes, the Report of 4,094 registrants.",
+        "KESTRIKE_N_REG a count of registrants from 1 to 4,094, so the Extended Report of `64 + 64 * (N_REG + 1)` bytes fits the driver's largest command of 262,144 bytes. A Report is conclusive for a volume record's pairs when `N_REG >= 8`.",
+        "The attach also refuses a Report larger than the largest transfer the device grants.",
+        "Ahead of that check, the controller attach of a volume whose ownership is by NVMe reservations refuses a device whose effective limits do not hold the reservation share: a queue that grants 2 commands or fewer, or a largest transfer below the Report's bytes. That refusal reads `kestrike-soak: attach: SpdkAttachError::ReservationLimits`.",
+        "The limit is the soft `RLIMIT_MEMLOCK` of the running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has no such limit; the capability in a child user namespace keeps the soft limit.",
+        "A proven stop can end the same way: the unregistration, the detach and the environment's finish run under one deadline of 30 seconds, and a teardown that passes it parks the process, which then returns no exit status either.",
         "KESTRIKE_N_RESV a count of reservation commands, exactly 2.",
         "KESTRIKE_T_REPORT the Report's deadline, 1 or more microseconds.",
         "KESTRIKE_T_PA the deadline of a Register or an Acquire, 1 or more microseconds,",
