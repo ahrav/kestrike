@@ -1,12 +1,13 @@
-//! The reload host of the C programs builds from the one header, loads the
-//! library through `dlopen`, refuses its words and reaches the library's
+//! The C program of the hosted client's exercise and its reload host build
+//! from the one header, load, refuse their words and reach the library's
 //! start.
 //!
-//! The target is the program's build: it compiles `native/c_reload.c` with
-//! the host's `cc` as C11, pedantic and with warnings as errors, against
-//! `include/kestrike.h`, and places it beside the library
-//! [`shipped::library`] builds, with the run path `$ORIGIN`. The reload
-//! host names no library at link time and loads it through `dlopen`.
+//! The target is the two programs' build: it compiles `native/c_client.c`
+//! and `native/c_reload.c` with the host's `cc` as C11, pedantic and with
+//! warnings as errors, against `include/kestrike.h`, and places each beside
+//! the library [`shipped::library`] builds, with the run path `$ORIGIN`.
+//! The service is linked against that library; the reload host names none
+//! and loads it through `dlopen`.
 //!
 //! No case starts a runtime. The cases hold what a process shows without
 //! one: a refused command line ends at status 2 with the usage line and
@@ -14,16 +15,18 @@
 //! mappings file does not stand reaches `kestrike_start`, which answers
 //! with the header's number for the mappings ahead of any native step, so
 //! the words' record passed every check a start makes of it; the key file
-//! is refused in each state of its rule that a case can arrange; and each
-//! value the programs state again in C stands in its Rust source as the
-//! line the C line follows.
+//! is refused in each state of its rule that a case can arrange; `stop`
+//! judges the `end` record its words leave and the host's own count; and
+//! each value the programs state again in C stands in its Rust source as
+//! the line the C line follows. The service's loop, its steps and its
+//! threads run against a started runtime alone, on the lab's host pair.
 //!
 //! The cases need `cc`, `readelf` and the native install, and a checkout
 //! that no other user can write, with the directories above it: the
-//! programs hold a key file to that rule. They have no skip. The start's
-//! answer also needs a CPU below the native environment's limit on a
-//! core's number for the polling thread, as the `header` target's first
-//! program does.
+//! programs hold a key file and a state directory to that rule. They have
+//! no skip. The start's answer also needs a CPU below the native
+//! environment's limit on a core's number for the polling thread, as the
+//! `header` target's first program does.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 #[expect(
@@ -79,6 +82,13 @@ fn built(name: &str, link: &[&str]) -> PathBuf {
     );
     fs::rename(&staged, &placed).expect("the program is put in place");
     placed
+}
+
+/// The service, linked against the shipped library and built once for the
+/// test process.
+fn client() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| built("c_client", &["-lkestrike_c", "-pthread"]))
 }
 
 /// The reload host, which names no library at link time, built once for
@@ -175,8 +185,9 @@ fn header_number(name: &str) -> String {
 /// that follows the declaration, with ` :: ` between the four. The
 /// pairing is the table's own: a case reads text and evaluates no
 /// expression of either language. The rows: the members of the record that
-/// the hosted client's program writes from constants of its own, and the
-/// key file's bound.
+/// the hosted client's program writes from constants of its own, the key
+/// file's bound, the constants of the channel and of the exercise's
+/// objects, and the content generator's four lines.
 const STATED: &str = "\
 native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: #define WINDOW 4
 native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
@@ -192,6 +203,22 @@ host/config.rs :: pub const FILE_BYTES: u64 = 64 << 10; :: c_words.h :: #define 
 native/hosted/words.rs :: pub(crate) const ENTRIES: u32 = 8; :: c_words.h :: #define ENTRIES 8
 native/hosted/words.rs :: pub(crate) const METADATA: u32 = 48; :: c_words.h :: #define METADATA 48
 native/hosted/words.rs :: pub(crate) const BODY_CAP: u32 = 1 << 18; :: c_words.h :: #define BODY_CAP (1 << 18)
+native/hosted/words.rs :: const FILL: [u32; 4] = [8_192, 15_743, 200_000, 241_011]; :: c_client.c :: static const uint32_t FILL[4] = { 8192, 15743, 200000, 241011 };
+native/hosted/words.rs :: const PUT: u32 = 30_000; :: c_client.c :: #define PUT 30000
+native/hosted/words.rs :: const PUT_FIRST: u8 = 100; :: c_client.c :: #define PUT_FIRST 100
+native/hosted/words.rs :: const PUT_LAST: u8 = ABSENT - 1; :: c_client.c :: #define PUT_LAST (ABSENT - 1)
+native/hosted/words.rs :: const ABSENT: u8 = 255; :: c_client.c :: #define ABSENT 255
+native/hosted/words.rs :: const TTL_MS: u32 = 3_600_000; :: c_client.c :: #define TTL_MS 3600000
+native/hosted/words.rs :: const VERSION: u64 = 1; :: c_client.c :: #define VERSION 1
+native/hosted/words.rs :: const AGAIN: Duration = Duration::from_millis(1); :: c_client.c :: #define AGAIN_US 1000
+native/hosted/words.rs :: pub(crate) const SOCKET: &str = \"requests\"; :: c_client.c :: #define SOCKET \"requests\"
+native/containment.rs :: pub const FRAME: usize = 4096; :: c_client.c :: #define FRAME 4096
+native/hosted.rs :: const TOLD: Duration = Duration::from_secs(2); :: c_client.c :: #define TOLD_MS 2000
+native/hosted.rs :: const TURN: Duration = Duration::from_millis(50); :: c_client.c :: #define TURN_MS 50
+soak/mod.rs :: let mut state = (u64::from(n) << 32 | u64::from(generation)) ^ 0x9E37_79B9_7F4A_7C15; :: c_client.c :: uint64_t stream = ((uint64_t)object.number << 32 | object.generation) ^ UINT64_C(0x9E3779B97F4A7C15);
+soak/mod.rs :: state ^= state << 13; :: c_client.c :: *state ^= *state << 13;
+soak/mod.rs :: state ^= state >> 7; :: c_client.c :: *state ^= *state >> 7;
+soak/mod.rs :: state ^= state << 17; :: c_client.c :: *state ^= *state << 17;
 ";
 
 /// The cases stand in a module of their own, so the test inventory names
@@ -199,39 +226,46 @@ native/hosted/words.rs :: pub(crate) const BODY_CAP: u32 = 1 << 18; :: c_words.h
 mod program {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use super::{STATED, Scene, entries, header_number, keyed, ran, reload, shipped, symlink};
+    use super::{
+        STATED, Scene, client, entries, header_number, keyed, ran, reload, shipped, symlink,
+    };
 
-    /// The reload host compiles as C11 with warnings as errors against the
-    /// one header and stands beside the shipped library with the run path
-    /// `$ORIGIN`. It needs no library: it loads the one beside it through
-    /// `dlopen`, which the case of a whole line shows.
+    /// Both programs compile as C11 with warnings as errors against the one
+    /// header and stand beside the shipped library with the run path
+    /// `$ORIGIN`. The service needs that library, by its bare file name,
+    /// and the reload host needs none. The service loads: started with no
+    /// word, it reaches its own refusal, which a process whose library the
+    /// loader did not find never does.
     #[test]
     fn the_programs_build_from_the_one_header_and_stand_beside_the_library_they_load() {
-        let program = reload();
-        assert_eq!(program.parent(), shipped::library().parent());
-        let mut read = Command::new("readelf");
-        let dynamic = shipped::output(read.arg("-d").arg(program).env("LC_ALL", "C"));
-        let entry = |tag: &str, value: &str| {
-            let named = |line: &&str| line.contains(tag) && line.contains(value);
-            dynamic.lines().filter(named).count()
-        };
-        assert_eq!(entry("PATH)", "[$ORIGIN]"), 1, "the run path of: {dynamic}");
-        let needs = entry("(NEEDED)", "[libkestrike_c.so]");
-        assert_eq!(needs, 0, "the library in: {dynamic}");
+        for (program, needed) in [(client(), 1), (reload(), 0)] {
+            assert_eq!(program.parent(), shipped::library().parent());
+            let mut read = Command::new("readelf");
+            let dynamic = shipped::output(read.arg("-d").arg(program).env("LC_ALL", "C"));
+            let entry = |tag: &str, value: &str| {
+                let named = |line: &&str| line.contains(tag) && line.contains(value);
+                dynamic.lines().filter(named).count()
+            };
+            assert_eq!(entry("PATH)", "[$ORIGIN]"), 1, "the run path of: {dynamic}");
+            let needs = entry("(NEEDED)", "[libkestrike_c.so]");
+            assert_eq!(needs, needed, "the library in: {dynamic}");
+        }
+        assert_eq!(ran(client(), &[]).0, Some(2));
     }
 
-    /// A line the program refuses ends it at status 2 with its usage line
-    /// on the error stream, nothing on standard output and the state
+    /// A line either program refuses ends it at status 2 with its usage
+    /// line on the error stream, nothing on standard output and the state
     /// directory as it stood, with no start attempted: a first word that
     /// names no step, alone and ahead of a whole line's words, a word
     /// outside the table, a word left out, a word with no value, a word
-    /// given twice, and words behind `--`. Each line of `serve` is a whole
-    /// line with that one defect, and the whole line reaches the start,
-    /// which answers at status 1: a program that let the defect through
-    /// would end there.
+    /// given twice, words behind `--`, and a `stop` with no words behind
+    /// `--` or with a state directory that is no absolute path. Each line
+    /// of `serve` is a whole line with that one defect, and the whole line
+    /// reaches the start, which answers at status 1: a program that let
+    /// the defect through would end there.
     #[test]
     fn a_refused_line_ends_at_status_2_with_the_usage_line_and_no_effect() {
         let scene = Scene::made();
@@ -244,6 +278,7 @@ mod program {
         let shard = shard.expect("the whole line names its shard");
         let without = [&whole[..shard], &whole[shard + 2..]].concat();
         let unnamed = [&["nonsense".to_owned()], &whole[1..]].concat();
+        let state = scene.state.to_str().expect("the path is text");
         let lines = [
             vec!["nonsense".to_owned()],
             unnamed,
@@ -253,12 +288,25 @@ mod program {
             with("--shard 2"),
             with("-- true"),
         ];
+        let stops = [
+            format!("stop --state {state}"),
+            format!("stop --state {state} --"),
+            "stop --state state -- true".to_owned(),
+        ];
+        let stops = stops.map(|line| line.split(' ').map(str::to_owned).collect::<Vec<_>>());
+        let refused = |program: &Path, name: &str, line: &Vec<String>| {
+            let (status, out, err) = ran(program, line);
+            let usage = format!("usage: {name} serve --state <dir> --mappings ");
+            assert!(err.starts_with(&usage), "{name} {line:?}: {err}");
+            assert_eq!((status, out.as_str()), (Some(2), ""), "{name} {line:?}");
+            assert_eq!(entries(&scene.state), [""; 0], "{name} {line:?}");
+        };
         for line in &lines {
-            let (status, out, err) = ran(reload(), line);
-            let usage = "usage: c_reload serve --state <dir> --mappings ";
-            assert!(err.starts_with(usage), "{line:?}: {err}");
-            assert_eq!((status, out.as_str()), (Some(2), ""), "{line:?}");
-            assert_eq!(entries(&scene.state), [""; 0], "{line:?}");
+            refused(client(), "c_client", line);
+            refused(reload(), "c_reload", line);
+        }
+        for line in &stops {
+            refused(client(), "c_client", line);
         }
         scene.removed();
     }
@@ -266,18 +314,21 @@ mod program {
     /// A whole command line whose mappings file does not stand reaches the
     /// library's start, which answers with the header's number for the
     /// mappings ahead of any native step: the record the words build passed
-    /// every check a start makes of it. The reload host reads the number
-    /// through its first load and again through its second, and asks no
-    /// stop.
+    /// every check a start makes of it. The service says that number on the
+    /// error stream, ends at 1 and leaves no record and no socket. The
+    /// reload host reads the number through its first load and again
+    /// through its second, and asks no stop.
     #[test]
     fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
         let scene = Scene::made();
         let words = scene.words(&scene.key);
         let mappings = header_number("KESTRIKE_START_CONFIG_MAPPINGS");
+        let said = format!("c_client: the start returned {mappings}\n");
+        assert_eq!(ran(client(), &words), (Some(1), String::new(), said));
+        assert_eq!(entries(&scene.state), [""; 0]);
         let line =
             format!("RELOAD first={mappings} reload=ok second={mappings} stop=none held=none\n");
         assert_eq!(ran(reload(), &words), (Some(1), line, String::new()));
-        assert_eq!(entries(&scene.state), [""; 0]);
         scene.removed();
     }
 
@@ -351,5 +402,59 @@ mod program {
             let stating = shipped::crate_dir().join("native").join(c);
             assert_eq!(stands(stating, follows), 1, "`{follows}` in {c}");
         }
+    }
+
+    /// `stop` runs its words as a child and judges what they leave. It
+    /// ends at 0 only where the words ended at 0, no `end` record stood
+    /// ahead of them, the record behind them ends with the verdict
+    /// `ok=true`, and the host's free hugepages, which the case reads from
+    /// the kernel's own file, are the record's first count. Each other
+    /// state ends at 1 with its reason: words that end at 3, a record that
+    /// stood ahead of the words, a verdict of `false`, a record cut ahead
+    /// of its last line feed, a first count of one page more than the
+    /// host's, and no record.
+    #[test]
+    fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
+        let scene = Scene::made();
+        let (state, end) = (scene.state.to_str().expect("text"), scene.state.join("end"));
+        let pools = Path::new("/sys/kernel/mm/hugepages");
+        let pool = entries(pools)
+            .into_iter()
+            .min()
+            .expect("the host has a hugepage pool");
+        let size = pool.strip_prefix("hugepages-").expect("a pool's name");
+        let free = fs::read_to_string(pools.join(&pool).join("free_hugepages"));
+        let free: u64 = free
+            .expect("the pool's count")
+            .trim()
+            .parse()
+            .expect("a number");
+        let record = |first: u64, verdict: &str| {
+            format!("format=1\nword=serve\nfirst={size}:{first}\nsecond={size}:0\nok={verdict}")
+        };
+        let stop = |script: &str| {
+            let words = ["stop", "--state", state, "--", "/bin/sh", "-c", script];
+            let (status, _, err) = ran(client(), &words.map(str::to_owned));
+            let _ = fs::remove_file(&end);
+            (status, err)
+        };
+        let leaves = |record: String| format!("printf '%s' '{record}' > '{state}/end'");
+        let failed = |reason: &str| (Some(1), format!("c_client: {reason}\n"));
+        let freed = stop(&leaves(record(free, "true\n")));
+        assert_eq!(freed, (Some(0), String::new()));
+        let unrun = failed("the stop's words did not run to an exit at 0");
+        assert_eq!(stop("exit 3"), unrun);
+        fs::write(&end, record(free, "true\n")).expect("a record stands");
+        let stood = "an end record stood ahead of the stop's words: no served start was up";
+        assert_eq!(stop("true"), failed(stood));
+        let unfreed = failed("the end record reads no stop that freed");
+        assert_eq!(stop(&leaves(record(free, "false\n"))), unfreed);
+        assert_eq!(stop(&leaves(record(free, "true"))), unfreed);
+        let other = "the host's free hugepages are not the count ahead of the start: ";
+        let other = failed(&format!("{other}{size}:{free}"));
+        assert_eq!(stop(&leaves(record(free + 1, "true\n"))), other);
+        let none = failed("the state directory holds no whole end record");
+        assert_eq!(stop("true"), none);
+        scene.removed();
     }
 }
