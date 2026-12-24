@@ -2356,6 +2356,11 @@ fn a_start_files_no_directory_whose_handoff_the_killed_run_refused() {
         "merge",
         &[("first-failure.claim", "a merge claim\n")],
     );
+    let spelled = left(
+        &killed,
+        "w00",
+        &[("first-failure.claim", "a spelled claim\n")],
+    );
     let stored = killed.refusing("w0".into(), refusal());
     assert!(
         matches!(&stored, Error::Held(text) if text == "a refused handoff"),
@@ -2365,16 +2370,41 @@ fn a_start_files_no_directory_whose_handoff_the_killed_run_refused() {
     let killed = started(&plan, &worker, PEN, &locked).unwrap();
     assert_eq!(keys(), ["a merge claim"]);
     assert_eq!(names(&refused), ["first-failure.claim"]);
-    let displaced = left(
-        &killed,
-        "w0",
-        &[("first-failure.claim", "a displaced claim\n")],
-    );
+    assert_eq!(names(&spelled), ["first-failure.claim"]);
+    let claim = [("first-failure.claim", "a displaced claim\n")];
+    left(&killed, "w0", &claim);
     let _ = killed.refusing(killed.number.to_string(), refusal());
+    let (run, aside) = (killed.directory.clone(), case.root.join("aside"));
     drop(killed);
-    started(&plan, &worker, PEN, &locked).unwrap();
+    let next = opened(&plan, &worker, PEN, &locked).unwrap();
+    std::fs::rename(&run, &aside).unwrap();
+    std::fs::write(&run, "a file at the refused run's name").unwrap();
+    next.leftover(None).unwrap();
+    std::fs::remove_file(&run).unwrap();
+    std::fs::rename(&aside, &run).unwrap();
+    next.filing
+        .lock()
+        .unwrap()
+        .record
+        .last
+        .as_mut()
+        .unwrap()
+        .refused
+        .clear();
+    let (from, to, mut moved) = (run.clone(), aside.clone(), false);
+    let observe = move |step| {
+        if step == crate::step::Step::Read && !std::mem::replace(&mut moved, true) {
+            std::fs::rename(&from, &to).unwrap();
+            std::fs::create_dir(&from).unwrap();
+        }
+    };
+    let held = crate::store::fixture::observed(observe, || next.leftover(None));
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("runs/1 gives another entry")),
+        "{held:?}"
+    );
     assert_eq!(keys(), ["a merge claim"]);
-    assert_eq!(names(&displaced), ["first-failure.claim"]);
+    assert_eq!(names(&aside.join("w0")), ["first-failure.claim"]);
 }
 
 /// Opening a FIFO read-only in blocking mode waits for a writer. If
@@ -4421,6 +4451,18 @@ fn a_failed_sync_of_failures_behind_the_rename_keeps_the_key_out_of_the_stored_k
             matches!(&over, Ok(Admitted::Reserved(key)) if key == OTHER),
             "the unsynced directory's key fills the table's last slot: {over:?}"
         );
+        filing.storing.clear();
+        let (stored, aside) = (
+            plan.root.join("failures").join(id("a claim")),
+            case.root.join("aside"),
+        );
+        std::fs::rename(&stored, &aside).unwrap();
+        let own = admitted_read(&mut filing, &session.base(), true, "a claim", &mut None);
+        assert!(
+            matches!(&own, Ok(Admitted::Reserved(key)) if key == "a claim"),
+            "a charged key whose name is vacant keeps its own slot: {own:?}"
+        );
+        std::fs::rename(&aside, &stored).unwrap();
         filing.record.keys.retain(|key, _| !full.contains(key));
         filing.storing.clear();
     }
@@ -5928,6 +5970,13 @@ fn a_repair_refuses_directories_and_counts_past_the_key_bound_ahead_of_its_first
     session!(case, plan, worker, session);
     let counted = (0..KEYS - 1).map(|key| (format!("key {key}"), 1));
     let mut keys: BTreeMap<String, u64> = counted.collect();
+    let mut over = keys.clone();
+    over.extend([("a claim".to_owned(), 1), ("b claim".to_owned(), 1)]);
+    let absent = repaired(session.root, &mut over);
+    assert!(
+        matches!(&absent, Err(Error::Held(reason)) if reason.contains("257 keys")),
+        "with no failures/: {absent:?}"
+    );
     for stored in ["key 0", "a claim", "b claim"] {
         recorded_at(&plan.root, stored);
     }

@@ -1045,6 +1045,24 @@ fn decoded(bytes: Option<Vec<u8>>) -> Result<Option<Record>, Error> {
             "fuzz.json: the last run's build is no SHA-256 digest".into(),
         ));
     }
+    if let Some(last) = &record.last {
+        let canonical = |number: &str| {
+            let parsed = number.parse::<u64>();
+            parsed.is_ok_and(|parsed| parsed.to_string() == number)
+        };
+        let named = |name: &String| {
+            let worker = name.strip_prefix('w').is_some_and(canonical);
+            worker || name == "merge" || *name == last.run.to_string()
+        };
+        let distinct: BTreeSet<&String> = last.refused.iter().collect();
+        if !last.refused.iter().all(named) || distinct.len() != last.refused.len() {
+            return Err(Error::Held(
+                "fuzz.json: last.refused holds a name that is no `wK`, `merge` or the run's \
+                 number, or holds one twice"
+                    .into(),
+            ));
+        }
+    }
     Ok(Some(record))
 }
 

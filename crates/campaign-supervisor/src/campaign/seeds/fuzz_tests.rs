@@ -1122,12 +1122,15 @@ fn an_unreadable_record_holds_the_start_and_stays() {
     std::fs::write(&path, &padded).unwrap();
     assert!(status(&plan.root).unwrap().is_some());
     padded.push(b' ');
-    let last = |build: String| {
-        format!(r#"{{"next": 1, "failed_merges": 0, "last": {{"run": 0, "build": "{build}"}}}}"#)
-            .into_bytes()
+    let refusing = |build: String, refused: &str| {
+        let last = format!(r#"{{"run": 0, "build": "{build}", "refused": [{refused}]}}"#);
+        format!(r#"{{"next": 1, "failed_merges": 0, "last": {last}}}"#).into_bytes()
     };
-    std::fs::write(&path, last("b".repeat(64))).unwrap();
-    assert!(status(&plan.root).unwrap().is_some());
+    let last = |build: String| refusing(build, "");
+    for refused in ["", r#""w0", "merge", "0""#] {
+        std::fs::write(&path, refusing("b".repeat(64), refused)).unwrap();
+        assert!(status(&plan.root).unwrap().is_some(), "{refused}");
+    }
     let expected = |found: &Result<u64, Error>, oversized: bool| match found {
         Err(Error::Unreadable(crate::store::Unreadable::Oversize)) => oversized,
         Err(Error::Held(_)) => !oversized,
@@ -1136,6 +1139,9 @@ fn an_unreadable_record_holds_the_start_and_stays() {
     for (bytes, oversized) in [
         (b"{\"next\": -1}".to_vec(), false),
         (last("b".repeat(63)), false),
+        (refusing("b".repeat(64), r#""w00""#), false),
+        (refusing("b".repeat(64), r#""1""#), false),
+        (refusing("b".repeat(64), r#""merge", "merge""#), false),
         (padded, true),
     ] {
         std::fs::write(&path, &bytes).unwrap();

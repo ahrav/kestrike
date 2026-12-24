@@ -597,8 +597,15 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         }
         None => Rows::new(),
     };
+    let within = |union: usize| match union > KEYS {
+        false => Ok(()),
+        true => Err(Error::Held(format!(
+            "fuzz.json and failures/ hold {union} keys, past the {KEYS} of a root; keep the \
+             root as the record and start a new root with its corpus"
+        ))),
+    };
     let Some(failures) = directory(base, OsStr::new("failures"))? else {
-        return Ok(());
+        return within(bounded(keys.keys()));
     };
     let mut stored = Vec::new();
     for found in failures.names().map_err(held)? {
@@ -609,13 +616,9 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         let read = Stored::read(&failures, &name)?.ok_or_else(|| unrecorded(&name))?;
         stored.push((name.into_owned(), read));
     }
-    let union = bounded(keys.keys().chain(stored.iter().map(|(_, read)| &read.key)));
-    if union > KEYS {
-        return Err(Error::Held(format!(
-            "fuzz.json and failures/ hold {union} keys, past the {KEYS} of a root; keep the \
-             root as the record and start a new root with its corpus"
-        )));
-    }
+    within(bounded(
+        keys.keys().chain(stored.iter().map(|(_, read)| &read.key)),
+    ))?;
     for (name, read) in stored {
         if !read.standing(directory(&failures, OsStr::new(&name))?.as_ref())? {
             return Err(Error::Held(format!(
@@ -1418,7 +1421,9 @@ impl Filing {
         };
         let (key, stored) = match own? {
             Some(stored) => (key, Some(stored)),
-            None if !rooted || self.record.keys.contains_key(key) => (key, None),
+            None if !rooted || self.record.keys.contains_key(key) || self.charged.contains(key) => {
+                (key, None)
+            }
             None => {
                 let keys = &self.record.keys;
                 let counted = bounded(keys.keys().chain(&self.charged));
@@ -1799,6 +1804,11 @@ impl Session<'_> {
         let Some(last) = last else {
             return Ok(());
         };
+        let refused = |name: &str| last.refused.iter().any(|refused| refused == name);
+        let number = last.run.to_string();
+        if refused(&number) {
+            return Ok(());
+        }
         let Some(run) = self.run_dir(last.run)? else {
             return Ok(());
         };
@@ -1808,16 +1818,14 @@ impl Session<'_> {
             build: &last.build,
             provenance: same.then_some(&self.worker.provenance),
         };
-        let refused = |name: &str| last.refused.iter().any(|refused| refused == name);
-        if refused(&last.run.to_string()) {
-            return Ok(());
-        }
         let mut directories = Vec::new();
         for name in run.names().map_err(held)? {
             let text = name.to_string_lossy();
-            let worker = text
-                .strip_prefix('w')
-                .is_some_and(|number| number.parse::<u64>().is_ok());
+            let canonical = |number: &str| {
+                let parsed = number.parse::<u64>();
+                parsed.is_ok_and(|parsed| parsed.to_string() == number)
+            };
+            let worker = text.strip_prefix('w').is_some_and(canonical);
             let known = (worker || text == "merge") && !refused(&text);
             let known = known.then(|| Name::new(&text));
             let Some(known) = known.flatten() else {
@@ -1830,6 +1838,7 @@ impl Session<'_> {
         directories.sort();
         for name in directories {
             let failure = Failure::new("campaign", &[], &run, &name)?;
+            let failure = failure.under(self.root, &["runs", &number]);
             self.drained(&origin, &failure, pen.filter(|_| same))?;
         }
         Ok(())
