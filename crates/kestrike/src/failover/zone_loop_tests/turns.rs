@@ -150,6 +150,41 @@ fn two_creates_that_fail_ahead_of_the_provider_leave_a_third_its_create_on_the_t
     cell.clean();
 }
 
+#[test]
+fn a_tick_whose_clock_refuses_every_spend_keeps_the_marks_of_two_failing_creates() {
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 3;
+    let tick_us = config.tick_us;
+    let mut cell = Cell::with(6, 3, true, config.validate().unwrap().with_calls(1));
+    cell.run_until(400, Cell::designated);
+    for record in [cell.shard(1), cell.shard(2), cell.shard(3)] {
+        lose_volume(&mut cell, &record);
+    }
+    let unissued = [1, 2].map(|number| Key::Replacement(shard(number)));
+    cell.faults.borrow_mut().unwritten.extend(unissued);
+    let (turns, created) = failing_turns(&mut cell, 2, |cell| made(cell, 3).is_some());
+    assert_eq!((turns, created), (vec![vec![1], vec![2]], None));
+    assert!(replace_marked(&cell, 1) && replace_marked(&cell, 2));
+    cell.stall_us = Some(tick_us);
+    let (_, outcomes) = cell.tick();
+    cell.stall_us = Some(0);
+    let late = Some(Verdict::Wait(Reason::Overrun));
+    let verdicts = [1, 2, 3].map(|number| replace_of(&outcomes, number).map(|step| step.verdict));
+    assert_eq!(verdicts, [late; 3]);
+    assert_eq!(made(&cell, 3), None);
+    assert!(replace_marked(&cell, 1) && replace_marked(&cell, 2));
+    cell.tick();
+    assert!(
+        made(&cell, 3).is_some(),
+        "shard 3 takes the next usable write"
+    );
+    for number in [1, 2] {
+        assert_eq!(receipt(&cell, number).unwrap().phase, Phase::Open);
+    }
+    cell.clean();
+}
+
 fn ending(step: &Step) -> bool {
     matches!(step, Step::End { .. })
 }

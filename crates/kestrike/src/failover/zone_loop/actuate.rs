@@ -818,6 +818,7 @@ pub(super) struct Budget<'a> {
     /// The survey's time plus `tick_us`.
     ends_us: u64,
     clock: &'a mut dyn Elapsed,
+    late: bool,
 }
 
 impl Budget<'_> {
@@ -831,7 +832,10 @@ impl Budget<'_> {
     fn in_tick(&mut self) -> Result<(), Reason> {
         match self.clock.elapsed_us() {
             Some(now_us) if now_us < self.ends_us => Ok(()),
-            _ => Err(Reason::Overrun),
+            _ => {
+                self.late = true;
+                Err(Reason::Overrun)
+            }
         }
     }
 
@@ -973,6 +977,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             kept: 0,
             ends_us: surveyed_us.saturating_add(config.tick_us),
             clock: &mut clock,
+            late: false,
         };
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
@@ -1024,6 +1029,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ => budget.calls == 0,
             };
             let (left, calls) = (budget.writes, budget.calls);
+            budget.late = false;
             let held = stopped.get(&shard).is_some_and(|&first| first < at);
             let ran = !held && !spent;
             let (verdict, reply, reclaim, replaced) = if held {
@@ -1055,7 +1061,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             if ran && self.charged(view, &step) {
                 let key = tried_key(step);
-                if left > 0 || verdict == Verdict::Advance {
+                let refused = budget.late && budget.writes == left;
+                if (left > 0 && !refused) || verdict == Verdict::Advance {
                     self.tried.retain(|(tried, ..)| *tried != key);
                 }
                 if budget.writes < left && verdict != Verdict::Advance {
