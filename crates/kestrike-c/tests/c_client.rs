@@ -1,19 +1,173 @@
-//! The values that the C programs of `native` state again stand in their
-//! Rust sources as the lines the C lines follow.
+//! The reload host of the C programs builds from the one header, loads the
+//! library through `dlopen`, refuses its words and reaches the library's
+//! start.
 //!
-//! The crate's two C programs, the service of the hosted client's exercise
-//! and its reload host, read the words of `kestrike-client serve` through
-//! `native/c_words.h` and build the record that program builds. The
-//! members of the record that no word gives are constants of the hosted
-//! client's program, private to the cache crate, so the header states each
-//! again. The case reads both texts and needs no compiler.
+//! The target is the program's build: it compiles `native/c_reload.c` with
+//! the host's `cc` as C11, pedantic and with warnings as errors, against
+//! `include/kestrike.h`, and places it beside the library
+//! [`shipped::library`] builds, with the run path `$ORIGIN`. The reload
+//! host names no library at link time and loads it through `dlopen`.
+//!
+//! No case starts a runtime. The cases hold what a process shows without
+//! one: a refused command line ends at status 2 with the usage line and
+//! leaves the state directory as it stood; a whole command line whose
+//! mappings file does not stand reaches `kestrike_start`, which answers
+//! with the header's number for the mappings ahead of any native step, so
+//! the words' record passed every check a start makes of it; the key file
+//! is refused in each state of its rule that a case can arrange; and each
+//! value the programs state again in C stands in its Rust source as the
+//! line the C line follows.
+//!
+//! The cases need `cc`, `readelf` and the native install, and a checkout
+//! that no other user can write, with the directories above it: the
+//! programs hold a key file to that rule. They have no skip. The start's
+//! answer also needs a CPU below the native environment's limit on a
+//! core's number for the polling thread, as the `header` target's first
+//! program does.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 #[expect(
     dead_code,
-    reason = "the case reads sources alone, so the helper's build of the library and its runs of a program stay unused"
+    reason = "the target places each program beside the library and runs it there, so the helper's own run of a program stays unused"
 )]
 mod shipped;
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Output};
+use std::sync::OnceLock;
+
+/// The words each program compiles and links under: C11, pedantic, each
+/// warning an error, optimized as the pair's build is, and a run path of
+/// the directory of the program's own file.
+const BUILD: [&str; 7] = [
+    "-std=c11",
+    "-pedantic",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-O2",
+    "-Wl,-rpath,$ORIGIN",
+];
+
+/// Compiles `native/<name>.c` against the header with `link`'s words and
+/// places the program beside the shipped library, under `name`. The
+/// compiler writes a name of this process's own, which one rename then puts
+/// in place, so a test process that runs the program meanwhile keeps the
+/// file it started.
+fn built(name: &str, link: &[&str]) -> PathBuf {
+    let library = shipped::library();
+    let directory = library.parent().expect("the library has a directory");
+    let (staged, placed) = (
+        directory.join(format!("{name}.{}", process::id())),
+        directory.join(name),
+    );
+    let mut compile = Command::new("cc");
+    compile
+        .args(BUILD)
+        .arg("-I")
+        .arg(shipped::crate_dir().join("include"));
+    compile.arg(shipped::crate_dir().join(format!("native/{name}.c")));
+    shipped::output(
+        compile
+            .arg("-o")
+            .arg(&staged)
+            .arg("-L")
+            .arg(directory)
+            .args(link),
+    );
+    fs::rename(&staged, &placed).expect("the program is put in place");
+    placed
+}
+
+/// The reload host, which names no library at link time, built once for
+/// the test process.
+fn reload() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| built("c_reload", &["-ldl"]))
+}
+
+/// What `program` did with `words`, started with an empty environment, so
+/// with no library path but its own run path and no notify socket: its
+/// status, its standard output and its error stream.
+fn ran(program: &Path, words: &[String]) -> (Option<i32>, String, String) {
+    let run = Command::new(program).args(words).env_clear().output();
+    let run: Output = run.unwrap_or_else(|error| panic!("{program:?} did not start: {error}"));
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (run.status.code(), text(&run.stdout), text(&run.stderr))
+}
+
+/// The names `directory` holds.
+fn entries(directory: &Path) -> Vec<String> {
+    let listed = fs::read_dir(directory).expect("the directory is listed");
+    let name = |entry: std::io::Result<fs::DirEntry>| entry.expect("an entry is read").file_name();
+    listed
+        .map(|entry| name(entry).to_string_lossy().into_owned())
+        .collect()
+}
+
+/// A whole command line of `serve`, with the three paths a scene gives in
+/// the places of `STATE`, `MAPPINGS` and `KEY`: the values of the `header`
+/// target's first program, whose record passes every check a start makes
+/// ahead of a native step.
+const WORDS: &str = "serve --state STATE --mappings MAPPINGS --peer 10.0.2.7:9000 --shard 1 --principal 7 --endpoint 1 --key-file KEY --slots 64 --idle-sleep-us 0 --pool read-response:1x16384 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused";
+
+/// A directory of a case's own with what a start's words name in it: a
+/// state directory, a key file of principal 7 that is closed to its group
+/// and to others, and a mappings file that does not stand.
+struct Scene {
+    own: PathBuf,
+    state: PathBuf,
+    key: PathBuf,
+}
+
+impl Scene {
+    fn made() -> Self {
+        let own = shipped::own_dir("c_client");
+        let (state, key) = (own.join("state"), own.join("key"));
+        fs::create_dir(&state).expect("the state directory is made");
+        keyed(&key, &format!("7={}\n", "5a".repeat(32)), 0o600);
+        Self { own, state, key }
+    }
+
+    /// [`WORDS`] with `key` as the key file.
+    fn words(&self, key: &Path) -> Vec<String> {
+        let path = |path: &Path| path.to_str().expect("the path is text").to_owned();
+        let named = |word: &str| match word {
+            "STATE" => path(&self.state),
+            "MAPPINGS" => path(&self.own.join("bind/mappings")),
+            "KEY" => path(key),
+            word => word.to_owned(),
+        };
+        WORDS.split(' ').map(named).collect()
+    }
+
+    /// The case's directory goes once its checks passed.
+    fn removed(self) {
+        fs::remove_dir_all(&self.own).expect("the case's directory is removed");
+    }
+}
+
+/// Writes `text` as a key file at `path` with `mode`.
+fn keyed(path: &Path, text: &str, mode: u32) {
+    fs::write(path, text).expect("the key file is written");
+    let mode = fs::Permissions::from_mode(mode);
+    fs::set_permissions(path, mode).expect("the key file's mode is set");
+}
+
+/// The number the header states for `name`, as its one `#define` line
+/// gives it.
+fn header_number(name: &str) -> String {
+    let header = shipped::crate_dir().join("include/kestrike.h");
+    let header = fs::read_to_string(header).expect("the header is read");
+    let define = format!("#define {name} ");
+    let mut numbers = header.lines().filter_map(|line| line.strip_prefix(&define));
+    match (numbers.next(), numbers.next()) {
+        (Some(number), None) => number.trim().to_owned(),
+        _ => panic!("the header defines {name} on no line or on several"),
+    }
+}
 
 /// The values the programs state again in C, one a line: the Rust source
 /// that declares the value, below the cache crate's `src`, its declaration
@@ -44,9 +198,137 @@ native/hosted/words.rs :: pub(crate) const BODY_CAP: u32 = 1 << 18; :: c_words.h
 /// them as cases the target must hold.
 mod program {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::process::Command;
 
-    use super::{STATED, shipped};
+    use super::{STATED, Scene, entries, header_number, keyed, ran, reload, shipped, symlink};
+
+    /// The reload host compiles as C11 with warnings as errors against the
+    /// one header and stands beside the shipped library with the run path
+    /// `$ORIGIN`. It needs no library: it loads the one beside it through
+    /// `dlopen`, which the case of a whole line shows.
+    #[test]
+    fn the_programs_build_from_the_one_header_and_stand_beside_the_library_they_load() {
+        let program = reload();
+        assert_eq!(program.parent(), shipped::library().parent());
+        let mut read = Command::new("readelf");
+        let dynamic = shipped::output(read.arg("-d").arg(program).env("LC_ALL", "C"));
+        let entry = |tag: &str, value: &str| {
+            let named = |line: &&str| line.contains(tag) && line.contains(value);
+            dynamic.lines().filter(named).count()
+        };
+        assert_eq!(entry("PATH)", "[$ORIGIN]"), 1, "the run path of: {dynamic}");
+        let needs = entry("(NEEDED)", "[libkestrike_c.so]");
+        assert_eq!(needs, 0, "the library in: {dynamic}");
+    }
+
+    /// A line the program refuses ends it at status 2 with its usage line
+    /// on the error stream, nothing on standard output and the state
+    /// directory as it stood, with no start attempted: a first word that
+    /// names no step, alone and ahead of a whole line's words, a word
+    /// outside the table, a word left out, a word with no value, a word
+    /// given twice, and words behind `--`. Each line of `serve` is a whole
+    /// line with that one defect, and the whole line reaches the start,
+    /// which answers at status 1: a program that let the defect through
+    /// would end there.
+    #[test]
+    fn a_refused_line_ends_at_status_2_with_the_usage_line_and_no_effect() {
+        let scene = Scene::made();
+        let whole = scene.words(&scene.key);
+        let with = |more: &str| {
+            let more = more.split(' ').map(str::to_owned);
+            whole.iter().cloned().chain(more).collect::<Vec<_>>()
+        };
+        let shard = whole.iter().position(|word| word == "--shard");
+        let shard = shard.expect("the whole line names its shard");
+        let without = [&whole[..shard], &whole[shard + 2..]].concat();
+        let unnamed = [&["nonsense".to_owned()], &whole[1..]].concat();
+        let lines = [
+            vec!["nonsense".to_owned()],
+            unnamed,
+            with("--verbose 1"),
+            without,
+            with("--shard"),
+            with("--shard 2"),
+            with("-- true"),
+        ];
+        for line in &lines {
+            let (status, out, err) = ran(reload(), line);
+            let usage = "usage: c_reload serve --state <dir> --mappings ";
+            assert!(err.starts_with(usage), "{line:?}: {err}");
+            assert_eq!((status, out.as_str()), (Some(2), ""), "{line:?}");
+            assert_eq!(entries(&scene.state), [""; 0], "{line:?}");
+        }
+        scene.removed();
+    }
+
+    /// A whole command line whose mappings file does not stand reaches the
+    /// library's start, which answers with the header's number for the
+    /// mappings ahead of any native step: the record the words build passed
+    /// every check a start makes of it. The reload host reads the number
+    /// through its first load and again through its second, and asks no
+    /// stop.
+    #[test]
+    fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
+        let scene = Scene::made();
+        let words = scene.words(&scene.key);
+        let mappings = header_number("KESTRIKE_START_CONFIG_MAPPINGS");
+        let line =
+            format!("RELOAD first={mappings} reload=ok second={mappings} stop=none held=none\n");
+        assert_eq!(ran(reload(), &words), (Some(1), line, String::new()));
+        assert_eq!(entries(&scene.state), [""; 0]);
+        scene.removed();
+    }
+
+    /// The key file is held to its rule ahead of any effect: each state
+    /// below ends the reload host at 1 with the rule's reason and no start
+    /// asked, where the same line with the scene's own key file reaches the
+    /// start. The states: a file open to its group, a directory above the
+    /// file that its group can write, a link above the file, a link at the
+    /// file's own name, a path of a proc file system, another principal's
+    /// line, a second line, and a key of 62 digits. The two owners' clauses
+    /// take a second user, which no case has: another user's file, and an
+    /// owner that reads as the kernel's overflow user ID.
+    #[test]
+    fn the_key_file_is_refused_in_each_state_of_its_rule_ahead_of_any_start() {
+        let scene = Scene::made();
+        let at = |name: &str| scene.own.join(name);
+        let key = format!("7={}\n", "5a".repeat(32));
+        keyed(&at("open"), &key, 0o640);
+        fs::create_dir(at("wide")).expect("the directory is made");
+        keyed(&at("wide/key"), &key, 0o600);
+        fs::set_permissions(at("wide"), fs::Permissions::from_mode(0o770)).expect("its mode");
+        keyed(&at("state/key"), &key, 0o600);
+        symlink(&scene.state, at("linked")).expect("the link above the file is made");
+        symlink(&scene.key, at("link")).expect("the link at the file's name is made");
+        keyed(&at("other"), &format!("8={}\n", "5a".repeat(32)), 0o600);
+        keyed(&at("two"), &format!("{key}{key}"), 0o600);
+        keyed(&at("short"), &format!("7={}\n", "5a".repeat(31)), 0o600);
+        let mode = "a mode of its path is open to another user";
+        let link = "an entry of its path does not stand, or is a link or of another kind";
+        let line = "it does not hold the one line of the words' principal";
+        let states = [
+            (at("open"), mode),
+            (at("wide/key"), mode),
+            (at("linked/key"), link),
+            (at("link"), link),
+            (
+                PathBuf::from("/proc/self/status"),
+                "its path reads a proc file system",
+            ),
+            (at("other"), line),
+            (at("two"), line),
+            (at("short"), line),
+        ];
+        for (path, reason) in states {
+            let said = format!("c_reload: --key-file: {reason}\n");
+            let run = ran(reload(), &scene.words(&path));
+            assert_eq!(run, (Some(1), String::new(), said), "{path:?}");
+        }
+        fs::remove_file(at("state/key")).expect("the key in the state directory goes");
+        scene.removed();
+    }
 
     /// Each value of [`STATED`] stands once in its Rust source, as the
     /// whole line the table states, and once in its C source, as the whole
