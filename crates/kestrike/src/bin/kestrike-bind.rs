@@ -713,11 +713,22 @@ fn unverifiable(what: &str) -> Option<String> {
             "the tool could not show, from the mount table and the namespace files of /proc, \
              that its thread runs in its process's network namespace"
         }
-        "ip" | "flags" | "mtu" | "addresses" | "name" | "route" | "ipv6_route" | "class/net"
+        "name" => {
+            "the host's uevent counter could not be read as a number, or moved while the tool \
+             read the interface's network state, as an event of any device of the host moves it"
+        }
+        "ip" | "flags" | "mtu" | "addresses" | "route" | "ipv6_route" | "class/net"
         | "neighbors" => {
+            let changed = match what {
+                "flags" | "mtu" => "",
+                _ => {
+                    ", or the host's devices or tables changed during the read, which left \
+                     what it read unconfirmed"
+                }
+            };
             return Some(format!(
                 "the tool could not read the part of the interface's network state that the \
-                 word {what} names, or read it in a form it does not take"
+                 word {what} names, or read it in a form it does not take{changed}"
             ));
         }
         _ => return None,
@@ -3407,7 +3418,7 @@ mod tests {
         let (eni, release) = (eni_request(), release_request(&[]));
         let escalate = "kestrike-bind: remedy: escalate with this output to the owner of the \
                         host's bindings";
-        let stated: [(&str, &str); 10] = [
+        let stated: [(&str, &str); 11] = [
             ("master", "a port of a bond, a bridge or a VRF"),
             ("upper", "stacked on the interface"),
             (
@@ -3427,32 +3438,42 @@ mod tests {
                 "network",
                 "its thread runs in its process's network namespace",
             ),
+            (
+                "name",
+                "uevent counter could not be read as a number, or moved while the tool read",
+            ),
         ];
+        let unread =
+            "the tool could not read the part of the interface's network state that the word";
+        let changed = "changed during the read";
         let read = [
-            "ip",
-            "flags",
-            "mtu",
-            "addresses",
-            "name",
-            "route",
-            "ipv6_route",
-            "class/net",
-            "neighbors",
+            ("flags", false),
+            ("mtu", false),
+            ("ip", true),
+            ("addresses", true),
+            ("route", true),
+            ("ipv6_route", true),
+            ("class/net", true),
+            ("neighbors", true),
         ];
         let conditions = (stated
             .iter()
-            .map(|(word, text)| (*word, (*text).to_owned())))
-        .chain(read.map(|word| {
-            let text = format!("the tool could not read the part of the interface's network state that the word {word} names");
-            (word, text)
-        }));
+            .map(|(word, text)| (*word, (*text).to_owned(), None)))
+        .chain(read.map(|(word, change)| (word, format!("{unread} {word} names"), Some(change))));
         let mut held = std::collections::BTreeSet::from(["routes".to_owned(), "rules".to_owned()]);
-        for (word, condition) in conditions {
+        for (word, condition, change) in conditions {
             let error = BindError::Eni(EniError::Unverifiable(word));
             let first = format!("kestrike-bind: Eni(Unverifiable(\"{word}\"))");
             let lines = bind_lines(&error, &eni, None);
             assert_slip(&lines, &first, &[&condition], &[]);
             assert_eq!(lines[2], escalate, "{word}");
+            assert_eq!(
+                lines[1].contains(changed),
+                change == Some(true),
+                "{word}: {}",
+                lines[1]
+            );
+            assert_eq!(lines[1].contains(unread), change.is_some(), "{word}");
             let others = stated.iter().filter(|(other, _)| *other != word);
             for (other, text) in others {
                 assert!(
