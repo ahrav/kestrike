@@ -1065,31 +1065,34 @@ fn a_signal_to_the_tool_during_a_group_s_drain_gets_the_stop_s_code() {
             draining = state(leader) == Some(b'Z') && pauses(tool);
             draining || finished(member)
         });
-        let (running, log) = (runs(), case.logged());
+        let running = runs();
         assert!(
             draining,
-            "premise: the leader {leader} ended and the tool pauses between two scans: {log}"
+            "premise: the leader {leader} ended and the tool pauses between two scans: {}",
+            case.logged()
         );
         assert!(
             running,
-            "premise: the member {member} runs at the signal: {log}"
+            "premise: the member {member} runs at the signal: {}",
+            case.logged()
         );
         hold.signal(signal);
         let line = hold.line_within(PROMPT + Duration::from_secs(4));
-        let log = case.logged();
+        let gone = finished(member);
         assert_eq!(
             line,
             Some(format!("{code}\n")),
-            "the signal {signal} with {ignored:?} ignored: {log}"
+            "the signal {signal} with {ignored:?} ignored: {}",
+            case.logged()
         );
-        let gone = finished(member);
         assert!(
             gone,
-            "the member {member} outlives the tool's answer: {log}"
+            "the member {member} outlives the tool's answer: {}",
+            case.logged()
         );
         hold.stop();
         let exit = hold.exit_within(PROMPT).and_then(|status| status.code());
-        assert_eq!(exit, Some(code), "{log}");
+        assert_eq!(exit, Some(code), "{}", case.logged());
     }
 }
 
