@@ -605,25 +605,29 @@ impl Scope<'_> {
         let name = self.name();
         let line = self.line(Opened::Refused, code, self.read.get().copied(), fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
-        let removal = match self.offered.get() {
-            Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
-                let spared = self.spared.load(Ordering::Acquire);
-                let own = |bytes: &[u8]| {
-                    bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
-                };
-                let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
-                removed
-                    .err()
-                    .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
-            }
-            _ => None,
+        let offered = (self.offered.get()).filter(|_| !self.foreign.load(Ordering::Acquire));
+        let removal = offered.and_then(|(accepted, spare)| {
+            let spared = self.spared.load(Ordering::Acquire);
+            let own = |bytes: &[u8]| {
+                bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
+            };
+            let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
+            removed
+                .err()
+                .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
+        });
+        // With a line offered and `foreign` clear, `Ok(false)` establishes only that the link found an existing
+        // entry. The entry's publisher remains unknown.
+        let found = match offered {
+            Some(_) => format!("{name} holds an entry of no confirmed publication, which stays"),
+            None => stays.clone(),
         };
         match state::lodged(&self.dir, &name, line.as_bytes()) {
             Ok(true) => {
                 let (record, note) = self.stands(&line);
                 (record, joined(removal, note))
             }
-            Ok(false) => (Recorded::Unresolved, Some(removal.unwrap_or(stays))),
+            Ok(false) => (Recorded::Unresolved, Some(removal.unwrap_or(found))),
             Err(error) if state::replaced(&error) => {
                 (Recorded::Unresolved, joined(removal, Some(stays)))
             }

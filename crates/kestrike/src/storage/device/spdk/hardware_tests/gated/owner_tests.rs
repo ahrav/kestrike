@@ -3215,7 +3215,15 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
         let stays = "cell-open.1 holds another writer's entry, which stays";
         let ended = tenured.ended.as_deref().unwrap_or_default();
-        assert!(ended.contains(stays), "{label}");
+        let note = match row {
+            Arrives::AtTheStop
+            | Arrives::InsideTheRefusalInstall
+            | Arrives::SpareBytesAtTheStopBehindARefusedSpareLink => {
+                "cell-open.1 holds an entry of no confirmed publication, which stays"
+            }
+            _ => stays,
+        };
+        assert_eq!(ended, note, "{label}");
     }
 }
 
@@ -3280,6 +3288,12 @@ fn a_spare_linked_behind_a_failed_directory_sync_stays_at_the_open_record_s_name
     );
     assert_eq!(opens.load(Ordering::Acquire), 1, "{tenured:?}");
     assert_eq!(tenured.record, Recorded::Unresolved, "{tenured:?}");
+    let unconfirmed = "cell-open.1 holds an entry of no confirmed publication, which stays";
+    assert_eq!(
+        tenured.ended.as_deref(),
+        Some(unconfirmed),
+        "{tenured:?}: the refusal's note names no other writer for this writer's spare"
+    );
 }
 
 fn listed(dir: &Path) -> Vec<String> {
@@ -5744,7 +5758,7 @@ fn an_accepted_open_the_writer_s_cleanup_left_is_removed_ahead_of_the_refused_li
                 assert!(absent(&aside), "{label}");
             }
             Behind::RewrittenInPlaceAtTheTake => {
-                let stays = "cell-open.1 holds another writer's entry, which stays";
+                let stays = "cell-open.1 holds an entry of no confirmed publication, which stays";
                 assert_eq!(
                     (tenured.record, ended),
                     (Recorded::Unresolved, Some(stays)),
