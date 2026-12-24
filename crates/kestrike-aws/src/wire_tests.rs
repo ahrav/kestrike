@@ -762,6 +762,63 @@ fn a_peer_that_shares_no_cipher_suite_ends_the_handshake_with_its_alerts_code() 
     );
 }
 
+/// The peer waits for client bytes before closing its sending side, so
+/// the client reads the end of the stream.
+#[test]
+fn a_peer_that_closes_during_the_handshake_reports_the_handshakes_io_kind() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || {
+        let mut stream = accept_one(&listener).unwrap();
+        let read = stream.read(&mut [0; 4096]).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        read
+    });
+    let (outcome, _) = send_to(&Https::new(), &address.to_string(), Duration::from_secs(2));
+    assert_eq!(
+        outcome,
+        Err(Lost {
+            at: LostAt::Connect,
+            step: Some(Step::Handshake),
+            kind: io::ErrorKind::UnexpectedEof
+        })
+    );
+    assert!(peer.join().unwrap() > 0);
+}
+
+#[test]
+fn a_trusted_peer_that_closes_behind_the_whole_request_reports_exchange_with_no_step() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || {
+        let mut stream = accept_one(&listener).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut session = rustls::ServerConnection::new(untrusted_config()).unwrap();
+        let mut tls = rustls::Stream::new(&mut session, &mut stream);
+        let (mut request, mut byte) = (Vec::new(), [0]);
+        while !request.ends_with(b"\r\n\r\n{}") && matches!(tls.read(&mut byte), Ok(1)) {
+            request.push(byte[0]);
+        }
+        request
+    });
+    let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+    let wire = Https::build(true, Lookup::default(), anchor);
+    let (outcome, _) = send_to(&wire, &address.to_string(), Duration::from_secs(2));
+    assert_eq!(
+        outcome,
+        Err(Lost {
+            at: LostAt::Exchange,
+            step: None,
+            kind: io::ErrorKind::UnexpectedEof
+        })
+    );
+    let request = peer.join().unwrap();
+    assert!(request.ends_with(b"\r\n\r\n{}"), "{request:?}");
+}
+
 static REFUSED_LOOKUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn refused_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
