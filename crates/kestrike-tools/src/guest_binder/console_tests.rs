@@ -2,8 +2,9 @@ use std::cell::Cell;
 
 use super::console::{first_ready, one_exit, over_bound};
 use super::{
-    Kind, PASSING, REPORT_BOUND, REPORTS, console_entries, console_exit, console_ready,
-    console_summary, namespace_gaps, namespace_ids, ordered, overflowed, passing_summary,
+    Kind, LINE_CHARS, PASSING, REPORT_BOUND, REPORTS, console_entries, console_exit, console_lines,
+    console_ready, console_summary, namespace_gaps, namespace_ids, ordered, over_lines, overflowed,
+    passing_summary,
 };
 use crate::json;
 use crate::text::Text;
@@ -273,4 +274,21 @@ fn a_namespace_mismatch_lists_32_reports_and_counts_the_rest() {
     mixed.extend(strays(33));
     mixed.push("claimed".to_owned());
     assert_eq!(namespace_gaps(&mixed, &ids), got(32, " and 1 more"));
+}
+
+/// `over_lines` holds from one line past 1,048,576 on. It counts the lines of `console_lines`, a
+/// line cut at its character bound among them, and asks the allocator for no byte.
+#[test]
+fn over_lines_holds_one_line_past_the_bound_and_keeps_no_line() {
+    const LINES: usize = 1_048_576;
+    let counted = |text: &str| crate::heap::asked(|| over_lines(text));
+    let at = "\n".repeat(LINES);
+    assert_eq!(console_lines(&at).len(), LINES);
+    assert_eq!(counted(&at), (false, 0));
+    assert_eq!(counted(&format!("{at}x")), (true, 0));
+    let cut = |feeds: usize| format!("{}{}", "x".repeat(2 * LINE_CHARS), "\n".repeat(feeds));
+    assert_eq!(console_lines(&cut(LINES - 2)).len(), LINES);
+    assert_eq!(counted(&cut(LINES - 2)), (false, 0));
+    assert_eq!(counted(&cut(LINES - 1)), (true, 0));
+    assert_eq!(counted(""), (false, 0));
 }

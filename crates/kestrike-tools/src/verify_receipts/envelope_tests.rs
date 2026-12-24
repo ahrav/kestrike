@@ -1390,6 +1390,39 @@ fn a_console_at_its_bound_is_refused_with_no_line_table_built() {
     assert_eq!(built.get(), 1);
 }
 
+/// A log of line feeds one character short of its character bound holds 67,108,863 lines. The
+/// line bound refuses it with no line table built. An honest log padded to 1,048,576 lines is
+/// judged from one table, and one line more is refused by the bound.
+#[test]
+fn a_console_past_its_line_bound_is_refused_with_no_line_table_built() {
+    const LINES: usize = 1_048_576;
+    let receipt = planted(QEMU, &[]);
+    let ids = namespace_ids(&parsed(INVENTORY)).expect("the inventory names its members");
+    let built = Cell::new(0_usize);
+    let gaps = |console: &str| -> Vec<String> {
+        let table = |log| {
+            built.set(built.get() + 1);
+            console_lines(log)
+        };
+        let gaps = console_gaps_with(&receipt, console, &ids, table);
+        let gaps = gaps.expect("the console is judged");
+        gaps.iter().map(ToString::to_string).collect()
+    };
+    let over = ["the log holds more than 1048576 lines"];
+    let flooded = format!("{HEADER}{}", "\n".repeat(CONSOLE_BYTES - 1));
+    assert_eq!(gaps(&flooded), over);
+    assert_eq!(built.get(), 0);
+
+    let honest = console(READY, &recorded_reports(), PASSED, &["0"]);
+    let held = console_lines(&honest[HEADER.len()..]).len();
+    let padded = |lines: usize| format!("{honest}{}", "\n".repeat(lines - held));
+    assert_eq!(console_lines(&padded(LINES)[HEADER.len()..]).len(), LINES);
+    assert_eq!(gaps(&padded(LINES)), [""; 0]);
+    assert_eq!(built.get(), 1);
+    assert_eq!(gaps(&padded(LINES + 1)), over);
+    assert_eq!(built.get(), 1);
+}
+
 /// The mismatch gap lists 32 of a console's namespace reports and counts the rest. A console of
 /// 100 reports near the line's length, each character one that the reason's JSON text writes in
 /// twelve bytes, gives a reason inside the 64 MiB a judging child may reply.
