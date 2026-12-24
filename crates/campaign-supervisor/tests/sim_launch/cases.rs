@@ -3185,7 +3185,8 @@ pub(crate) fn triage_output_paths_admit_printable_ascii_before_workers() {
     ];
     let ended = case.ended(self::output(case.command(&args)));
     ended.class(2, "rejected");
-    assert!(ended.reason().contains("Ancestor"), "{}", ended.reason());
+    let ancestor = "is writable by group or others without the sticky bit";
+    assert!(ended.reason().contains(ancestor), "{}", ended.reason());
     assert!(case.calls().is_empty());
     assert!(!target.exists());
 
@@ -3201,7 +3202,8 @@ pub(crate) fn triage_output_paths_admit_printable_ascii_before_workers() {
     ];
     let ended = case.ended(self::output(case.command(&args)));
     ended.class(2, "rejected");
-    assert!(ended.reason().contains("Filesystem"), "{}", ended.reason());
+    let filesystem = "it lies on a proc filesystem, and the store takes ext4 or xfs";
+    assert!(ended.reason().ends_with(filesystem), "{}", ended.reason());
     assert!(case.calls().is_empty());
     assert!(!target.exists());
 
@@ -4418,7 +4420,11 @@ pub(crate) fn default_acls_preserve_private_worker_evidence_and_refuse_external_
         "acl-refused",
     )));
     refused.class(2, "rejected");
-    assert!(refused.reason().contains("DefaultAcl"));
+    assert!(
+        refused.reason().contains("carries a default ACL"),
+        "{}",
+        refused.reason()
+    );
     assert_eq!(case.calls(), calls);
     assert!(!case.dir.join("reduction").exists());
     assert_eq!(acl(&case.dir), before);
