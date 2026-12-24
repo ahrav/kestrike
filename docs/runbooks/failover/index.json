@@ -504,6 +504,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -1194,6 +1199,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -1403,6 +1413,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
      "sha256": null
     },
     {
@@ -2707,6 +2722,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -2919,6 +2939,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -3128,6 +3153,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
      "sha256": null
     },
     {
