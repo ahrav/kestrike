@@ -908,29 +908,33 @@ static int64_t counted(uint64_t kilobytes, char *text)
 
 /*
  * Publishes `pairs`, a record's pairs a space apart, as the entry `name` of
- * the state directory `state`, one pair a line: staged under the name's
- * `.tmp`, an entry removed and then made anew so that no entry another left
- * there is written through, synced and renamed, and the directory synced.
- * Returns whether the record stands.
+ * the state directory `state`, one pair a line: staged under one name of this
+ * program's own, an entry removed and then made anew so that no entry another
+ * left there is written through, synced and renamed, and the directory
+ * synced. Returns whether the record stands: a staged entry is not left
+ * behind a failure, nor a record whose directory did not sync.
  */
 static int recorded(int state, const char *name, const char *pairs)
 {
-	char staged[16], text[RECORD];
+	static const char staged[] = "c_client.tmp";
+	char text[RECORD];
 	size_t length = strlen(pairs), at;
 	int file, written;
 
 	for (at = 0; at < length; at++)
 		text[at] = pairs[at] == ' ' ? '\n' : pairs[at];
 	text[length++] = '\n';
-	snprintf(staged, sizeof staged, "%s.tmp", name);
 	if (unlinkat(state, staged, 0) != 0 && errno != ENOENT)
 		return 0;
 	file = openat(state, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (file < 0)
 		return 0;
 	written = write(file, text, length) == (ssize_t)length && fsync(file) == 0;
-	return close(file) == 0 && written && renameat(state, staged, state, name) == 0 &&
-	       fsync(state) == 0;
+	written = close(file) == 0 && written && renameat(state, staged, state, name) == 0;
+	if (written && fsync(state) == 0)
+		return 1;
+	(void)unlinkat(state, written ? name : staged, 0);
+	return 0;
 }
 
 /*
@@ -1136,7 +1140,7 @@ static int serve(struct start *start)
 	}
 	second = counted(kilobytes, counts[1]);
 	snprintf(pairs, sizeof pairs,
-		 "format=1 word=serve run=%s first=%s second=%s start_us=%" PRId64, run, counts[0],
+		 "format=c1 word=serve run=%s first=%s second=%s start_us=%" PRId64, run, counts[0],
 		 counts[1], took);
 	/*
 	 * Ready is reported in this order: the handle, the record, the listen,
@@ -1164,7 +1168,7 @@ static int serve(struct start *start)
 	ok = met(ready, strcmp(reason, "none") == 0, report.held_present != KESTRIKE_PRESENT, first,
 		 second, third);
 	snprintf(pairs, sizeof pairs,
-		 "format=1 word=serve run=%s ready=%s failed=%s held=%s first=%s second=%s third=%s ok=%s",
+		 "format=c1 word=serve run=%s ready=%s failed=%s held=%s first=%s second=%s third=%s ok=%s",
 		 run, ready ? "true" : "false", reason, held, counts[0], counts[1], counts[2],
 		 ok ? "true" : "false");
 	ok = recorded(state, "end", pairs) && ok;
@@ -1250,11 +1254,11 @@ static int stop(const char *path, char **words)
 	int ended = -1, ok = 0, whole;
 
 	whole = length > 0 &&
-		sscanf(ready, " format=1 word=serve run=%[^\n] first=%47[^\n] second=%47[^\n]"
+		sscanf(ready, " format=c1 word=serve run=%[^\n] first=%47[^\n] second=%47[^\n]"
 			      " start_us=%47[^\n]",
 		       run, pair[0], pair[1], pair[2]) == 4 &&
 		snprintf(again, sizeof again,
-			 "\nformat=1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
+			 "\nformat=c1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
 			 pair[0], pair[1], pair[2]) > 0 &&
 		strcmp(again, ready) == 0;
 	if (posix_spawnp(&child, words[0], NULL, NULL, words, environ) != 0 ||
@@ -1283,11 +1287,11 @@ static int stop(const char *path, char **words)
 		(void)poll(NULL, 0, TURN_MS);
 	}
 	whole = record_read(state, "end", end) > 0 &&
-		sscanf(end, " format=1 word=serve run=%[^\n] ready=%47[^\n] failed=%47[^\n]"
+		sscanf(end, " format=c1 word=serve run=%[^\n] ready=%47[^\n] failed=%47[^\n]"
 			    " held=%47[^\n] first=%47[^\n] second=%47[^\n] third=%47[^\n] ok=%47[^\n]",
 		       theirs, pair[0], pair[1], pair[2], pair[3], pair[4], pair[5], pair[6]) == 8 &&
 		snprintf(again, sizeof again,
-			 "\nformat=1\nword=serve\nrun=%s\nready=%s\nfailed=%s\nheld=%s\nfirst=%s\n"
+			 "\nformat=c1\nword=serve\nrun=%s\nready=%s\nfailed=%s\nheld=%s\nfirst=%s\n"
 			 "second=%s\nthird=%s\nok=%s\n",
 			 theirs, pair[0], pair[1], pair[2], pair[3], pair[4], pair[5], pair[6]) > 0 &&
 		strcmp(again, end) == 0;

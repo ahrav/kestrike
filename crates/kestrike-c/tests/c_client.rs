@@ -496,7 +496,8 @@ mod program {
     /// record that stood ahead of the words, a record of another run, a
     /// stage held, a first count of one page more than the host's, a
     /// record that is not the writer's (cut ahead of its last line feed, a
-    /// pair given twice, a pair left out, a verdict that its own rule does
+    /// pair given twice, a pair left out, another format, the hosted
+    /// program's among them, a verdict that its own rule does
     /// not give again), one its group can write, no record, a `ready`
     /// record cut ahead of its last line feed, and a state directory on a
     /// file system outside the rule of owner's list. Where the host's count
@@ -523,10 +524,10 @@ mod program {
             let counts =
                 format!("first={size}:{first}\nsecond={size}:{second}\nthird={size}:{first}");
             let facts = format!("run={run}\nready=true\nfailed=none\nheld={held}\n{counts}");
-            format!("format=1\nword=serve\n{facts}\nok={verdict}\n")
+            format!("format=c1\nword=serve\n{facts}\nok={verdict}\n")
         };
         let counts = format!("first={size}:{first}\nsecond={size}:{}", first - 1);
-        let ready = format!("format=1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
+        let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
         fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
         let stop = |script: &str| {
             let words = ["stop", "--state", state, "--", "/bin/sh", "-c", script];
@@ -575,6 +576,7 @@ mod program {
             whole.trim_end().to_owned(),
             whole.replace("held=none\n", "held=none\nheld=none\n"),
             whole.replace("failed=none\n", ""),
+            whole.replace("format=c1", "format=1"),
             record("a", "none", first, first, "true"),
             record("a", "3", first, first - 1, "true"),
             record("a", "none", first, first - 1, "false"),
