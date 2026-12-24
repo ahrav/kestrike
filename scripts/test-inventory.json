@@ -2512,6 +2512,7 @@
             "failover::zone_loop::tests::successor::a_zone_with_no_other_host_reads_standby_silent_and_keeps_its_standby_named",
             "failover::zone_loop::tests::successor::an_enrolled_successor_that_seals_no_wait_entry_holds_no_in_flight_unit",
             "failover::zone_loop::tests::successor::an_entry_that_returns_behind_the_reservation_leaves_the_successor_s_enrollment_standing",
+            "failover::zone_loop::tests::successor::an_entry_that_returns_beside_a_successor_whose_process_is_stopped_keeps_the_standby_named",
             "failover::zone_loop::tests::successor::an_owner_lost_inside_the_bound_or_behind_it_moves_no_slot_and_the_takeover_completes",
             "failover::zone_loop::tests::successor::an_unhealthy_owner_beside_a_standby_with_no_wait_entry_moves_no_slot_and_the_takeover_commits",
             "failover::zone_loop::tests::successor::the_operator_hold_withholds_a_silent_standby_s_successor_until_it_clears",

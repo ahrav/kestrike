@@ -50,6 +50,7 @@ pub(crate) struct Run {
     enrolled: (u32, Pair),
     since_us: u64,
     stood_us: u64,
+    silenced: bool,
 }
 
 #[cfg(test)]
@@ -152,6 +153,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let run = run.filter(|run| now_us.saturating_sub(run.stood_us) <= fresh_us);
             let since_us = run.map_or(now_us, |run| run.since_us);
+            let waited = self.reports.waited(standby, held.shard, volume);
+            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
+            let past = taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us;
             let stood = Run {
                 owner: holder,
                 standby,
@@ -159,14 +163,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 enrolled,
                 since_us,
                 stood_us: now_us,
+                silenced: past || run.is_some_and(|run| run.silenced),
             };
             runs.insert(held.shard, stood);
-            let waited = self.reports.waited(standby, held.shard, volume);
-            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
-            if taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us {
+            if past {
                 silent.insert(held.shard);
             }
         }
         silent
+    }
+
+    pub(super) fn silenced(&self) -> BTreeSet<Shard> {
+        let silenced = (self.survey.named.iter()).filter(|(_, run)| run.silenced);
+        silenced.map(|(shard, _)| *shard).collect()
     }
 }

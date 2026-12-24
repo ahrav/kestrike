@@ -514,6 +514,7 @@ pub struct Context<'a> {
     /// The shards whose named standby no accepted report shows waiting inside the bound (SILENT-STANDBY,
     /// `ZoneLoop::silent`).
     pub silent: &'a BTreeSet<Shard>,
+    pub silenced: &'a BTreeSet<Shard>,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
     /// census.
@@ -904,6 +905,7 @@ struct Zone<'a> {
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     silent: &'a BTreeSet<Shard>,
+    silenced: &'a BTreeSet<Shard>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
     unissued: &'a Unissued,
@@ -978,6 +980,7 @@ impl<'a> Zone<'a> {
             stuck: context.stuck,
             overdue: context.overdue,
             silent: context.silent,
+            silenced: context.silenced,
             units: context.units,
             withheld: context.withheld,
             unissued: context.unissued,
@@ -1154,8 +1157,6 @@ impl<'a> Zone<'a> {
         (record.standby).filter(|_| self.silent.contains(&record.shard))
     }
 
-    /// SILENT-STANDBY: whether `host` may take the shard's standby role: beside a silent standby, a host whose
-    /// pair is enrolled on the active volume may only while its held report holds its own wait entry.
     fn waits(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
         let wait = |entry: &VolumeEntry| {
@@ -1170,7 +1171,8 @@ impl<'a> Zone<'a> {
             entries(named).iter().any(named_wait)
         };
         let displaces = (record.standby).is_some_and(|named| {
-            named != host && self.verdict(named) == HostEvidence::Live && !waiting(named)
+            let unproven = !waiting(named) || self.silenced.contains(&record.shard);
+            named != host && self.verdict(named) == HostEvidence::Live && unproven
         });
         !displaces || records.active.enrolled(host).is_none() || entries(host).iter().any(wait)
     }
@@ -3418,6 +3420,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let silent = self.silent(&observation, now_us);
+        let silenced = self.silenced();
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
         let config = self.bounds.config();
@@ -3470,6 +3473,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stuck: &stuck,
             overdue: &overdue,
             silent: &silent,
+            silenced: &silenced,
             units: &memory.units,
             withheld: &withheld,
             unissued: &self.unissued,
