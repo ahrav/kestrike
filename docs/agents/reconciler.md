@@ -204,6 +204,15 @@ that volume's record. The restart read and the lookups of
 consistent `GetItem` with a deadline of 1 s
 (`crates/kestrike-aws/src/config.rs`), sent once.
 
+Each AWS client resolves its endpoint's name through the host's resolver
+and keeps the answer for 5 s (`IDLE_AGE` in
+`crates/kestrike-aws/src/wire.rs`), the age to which it reuses a
+connection. The store client and each of the two EC2 listing clients
+therefore make one name lookup in a tick whose reads end within 5 s, and
+one more for each further 5 s of reads. A lookup that fails or returns no
+address leaves no answer, and a connect or a TLS handshake that fails ends
+the kept one, so the next read asks the resolver again.
+
 A tick reads its shards once round the directory's list and, while the
 directory lists the same shards, starts one shard on from the start of the
 tick before it: the first tick of a run

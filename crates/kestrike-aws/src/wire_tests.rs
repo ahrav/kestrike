@@ -615,6 +615,99 @@ fn a_named_host_resolves_through_the_system_resolver() {
     assert_eq!(server.served.requests(), 1);
 }
 
+fn loopback_at(target: &str) -> io::Result<Vec<SocketAddr>> {
+    let port = target
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+}
+
+fn kept_open() -> crate::loopback::Server {
+    serve(|_| Answer::Keep(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()))
+}
+
+const TICK_READS: usize = 129;
+
+static TICK_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn tick_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
+    TICK_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+    loopback_at(target)
+}
+
+#[test]
+fn the_reads_of_a_tick_make_one_lookup_and_a_read_past_the_idle_age_one_more() {
+    let server = kept_open();
+    let host = format!("store.invalid:{}", server.address.port());
+    let wire = Https::resolving(tick_lookup);
+    let began = Instant::now();
+    for _ in 0..TICK_READS {
+        let (outcome, _) = send_to(&wire, &host, Duration::from_secs(1));
+        assert_eq!(outcome.unwrap().status, 200);
+    }
+    let tick = began.elapsed();
+    assert!(tick < IDLE_AGE, "the tick's reads took {tick:?}");
+    assert_eq!(TICK_LOOKUPS.load(Ordering::SeqCst), 1);
+    assert_eq!(server.served.requests(), TICK_READS);
+    thread::sleep(IDLE_AGE + Duration::from_millis(300));
+    let (outcome, _) = send_to(&wire, &host, Duration::from_secs(1));
+    assert_eq!(outcome.unwrap().status, 200);
+    assert_eq!(TICK_LOOKUPS.load(Ordering::SeqCst), 2);
+    assert_eq!(server.served.requests(), TICK_READS + 1);
+}
+
+static NAMED_LOOKUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn named_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
+    NAMED_LOOKUPS.lock().unwrap().push(target.to_owned());
+    loopback_at(target)
+}
+
+#[test]
+fn a_kept_answer_serves_the_host_and_port_it_was_resolved_for() {
+    let (first, second) = (kept_open(), kept_open());
+    let name = |host: &str, server: &crate::loopback::Server| {
+        format!("{host}.invalid:{}", server.address.port())
+    };
+    let (first_name, second_name) = (name("first", &first), name("second", &second));
+    let wire = Https::resolving(named_lookup);
+    for host in [&first_name, &first_name, &second_name, &second_name] {
+        let (outcome, _) = send_to(&wire, host, Duration::from_secs(1));
+        assert_eq!(outcome.unwrap().status, 200);
+    }
+    assert_eq!(
+        *NAMED_LOOKUPS.lock().unwrap(),
+        [first_name.clone(), second_name.clone()]
+    );
+    assert_eq!(first.served.requests(), 2);
+    assert_eq!(second.served.requests(), 2);
+}
+
+static MOVED_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn moved_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
+    match MOVED_LOOKUPS.fetch_add(1, Ordering::SeqCst) {
+        0 => Ok(vec![refused()]),
+        _ => loopback_at(target),
+    }
+}
+
+/// A failed connect invalidates the kept answer. The next send resolves
+/// the target again.
+#[test]
+fn a_connect_that_fails_ends_the_kept_answer() {
+    let server = kept_open();
+    let host = format!("moved.invalid:{}", server.address.port());
+    let wire = Https::resolving(moved_lookup);
+    let (outcome, _) = send_to(&wire, &host, Duration::from_secs(1));
+    assert_eq!(outcome.unwrap_err().kind, io::ErrorKind::ConnectionRefused);
+    let (outcome, _) = send_to(&wire, &host, Duration::from_secs(1));
+    assert_eq!(outcome.unwrap().status, 200);
+    assert_eq!(MOVED_LOOKUPS.load(Ordering::SeqCst), 2);
+    assert_eq!(server.served.requests(), 1);
+}
+
 fn failed_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
     Err(io::ErrorKind::HostUnreachable.into())
 }
@@ -812,10 +905,11 @@ impl Connector<()> for Expired {
 #[test]
 fn a_connect_with_no_time_left_opens_no_connection() {
     let server = serve(|_| Answer::Reply(reply("200 OK", b"")));
+    let lookup = Lookup::default();
     let agent = Agent::with_parts(
         Agent::config_builder().build(),
-        Expired(Dial::default()),
-        Lookup::default(),
+        Expired(lookup.dial()),
+        lookup,
     );
     let error = agent
         .post(format!("http://{}/", server.host()))

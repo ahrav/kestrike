@@ -17,7 +17,7 @@ use ureq::http::uri::Authority;
 use ureq::http::{Response, StatusCode, Version, header};
 
 use crate::config::MAX_DEADLINE;
-use crate::dial::{Dial, Lookup, is_unsent};
+use crate::dial::{Lookup, is_unsent};
 
 /// `IDLE_AGE` bounds the age at which a send still reuses an idle
 /// connection.
@@ -115,9 +115,6 @@ pub trait Wire {
 /// ureq gives each socket write of a body larger than the socket buffer
 /// the time left when the body write began.
 ///
-/// The agent resolves the host through `Lookup`, on one of its at most
-/// `LOOKUPS` helper threads, a send that reuses the idle connection
-/// included.
 /// Each new connection builds its own TLS client configuration and runs a
 /// full handshake.
 ///
@@ -155,7 +152,7 @@ impl Https {
             .max_idle_age(IDLE_AGE)
             .build();
         Self {
-            agent: Agent::with_parts(config, Dial::default(), lookup),
+            agent: Agent::with_parts(config, lookup.dial(), lookup),
             scheme: if https { "https" } else { "http" },
         }
     }

@@ -8,6 +8,7 @@ use std::fmt;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use kept_threads::Workers;
@@ -17,6 +18,8 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::{
     ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
 };
+
+use crate::wire::IDLE_AGE;
 
 pub(crate) const LOOKUPS: usize = 4;
 
@@ -40,11 +43,44 @@ pub(crate) fn is_unsent(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<Unsent>())
 }
 
+#[derive(Debug)]
+struct Answer {
+    target: String,
+    asked: Instant,
+    found: Vec<SocketAddr>,
+}
+
+/// `Lookup` and its `Dial` share a `Kept` so a failed connection clears
+/// the cached answer.
+#[derive(Debug, Default)]
+struct Kept(Mutex<Option<Answer>>);
+
+impl Kept {
+    fn fresh(&self, target: &str, now: Instant) -> Option<Vec<SocketAddr>> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.as_ref()
+            .filter(|answer| answer.target == target)
+            .filter(|answer| now.saturating_duration_since(answer.asked) < IDLE_AGE)
+            .map(|answer| answer.found.clone())
+    }
+
+    fn keep(&self, answer: Answer) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+    }
+
+    fn end(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 /// `Dial` opens a connection through ureq's default TCP and TLS chain. It
 /// returns an `Unsent` `TimedOut` error when no connect time is left, and
 /// marks each I/O or timeout error from the chain `Unsent`.
-#[derive(Debug, Default)]
-pub(crate) struct Dial(DefaultConnector);
+#[derive(Debug)]
+pub(crate) struct Dial {
+    chain: DefaultConnector,
+    kept: Arc<Kept>,
+}
 
 impl Connector<()> for Dial {
     type Out = Box<dyn Transport>;
@@ -57,13 +93,14 @@ impl Connector<()> for Dial {
         if details.timeout.after.is_zero() {
             return Err(unsent(io::ErrorKind::TimedOut));
         }
-        self.0
-            .connect(details, chained)
-            .map_err(|error| match error {
+        self.chain.connect(details, chained).map_err(|error| {
+            self.kept.end();
+            match error {
                 ureq::Error::Timeout(_) => unsent(io::ErrorKind::TimedOut),
                 ureq::Error::Io(error) => unsent(error.kind()),
                 error => error,
-            })
+            }
+        })
     }
 }
 
@@ -78,6 +115,7 @@ impl Connector<()> for Dial {
 pub(crate) struct Lookup {
     helpers: Workers,
     resolve: fn(&str) -> io::Result<Vec<SocketAddr>>,
+    kept: Arc<Kept>,
 }
 
 impl Lookup {
@@ -85,6 +123,15 @@ impl Lookup {
         Self {
             helpers: Workers::new("name lookup", LOOKUPS),
             resolve,
+            kept: Arc::default(),
+        }
+    }
+
+    /// A `Dial` whose failed connect ends this lookup's kept answer.
+    pub(crate) fn dial(&self) -> Dial {
+        Dial {
+            chain: DefaultConnector::default(),
+            kept: Arc::clone(&self.kept),
         }
     }
 }
@@ -107,12 +154,34 @@ impl Resolver for Lookup {
             .zip(uri.authority())
             .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority))
             .ok_or_else(|| ureq::Error::BadUri(uri.to_string()))?;
-        let found = match target.parse::<SocketAddr>() {
-            Ok(address) => vec![address],
-            Err(_) => self.wait(target, timeout)?,
-        };
+        if let Ok(address) = target.parse::<SocketAddr>() {
+            return self.usable(config, &[address]);
+        }
+        let asked = Instant::now();
+        if let Some(found) = self.kept.fresh(&target, asked) {
+            return self.usable(config, &found);
+        }
+        let found = self.wait(target.clone(), timeout)?;
+        let addresses = self.usable(config, &found)?;
+        self.kept.keep(Answer {
+            target,
+            asked,
+            found,
+        });
+        Ok(addresses)
+    }
+}
+
+impl Lookup {
+    /// `HostNotFound` when `found` holds no address of the configured IP
+    /// family.
+    fn usable(
+        &self,
+        config: &Config,
+        found: &[SocketAddr],
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let mut addresses = self.empty();
-        for address in config.ip_family().keep_wanted(found.into_iter()) {
+        for address in config.ip_family().keep_wanted(found.iter().copied()) {
             if addresses.try_push(address).is_err() {
                 break;
             }
@@ -123,9 +192,7 @@ impl Resolver for Lookup {
             Ok(addresses)
         }
     }
-}
 
-impl Lookup {
     /// The lookup's time runs from this call, so what the helper's start
     /// takes of it is not waited for again. ureq's "no timeout" is a time
     /// the clock cannot add: the wait is then that time itself.
