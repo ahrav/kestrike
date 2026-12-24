@@ -573,3 +573,45 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
         }
     }
 }
+
+#[test]
+fn a_standby_whose_wait_seals_the_entry_of_a_refused_local_check_is_succeeded_and_the_successor_takes_over()
+ {
+    let mut cell = designated(6);
+    let record = cell.shard(1);
+    let refusing = record.standby.unwrap();
+    cell.fixture.refusing.insert((refusing.get(), 1));
+    for at in 0..10 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
+        assert_eq!(
+            (kinds(&survey), named, slot),
+            (vec![], Some(refusing), Some(refusing))
+        );
+    }
+    let (survey, named, _) = tick(&mut cell);
+    let [("reserve", successor)] = kinds(&survey)[..] else {
+        panic!("{:?}", survey.plan().steps)
+    };
+    assert!(successor != refusing && successor != record.owner);
+    assert_eq!(named, Some(refusing));
+    cell.run_until(3, |cell| cell.shard(1).standby == Some(successor));
+    cell.lose(record.owner.get());
+    for _ in 0..3 {
+        tick(&mut cell);
+    }
+    assert_eq!(take_over(&cell, 1), successor);
+
+    let mut twin = designated(6);
+    let sound = twin.shard(1).standby.unwrap();
+    for at in 0..14 {
+        let (survey, named, _) = tick(&mut twin);
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "twin: tick {at}");
+        assert_eq!((kinds(&survey), named), (vec![], Some(sound)));
+    }
+    twin.lose(record.owner.get());
+    for _ in 0..3 {
+        tick(&mut twin);
+    }
+    assert_eq!(take_over(&twin, 1), sound);
+}

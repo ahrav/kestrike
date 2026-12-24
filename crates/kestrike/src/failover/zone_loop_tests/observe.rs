@@ -131,6 +131,7 @@ pub(crate) struct Fixture {
     /// The waits that publish nothing, by host number and shard: each is a waiting process that does not run, so
     /// the host's reports hold no wait entry for the shard.
     pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
+    pub(crate) refusing: std::collections::BTreeSet<(u64, u32)>,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
 }
@@ -196,6 +197,7 @@ impl Fixture {
             health: BTreeMap::new(),
             waiting: false,
             stopped: std::collections::BTreeSet::new(),
+            refusing: std::collections::BTreeSet::new(),
             writers,
             elapsed: 0,
         }
@@ -279,6 +281,7 @@ impl Fixture {
                 (&holder, record.shard, run),
                 (volume, &record),
                 None,
+                self.refusing.contains(&(number, shard)),
             );
             entries.push(VolumeEntry {
                 phase: Some(status.phase),

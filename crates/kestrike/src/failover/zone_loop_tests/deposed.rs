@@ -36,7 +36,7 @@ fn waiting(cell: &Cell, host: Host) -> VolumeEntry {
     };
     let run = crate::host::link::tests::run(7);
     let status =
-        crate::host::recover::standing((&holder, record.shard, run), (&held, &record), None);
+        crate::host::recover::standing((&holder, record.shard, run), (&held, &record), None, false);
     let entry = status
         .entry
         .expect("a standby wait's status holds an entry");

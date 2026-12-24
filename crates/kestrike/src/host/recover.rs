@@ -73,9 +73,9 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
-    RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry,
-    held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
+    VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -938,6 +938,12 @@ pub struct Signals<'w, W, N, T> {
 /// agent sends. A set stop flag ends the period at the next call. Publishing adds no store request, no store write and
 /// no device command.
 ///
+/// LOCAL-CHECK: each view period whose role read passes [`recorded`] calls `restart::bound` once, with `local` and
+/// that read's volume record, which is the call [`Takeover::run`] makes as its step 2.
+/// The arm counts the view periods in a row whose call refused, and a call that passes sets the count to 0.
+/// From a count of [`LOCAL_REFUSALS`] the arm publishes the status [`standing`] builds with `refused` true.
+/// `restart::bound` reads `local` and checks its record against the role read's volume record.
+///
 /// `local` reads the record `persist` makes durable, replacements during this call included; one owner lock
 /// behind both gives that.
 ///
@@ -1016,6 +1022,7 @@ where
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
     let pending = Cell::new(None);
+    let refusals = Cell::new(0u32);
     let witness = || {
         let taken = pending.take();
         (nominations.borrow_mut())().or(taken)
@@ -1035,7 +1042,15 @@ where
     let act = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
             let attempt = recovery.takeover(now());
-            let standing = standing((&holder, inputs.shard(), run), (volume, shard), attempt);
+            let checked =
+                recorded(&holder, volume, shard).then(|| restart::bound(&holder, local, volume));
+            refusals.set(match checked {
+                Some(Err(_)) => refusals.get().saturating_add(1),
+                Some(Ok(_)) | None => 0,
+            });
+            let refused = refusals.get() >= LOCAL_REFUSALS;
+            let records = (volume, shard);
+            let standing = standing((&holder, inputs.shard(), run), records, attempt, refused);
             publisher.publish(standing, now());
         }
         match read {
@@ -1134,6 +1149,26 @@ where
     })
 }
 
+/// `LOCAL_REFUSALS` sets the threshold for reporting a refused local check.
+pub(crate) const LOCAL_REFUSALS: u32 = 3;
+
+/// [`standing`] gives a waiting entry this recovery part when `refused` is true.
+const LOCAL_REFUSED: RecoveryPart = RecoveryPart {
+    kind: Some(RecoveryKind::Takeover),
+    outcome: Some(RecoveryOutcome::Refused),
+    check: Some(RecoveryCheck::Local),
+    next: Some(RecoveryNext::Stop),
+    ..RecoveryPart::UNAVAILABLE
+};
+
+fn recorded(holder: &Holder, volume: &VolumeRecord, record: &ShardRecord) -> bool {
+    let active = record.active == holder.volume;
+    let current = matches!(volume_state(record, volume), Ok(VolumeState::Active));
+    let enrolled = (volume.enrolled(holder.host))
+        .is_some_and(|pair| restart::enrolled(holder, volume, pair).is_ok());
+    active && current && enrolled
+}
+
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
 /// `(g, owner, E)`, and an entry whose role is `Standby` while the volume read lists this host's enrolled pair for a
 /// live attach that binds this host's instance or none (INSTANCE-BOUND, `restart::enrolled`), on an active volume the
@@ -1144,23 +1179,25 @@ where
 /// [`held_tenure`] gives that target (WAITING-TARGET in `failover::report`). When `attempt` is `None`, the entry
 /// reports tenure `None` and recovery `RecoveryPart::UNAVAILABLE`. The entry takes its remaining fields from
 /// [`VolumeEntry::unobserved`].
+/// When `refused` is true and [`recorded`] holds, the entry reads role `Unrecorded`, tenure `None` and recovery
+/// [`LOCAL_REFUSED`].
 pub(crate) fn standing(
     (holder, shard, run): (&Holder, Shard, Run),
     (volume, record): (&VolumeRecord, &ShardRecord),
     attempt: Option<(RecoveryPart, Target)>,
+    refused: bool,
 ) -> Status {
-    let active = record.active == holder.volume;
-    let current = matches!(volume_state(record, volume), Ok(VolumeState::Active));
-    let enrolled = (volume.enrolled(holder.host))
-        .is_some_and(|pair| restart::enrolled(holder, volume, pair).is_ok());
-    let role = match active && current && enrolled {
+    let recorded = recorded(holder, volume, record);
+    let role = match recorded && !refused {
         true => RecordedRole::Standby,
         false => RecordedRole::Unrecorded,
     };
-    let (recovery, tenure) = match attempt {
-        Some((part, target)) => (part, held_tenure(target)),
-        None => (RecoveryPart::UNAVAILABLE, None),
+    let (recovery, tenure) = match (recorded && refused, attempt) {
+        (true, _) => (LOCAL_REFUSED, None),
+        (false, Some((part, target))) => (part, held_tenure(target)),
+        (false, None) => (RecoveryPart::UNAVAILABLE, None),
     };
+    let active = record.active == holder.volume;
     let entry = VolumeEntry {
         role: Some(role),
         tenure,
