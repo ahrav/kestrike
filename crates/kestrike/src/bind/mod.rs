@@ -240,6 +240,9 @@ mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+mod block_device;
+#[cfg(test)]
+mod block_device_tests;
 #[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
@@ -427,6 +430,7 @@ pub use binder::{
     private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub use block_device::Part;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
@@ -436,10 +440,10 @@ pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, p
 pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
+pub(crate) use host::STATUS_BYTES;
 pub use host::{
     Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
 };
-pub(crate) use host::{STATUS_BYTES, device_number};
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
 pub use identity::{Controller, IdentityError, identities};

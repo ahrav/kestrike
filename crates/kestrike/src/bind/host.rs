@@ -1171,7 +1171,7 @@ pub(crate) fn rereads_name_after_number(read: &[Vec<&str>], command: &[&str]) ->
 
 /// The device number a sysfs `dev` attribute states as `major:minor`, or
 /// `None` when either part is missing or not a decimal `u32`.
-pub(crate) fn device_number(text: &str) -> Option<(u32, u32)> {
+pub(super) fn device_number(text: &str) -> Option<(u32, u32)> {
     let (major, minor) = text.trim().split_once(':')?;
     Some((major.parse().ok()?, minor.parse().ok()?))
 }

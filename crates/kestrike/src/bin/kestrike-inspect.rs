@@ -35,12 +35,14 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::bind::{Host, is_serial};
 use kestrike::failover::rollout::Family;
-use kestrike::storage::{Crc32c, Opened, Sha256Value, Stated, Window, inspect};
+use kestrike::storage::{
+    Crc32c, Node, Opened, Sha256Value, Stated, Target, Window, Withheld, inspect, withheld,
+};
 use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
@@ -813,10 +815,10 @@ mod bind_words {
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
-  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a file's bytes; the scan holds the opened image to the stated value ahead of its first line
+  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that is the image";
+  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared";
 
 /// `refused` returns status 2 even when writing to stderr fails.
 fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
@@ -830,6 +832,14 @@ fn usage(message: &str) -> ExitCode {
 
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let scanning = !matches!(
+        words.first().and_then(|word| word.to_str()),
+        Some("bind-record" | "bind-starts" | "clock-probe")
+    );
+    let image = match scanning.then(|| images(&words)).transpose() {
+        Ok(image) => image.flatten(),
+        Err(code) => return code,
+    };
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-inspect", REVISION, &FORMATS));
     }
@@ -848,7 +858,7 @@ fn main() -> ExitCode {
             args.next();
             clock_probe::run(args)
         }
-        _ => scan(args),
+        _ => scan(args, image),
     }
 }
 
@@ -859,10 +869,7 @@ struct Words {
 
 fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
     let names = ["--image", "--range", "--serial", "--sha256"];
-    let [second, range, serial, sha256] = bind_words::options(names, args)?;
-    if second.is_some() {
-        return Err("--image is given twice".to_owned());
-    }
+    let [_image, range, serial, sha256] = bind_words::options(names, args)?;
     let range = match range {
         None => None,
         Some(value) => Some(
@@ -888,81 +895,98 @@ fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
         }
         (None, None) => None,
     };
+    if range.is_some() && matches!(stated, Some(Stated::Sha256(_))) {
+        return Err("--sha256 and --range are given together".to_owned());
+    }
     Ok(Words { range, stated })
 }
 
-fn apart(opened: &Opened, shown: &str) -> Result<(), ExitCode> {
-    let is_image = |stream: io::Result<OwnedFd>| {
-        let stream = File::from(stream?).metadata()?;
-        Ok::<_, io::Error>(opened.is(&stream))
-    };
-    let out = is_image(io::stdout().as_fd().try_clone_to_owned());
-    let err = is_image(io::stderr().as_fd().try_clone_to_owned());
-    let sentence = |name: &str, stream: &io::Result<bool>| match stream {
-        Ok(_) => format!("{name} is the image {shown}: the scan writes no line to its image"),
-        Err(error) => format!("{name}: {error}"),
-    };
-    match (&out, &err) {
-        (Ok(false), Ok(false)) => return Ok(()),
-        (_, Ok(false)) => {
-            let _ = refused(format_args!("{}", sentence("standard output", &out)));
+fn apart(named: Target, shown: &str) -> Result<(), ExitCode> {
+    let reason = |name: &str, stream: io::Result<OwnedFd>| {
+        let node = stream
+            .and_then(|stream| File::from(stream).metadata())
+            .map(|stream| Node::of(&stream));
+        match node.map(|node| withheld(named, node)) {
+            Ok(None) => None,
+            Ok(Some(Withheld::Image)) => Some(format!(
+                "{name} is the image {shown}: the scan writes no line to its image"
+            )),
+            Ok(Some(why)) => Some(format!(
+                "{name} {why} {shown}: the scan writes no line to it"
+            )),
+            Err(error) => Some(format!("{name}: {error}")),
         }
-        (Ok(false), _) => {
-            let line = sentence("standard error", &err);
-            let _ = writeln!(io::stdout(), "kestrike-inspect: {line}");
+    };
+    let out = reason("standard output", io::stdout().as_fd().try_clone_to_owned());
+    let err = reason("standard error", io::stderr().as_fd().try_clone_to_owned());
+    if (out.is_some() || err.is_some()) && kestrike::soak::limits_as_errors().is_err() {
+        return Err(ExitCode::from(2));
+    }
+    match (out, err) {
+        (None, None) => return Ok(()),
+        (Some(out), None) => {
+            let _ = refused(format_args!("{out}"));
         }
-        _ => {}
+        (None, Some(err)) => {
+            let _ = writeln!(io::stdout(), "kestrike-inspect: {err}");
+        }
+        (Some(_), Some(_)) => {}
     }
     Err(ExitCode::from(2))
 }
 
+type Read = Result<Opened, (&'static str, io::Error)>;
+
+fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
+    let mut image = None;
+    for (at, word) in args.iter().enumerate() {
+        let Some(path) = args.get(at + 1).filter(|_| word == "--image") else {
+            continue;
+        };
+        let path = Path::new(path);
+        // `Debug` escapes the bytes a path holds that are not UTF-8, so the
+        // message names the path exactly.
+        let shown = format!("{path:?}");
+        // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
+        // the file-type check below refuses it. Reads of a regular file or a
+        // block device are unaffected by the flag.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        let named = Target::of(match &file {
+            Ok(file) => file.metadata(),
+            Err(_) => std::fs::metadata(path),
+        });
+        apart(named, &shown)?;
+        if at % 2 == 0 && image.is_none() {
+            let opened = file.map_err(|error| ("opening", error)).and_then(|file| {
+                Opened::of(file, &Host::system()).map_err(|error| ("sizing", error))
+            });
+            image = Some((shown, opened));
+        }
+    }
+    Ok(image)
+}
+
 /// The image scan over `args`, the command line behind the program's name.
-fn scan(args: impl Iterator<Item = OsString>) -> ExitCode {
+fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> ExitCode {
     // `limits_as_errors` makes writes at the process's file size limit return an error.
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let mut args: Vec<OsString> = args.collect();
-    let image = match args.iter().position(|word| word == "--image") {
-        Some(at) if at + 1 < args.len() => {
-            let path = PathBuf::from(args.remove(at + 1));
-            args.remove(at);
-            Some(path)
-        }
-        _ => None,
-    };
-    // `Debug` escapes the bytes a path holds that are not UTF-8, so the
-    // message names the path exactly.
-    let shown = image
-        .as_ref()
-        .map_or(String::new(), |path| format!("{path:?}"));
-    // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
-    // the file-type check below refuses it. Reads of a regular file or a
-    // block device are unaffected by the flag.
-    let read = image.as_ref().map(|path| {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|error| ("opening", error))?;
-        let opened = Opened::of(&file, &Host::system()).map_err(|error| ("sizing", error))?;
-        Ok((file, opened))
-    });
-    if let Some(Ok((_, opened))) = &read
-        && let Err(code) = apart(opened, &shown)
-    {
-        return code;
-    }
-    let words = match words(args.into_iter()) {
+    let words = match words(args) {
         Ok(words) => words,
         Err(message) => return usage(&message),
     };
-    let (file, opened) = match read {
-        Some(Ok(read)) => read,
-        Some(Err((step, error))) => return refused(format_args!("{step} {shown}: {error}")),
-        None => return usage("--image is required"),
+    let Some((shown, opened)) = image else {
+        return usage("--image is required");
     };
-    let len = opened.bytes();
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err((step, error)) => return refused(format_args!("{step} {shown}: {error}")),
+    };
+    let len = opened.identity().bytes();
     let (start, end) = words.range.unwrap_or((0, len));
     let window = match Window::new(start, end, len) {
         Ok(window) => window,
@@ -974,7 +998,7 @@ fn scan(args: impl Iterator<Item = OsString>) -> ExitCode {
     };
     let compared = match &words.stated {
         None => "nothing compared".to_owned(),
-        Some(stated) => match opened.differs(&file, stated) {
+        Some(stated) => match opened.differs(stated) {
             Ok(None) => format!("{stated} as stated"),
             Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
             Err(error) => return refused(format_args!("reading {shown}: {error}")),
@@ -987,13 +1011,18 @@ fn scan(args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut output_failed = false;
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
-    let result = emit(&format_args!("image {shown}: {opened}; {compared}"))
-        .and_then(|()| inspect(&file, window, Crc32c::detect(), |f| emit(&f)))
+    let identity = opened.identity();
+    let result = emit(&format_args!("image {shown}: {identity}; {compared}"))
+        .and_then(|()| inspect(opened.file(), window, Crc32c::detect(), |f| emit(&f)))
         .and_then(|report| match words.stated {
-            Some(Stated::Sha256(_)) => opened.unmoved(&file).map(|()| report),
-            _ => Ok(report),
-        })
-        .and_then(|report| emit(&report).map(|()| report));
+            Some(Stated::Sha256(_)) => Ok((report, opened.moved()?)),
+            _ => Ok((report, None)),
+        });
+    let result = match result {
+        Ok((_, Some(differs))) => return refused(format_args!("{shown}: {differs}")),
+        Ok((report, None)) => emit(&report).map(|()| report),
+        Err(error) => Err(error),
+    };
     let result = result.and_then(|report| {
         out.flush()
             .inspect_err(|_| output_failed = true)

@@ -24,10 +24,10 @@ const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
-  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a file's bytes; the scan holds the opened image to the stated value ahead of its first line
+  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that is the image
+  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared
 ";
 
 #[path = "../src/scratch.rs"]
@@ -602,7 +602,7 @@ mod volume {
             [
                 "  exit 0: a record found, every record valid and, where the root slots are read, one whole",
                 "  exit 1: a record failed, no record found, or the root slots read and none whole",
-                "  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that is the image",
+                "  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared",
             ]
         );
 
@@ -924,8 +924,8 @@ mod volume {
     }
 }
 
-/// A scan whose standard output is a pipe of `room` bytes that the case reads when it chooses. Once the
-/// pipe is full, the case must drain it before the scan can write more report bytes.
+/// When the stdout pipe holds `room` bytes, the scan can write more report bytes only after the case reads
+/// from `report`.
 struct Held {
     child: std::process::Child,
     report: std::io::PipeReader,
@@ -953,28 +953,32 @@ impl Held {
         }
     }
 
-    fn full(&mut self) {
+    fn begun(&mut self) {
         use std::os::fd::AsRawFd;
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let mut queued: libc::c_int = 0;
-            // SAFETY: `report` is an open pipe end, and `queued` is a live integer the request writes.
-            let read = unsafe { libc::ioctl(self.report.as_raw_fd(), libc::FIONREAD, &mut queued) };
-            assert_eq!(read, 0, "premise: the pipe states its queued bytes");
-            if queued as usize >= self.room {
-                return;
-            }
-            let ended = self.child.try_wait().unwrap();
-            if ended.is_some() || Instant::now() >= deadline {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                panic!(
-                    "the scan did not fill its pipe of {} bytes: {ended:?}",
-                    self.room
-                );
-            }
-            std::thread::sleep(Duration::from_millis(2));
+        let mut ready = libc::pollfd {
+            fd: self.report.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `ready` is one live `pollfd` that names an open pipe end, and the count is 1.
+        let polled = unsafe { libc::poll(&mut ready, 1, 60_000) };
+        if polled != 1 || ready.revents & libc::POLLIN == 0 {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            panic!("the scan wrote no line of its report in 60 seconds: {polled}");
         }
+    }
+
+    fn holds(&self, report: &str, line: &str) {
+        let at = report
+            .find(line)
+            .expect("the report at rest holds the line");
+        assert!(
+            at > self.room + 2 * 8192,
+            "premise: the scan stands ahead of {line:?} until the case reads its pipe: the line starts at \
+             byte {at} of the report, behind the pipe's {} bytes and two fills of the writer's buffer",
+            self.room
+        );
     }
 
     fn drained(self) -> (Option<i32>, String, String) {
@@ -1009,8 +1013,11 @@ fn a_write_refused_at_a_record_s_line_ends_the_scan_there_ahead_of_the_records_b
     let dir = scratch("refused-line");
     let image = dir.join("many.img");
     fs::write(&image, many()).unwrap();
+    let whole = scan(&image);
+    let whole = String::from_utf8_lossy(&whole.stdout);
     let mut held = Held::start(&["--image".as_ref(), image.as_os_str()]);
-    held.full();
+    held.holds(&whole, &format!("\nrecord at {} ", 400 * UNIT));
+    held.begun();
     let cut = fs::OpenOptions::new().write(true).open(&image).unwrap();
     cut.set_len((400 * UNIT + 108) as u64).unwrap();
     let (ended, stderr) = held.closed();
@@ -1040,7 +1047,8 @@ fn a_failed_read_of_a_record_s_chunk_table_exits_2_behind_the_lines_of_the_recor
         "premise: the image at rest holds 512 records"
     );
     let mut held = Held::start(&["--image".as_ref(), image.as_os_str()]);
-    held.full();
+    held.holds(&whole, &format!("\nrecord at {} ", 400 * UNIT));
+    held.begun();
     let cut = fs::OpenOptions::new().write(true).open(&image).unwrap();
     cut.set_len((400 * UNIT + 108) as u64).unwrap();
     let (ended, stdout, stderr) = held.drained();
@@ -1256,11 +1264,8 @@ mod opened {
             digest.as_ref(),
         ];
         let mut held = Held::start(&args);
-        assert!(
-            whole.find("\nscanned ").unwrap() > held.room + 3 * 8192,
-            "premise: the record lines pass the pipe and the writer's buffer"
-        );
-        held.full();
+        held.holds(&whole, "\nscanned ");
+        held.begun();
         fs::OpenOptions::new()
             .append(true)
             .open(&image)
@@ -1270,7 +1275,7 @@ mod opened {
         assert_eq!(
             stderr,
             format!(
-                "kestrike-inspect: reading {image:?}: the image's length moved from {} to {} bytes behind its digest\n",
+                "kestrike-inspect: {image:?}: the image's length moved from {} to {} bytes behind its digest\n",
                 bytes.len(),
                 bytes.len() + UNIT
             )
@@ -1279,6 +1284,60 @@ mod opened {
         assert!(
             whole.starts_with(&stdout) && !stdout.contains("\nscanned "),
             "the lines written are the report's first lines, and no closing line follows them"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_rewritten_in_place_behind_its_digest_ends_2_with_no_closing_line() {
+        let dir = scratch("opened-rewritten");
+        let image = dir.join("many.img");
+        let bytes = many();
+        fs::write(&image, &bytes).unwrap();
+        let digest = digits(&bytes);
+        let (ended, whole, stderr) = stated(&image, &digest);
+        assert!(
+            ended == Some(1) && whole.contains("\nmapper: "),
+            "premise: the image at rest gives a complete report: {stderr}"
+        );
+        let at_open = fs::metadata(&image).unwrap();
+        let args: [&OsStr; 4] = [
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--sha256".as_ref(),
+            digest.as_ref(),
+        ];
+        let mut held = Held::start(&args);
+        held.holds(&whole, "\nscanned ");
+        held.begun();
+        let last = (bytes.len() - 1) as u64;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let writer = fs::OpenOptions::new().write(true).open(&image).unwrap();
+            std::os::unix::fs::FileExt::write_all_at(&writer, &[1], last).unwrap();
+            let now = fs::metadata(&image).unwrap();
+            if (now.mtime(), now.mtime_nsec()) != (at_open.mtime(), at_open.mtime_nsec()) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "premise: a rewrite moves the file's modification time"
+            );
+        }
+        assert_eq!(fs::metadata(&image).unwrap().len(), at_open.len());
+        let (ended, stdout, stderr) = held.drained();
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {image:?}: the image's modification or change time moved behind its digest\n"
+            ),
+            "the rewritten byte is padding behind the last record, so every record still reads valid: a \
+             scan that holds the length alone reports the stated digest over other bytes"
+        );
+        assert_eq!(ended, Some(2));
+        assert!(
+            whole.starts_with(&stdout) && !stdout.contains("\nscanned "),
+            "{stdout}"
         );
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1314,7 +1373,7 @@ mod opened {
         fs::write(&image, golden()).unwrap();
         let upper = GOLDEN_SHA256.to_uppercase();
         let long = "a".repeat(21);
-        let cases: [(&[&str], &str); 10] = [
+        let cases: [(&[&str], &str); 11] = [
             (
                 &["--sha256", &GOLDEN_SHA256[1..]],
                 "--sha256 needs 64 hexadecimal digits in lowercase",
@@ -1351,6 +1410,10 @@ mod opened {
             (
                 &["--serial", "vol0", "--sha256", GOLDEN_SHA256],
                 "--serial and --sha256 are given together",
+            ),
+            (
+                &["--sha256", GOLDEN_SHA256, "--range", "0:4096"],
+                "--sha256 and --range are given together",
             ),
         ];
         for (words, refusal) in cases {
@@ -1487,6 +1550,148 @@ mod streams {
                 golden(),
                 "{words:?}: no line reached the image, a refused word's among them"
             );
+        }
+        let other = dir.join("other.img");
+        fs::write(&other, golden()).unwrap();
+        let ahead: [&[&OsStr]; 2] = [
+            &["--bogus".as_ref(), "--image".as_ref(), image.as_os_str()],
+            &[
+                "--image".as_ref(),
+                other.as_os_str(),
+                "--image".as_ref(),
+                image.as_os_str(),
+            ],
+        ];
+        for words in ahead {
+            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                .env_clear()
+                .args(words)
+                .stdout(Stdio::piped())
+                .stderr(appending(&image))
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                refusal("standard error", &image),
+                "{words:?}: a word behind `--image` in any place of a refused command line is held"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(fs::read(&image).unwrap(), golden(), "{words:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scanned_image_is_the_word_behind_an_image_word_in_a_name_s_place() {
+        let dir = scratch("streams-place");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .current_dir(&dir)
+            .args(["--serial", "--image", "--image", "golden.img"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "kestrike-inspect: \"golden.img\": --serial states a device's serial and the image is a regular file\n",
+            "the first `--image` is the value of `--serial`: a scan that takes the word behind it opens a \
+             file named `--image`"
+        );
+        assert_eq!(status(&output), Some(2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stream_that_is_an_image_the_scan_cannot_open_takes_no_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("streams-unopened");
+        let image = dir.join("write-only.img");
+        fs::write(&image, golden()).unwrap();
+        let err = appending(&image);
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o200)).unwrap();
+        let output = launched(&image, &[], Stdio::piped(), err.into());
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            refusal("standard error", &image),
+            "an image the caller may write and not read is held by its name's device and inode"
+        );
+        assert_eq!(status(&output), Some(2));
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            golden(),
+            "the refusal of the open did not reach the image"
+        );
+
+        let locked = dir.join("locked");
+        fs::create_dir(&locked).unwrap();
+        let inside = locked.join("inside.img");
+        fs::write(&inside, golden()).unwrap();
+        let err = appending(&inside);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let unread = fs::metadata(&inside).is_err();
+        let output = launched(&inside, &[], Stdio::piped(), err.into());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let expected = match unread {
+            true => format!(
+                "kestrike-inspect: standard error is a file that could not be compared with the image \
+                 {inside:?}: the scan writes no line to it\n"
+            ),
+            false => refusal("standard error", &inside),
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "a name whose lookup is refused names an image the scan cannot tell from a file stream"
+        );
+        assert_eq!(status(&output), Some(2));
+        assert_eq!(fs::read(&inside).unwrap(), golden());
+
+        let absent = dir.join("absent.img");
+        let report = dir.join("errors");
+        let output = launched(
+            &absent,
+            &[],
+            Stdio::piped(),
+            fs::File::create(&report).unwrap().into(),
+        );
+        assert_eq!(status(&output), Some(2));
+        assert!(
+            fs::read_to_string(&report)
+                .unwrap()
+                .starts_with(&format!("kestrike-inspect: opening {absent:?}: ")),
+            "a name that names no file is no stream: the refusal of its open is written"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_answer_is_held_from_a_stream_that_is_the_image() {
+        let dir = scratch("streams-version");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        let premise = launched(&image, &["--serial", "-V"], Stdio::piped(), Stdio::piped());
+        assert!(
+            String::from_utf8_lossy(&premise.stdout).starts_with("kestrike-inspect "),
+            "premise: `-V` in a value's place answers the version: {premise:?}"
+        );
+        for words in [&["--serial", "-V"][..], &["--version"][..]] {
+            let output = launched(&image, words, appending(&image).into(), Stdio::piped());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                refusal("standard output", &image),
+                "{words:?}"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            let output = launched(&image, words, Stdio::piped(), appending(&image).into());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                refusal("standard error", &image),
+                "{words:?}: the answer's complaint of an unrecorded revision stays out of the image"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(fs::read(&image).unwrap(), golden(), "{words:?}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
