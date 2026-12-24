@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use super::{FILES, RULE, Refused, named, named_output, read, unnamed, unnamed_outputs};
+use super::{FILES, RULE, Refused, capped, named, named_output, read, unnamed, unnamed_outputs};
 use crate::paths::tests::Scratch;
 use crate::red_green::evidence::tests::mkfifo;
 use crate::tools::json_field::document::Stop;
@@ -463,5 +463,38 @@ fn a_record_of_one_mebibyte_is_read_and_one_byte_more_is_refused_by_the_record_s
             "reading the install record {shown} failed, so every output stays: it holds more \
              than 1048576 bytes"
         )
+    );
+}
+
+struct Counted<R> {
+    source: R,
+    taken: usize,
+}
+
+impl<R: std::io::Read> std::io::Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let taken = self.source.read(buffer)?;
+        self.taken += taken;
+        Ok(taken)
+    }
+}
+
+#[test]
+fn the_read_of_a_record_takes_one_byte_past_a_mebibyte_of_a_longer_source() {
+    use std::io::Read as _;
+    let mut source = Counted {
+        source: std::io::repeat(b'n').take((1 << 20) + 2),
+        taken: 0,
+    };
+    let refused = capped(&mut source).expect_err("a source past the bound is refused");
+    assert_eq!(refused.to_string(), "it holds more than 1048576 bytes");
+    assert_eq!(source.taken, (1 << 20) + 1);
+    let mut whole = Counted {
+        source: std::io::repeat(b'n').take(1 << 20),
+        taken: 0,
+    };
+    assert_eq!(
+        capped(&mut whole).map(|bytes| bytes.len()).ok(),
+        Some(1 << 20)
     );
 }

@@ -4035,8 +4035,9 @@ leaves one case open: the whole line `exit 124` beside 124, or `exit 125` beside
 the status the reap read, and it stands behind a command's own exit of that number and behind the
 tool's own code alike. With an end file the tool gives 124 for a stop at the limit only where the reap
 read a status and the write and the close of the file passed, and that status can itself be
-`exit 124`. It gives 125 beside the line `exit 125` behind a drain or a stop that did not complete, or
-behind a close that failed behind the write, where the reap read that status and the write passed.
+`exit 124`. The line `exit 125` beside 125 shows only that the reap read that status and the write
+passed: the tool gives its own 125 behind such a write for more causes than one, a drain or a stop
+that did not complete and a close that failed behind the write among them.
 In such a file, beside 124 every other whole line, and beside 125 every other whole line or no whole
 line, shows the tool's own code.
 
@@ -4353,8 +4354,8 @@ removes nothing:
 
 - `installs` and `outputs` are directories and no links.
 - Each entry of `installs`, a dot name among them, is a regular file and no link. The word opens
-  it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor, at
-  most 1 MiB of them: a longer entry is the refusal of a failed read, with
+  it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor. The
+  largest record it accepts holds 1 MiB: a longer entry is the refusal of a failed read, with
   `it holds more than 1048576 bytes` as its error. It
   holds one line that opens with `Output: `, with 16 lowercase hexadecimal digits behind it, and
   a carriage return only directly ahead of a line feed. The word counts the lines and reads
@@ -4509,6 +4510,9 @@ where the record differs from the copy it read ahead of the lock. It takes that 
 its first read of the record's target line and header digest, and it gives the copy to the word
 `named-output`: where the word refuses the copy, `record` stops with
 `install.sh: RECORD is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record PREFIX`.
+It gives the word the record it assembled as well, ahead of the lock and the rename: where the
+lineage takes a record past the word's 1 MiB, `record` stops with
+`install.sh: RECORD with the lineage of PREFIX is no install record, so it stays as it is`.
 So `record` writes a lineage only to a record the sweep takes, and a record that holds a carriage
 return ahead of another byte than a line feed, or as its last byte, stays as it is. Both of its
 renames and the sweep's removal take `-f`, so a writer asks nothing at a terminal while it holds

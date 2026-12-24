@@ -70,6 +70,15 @@ fn an_end_file_reads_as_the_command_s_end_the_supervisor_s_or_unknown() {
 }
 
 #[test]
+fn a_file_name_that_holds_a_nul_byte_reads_as_an_end_file_that_was_not_read() {
+    let file = OsStr::from_bytes(b"kani\0.end");
+    assert_eq!(
+        killed(OsStr::new("step"), file),
+        unread("file name contained an unexpected NUL byte")
+    );
+}
+
+#[test]
 fn the_word_takes_a_name_and_a_file_and_answers_with_the_reading_s_line() {
     let scratch = Scratch::new("killed-word");
     let path = scratch.0.join("kani-1.end");
