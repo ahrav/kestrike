@@ -5866,3 +5866,58 @@ fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_publi
         .collect();
     assert_eq!(ages, [Some(1_000 + REPORT_US)]);
 }
+
+#[test]
+fn a_folded_account_keeps_its_counts_and_grades_its_omitted_entry_as_load_damage() {
+    use crate::failover::report::Retention;
+    use crate::failover::rollout::tests as rollout;
+    use crate::failover::rollout::{Reason, State};
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let account = Retention {
+        first_damage: None,
+        installed: Some(5),
+        omitted: Some(1),
+        expired: Some(0),
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    let folded = Some(Retention {
+        expired: None,
+        ..account
+    });
+    for witness in [None, Some(true)] {
+        let entry = VolumeEntry {
+            retention: Some(account),
+            witness,
+            ..reporting_status(2).entry.unwrap()
+        };
+        let later = Status {
+            entry: Some(entry),
+            ..reporting_status(2)
+        };
+        let mut agent = synced(&records, &[reporting_status(1), later]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let sealed = report.entries[1];
+        let mut world = rollout::solo();
+        let mut gate = rollout::gate();
+        let start = rollout::start(rollout::A, rollout::release(1, rollout::NEW));
+        let first = rollout::tick(&mut gate, &mut world, vec![start]);
+        world.later(20);
+        world.complete(&first.admitted[0]);
+        world.entry(1).retention = sealed.retention;
+        let read = rollout::tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), Some(Reason::LoadDamage), "{witness:?}");
+        assert_eq!(read.state, State::Halted, "{witness:?}");
+        assert_eq!((sealed.retention, sealed.witness), (folded, None));
+    }
+}
