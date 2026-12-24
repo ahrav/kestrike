@@ -27,6 +27,7 @@
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -370,6 +371,7 @@ int main(int argc, char **argv)
 	static struct device device;
 	struct rte_pci_driver *driver;
 	unsigned freed, holding;
+	sigset_t alarms;
 	cpu_set_t cpus;
 	pthread_t thread;
 	int rc;
@@ -392,7 +394,17 @@ int main(int argc, char **argv)
 	 * come; an admin command and each half of a reset wait the 100 ms the
 	 * stand-in's capabilities state. A probe meets a handful of those
 	 * waits and ends within about a second, a sixtieth of the alarm.
+	 *
+	 * A disposition that ignores the alarm's signal and a mask that
+	 * blocks it both pass from the process that started this one, so the
+	 * alarm is armed behind the signal's default action and with the
+	 * signal unblocked.
 	 */
+	if (signal(SIGALRM, SIG_DFL) == SIG_ERR || sigemptyset(&alarms) != 0 ||
+	    sigaddset(&alarms, SIGALRM) != 0 ||
+	    pthread_sigmask(SIG_UNBLOCK, &alarms, NULL) != 0) {
+		return refused("the alarm's signal cannot be set to end the process");
+	}
 	alarm(60);
 	/*
 	 * The environment pins this thread to one core. The device's thread
