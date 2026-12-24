@@ -1454,8 +1454,13 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
 
-    let scratch = Scratch::new("pool-late-start-beside-a-child");
-    let quint = scratch.0.join("quint");
+    let Some(scratch) = signalled_role(
+        "a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors",
+        "KESTRIKE_POOL_BESIDE_START",
+    ) else {
+        return;
+    };
+    let quint = scratch.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
     let (gate, opened) = piped();
     let (reached, arrived) = piped();
@@ -1481,7 +1486,7 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
     let (searched, searches) = piped();
-    let (directory, marks) = (scratch.0.clone(), searches.as_raw_fd());
+    let (directory, marks) = (scratch.clone(), searches.as_raw_fd());
     let set = move |command: &mut std::process::Command| {
         let _ = held.recv();
         command.current_dir(&directory).stdout(Stdio::null());
@@ -1517,7 +1522,7 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
     let resumed = ended.recv_timeout(Duration::from_secs(30));
     let left = ended.recv_timeout(Duration::from_secs(30));
     let searched = readable(&searched, Duration::ZERO);
-    let ran = scratch.0.join("ran").exists();
+    let ran = scratch.join("ran").exists();
     let byte = 0_u8;
     // SAFETY: `byte` remains valid for the one-byte read, and the case keeps the destination
     // descriptor open during `write`.
