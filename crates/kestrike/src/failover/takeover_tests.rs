@@ -5967,10 +5967,9 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
         };
         assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
         let parts = taken_over.into_parts();
-        let (recorded, admitted) = (parts.recorded, parts.late);
         let mut expected = record.recorded_pairs();
         expected.push(late);
-        assert_eq!((recorded, admitted), (expected, 1));
+        assert_eq!((parts.recorded, parts.late), (expected, 1));
         let left = vec![registrant(c_pair(), 2, true), registrant(late, 3, false)];
         assert_eq!(
             reservation.borrow().entries,
