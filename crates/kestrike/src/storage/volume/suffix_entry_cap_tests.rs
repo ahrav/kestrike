@@ -773,7 +773,7 @@ struct Tenure {
     report: crate::storage::volume::report::WarmReport,
     lost: Vec<u8>,
     missing: Vec<u8>,
-    refused: Vec<(u8, String, usize)>,
+    refused: Vec<(u8, ReadStatus, usize)>,
     removed: bool,
     published: bool,
 }
@@ -932,8 +932,8 @@ fn warm_tenure_on(
             Ok(lease) => {
                 let delivered = read_back(&mut volume, &control, &lease);
                 if delivered.status != ReadStatus::Complete {
-                    let status = format!("{:?}", delivered.status);
-                    tenure.refused.push((n, status, delivered.bytes.len()));
+                    let short = (n, delivered.status, delivered.bytes.len());
+                    tenure.refused.push(short);
                 }
                 (delivered.status == ReadStatus::Complete).then_some(delivered.bytes)
             }
@@ -3127,6 +3127,7 @@ fn behind_an_eviction(reuse: Reuse) -> (u8, Tenure, Tenure) {
         ..Warm::default()
     };
     let second = warm_tenure(&records, &medium, (4, &[]), &asked, plan);
+    let asked: Vec<u8> = asked.into_iter().chain([LATER]).collect();
     let third = warm_tenure(&records, &medium, (5, &[]), &asked, Warm::default());
     (evicted, second, third)
 }
@@ -3134,36 +3135,23 @@ fn behind_an_eviction(reuse: Reuse) -> (u8, Tenure, Tenure) {
 #[test]
 fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end()
  {
-    let reuses = [
-        (Reuse::AnotherKey, "HeaderMismatch(Key)"),
-        (Reuse::SameKeyLaterVersion, "HeaderMismatch(Allocation {"),
-    ];
-    for (reuse, status) in reuses {
-        let (evicted, second, third) = behind_an_eviction(reuse);
-        assert!(
-            second.published,
-            "premise, {reuse:?}: the second tenure recorded its suffix and acknowledged its fill"
-        );
-        for refused in [&second.refused, &third.refused] {
-            let [(n, ended, delivered)] = refused.as_slice() else {
-                panic!("{reuse:?}: one read ends short of complete: {refused:?}");
-            };
-            assert!(
-                (*n, *delivered) == (evicted, 0) && ended.starts_with(status),
-                "{reuse:?}: at both tenures the evicted object's read ends {status} with no byte delivered: \
-                 {refused:?}"
-            );
-        }
-    }
+    use crate::storage::HeaderMismatch;
+    let tenures = ["the second tenure", "the third tenure"];
     let (evicted, second, third) = behind_an_eviction(Reuse::AnotherKey);
-    let mismatch = vec![(evicted, "HeaderMismatch(Key)".to_string(), 0)];
-    for (what, tenure) in [("the second tenure", &second), ("the third tenure", &third)] {
+    assert!(
+        second.published,
+        "premise: the second tenure recorded its suffix and acknowledged its fill"
+    );
+    let mismatch = vec![(evicted, ReadStatus::HeaderMismatch(HeaderMismatch::Key), 0)];
+    for (what, tenure) in tenures.into_iter().zip([&second, &third]) {
         assert_eq!(tenure.outcome, MetadataOutcome::Open, "{what}");
         assert_eq!(
             (&tenure.lost, &tenure.missing, &tenure.refused),
             (&vec![evicted, REUSER], &vec![REUSER], &mismatch),
-            "{what}: the evicted object's read ends as a key mismatch with no byte delivered, the fill that took \
-             its unit answers missing, and every other object serves its bytes"
+            "{what}: the evicted object's read ends as a key mismatch at its first extent with no byte delivered, \
+             which a GET answers `Missing`; the fill that took its unit answers missing; and every other object \
+             serves its bytes, at the third tenure the second tenure's acknowledged fill among them \
+             (Plant::OpenTail fails here)"
         );
     }
     assert_eq!(
@@ -3171,34 +3159,44 @@ fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_b
         (1, 1),
         "the second load takes the two blocks for the tail, and the third counts the closed suffix"
     );
+    let (evicted, second, third) = behind_an_eviction(Reuse::SameKeyLaterVersion);
+    assert!(
+        second.published,
+        "premise: the second tenure recorded its suffix and acknowledged its fill"
+    );
+    for (what, tenure) in tenures.into_iter().zip([&second, &third]) {
+        let allocation = match tenure.refused.as_slice() {
+            [(n, ReadStatus::HeaderMismatch(mismatch), 0)] if *n == evicted => match mismatch {
+                HeaderMismatch::Allocation { expected, found } => expected != found,
+                _ => false,
+            },
+            _ => false,
+        };
+        assert!(
+            allocation && !tenure.missing.contains(&evicted),
+            "{what}: the lookup finds the evicted key's entry, and its read ends as an allocation mismatch with \
+             no byte delivered, which a GET answers `IntegrityError` and not `Missing`: missing {:?}, short of \
+             complete {:?}",
+            tenure.missing,
+            tenure.refused
+        );
+    }
 }
 
 #[test]
 fn control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply() {
-    use crate::storage::recovery::delta_replay::{PLANT, Plant};
-    let (records, medium, evicted) = evicting_first_tenure(Reuse::AnotherKey);
-    let asked: Vec<u8> = EVICTABLE.into_iter().chain([REUSER]).collect();
-    let plan = Warm {
-        misread: 2,
-        alone: Some(LATER),
-        ..Warm::default()
-    };
-    let second = warm_tenure(&records, &medium, (4, &[]), &asked, plan);
-    assert!(second.published, "premise: the second tenure's fill");
-    PLANT.with(|plant| plant.set(Some(Plant::OpenTail)));
-    let third = super::super::sim_tests::inline(|| {
-        warm_tenure(&records, &medium, (5, &[]), &asked, Warm::default())
-    });
-    PLANT.with(|plant| plant.set(None));
-    assert_eq!(
-        (
-            third.outcome,
-            &third.lost,
-            &third.missing,
-            third.refused.len()
-        ),
-        (MetadataOutcome::Open, &vec![evicted], &vec![evicted], 0),
-        "read as an open tail, the eviction's REMOVE and the fill's INSERT apply (Plant::OpenTail fails here)"
+    let (_, _, evicted) = evicting_first_tenure(Reuse::AnotherKey);
+    ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
+    let witness = an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end;
+    let failed = open_tail(|| super::super::sim_tests::inline(witness));
+    let applied = format!("left: ([{evicted}], [{evicted}], [])");
+    assert!(
+        failed.contains("failed: the third tenure: ")
+            && failed.contains("(Plant::OpenTail fails here)")
+            && failed.contains(&applied),
+        "under the replay's plant OpenTail the third tenure's load applies the eviction's REMOVE and the \
+         INSERT of the fill behind it: the evicted key alone answers missing, and no read ends short of \
+         complete: {applied}: {failed}"
     );
 }
 
@@ -3226,6 +3224,41 @@ fn a_successor_that_omitted_an_entry_whose_removal_stands_in_a_closed_block_ackn
         "the third tenure's load stops the first tenure's suffix at its certified end, below the REMOVE"
     );
     judge_registered(&seen);
+    judge_cold_start(&seen);
+}
+
+fn judge_cold_start(seen: &Capacity) {
+    use crate::host::fallback::reach_tests::Host;
+    let cleared = restart_tests::shard_now(&seen.records);
+    let storage = capacity_storage();
+    let covered: Vec<[u8; 32]> = seen.covered.iter().map(|&n| key(n)).collect();
+    let asked: Vec<u8> = (1..=49).chain([WIDE_KEY]).collect();
+    let found = || {
+        let mut reader = storage.register().expect("premise: a reader registers");
+        let hit = |n: &u8| !matches!(lookup(&mut reader, &key(*n), 4), Err(LookupError::Missing));
+        asked.iter().copied().filter(hit).collect::<Vec<u8>>()
+    };
+    let (warm, readiness, installed, admits, found) =
+        Host::cold((&seen.records, &seen.medium), &storage, &covered, found);
+    assert_eq!(
+        (warm, readiness, installed, found),
+        (false, crate::storage::Readiness::Live, 0, Vec::new()),
+        "the start behind the drop takes no warm source, reaches Live with no entry installed, and answers every \
+         key of the history missing"
+    );
+    assert_eq!(
+        admits,
+        vec![false; covered.len()],
+        "the cold start's fencing refuses version 0 of each covered key"
+    );
+    assert_eq!(
+        restart_tests::shard_now(&seen.records),
+        ShardRecord {
+            attempts: cleared.attempts + 1,
+            ..cleared
+        },
+        "the cold start changes the cleared record by its one attempt"
+    );
 }
 
 #[test]
