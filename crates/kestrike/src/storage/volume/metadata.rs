@@ -620,6 +620,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else if let Phase::Open = self.metadata.phase {
             self.stage_delta();
         }
+        if self.metadata.staged == 0 {
+            return 0;
+        }
         let mut submitted = 0;
         for cell in 0..self.metadata.commands.len() {
             if submitted >= quota || self.queue_full {
