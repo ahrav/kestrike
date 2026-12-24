@@ -1290,7 +1290,12 @@ fn drive_under<N: Native, P: Platform, W: Write>(
         ),
         Err(error) => (Err(error), disk),
     };
-    let watchdog = stop(disk, registration, config.patience)?;
+    let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
+        Ok(Some(failure)) => format!(
+            "{error}; ahead of this stop the run recorded the failure {failure:?}, which its lifecycle line holds"
+        ),
+        _ => error,
+    })?;
     let drained = drain(storage);
     Ok((conclude(outcome, drained), watchdog))
 }

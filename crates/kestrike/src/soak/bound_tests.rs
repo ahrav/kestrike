@@ -1885,6 +1885,66 @@ fn a_stop_refused_at_unregistration_after_a_run_returns_its_error_with_the_stora
     );
 }
 
+#[test]
+fn a_stop_refused_behind_a_recorded_failure_names_the_failure_in_its_error_and_in_the_receipt() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_stop_refused_behind_a_recorded_failure_names_the_failure_in_its_error_and_in_the_receipt",
+        Duration::from_secs(120),
+        || {
+            use super::bound::{Begun, guarded};
+            const ADDRESS: &str = "scripted:soak-stop-behind-failure";
+            let (env, arena) = (Environment::detached(), serving_arena());
+            let (mut storage, _log) = logged_soak_storage();
+            let mut registration = registration_tests::registered(&env, &arena);
+            let mut disk = granting(ADDRESS, &mut registration);
+            serve(&mut disk);
+            let _live = registration.device_attached();
+            scripted_registers(false);
+            let bound = BoundConfig {
+                run: Duration::from_millis(50),
+                ..SMOKE_BOUND
+            };
+            let mut written = Vec::new();
+            let receipt = Begun {
+                receipt: &mut written,
+                begun: false,
+            };
+            let outcome = guarded(receipt, PATIENT.patience, |_, receipt| {
+                let limits = (serving(), crate::storage::next_session());
+                let driven = drive(
+                    &mut storage,
+                    &arena,
+                    registration,
+                    disk,
+                    PATIENT,
+                    limits,
+                    &bound,
+                    receipt,
+                );
+                driven.and_then(|(outcome, _watchdog)| outcome)
+            });
+            let error = outcome.expect_err("the registration keeps a device that proved no stop");
+            assert!(
+                error.starts_with("unregister: ") && error.contains("the failure NeverServing"),
+                "the stop's error names the failure the run recorded: {error}"
+            );
+            let text = String::from_utf8(written).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let [.., lifecycle, last] = lines.as_slice() else {
+                panic!("the receipt holds a lifecycle line and a last line: {text}");
+            };
+            assert!(
+                lifecycle.contains("\"failure\": \"Some(NeverServing)\""),
+                "{lifecycle}"
+            );
+            assert!(
+                last.contains("\"concluded\": \"error\"") && last.contains("NeverServing"),
+                "the receipt's last line names the failure beside the stop's error: {last}"
+            );
+        },
+    );
+}
+
 type Register = for<'a> fn(&'a Environment, &'a BufferArena<TestPlatform>) -> ArenaRegistration<'a>;
 
 /// A driver leased from another registration supplies the mismatched stop

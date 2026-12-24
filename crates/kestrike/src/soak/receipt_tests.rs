@@ -5199,3 +5199,32 @@ fn a_record_the_last_check_alone_refuses_is_refused_ahead_of_the_room_check() {
         },
     );
 }
+
+#[test]
+fn a_standing_receipt_that_a_run_opens_and_does_not_write_keeps_its_modification_time() {
+    let state = state("receipt-standing-time");
+    let receipt = state.join("receipt");
+    fs::write(&receipt, b"the previous run's receipt lines\n").unwrap();
+    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_501_600);
+    fs::File::options()
+        .write(true)
+        .open(&receipt)
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
+    let before = fs::metadata(&receipt).unwrap();
+    let opened = open(&receipt, &state).map(drop);
+    let behind = fs::metadata(&receipt).unwrap();
+    remove(&state);
+    assert_eq!(
+        opened,
+        Ok(()),
+        "premise: the open admits the standing receipt"
+    );
+    assert_eq!(
+        (behind.len(), behind.mtime(), behind.mtime_nsec()),
+        (before.len(), before.mtime(), before.mtime_nsec()),
+        "(the receipt's length, its modification time in seconds and in nanoseconds) behind an open that \
+         wrote no byte"
+    );
+}

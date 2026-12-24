@@ -162,7 +162,8 @@ together: no file means no run wrote at that path; a file with no run line
 comes from an earlier build, or from a first write that failed; a run line
 with no `concluded` line means a park, a kill or a power cut, which concluded
 nothing; `passed` goes with status 0, `failed` with status 1 and `error`
-with status 2.
+with status 2. A receipt that ends `passed` ran for at least the seconds
+that its run line sets.
 
 The receipt grows by one cut line a window and is neither capped nor
 rotated. In a test build over the simulated device, three runs of 10
