@@ -194,8 +194,8 @@ fn locked(file: File) -> io::Result<File> {
 /// [`directory`](Self::directory) identifies the directory whose `bind.lock` entry this lock opened.
 ///
 /// ONE-OWNER: the lock excludes another `acquire` while the directory's `bind.lock` entry names the locked
-/// file. LOCK-NAME: `acquire` checks the entry with [`path_still_names`] after locking and locks again when
-/// the entry names another file or none. Operators must keep `bind.lock` in place and pointing to the locked
+/// file. LOCK-NAME: After locking, `acquire` checks whether the entry still names the locked file.
+/// Operators must keep `bind.lock` in place and pointing to the locked
 /// file while a holder may run. If the entry disappears or names another file, the next `acquire` can lock a
 /// different file.
 ///
@@ -467,8 +467,11 @@ impl OwnerLock {
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockLook");
-        let entry = directory.anchored().join(LOCK_NAME);
-        Ok(path_still_names(file, &entry)?.then_some(canonical))
+        let named = match directory.links(OsStr::new(LOCK_NAME), file) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => false,
+            named => named?,
+        };
+        Ok(named.then_some(canonical))
     }
 
     /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path

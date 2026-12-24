@@ -87,6 +87,40 @@ fn a_lock_entry_replaced_behind_its_lock_is_locked_again_under_its_name() {
 }
 
 #[test]
+fn a_lock_entry_removed_behind_its_lock_is_made_and_locked_again() {
+    let dir = scratch("removed");
+    let _live = Live::enter();
+    let entry = dir.join("bind.lock");
+    fs::write(&entry, "").unwrap();
+    let kept_open = File::open(&entry).unwrap();
+    let first = inode(&entry);
+    let acted = Rc::new(Cell::new((0, false)));
+    let (ran, at) = (Rc::clone(&acted), entry.clone());
+    let ahead = ahead_of("ownerLockLook", move || {
+        let (runs, _) = ran.get();
+        ran.set((runs + 1, fs::remove_file(&at).is_ok()));
+    });
+    let taken = OwnerLock::acquire(&dir);
+    drop(ahead);
+    let made = inode(&entry);
+    let entry_locked = locked(&entry);
+    let acquire = kind(taken);
+    drop(kept_open);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (
+            acted.get(),
+            acquire,
+            made.is_some() && made != first,
+            entry_locked
+        ),
+        ((1, true), Ok(()), true, true),
+        "((act runs, the entry removed), acquire, a new file stands at the entry, the entry's file is locked \
+         while the lock is held)"
+    );
+}
+
+#[test]
 fn a_holder_of_the_file_lock_alone_on_the_name_refuses_an_acquisition_whose_file_lost_the_name() {
     let dir = scratch("file-alone");
     let _live = Live::enter();
@@ -125,6 +159,9 @@ pub(super) fn replace_ahead_of_each_look(
     runs: Rc<Cell<u32>>,
     kept: Rc<RefCell<Vec<Ahead>>>,
 ) {
+    if runs.get() >= 5 {
+        return;
+    }
     let (again, counted) = (Rc::clone(&kept), Rc::clone(&runs));
     let ahead = ahead_of("ownerLockLook", move || {
         let fresh = entry.with_extension("fresh");
