@@ -674,7 +674,7 @@ fn heard_in_one_window_of(every: u64) -> Vec<u64> {
     let from = CUT_AT + 5 * H;
     hosts.cut_from_every_peer.push((OWNER, CUT_AT + Q..from));
     hosts.delivery_delays = Box::new(move |sender, _, sent| {
-        let dropped = sender == OWNER && sent >= from && (sent / H) % every != 0;
+        let dropped = sender == OWNER && sent >= from && !(sent / H).is_multiple_of(every);
         match dropped {
             true => vec![],
             false => vec![0],
