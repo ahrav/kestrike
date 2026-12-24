@@ -325,6 +325,32 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     crate::exact_child::run(id, CHILD_WAIT, body);
 }
 
+pub(crate) trait ChildValue {
+    fn of(value: &OsStr) -> &Self;
+}
+
+impl ChildValue for OsStr {
+    fn of(value: &OsStr) -> &Self {
+        value
+    }
+}
+
+impl ChildValue for str {
+    fn of(value: &OsStr) -> &Self {
+        value
+            .to_str()
+            .expect("a child's environment value is UTF-8")
+    }
+}
+
+pub(crate) fn child_env<'a, V: ChildValue + ?Sized>(
+    env: &[(&'a str, &'a OsStr)],
+) -> Vec<(&'a str, &'a V)> {
+    env.iter()
+        .map(|&(key, value)| (key, V::of(value)))
+        .collect()
+}
+
 /// Runs only case `id` in a child with `env` and returns the lines the case reports.
 ///
 /// # Panics
@@ -332,7 +358,7 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
 /// Panics unless the child reports its entry into `id` and its one case passes.
 pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &OsStr)]) -> Vec<String> {
     this_process_reaps();
-    let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
+    let child = crate::exact_child::ExactChild::spawn(id, child_env(env).as_slice()).unwrap();
     let outcome = child.finish(Instant::now() + CHILD_WAIT);
     let credited = crate::exact_child::credited(id, &outcome);
     assert!(credited, "{id} in a fresh child: {outcome:?}");
@@ -1060,7 +1086,8 @@ fn the_case_launcher_scrubs_an_inherited_case_marker() {
         super::owner_tests::private(&made);
         let made = made.as_os_str();
         let inherited = [(DIGEST_LAUNCH, made), ("TMPDIR", made)];
-        let child = crate::exact_child::ExactChild::spawn(CASE, &inherited).unwrap();
+        let child =
+            crate::exact_child::ExactChild::spawn(CASE, child_env(&inherited).as_slice()).unwrap();
         let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
         assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
         return;
@@ -2751,7 +2778,7 @@ pub(crate) fn ended_by(
     env: &[(&str, &OsStr)],
     limit: Duration,
 ) -> Result<Option<i32>, String> {
-    let child = crate::exact_child::ExactChild::spawn(id, env)
+    let child = crate::exact_child::ExactChild::spawn(id, child_env(env).as_slice())
         .map_err(|error| format!("the child's start: {error}"))?;
     match child.finish(Instant::now() + limit) {
         crate::exact_child::Outcome::Completed { .. } => Ok(None),
