@@ -120,8 +120,15 @@ fn unheld_parked(holder: &Holder, run: Run) -> Status {
 fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_period() {
     const TURNS: usize = 90;
     assert!(TURNS as u64 * STATUS_US > RESTART_GRACE_US.max(STALE_US));
-    for standby in [true, false] {
-        let world = unheld();
+    for (standby, second) in [(true, false), (false, false), (true, true)] {
+        let world = match second {
+            true => unheld_at_the_second_report(),
+            false => unheld(),
+        };
+        let (issues, attempts) = match second {
+            true => (vec!["report", "preempt", "report"], 5),
+            false => (vec!["report"], 4),
+        };
         let link: &'static Link = Box::leak(Box::default());
         rewrite(&world.store, |record| ShardRecord {
             standby: standby.then(c_host),
@@ -132,7 +139,10 @@ fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_perio
         let issued = Rc::new(RefCell::new(None));
         let (at_stop, registry) = (Rc::clone(&issued), Rc::clone(&world.registry));
         let drive = Drive {
-            stopping: Box::new(move || *at_stop.borrow_mut() = Some(commands(&registry))),
+            stopping: Box::new(move || {
+                let cell = *link.status.hold();
+                *at_stop.borrow_mut() = Some((commands(&registry), cell));
+            }),
             park: &mut turn,
             park_calls: 45,
             ..Drive::plain()
@@ -145,9 +155,11 @@ fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_perio
         assert!(ending.unpublished.is_none(), "the cell took the status");
         assert_eq!(ran.custody, Some(Handed::Driver));
         assert_eq!(ran.events[..3], ["told", "stop", "park"]);
-        assert_eq!(issued.take(), Some(vec!["report"]), "standby {standby}");
-        assert_eq!(commands(&world.registry), ["report"], "standby {standby}");
-        assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
+        let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
+        let at_stop = Some((issues.clone(), Some(starting)));
+        assert_eq!(issued.take(), at_stop, "standby {standby}, second {second}");
+        assert_eq!(commands(&world.registry), issues, "standby {standby}");
+        assert_eq!(shard_now(&world.store).attempts, attempts, "second {second}");
         let parked = unheld_parked(&holder, run(2));
         assert_eq!((parked.tenure, parked.target), (None, None));
         let entry = parked.entry.expect("the status's entry");
@@ -171,6 +183,14 @@ fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_perio
         let page = BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]);
         assert_eq!(fired(&turns), page, "standby {standby}");
     }
+}
+
+/// The warm volume whose own pair holds at the first Report and whose reservation the self preempt leaves with
+/// no holder, so the restart refuses `Unheld` at its second Report, behind its bump.
+fn unheld_at_the_second_report() -> World {
+    let world = World::warm(false);
+    world.registry.borrow_mut().preempted_rtype = 0;
+    world
 }
 
 struct Landing(Box<dyn FnMut()>);
@@ -317,7 +337,7 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             "an unrecorded registrant",
             unrecorded_registrant,
             plain,
-            "Retire",
+            "Retire(",
             StartingAlone,
         ),
         (
@@ -338,14 +358,14 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             "another shard's name behind the role read",
             || World::warm(false),
             named_in_the_vet,
-            "Retire",
+            "Retire(",
             EntrylessParked(Label::Retire),
         ),
         (
             "a fresh acquisition whose connect refuses",
             World::fresh,
             refused_connect,
-            "Retire",
+            "Retire(",
             EntrylessParked(Label::Retire),
         ),
     ];
@@ -461,4 +481,110 @@ fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_an
         let page = BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]);
         assert_eq!(fired(&turns), page, "{rows} rows");
     }
+}
+
+#[test]
+fn a_named_standby_takes_over_a_no_holder_park_once_it_stops_and_its_takeover_refuses() {
+    const STANDING: usize = 90;
+    let grace = (RESTART_GRACE_US / STATUS_US) as usize;
+    assert!(STANDING > grace);
+    let mut world = unheld();
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let link: &'static Link = Box::leak(Box::default());
+    let holder = *inputs().holder();
+    let (mut turn, turns) = watched(holder.host, &world.store, link);
+    let drive = Drive {
+        park: &mut turn,
+        park_calls: 45,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let check = restart::Check::Unheld;
+    assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
+    assert_eq!(ending.left, Some(Exit::Stopped));
+    let bits = || -> Vec<bool> { turns.borrow().iter().map(|turn| turn.healthy).collect() };
+    assert_eq!(
+        bits(),
+        [true; STANDING],
+        "a standing park keeps the health bit true past the restart grace"
+    );
+    let page = BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]);
+    assert_eq!(fired(&turns), page);
+
+    for _ in 0..grace + 2 {
+        turn();
+    }
+    let stopped = &turns.borrow()[STANDING..];
+    assert!(stopped.iter().all(|turn| turn.took.is_empty()));
+    let mut silent = vec![true; grace];
+    silent.extend([false, false]);
+    assert_eq!(
+        bits()[STANDING..],
+        silent,
+        "the stopped park's last status reads silent strictly past the restart grace"
+    );
+
+    crate::failover::takeover::tests::fence_owner(&world.store);
+    world.standby = true;
+    let at_c: &'static Link = Box::leak(Box::default());
+    let witness = Revalidated {
+        shard: shard(),
+        target: Target::of(&shard_now(&world.store)),
+        until_us: 1_000,
+    };
+    let mut deliver = || {
+        let _ = at_c.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let took = incarnation(&world, at_c, standby::nominated(&mut deliver));
+    let ending = took.ending.expect("the refused takeover ends");
+    assert_eq!(
+        (ending.exit, ending.left),
+        (Exit::Rerun(Rerun::Takeover), None)
+    );
+    let part = took.status.recovery(0);
+    assert_eq!(
+        (part.kind, part.outcome, part.check),
+        (
+            Some(RecoveryKind::Takeover),
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Holder)
+        ),
+        "the takeover refuses for want of a holder"
+    );
+    let record = shard_now(&world.store);
+    assert_eq!((record.owner, record.attempts), (c_host(), 5));
+    assert_eq!(commands(&world.registry), ["report", "report"]);
+}
+
+#[test]
+fn a_no_holder_park_whose_status_the_cell_never_takes_returns_it_unpublished() {
+    let world = unheld();
+    let link: &'static Link = Box::leak(Box::default());
+    let holder = *inputs().holder();
+    let held = Rc::new(RefCell::new(None));
+    let at_stop = Rc::clone(&held);
+    let calls = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&calls);
+    let mut park = move || counted.set(counted.get() + 1);
+    let drive = Drive {
+        stopping: Box::new(move || *at_stop.borrow_mut() = Some(link.status.hold())),
+        park: &mut park,
+        park_calls: 2,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let check = restart::Check::Unheld;
+    assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
+    assert_eq!(ending.left, Some(Exit::Stopped), "the park runs to its stop");
+    assert_eq!(calls.get(), 4, "the callback runs twice a park call");
+    let parked = unheld_parked(&holder, run(2));
+    assert_eq!(ending.unpublished.as_deref(), Some(&parked));
+    let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
+    let cell = held.borrow_mut().take().expect("the stop ran");
+    assert_eq!(*cell, Some(starting), "the cell took no parked status");
 }
