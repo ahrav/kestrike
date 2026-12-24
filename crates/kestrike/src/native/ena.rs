@@ -1244,10 +1244,10 @@ impl EnaPort<'_> {
         self
     }
 
-    /// Gives the port the native driver in the scripted one's place. The
-    /// port's ID names no port of the native layer, which checks the ID at
-    /// the head of each call the driver makes and refuses it there, so those
-    /// calls reach no device.
+    /// Gives the port the native driver in the scripted one's place, behind
+    /// every builder of the scripted driver. The port's ID names no port of
+    /// the native layer, which checks the ID at the head of each call the
+    /// driver makes and refuses it there, so those calls reach no device.
     pub(crate) fn native_driver(mut self) -> Self {
         self.driver = Driver::Native;
         self

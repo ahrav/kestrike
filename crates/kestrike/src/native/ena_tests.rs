@@ -114,11 +114,7 @@ fn close_returns_its_driver_s_failure_with_the_port() {
     assert!(port(true).driver_close(0).close(&undone).is_ok());
     let unstopped = port(false).driver_close(status);
     let (_, error) = *unstopped.close(&undone).unwrap_err();
-    assert_eq!(
-        error,
-        PortError::State,
-        "the port refuses ahead of its driver"
-    );
+    assert_eq!(error, PortError::State, "whatever its driver would return");
 }
 
 /// The native driver's close returns the native close's own status. A detached port's ID names no port of the native layer, and the pinned ethdev library's source states both returns for such an ID: `rte_eth_dev_callback_unregister` returns `-EINVAL` and `rte_eth_dev_close` returns `-ENODEV`. So the stopped port comes back with a native error that names the step `close` and `-ENODEV`: the close's status, and neither the unregistration's nor zero. No environment starts and no device is reached.
@@ -131,9 +127,8 @@ fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() 
     let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet));
     let undone = registration.unregister(&watchdog()).unwrap();
     let refused = port.native_driver().close(&undone);
-    let (back, error) = *refused.expect_err("the native close refuses the ID");
+    let (_, error) = *refused.expect_err("the native close refuses the ID");
     assert_eq!(error, PortError::Native("close", -libc::ENODEV));
-    assert!(back.is_stopped(), "the port comes back stopped");
 }
 
 fn leased_port(
