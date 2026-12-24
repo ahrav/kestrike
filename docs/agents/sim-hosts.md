@@ -265,7 +265,10 @@ as under a publisher of an earlier binary, prints the publisher as
 stops, is retired or is replaced by an earlier binary, and `report` keeps
 flagging it: a `refused`, `skipped` or `failed` one at once, any other
 once it passes its bound. To retire a publisher or return it to an earlier
-binary, stop it and then delete `publisher.json` from the bucket.
+binary, stop it and then delete `publisher.json` from the bucket. A put
+the publisher sent before it stopped can store the record again, so read
+the key once more after the store's 120-second wait for a put, and
+delete a record that returned.
 
 The publisher removes `target/release/campaign` as one file before it
 builds; a directory at that path stays and fails the interval. A dirty
@@ -1366,7 +1369,9 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   watch, stop and disable its unit and then delete `reports/latest.json`
   from the bucket. A put the watch sent before it stopped can store the
   report again, so read the key once more after the store's wait for a
-  put, and delete a report that returned.
+  put, and delete a report that returned. A report that returned and
+  stays raises `watch` once it passes its bound, as the report of a
+  stopped watch does, although the watch is retired.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
   `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
