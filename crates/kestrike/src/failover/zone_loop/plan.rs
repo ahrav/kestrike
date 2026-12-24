@@ -306,8 +306,8 @@ use crate::failover::reconcile::{
     self, detach_ready, end_binds, end_ready, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
-    EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
-    VolumeId, VolumeRecord, VolumeState,
+    AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
+    ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecordedRole,
@@ -366,9 +366,11 @@ pub enum Step {
         host: Host,
         target: Target,
     },
+    /// `fenced` distinguishes an end planned by the takeover fence from one planned by reclaim.
     End {
         shard: Shard,
         host: Host,
+        fenced: bool,
     },
     Detach {
         shard: Shard,
@@ -711,6 +713,14 @@ pub(crate) fn nominated(
     let report = view.report.as_ref();
     let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
     entries.any(|entry| nominates(entry, record, bound_us, elapsed_us))
+}
+
+pub(crate) fn takes_mark(records: &ShardRecords, host: Host) -> bool {
+    let volume = &records.active;
+    let pinned = |(seq, entry): (u32, &AttachmentEvent)| {
+        entry.kind == EventKind::Ended && volume.pinned(host, seq).is_some()
+    };
+    host == records.record.owner || volume.latest_entry(host).is_some_and(pinned)
 }
 
 fn serving(entry: &VolumeEntry) -> bool {
@@ -1723,7 +1733,11 @@ impl<'a> Zone<'a> {
         let binds = self.binds(&records.active, host);
         if !binds {
             let shard = records.record.shard;
-            self.refused.push(Step::End { shard, host });
+            self.refused.push(Step::End {
+                shard,
+                host,
+                fenced: false,
+            });
         }
         binds
     }
@@ -1845,7 +1859,7 @@ impl<'a> Zone<'a> {
     /// TAKEOVER-FENCE: Owner fencing requires `record.attempts > 0`, shared reach, and a pinned live standby attach on
     /// `record.active`. ONE-FENCE: while the shard's replacement awaits its flip behind the loss fence
     /// (`flip_awaits`), the plan defers the owner's `End` and `ReleaseAttach` and keeps its `Detach`.
-    fn fences(&mut self, records: &ShardRecords) -> Vec<Step> {
+    fn fences(&mut self, records: &ShardRecords, ends: &[Host]) -> Vec<Step> {
         let record = &records.record;
         let volume = &records.active;
         let (shard, owner) = (record.shard, record.owner);
@@ -1868,8 +1882,19 @@ impl<'a> Zone<'a> {
         let held = hosts.iter().any(|&host| self.unmarkable(records, host));
         hosts
             .into_iter()
+            .filter(|host| !ends.contains(host))
             .filter_map(|host| self.fence(records, (standby, host), (deposes, held)))
             .collect()
+    }
+
+    fn refuse_end(&mut self, shard: Shard, host: Host) {
+        let end = |fenced| Step::End {
+            shard,
+            host,
+            fenced,
+        };
+        self.refused.retain(|step| *step != end(false));
+        self.refused.push(end(true));
     }
 
     fn unmarkable(&self, records: &ShardRecords, host: Host) -> bool {
@@ -1924,26 +1949,31 @@ impl<'a> Zone<'a> {
         let lapsed = self.lapsed.contains(&shard) && marked(records).is_none();
         let behind = host != record.owner && volume.deposed(record.owner).is_some();
         let awaits = flip_awaits(records) && !lapsed && !behind;
+        let end = Step::End {
+            shard,
+            host,
+            fenced: true,
+        };
         match event.kind {
             EventKind::Attach if awaits => {
                 if deposes && self.stalled.contains(&shard) {
-                    self.deferred.push(Step::End { shard, host });
+                    self.deferred.push(end);
                 }
                 None
             }
             EventKind::Attach if deposes && shared() => {
-                self.refused.push(Step::End { shard, host });
+                self.refuse_end(shard, host);
                 None
             }
             EventKind::Attach if deposes && full() => {
-                self.capped.push(Step::End { shard, host });
+                self.capped.push(end);
                 None
             }
             EventKind::Attach if deposes && !attached() => None,
             EventKind::Attach if deposes && binds && held => None,
-            EventKind::Attach if deposes && binds => Some(Step::End { shard, host }),
+            EventKind::Attach if deposes && binds => Some(end),
             EventKind::Attach if deposes => {
-                self.refused.push(Step::End { shard, host });
+                self.refuse_end(shard, host);
                 None
             }
             EventKind::Ended if shared() => {
@@ -3027,15 +3057,19 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let withheld = holds.operator || holds.zone_host;
                 let crowded = zone.crowded(records, &plan, &ends, withheld);
                 let shard = records.record.shard;
-                reclaims.extend(ends.iter().map(|&host| Step::End { shard, host }));
-                if let Some(host) = crowded {
+                let fenced = zone.fences(records, &ends);
+                zone.sightings(records, &fenced);
+                let end = |host: Host, fenced: bool| Step::End {
+                    shard,
+                    host,
+                    fenced,
+                };
+                reclaims.extend(ends.iter().map(|&host| end(host, false)));
+                if let Some(host) = crowded.filter(|&host| !fenced.contains(&end(host, true))) {
                     capacity.push((reclaims.len(), shards.len()));
-                    reclaims.push(Step::End { shard, host });
+                    reclaims.push(end(host, false));
                 }
                 reclaims.extend(zone.unwinds(records));
-                let mut fenced = zone.fences(records);
-                zone.sightings(records, &fenced);
-                fenced.retain(|step| !reclaims.contains(step));
                 reclaims.extend(fenced);
                 if !plan.protected && records.record.attempts > 0 {
                     *unprotected.entry(records.record.owner).or_default() += 1;

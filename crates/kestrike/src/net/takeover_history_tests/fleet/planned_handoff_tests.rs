@@ -1859,7 +1859,8 @@ pub(super) fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_
     let of_h0 = |shard: &crate::net::ownership::Shard, host: &crate::failover::records::Host| {
         (shard.get(), host.get()) == (S3, H0)
     };
-    let ended = advanced(&|step| matches!(step, Step::End { shard, host } if of_h0(shard, host)));
+    let ended =
+        advanced(&|step| matches!(step, Step::End { shard, host, .. } if of_h0(shard, host)));
     let detached =
         advanced(&|step| matches!(step, Step::Detach { shard, host } if of_h0(shard, host)));
     let marked =

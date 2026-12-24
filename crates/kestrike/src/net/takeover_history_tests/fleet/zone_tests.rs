@@ -2110,7 +2110,9 @@ fn the_fence_ends_a_paused_owners_attach_at_its_standbys_nomination_before_any_l
     let advanced = |shard: u32, mark: bool| -> Vec<u64> {
         let rows = report.recon.outcomes.iter().filter(|row| row.advanced());
         let of_h0 = rows.filter(|row| match row.step {
-            Step::End { shard: of, host } => !mark && (of.get(), host.get()) == (shard, H0),
+            Step::End {
+                shard: of, host, ..
+            } => !mark && (of.get(), host.get()) == (shard, H0),
             Step::ReleaseAttach { shard: of, host } => {
                 mark && (of.get(), host.get()) == (shard, H0)
             }

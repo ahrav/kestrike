@@ -123,6 +123,7 @@ fn a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome() {
         let fence = crate::failover::zone_loop::plan::Step::End {
             shard: read.shard,
             host: read.owner,
+            fenced: true,
         };
         let fenced = steps.iter().all(|step| *step == fence);
         assert!(

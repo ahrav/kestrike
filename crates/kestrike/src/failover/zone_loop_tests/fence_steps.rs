@@ -399,6 +399,7 @@ fn an_owners_end_with_its_directory_instance_bound_by_another_entry_alarms_bindi
     let end = Step::End {
         shard: cell.shard(1).shard,
         host: owner,
+        fenced: true,
     };
     let plan = survey.edit().plan;
     (plan.steps, plan.refused) = (vec![end], Vec::new());

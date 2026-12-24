@@ -767,7 +767,7 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
     if let Ok(view) = &survey.observation().zone {
         for step in &survey.plan().steps {
-            let (Step::End { shard, host }
+            let (Step::End { shard, host, .. }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host }) = *step
             else {

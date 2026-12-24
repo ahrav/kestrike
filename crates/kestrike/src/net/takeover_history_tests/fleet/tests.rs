@@ -6103,7 +6103,11 @@ fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved
         let placement = fleet.cells[hosts::ATTACH_CELL].placement;
         let shard = placement.shard;
         let mut survey = fleet.survey_turn(0);
-        survey.edit().plan.steps.push(Step::End { shard, host: h1 });
+        survey.edit().plan.steps.push(Step::End {
+            shard,
+            host: h1,
+            fenced: false,
+        });
         let other = VolumeId::new("vol-0f00000000000000f").expect("a volume ID");
         let mut store = fleet.store.clone();
         let flip = move || {
@@ -6158,6 +6162,7 @@ fn an_end_that_commits_with_an_unknown_reply_is_logged_and_a_lost_one_is_not() {
         let end = Step::End {
             shard: placement.shard,
             host: h1,
+            fenced: false,
         };
         let mut survey = fleet.survey_turn(0);
         survey.edit().plan.steps.push(end);

@@ -1860,9 +1860,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 };
                 (released, None, None)
             }
-            Step::End { shard, host } => {
+            Step::End {
+                shard,
+                host,
+                fenced,
+            } => {
                 budget.writes -= 1;
-                let (verdict, reclaim) = self.end(gate, tick, shard, host);
+                let (verdict, reclaim) = self.end(gate, tick, (shard, host), fenced);
                 (verdict, None, reclaim)
             }
             Step::Detach { shard, host } => {

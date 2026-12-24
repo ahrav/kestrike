@@ -2534,8 +2534,15 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     let shard = cell.shard(1).shard;
     fill(&cell, bystander(&cell));
     let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
-    assert_eq!(survey.plan().capped, [Step::End { shard, host: owner }]);
-    let logged = Logged::of(&survey, Some(&cell.bounds));
+    assert_eq!(
+        survey.plan().capped,
+        [Step::End {
+            shard,
+            host: owner,
+            fenced: true
+        }]
+    );
+    let logged = Logged::of(&survey);
     assert_eq!(logged.refused, behind(&survey, &outcomes));
     assert_eq!(logged.refused, [(Kind::End, shard.get())]);
     cell.clean();
@@ -2561,7 +2568,7 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
         "{:?}",
         survey.plan()
     );
-    let logged = Logged::of(&survey, Some(&cell.bounds));
+    let logged = Logged::of(&survey);
     assert_eq!(logged.refused, behind(&survey, &outcomes));
     assert_eq!(logged.refused, [(Kind::Detach, shard.get())]);
     assert_eq!(logged.steps.len(), survey.plan().steps.len());
@@ -2574,12 +2581,13 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     let end = Step::End {
         shard,
         host: successor,
+        fenced: true,
     };
     assert_eq!(survey.plan().capped, [end]);
     assert!(survey.plan().relisted.is_empty(), "{:?}", survey.plan());
     assert!(survey.plan().steps.contains(&detach), "{:?}", survey.plan());
     let rows = behind(&survey, &outcomes);
-    assert_eq!(Logged::of(&survey, Some(&cell.bounds)).refused, rows);
+    assert_eq!(Logged::of(&survey).refused, rows);
     assert_eq!(rows, [(Kind::End, shard.get())]);
     cell.clean();
 }
@@ -2777,7 +2785,11 @@ fn a_takeover_the_loss_stage_defers_with_no_fence_alarms_fence_from_the_stage_s_
         let (owner, shard) = (lost.owner, lost.shard);
         let host = owner;
         let deferred = match ended {
-            false => Step::End { shard, host },
+            false => Step::End {
+                shard,
+                host,
+                fenced: true,
+            },
             true => {
                 plant_volume(&cell, 1, |held| {
                     let seq = held.live(owner).unwrap();

@@ -64,7 +64,7 @@ use crate::failover::zone_loop::actuate::{
 };
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{Step, hold_due, marked, nominated, pending};
+use crate::failover::zone_loop::plan::{Step, hold_due, marked, nominated, pending, takes_mark};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
@@ -388,29 +388,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     pub(super) fn unfenced(&mut self, tick: &Tick<'_>, step: Step) -> bool {
-        let (Step::End { shard, host } | Step::Detach { shard, host }) = step else {
-            return false;
+        let (shard, host) = match step {
+            Step::End {
+                shard,
+                host,
+                fenced: true,
+            }
+            | Step::Detach { shard, host } => (shard, host),
+            _ => return false,
         };
         let Some(records) = records(tick.view, shard) else {
             return false;
         };
-        let record = records.record;
         let Some((seq, _)) = records.active.latest_entry(host) else {
             return false;
         };
-        let standby = Self::standby_view(tick, &record);
-        let planned = standby.is_some_and(|view| nominated(&self.bounds, view, &record, 0));
-        let runs = planned || records.active.live(record.owner).is_none();
-        let entry = (record.active, seq, shard);
-        runs && self.fencing(tick, true, entry, Reason::Moved) == Verdict::Alarm(Reason::Fence)
+        let entry = (records.record.active, seq, shard);
+        self.fencing(tick, true, entry, Reason::Moved) == Verdict::Alarm(Reason::Fence)
     }
 
     pub(super) fn end(
         &mut self,
         gate: &StandbyGate,
         tick: &mut Tick<'_>,
-        shard: Shard,
-        host: Host,
+        (shard, host): (Shard, Host),
+        fenced: bool,
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -419,10 +421,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(seq) = records.active.live(host) else {
             return (Verdict::Wait(Reason::Moved), None);
         };
-        let record = records.record;
-        let standby = Self::standby_view(tick, &record);
-        let planned = standby.is_some_and(|view| nominated(&self.bounds, view, &record, 0));
-        if host == record.owner || planned {
+        if fenced {
+            let record = records.record;
+            let standby = Self::standby_view(tick, &record);
             let held = &records.active;
             let bound = held.event(seq).and_then(|event| event.instance);
             let row = tick.view.directory.host(host).map(|row| row.instance);
@@ -616,8 +617,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Moved), None);
         };
         let gone = event.kind == EventKind::Gone;
-        let pinned = event.kind == EventKind::Ended && records.active.pinned(host, seq).is_some();
-        let fenced = host == record.owner || pinned;
+        let fenced = takes_mark(records, host);
         let now_us = tick.now_us;
         let settling = |instance| self.detach_settling(&(volume, instance), now_us);
         let marked = fenced && records.active.deposed(host).is_some();
@@ -777,8 +777,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((seq, instance)) = bound else {
             return (Verdict::Wait(Reason::Moved), None);
         };
-        let ended = latest.is_some_and(|(_, event)| event.kind == EventKind::Ended);
-        let fenced = host == record.owner || (ended && records.active.pinned(host, seq).is_some());
+        let fenced = takes_mark(records, host);
         let entry = (volume, seq, shard);
         let Some(survey) = listing(tick.view, volume) else {
             self.unread(volume);

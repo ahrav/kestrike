@@ -1885,8 +1885,7 @@ impl Fleet<'_> {
             self.ticked(r, before, None);
             return;
         }
-        let bounds = self.reconcilers[r].zone_loop.as_ref().map(Loop::bounds);
-        let logged = Logged::of(&survey, bounds);
+        let logged = Logged::of(&survey);
         self.plant_storm(r);
         self.actuate_turn(r, survey);
         self.check_census(r);
@@ -2378,7 +2377,7 @@ impl Fleet<'_> {
             return;
         }
         let mut ends = (survey.plan().steps.iter()).filter_map(|step| match *step {
-            Step::End { shard, host } => Some((shard, host)),
+            Step::End { shard, host, .. } => Some((shard, host)),
             _ => None,
         });
         let aimed = if self.config.scenario == Scenario::ZonePaused {
@@ -2541,8 +2540,7 @@ impl Fleet<'_> {
             .race_queue
             .take()
             .expect("reconciler 1's survey of the round");
-        let bounds = self.reconcilers[1].zone_loop.as_ref().map(Loop::bounds);
-        self.race_logged = Some(Logged::of(&surveyed, bounds));
+        self.race_logged = Some(Logged::of(&surveyed));
         let mut other = self.reconcilers[1]
             .zone_loop
             .take()

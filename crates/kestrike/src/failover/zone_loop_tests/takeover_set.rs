@@ -11,7 +11,7 @@ use crate::failover::restart::{Driver, Failed};
 use crate::failover::retire::Target;
 use crate::failover::takeover::{self, Check, Takeover};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
-use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::storage::LineagePreempt;
 use crate::storage::store::Client;
 use crate::storage::store::sim::MemLog;
@@ -294,6 +294,13 @@ fn binding_then_fence(cell: &Cell, seen: &[(u64, Vec<Outcome>)], host: Host) {
         !of(Reason::Fence) || of(Reason::Binding)
     };
     assert!(seen.iter().all(|(_, outcomes)| both(outcomes)));
+    let lines = |outcomes: &[Outcome]| {
+        let of = outcomes
+            .iter()
+            .filter(|held| alarmed(host, Reason::Binding)(held));
+        of.count()
+    };
+    assert!(seen.iter().all(|(_, outcomes)| lines(outcomes) <= 1));
     assert!(!cell.volume(1).fenced(host));
 }
 
@@ -672,6 +679,7 @@ fn a_shard_name_that_lands_between_an_end_s_two_volume_reads_ends_no_displaced_h
         let end = Step::End {
             shard: shard(1),
             host,
+            fenced: true,
         };
         assert!(survey.plan().steps.contains(&end), "second {second}");
         let volume = cell.shard(1).active;
@@ -892,4 +900,140 @@ fn behind_the_owner_s_mark_a_named_spare_lets_the_second_mark_then_the_takeover_
         "one flip"
     );
     cell.clean();
+}
+
+fn ends(survey: &Survey) -> Vec<Step> {
+    let steps = survey.plan().steps.iter().copied();
+    steps
+        .filter(|step| matches!(step, Step::End { .. }))
+        .collect()
+}
+
+fn end_of(host: Host, fenced: bool) -> Step {
+    Step::End {
+        shard: shard(1),
+        host,
+        fenced,
+    }
+}
+
+#[test]
+fn a_draining_or_lost_third_host_ends_as_reclaim_where_the_fence_s_end_alarms_foreign() {
+    for (row, drained, lost) in [
+        ("attached", false, false),
+        ("draining", true, false),
+        ("lost", false, true),
+    ] {
+        let (mut cell, _, standby) = marked_owner();
+        let third = free_host(&cell, &[]);
+        attach(&mut cell, third);
+        let stray = instance(9).as_str().to_owned();
+        attachments(&mut cell).push(stray.clone());
+        if drained {
+            cell.drain(third);
+        }
+        if lost {
+            cell.lose(third.get());
+        }
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            for step in ends(&survey) {
+                let run = outcomes.iter().find(|held| held.step == step).unwrap();
+                seen.push((step, run.verdict));
+            }
+        }
+        let fenced = (end_of(third, true), Verdict::Alarm(Reason::Foreign));
+        let reclaimed = (end_of(third, false), Verdict::Advance);
+        let split = seen.iter().position(|held| *held != fenced);
+        match (drained, lost) {
+            (false, false) => assert!(!seen.is_empty() && split.is_none(), "{row}: {seen:?}"),
+            (true, _) => assert_eq!(seen, [reclaimed], "{row}"),
+            (_, true) => {
+                let split = split.expect("the lost host's End");
+                assert!(split > 0, "{row}: {seen:?}");
+                assert_eq!(seen[split..], [reclaimed], "{row}");
+            }
+        }
+        assert_eq!(
+            cell.volume(1).live(third).is_none(),
+            drained || lost,
+            "{row}"
+        );
+        attachments(&mut cell).retain(|id| *id != stray);
+        run(&mut cell, Some(standby), TICKS, |cell| {
+            cell.volume(1).fenced(third)
+        });
+        assert!(cell.volume(1).fenced(third), "{row}: no mark");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_draining_third_host_ends_on_a_record_with_no_room_for_both_marks_and_its_release_makes_the_room()
+ {
+    use crate::failover::records::MAX_EVENTS;
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    fill_to(&cell, free_host(&cell, &[third]), MAX_EVENTS - 1);
+    cell.drain(third);
+    let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(ends(&survey), [end_of(third, false)]);
+    assert_eq!(survey.plan().capped, [end_of(owner, true)]);
+    assert!(outcomes.iter().any(advanced_end(third)), "{outcomes:?}");
+    assert!(cell.volume(1).live(owner).is_some());
+    let both = |cell: &Cell| cell.volume(1).fenced(owner) && cell.volume(1).fenced(third);
+    run(&mut cell, Some(standby), TICKS, both);
+    assert!(both(&cell), "no fence within {TICKS} ticks");
+    cell.clean();
+}
+
+#[test]
+fn a_draining_third_host_ends_as_reclaim_while_a_named_spare_defers_the_fence_s_end() {
+    use super::replace::{lost_zone, named};
+    use super::takeover_fence::awaits_flip;
+    use super::turns::replace_of;
+    let (mut cell, _) = lost_zone();
+    let standby = cell.shard(1).standby.unwrap();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    named(&mut cell);
+    cell.drain(third);
+    assert!(awaits_flip(&cell), "the spare awaits its flip");
+    let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(ends(&survey), [end_of(third, false)]);
+    assert!(outcomes.iter().any(advanced_end(third)), "{outcomes:?}");
+    let replaced = replace_of(&outcomes, 1).expect("the Replace step").verdict;
+    assert_ne!(replaced, Verdict::Wait(Reason::Moved));
+    cell.clean();
+}
+
+#[test]
+fn a_stuck_host_with_no_instance_to_bind_alarms_binding_alone_while_no_standby_starts_the_fence() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let third = free_host(&cell, &[]);
+    let fourth = free_host(&cell, &[third]);
+    for host in 1..=6 {
+        let host = crate::failover::sim::host(host);
+        if ![owner, standby].contains(&host) {
+            cell.drain(host);
+        }
+    }
+    cell.unenrolled.push(standby.get());
+    plant_volume(&cell, 1, |held| {
+        held.pairs.retain(|pair| pair.host != standby);
+    });
+    end(&cell, owner);
+    planted(&cell, third, EventKind::Attach, None);
+    planted(&cell, fourth, EventKind::Ended, Some(third));
+    let until = cell.now_us + 3 * cell.bounds.fence_us();
+    let seen = run(&mut cell, None, TICKS, |cell| cell.now_us > until);
+    assert_eq!(cell.shard(1).standby, Some(standby));
+    assert!(cell.volume(1).enrolled(standby).is_none());
+    let binding = first_at(&seen, alarmed(third, Reason::Binding)).expect("the Binding alarm");
+    assert!(until > binding + cell.bounds.fence_us());
+    assert_eq!(first_at(&seen, alarmed(third, Reason::Fence)), None);
 }

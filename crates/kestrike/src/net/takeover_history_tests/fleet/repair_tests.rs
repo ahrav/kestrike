@@ -3510,7 +3510,15 @@ fn a_deposed_owner_that_is_its_shards_one_candidate_is_named_standby_once_its_en
             .map(|row| row.round)
             .next()
     };
-    let end = first_at(0, Step::End { shard, host: h0 }).expect("the loop ends H0's attach");
+    let end = first_at(
+        0,
+        Step::End {
+            shard,
+            host: h0,
+            fenced: true,
+        },
+    )
+    .expect("the loop ends H0's attach");
     let marked = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the fence's mark");
     let gone =
         first_at(marked + 1, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
