@@ -535,6 +535,7 @@ pub struct Context<'a> {
     pub lapsed: &'a BTreeSet<Shard>,
     pub kept: &'a BTreeSet<Shard>,
     pub stalled: &'a BTreeSet<Shard>,
+    pub fenced: &'a BTreeSet<Shard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2167,8 +2168,11 @@ impl<'a> Zone<'a> {
                 match self.shows(records, event.instance?) {
                     Some(true) => Some(Step::Detach { shard, host }),
                     Some(false) if awaits => {
-                        if self.stalled.contains(&shard) {
-                            self.deferred.push(release);
+                        let held = pending(records).is_some_and(|receipt| receipt.held);
+                        match held {
+                            true => self.unlisted.push(release),
+                            false if self.stalled.contains(&shard) => self.deferred.push(release),
+                            false => {}
                         }
                         None
                     }
@@ -3416,6 +3420,9 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     }
     steps.extend(releases);
     let replaces = zone.replacements(&ordered, &shards, (holds, &steps));
+    let replaced: BTreeSet<Shard> = replaces.iter().map(Step::shard).collect();
+    let paged = |shard: Shard| context.fenced.contains(&shard) && replaced.contains(&shard);
+    zone.deferred.retain(|step| !paged(step.shard()));
     steps.extend(replaces);
     steps.extend(zone.release_outside(context.tick));
     Plan {
@@ -3659,7 +3666,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let moving = self.moving();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
         let kept = self.losses_kept(observation.zone.as_ref().ok());
+        if let Ok(view) = &observation.zone {
+            self.keep_stages(view, (started_us, now_us));
+        }
         let stalled = self.stalled(observation.zone.as_ref().ok(), started_us, now_us);
+        let fenced = self.fences_held(observation.zone.as_ref().ok());
         let config = self.bounds.config();
         let memory = &mut self.survey;
         memory.tick += 1;
@@ -3719,6 +3730,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             lapsed: &lapsed,
             kept: &kept,
             stalled: &stalled,
+            fenced: &fenced,
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);

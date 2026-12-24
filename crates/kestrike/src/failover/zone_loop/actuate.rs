@@ -865,6 +865,7 @@ pub(super) struct Tick<'a> {
     pub(super) fresh: Fresh,
     pub(super) named: BTreeSet<Shard>,
     pub(super) settling: BTreeSet<Shard>,
+    pub(super) fenced: BTreeSet<Shard>,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
     pub(super) silent: &'a BTreeSet<Shard>,
 }
@@ -942,6 +943,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
             settling: BTreeSet::new(),
+            fenced: BTreeSet::new(),
             silent: survey.silent(),
         };
         let config = self.bounds.config();
@@ -956,7 +958,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let steps = &survey.plan().steps;
         let admitted = self.keep_refusals(view, &*effects);
         self.keep_rejections(view);
-        self.keep_stages(&tick);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks, &self.rejected, &self.owed);
         let due: BTreeSet<Shard> = (view.shards.iter())
@@ -1012,7 +1013,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ => budget.calls == 0,
             };
             let (left, calls) = (budget.writes, budget.calls);
-            let held = stopped.get(&shard).is_some_and(|&first| first < at);
+            let holds = matches!(step, Step::Replace { .. })
+                && records(view, shard).is_some_and(|held| self.hold_due(held));
+            let held = !holds && stopped.get(&shard).is_some_and(|&first| first < at);
             let ran = !held && !spent;
             let (verdict, reply, reclaim, replaced) = if held {
                 (Verdict::Wait(Reason::Moved), None, None, None)
@@ -1117,7 +1120,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             done.any(|outcome| outcome.step == step && outcome.verdict == Verdict::Advance)
         };
         let held = self.held_ends(&tick, &survey.plan().nominated);
-        overdue.extend(held.into_iter().filter(|&step| !ended(step)));
+        let fence = Verdict::Alarm(Reason::Fence);
+        let told = |step| {
+            let mut told = lines.iter();
+            told.any(|line| line.step == step && line.verdict == fence)
+        };
+        overdue.extend((held.into_iter()).filter(|&step| !ended(step) && !told(step)));
         for step in overdue {
             let verdict = Verdict::Alarm(Reason::Fence);
             self.count(step, verdict, None, None);
