@@ -874,7 +874,12 @@ nothing: step F1 reads every shard of the zone.
   An entry binds the instance its own field names; a host whose newest attach, ended or gone entry binds none binds the
   instance the directory lists for it. A host holds a standing mark where its latest event on the active volume is a
   `Detach` with no instance behind its ended entry. A displaced host is each host of the active volume's record but
-  the named standby. Then hold each shard to these sources, in this order.
+  the named standby.
+
+  Find the shards with a fence before you read any listing for a stray: a shard has one where the standby's report
+  carries the nomination, where the owner's latest entry on the active volume is no live attach, or where a receipt is
+  pending. A stray attachment on a shard with none of the three stops no fence, and this step leads to no detach of
+  it. Then hold each shard with a fence to these sources, in this order.
 
   For `fence-foreign`:
   - A stopped fence of a takeover: no receipt is pending, the record names a standby, the active volume lists an
@@ -902,9 +907,8 @@ nothing: step F1 reads every shard of the zone.
     that can take no mark; the listing stays unread, or its source reports it late on each survey; the listing shows a
     stray attachment, which `fence-foreign` pages for as well; or the shard awaits a
     loss flip, where a receipt is pending at `Created`, held or unheld, and the shard record names its volume spare
-    (`flip_awaits` in `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound
-    pages. An awaited flip stops holding the end once the loop's own loss
-    fence of that attempt passed its bound with no detach sent, while the receipt holds no fence mark
+    (`flip_awaits` in `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited
+    flip stops holding the end once the loop's own loss fence of that attempt passed its bound with no detach sent, while the receipt holds no fence mark
     (`ZoneLoop::lapse`); the loop then sends the end itself. Behind the owner's mark an awaited flip holds no other
     host's end.
   - A displaced host's fence with the instance still listed: the host's latest entry reads ended with no mark behind
