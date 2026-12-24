@@ -23,7 +23,11 @@
 //! of the map that guard reads, and reads the file as it reads the
 //! crate's own. Every other path of the non-test source that leaves `src`
 //! is a finding: one in another form or place, one that names a file
-//! outside that map, an absolute one, and each `include!`. A declaration
+//! outside that map, an absolute one, and each `include!`. A literal that
+//! holds a backslash and an inner attribute that names `path` are findings
+//! wherever they lead: the walk decodes no escape and applies no inner
+//! attribute, so it would take the path's text for a file under `src`. A
+//! declaration
 //! that a build without `test` leaves out is not walked, here as inside
 //! `src`. The catalog guard's rules read `src` alone, so the attempt guard
 //! holds each file it reaches outside `src` to no mention of `chaos`. The
@@ -613,7 +617,8 @@ enum ModulePath<'a> {
     /// A `path = "..."` attribute names this file.
     Literal(&'a str),
     /// An attribute names `path` in a form the walk leaves unread: a raw
-    /// or computed value, or a `cfg_attr`.
+    /// or computed value, a literal that holds a backslash, whose escapes
+    /// the walk does not decode, or a `cfg_attr`.
     Unread,
 }
 
@@ -656,6 +661,7 @@ fn path_attribute<'a>(source: &'a str, tokens: &[&'a str], at: usize) -> ModuleP
             found = plain
                 .then(|| literal_after(source, tokens[open + 1]))
                 .flatten()
+                .filter(|path| !path.contains('\\'))
                 .map_or(ModulePath::Unread, ModulePath::Literal);
         }
         i = open - 1;
@@ -737,7 +743,9 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// `path` attribute in another form, in a skipped range too, or an
 /// `include!` call, none of its paths out of `src` is followed. Any other
 /// `path` attribute that leaves `src`, and each `include!` that does, is a
-/// finding.
+/// finding. So are an inner attribute that names `path` and an `include!`
+/// whose literal holds a backslash: the walk applies no inner attribute and
+/// decodes no escape.
 fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
     let (file, tokens) = (unit.file, &unit.tokens);
     let mut out = Vec::new();
@@ -794,16 +802,23 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
             }
             ("include", Some("!"), _) => {
                 let included = literal_after(unit.source, tokens[i]).unwrap_or("");
-                out.push(
-                    match resolved(parent(file), included).filter(|target| !outside(target)) {
-                        Some(target) => Ok((
-                            "`include!`".to_owned(),
-                            parent(&target).to_owned(),
-                            vec![target],
-                        )),
-                        None => Err(format!("{file}: `include!` names a path outside `src`")),
-                    },
-                );
+                let target = resolved(parent(file), included).filter(|target| !outside(target));
+                out.push(match target {
+                    _ if included.contains('\\') => Err(format!(
+                        "{file}: `include!` names a file with a backslash, which the walk does not read"
+                    )),
+                    Some(target) => Ok((
+                        "`include!`".to_owned(),
+                        parent(&target).to_owned(),
+                        vec![target],
+                    )),
+                    None => Err(format!("{file}: `include!` names a path outside `src`")),
+                });
+            }
+            ("#", Some("!"), _) if attribute_names_path(&tokens[i + 1..]) => {
+                out.push(Err(format!(
+                    "{file}: an inner attribute names a `path` the walk does not read"
+                )));
             }
             ("{", _, _) => depth += 1,
             ("}", _, _) => {
@@ -2078,7 +2093,7 @@ fn each_attempt_fixture_fails_its_own_rule() {
         ),
         (
             "#[path = \"../../benches/probe\\x2Fentry.rs\"]\nmod probe;",
-            "module `probe` names a path outside `src`",
+            "module `probe` names a `path` the walk does not read",
         ),
         (
             "include!(\"../../benches/probe/entry.rs\");",
@@ -2098,6 +2113,37 @@ fn each_attempt_fixture_fails_its_own_rule() {
             "{declared}"
         );
     }
+    // A literal that holds a backslash and an inner attribute that names
+    // `path` are findings, though a file stands under `src` where the
+    // undecoded text or the default lookup leads. The compiler decodes the
+    // escapes and applies the inner attribute, so it reads the file outside
+    // `src`; a walk that took the file under `src` would pass the tree.
+    let escaped = "\\x2E\\x2E/\\x2E\\x2E/benches/probe/entry.rs";
+    let unread = [
+        (
+            format!("#[path = \"{escaped}\"]\nmod probe;"),
+            format!("storage/{escaped}"),
+            "module `probe` names a `path` the walk does not read",
+        ),
+        (
+            format!("include!(\"{escaped}\");"),
+            format!("storage/{escaped}"),
+            "`include!` names a file with a backslash, which the walk does not read",
+        ),
+        (
+            "mod probe {\n    #![path = \"../../benches/probe\"]\n    mod entry;\n}".to_owned(),
+            "storage/probe/entry.rs".to_owned(),
+            "an inner attribute names a `path` the walk does not read",
+        ),
+    ];
+    assert_eq!(
+        unread
+            .each_ref()
+            .map(|(declared, decoy, _)| leaving(declared, &[(entry, PROBE), (decoy.as_str(), "")])),
+        unread
+            .each_ref()
+            .map(|(_, _, finding)| vec![format!("storage/mod.rs: {finding}")])
+    );
     let nested = edited(
         attempt_crate("", &[("storage/gate/probe.rs", PROBE)]),
         "storage/gate.rs",
