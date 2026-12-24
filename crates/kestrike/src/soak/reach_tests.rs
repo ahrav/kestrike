@@ -3707,6 +3707,38 @@ fn the_device_failure_mark_follows_the_device_s_verdict_and_not_a_closed_window_
 }
 
 #[test]
+fn a_cut_that_waits_on_its_receipt_renews_the_record_window_as_a_turn_does() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-cut-renews");
+    let device = media(MEDIA);
+    let mut seen = None;
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "premise: the run reaches live");
+        let closures = scene.soak.closures;
+        let (now, until) = (scene.now.clone(), scene.now.get() + 3 * WINDOW);
+        let clock = now.clone();
+        super::AT_FLUSH.set(Some(Box::new(move || {
+            clock.set(clock.get() + PERIOD);
+            clock.get() < until
+        })));
+        scene.soak.cut(Some(&mut *scene.records));
+        super::AT_FLUSH.take();
+        assert!(now.get() >= until, "premise: the cut waited three windows");
+        seen = Some((scene.soak.failure(), scene.soak.closures - closures));
+        assert!(
+            !scene.soak.paused(),
+            "the window stands open behind the cut"
+        );
+    })
+    .unwrap();
+    drop(lock);
+    remove(&state);
+    assert_eq!(seen, Some((None, 0)), "(failure, closures of the window)");
+    assert_eq!(run.failure, None, "{run:?}");
+}
+
+#[test]
 fn a_marked_fill_s_failed_write_behind_a_renewal_fails_the_turn_whose_poll_collects_it() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-marked-last-turn");

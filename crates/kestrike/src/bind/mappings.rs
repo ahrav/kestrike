@@ -15,6 +15,7 @@
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -24,7 +25,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
+use super::behind_open::Opened;
+use super::eni::{Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast};
 use super::held_directory::HeldDirectory;
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
@@ -490,7 +492,12 @@ pub struct EniBinding {
     pub original_driver: String,
     pub original_override: Option<String>,
     pub net: NetState,
-    /// Each peer's address and the MAC of its next hop.
+    /// Each peer's address and the MAC of its next hop. A read holds the field to one MAC for each hop address,
+    /// a MAC that names one station. A peer's hop is its own address inside the ENI's subnet and the subnet's
+    /// router outside it, as the binder resolves it. So a read refuses, as `Format("eni.next_hops")`, an
+    /// all-zero MAC, a group MAC, a second MAC for one peer address, and two MACs for two peers behind the
+    /// router; it admits a pair that repeats, one MAC under two addresses, and a peer of the subnet under a MAC
+    /// of its own.
     pub next_hops: Vec<(Ipv4Addr, [u8; 6])>,
 }
 
@@ -701,7 +708,8 @@ pub(crate) const FORMAT_VERSION: u32 = {
     version
 };
 
-/// One `eni.next_hops` entry at its longest, `255.255.255.255@ff:ff:ff:ff:ff:ff`, with its `;` separator.
+/// One `eni.next_hops` entry at the longest the encoder writes, `255.255.255.255@fe:ff:ff:ff:ff:ff`, with its `;`
+/// separator. A read bounds a file's bytes and counts no entry.
 const NEXT_HOP_BYTES: u64 = 34;
 
 /// The file's byte bound: the next hops of [`MAX_PEERS`] peers at their longest, plus 1 MiB for the other fields.
@@ -1020,7 +1028,10 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// `read_bytes` propagates open, metadata and read errors, including `NotFound` for an absent file. It returns
+    /// `read_bytes` propagates open errors, including `NotFound` for an absent file.
+    /// `read_bytes` reports a post-open `fstat` failure with `NotFound` as `Other`, retaining the operation,
+    /// path, and OS error as the cause.
+    /// It returns
     /// `InvalidData` for directories, special files, metadata `accept` refuses, or files longer than `bound` bytes,
     /// checked against the opened file's length before the read and against the bytes read after it.
     pub(crate) fn read_bytes(
@@ -1028,7 +1039,8 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        Self::read_opened(&HeldDirectory::regular_at(path, false)?, bound, accept)
+        let file = HeldDirectory::regular_at(path, false)?;
+        Self::read_through(Opened::Named(path.as_os_str()), &file, bound, accept)
     }
 
     /// Reads the opened regular `file` in full when `accept` admits its metadata.
@@ -1042,12 +1054,23 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        let meta = file.metadata()?;
+        Self::read_through(Opened::Descriptor(file), file, bound, accept)
+    }
+
+    fn read_through(
+        opened: Opened<'_>,
+        file: &File,
+        bound: u64,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> io::Result<Vec<u8>> {
+        let meta = opened.read("fstat", || file.metadata())?;
         if !meta.is_file() || !accept(&meta) || meta.len() > bound {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
+        opened.read("read", || {
+            file.take(bound.saturating_add(1)).read_to_end(&mut bytes)
+        })?;
         let read = bytes.len() as u64;
         if read > bound || read < meta.len() {
             return Err(io::ErrorKind::InvalidData.into());
@@ -1428,7 +1451,9 @@ impl Mappings {
     /// `Io` for an unreadable file or one larger than `MAPPINGS_BYTES`;
     /// `Version` for a file without this
     /// format's `format` line, whatever its other lines; `Format` naming a
-    /// missing, repeated or malformed field, `line` or `key` for a line
+    /// missing, repeated or malformed field, `eni.next_hops` as well for a
+    /// well-formed next hop that breaks the rule of
+    /// [`EniBinding::next_hops`], `line` or `key` for a line
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
@@ -1440,11 +1465,13 @@ impl Mappings {
         Self::decoded(bytes)
     }
 
-    /// `parsed` applies the same parsing rules as [`read`](Self::read), including the conditions for `Version`
-    /// and `Format` errors.
+    /// `parsed` applies the parsing rules of [`read`](Self::read), including the conditions for `Version` and
+    /// `Format` errors, with one exception: it takes a next hop by its structure alone, under any six-byte MAC
+    /// and any repeat of a peer address. The cell's stop reads a record's devices through it and sends to no
+    /// next hop, and its verdict over a record's bytes is the one its start form's reader gives.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
-        Self::parse(text)
+        Self::parse_under(text, false)
     }
 
     /// `read_in` resolves `name` relative to the held directory even if its path now names a different
@@ -1478,7 +1505,8 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        Self::read_opened(&directory.regular(name, false)?, bound, accept)
+        let file = directory.regular(name, false)?;
+        Self::read_through(Opened::Named(name), &file, bound, accept)
     }
 
     fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {
@@ -1488,6 +1516,12 @@ impl Mappings {
     }
 
     fn parse(text: &str) -> Result<Self, MappingsError> {
+        Self::parse_under(text, true)
+    }
+
+    /// The parse of a record's text. Under `one_station` each next hop must name one station and each hop
+    /// address one MAC, the rule of every read that feeds a start, a bind, a release or a write.
+    fn parse_under(text: &str, one_station: bool) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
         // version is checked before its keys.
         if !text
@@ -1569,11 +1603,21 @@ impl Mappings {
                 next_hops,
             ] = fields(ENI, eni);
             let cidr = parse_cidr(given(cidr)?).ok_or(MappingsError::Format(cidr.0))?;
+            // The binder resolves one MAC for each hop address, a peer's own inside the subnet and the subnet's
+            // router outside it, and the start's stations send to the MAC recorded for a peer's address. So a
+            // second MAC for one hop address is refused here: a second entry of a peer would be dropped there
+            // with no line said, and two peers behind the router would be sent to two stations.
+            let mut first_mac = BTreeMap::new();
             let next_hops = split(given(next_hops)?)
                 .iter()
                 .map(|hop| {
                     let (ip, mac) = hop.split_once('@')?;
-                    Some((ip.parse().ok()?, parse_mac(mac)?))
+                    let ip: Ipv4Addr = ip.parse().ok()?;
+                    let mac = parse_mac(mac)?;
+                    let stands = !one_station
+                        || (unicast(mac)
+                            && *first_mac.entry(next_hop(cidr, ip)).or_insert(mac) == mac);
+                    stands.then_some((ip, mac))
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(MappingsError::Format(next_hops.0))?;
