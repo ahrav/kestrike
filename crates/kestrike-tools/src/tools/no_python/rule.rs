@@ -920,9 +920,13 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     read += 1;
                 }
             }
-            // `'static` names a lifetime and declares nothing.
+            // `'static` names a lifetime and declares nothing. The word `mut` behind `static`
+            // is the keyword where the source spells it plain: `r#mut` is the declaration's
+            // name.
             Piece::Word(b"const" | b"static") if index == 0 || !mark(index - 1, b'\'') => {
-                let name = index + 1 + usize::from(at(index + 1) == Some(Piece::Word(b"mut")));
+                let mutable =
+                    at(index + 1) == Some(Piece::Word(b"mut")) && held[pieces[index + 1].0] == b'm';
+                let name = index + 1 + usize::from(mutable);
                 let Some(Piece::Word(constant)) = at(name) else {
                     continue;
                 };

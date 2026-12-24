@@ -1640,6 +1640,19 @@ fn a_name_spelled_as_renames_nothing_where_it_opens_a_repetition_of_a_use() {
     assert_eq!(launched(&source), [start]);
 }
 
+/// A static named `r#mut` is a declaration as any other, and the start by its name draws its
+/// line, written by hand: the word behind `static` is the keyword `mut` only where the
+/// source spells it plain. A reader that passes the word whatever spells it finds no name
+/// for the declaration and passes the start. A constant of that name is read alike.
+#[test]
+fn a_static_that_a_raw_name_names_mut_is_a_declaration() {
+    for kind in ["static", "const"] {
+        let start = "    Command::new(r#mut);";
+        let source = format!("{kind} r#mut: &str = \"python3\";\n\nfn run() {{\n{start}\n}}\n");
+        assert_eq!(launched(&source), [start], "{kind}");
+    }
+}
+
 /// A repetition that may stand more than once with no separator puts its first piece
 /// directly behind its last, so an `as` that opens it renames the last words of the turn
 /// before. In the first import the `as` opens a repetition that may stand no time, which
