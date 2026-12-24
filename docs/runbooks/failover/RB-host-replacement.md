@@ -349,9 +349,8 @@ For the shard of each role, the named host:
    takeover would refuse the host-local record
    ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). The role alone does not
    tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
-   a host whose last three accepted reports of one boot each read `health` `unhealthy` is counted for no shard,
-   and takes no step of an enrollment it holds, until a report of it reads `healthy`, holds no `health` or comes
-   from a new boot, since such a host
+   a host whose last accepted report reads `health` `unhealthy` is counted for no shard, until a report of it
+   reads `healthy`, holds no `health` or comes from a new boot, since such a host
    nominates no takeover (`Zone::choose` in `failover/zone_loop/plan.rs`, and the `standby-silent` row of that
    guide);
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
