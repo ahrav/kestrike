@@ -46,9 +46,12 @@ fn a_successor_is_admitted_with_one_phrase_for_each_change() {
         "zone_hold false -> true",
         "host 11 partition 1 -> 9",
         "host 12 state active -> draining",
-        "host 13 added, active, instance i-0000000000000000d, zone 1, partition 3, color 0",
-        "host 11 report key replaced",
-        "shard 3 added",
+        "host 13 added, active, instance i-0000000000000000d, zone 1, partition 3, color 0, report key SHA-256 of \
+         its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its \
+         32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9",
+        "host 11 report key replaced, SHA-256 of its 32 bytes \
+         ce7ee39cb8c5c4b32f954bf04d50757df852fc8472c2f22b56df1665cdb00029",
+        "shard 3 added, units 64, slots 3, slot_units 3, entries 64",
         "shard 2 removed",
     ];
     let expected = Checked {
@@ -241,4 +244,100 @@ fn a_prior_of_another_zone_leaves_the_candidate_uncompared() {
             other.display()
         )
     );
+}
+
+fn planted() -> Vec<(&'static str, Value)> {
+    vec![
+        ("/version", json!(2)),
+        ("/zone_hold", json!(true)),
+        ("/host_roles_max", json!(11)),
+        ("/hosts/0/host", json!(13)),
+        ("/hosts/0/instance", json!("i-0000000000000000f")),
+        ("/hosts/0/partition", json!(7)),
+        ("/hosts/0/color", json!(7)),
+        ("/hosts/1/state", json!("draining")),
+        ("/hosts/1/state", json!("retired")),
+        ("/hosts/1/zone", json!(2)),
+        ("/report_keys/0/key", json!(NEW_KEY)),
+        ("/request_keys/0/key", json!(NEW_KEY)),
+        ("/shards/0/shard", json!(3)),
+        ("/shards/0/layout/units", json!(128)),
+        ("/shards/0/layout/slots", json!(4)),
+    ]
+}
+
+#[test]
+fn a_first_file_ends_at_0_with_its_whole_listing_and_each_planted_value_reads_apart() {
+    let scratch = Scratch::new("check-first");
+    let config = scratch.config(|_| {});
+    let configured = scratch.path().join("directory.json");
+    fs::remove_file(&configured).unwrap();
+    let line = |edit: &dyn Fn(&mut Value)| {
+        let checked = check(&config, &candidate(&scratch, edit), None).unwrap();
+        assert!(matches!(checked.change, Change::First(_)), "{checked}");
+        assert_eq!(checked.compared, configured);
+        checked.to_string()
+    };
+    let key = "SHA-256 of its 32 bytes";
+    let approved = line(&|_| {});
+    assert_eq!(
+        approved,
+        format!(
+            "no directory file stands at {}, so a run that starts on it admits it as its first directory, \
+             compared with no earlier directory: version 1; zone_hold false; host_roles_max 10; host 11 listed, \
+             active, instance i-0000000000000000b, zone 1, partition 1, color 0, report key {key} \
+             02d449a31fbb267c8f352e9968a79e3e5fc95c1bbeaa502fd6454ebde5a4bedc, request key {key} \
+             52fe6094743bfd4f9be4321d98adc7e23c1ab622b0ba830e271d1ee1cbfd7850; host 12 listed, active, instance \
+             i-0000000000000000c, zone 1, partition 2, color 1, report key {key} \
+             b6acca81a0939a856c35e4c4188e95b91731aab1d4629a4cee79dd09ded4fc94, request key {key} \
+             ce09bf69797db85e32328576dd1899c740ccd67e537a114a30d38fa3171109ab; shard 1 listed, units 64, slots 3, \
+             slot_units 3, entries 64; shard 2 listed, units 64, slots 3, slot_units 3, entries 64",
+            configured.display()
+        )
+    );
+    let mut lines = vec![approved];
+    for (field, value) in planted() {
+        let wrong = line(&|directory: &mut Value| {
+            if field == "/hosts/0/host" {
+                for list in ["report_keys", "request_keys"] {
+                    directory[list][0]["host"] = value.clone();
+                }
+            }
+            *directory.pointer_mut(field).unwrap() = value.clone();
+        });
+        assert!(!lines.contains(&wrong), "{field} {value}: {wrong}");
+        lines.push(wrong);
+    }
+    let exchanged = line(&|directory: &mut Value| {
+        let hosts = directory["hosts"].as_array_mut().unwrap();
+        let (first, second) = (hosts[0]["instance"].take(), hosts[1]["instance"].take());
+        (hosts[0]["instance"], hosts[1]["instance"]) = (second, first);
+    });
+    assert!(!lines.contains(&exchanged), "{exchanged}");
+}
+
+#[test]
+fn a_configured_path_that_holds_an_entry_which_fails_its_read_leaves_the_candidate_uncompared() {
+    let scratch = Scratch::new("check-first-entry");
+    let config = scratch.config(|_| {});
+    let configured = scratch.path().join("directory.json");
+    let first = candidate(&scratch, |_| {});
+    let uncompared = || {
+        let refused = check(&config, &first, None).unwrap_err();
+        assert!(matches!(refused, Refused::Uncompared(..)), "{refused}");
+    };
+    fs::remove_file(&configured).unwrap();
+    std::os::unix::fs::symlink(scratch.path().join("absent.json"), &configured).unwrap();
+    uncompared();
+    fs::remove_file(&configured).unwrap();
+    fs::create_dir(&configured).unwrap();
+    uncompared();
+    fs::remove_dir(&configured).unwrap();
+    let kept = scratch.path().join("kept.json");
+    let refused = check(&config, &first, Some(&kept)).unwrap_err();
+    assert!(matches!(refused, Refused::Uncompared(..)), "{refused}");
+    assert!(matches!(
+        check(&config, &first, None).unwrap().change,
+        Change::First(_)
+    ));
 }

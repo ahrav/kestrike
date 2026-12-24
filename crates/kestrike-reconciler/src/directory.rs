@@ -277,6 +277,14 @@ impl Keys {
             differing(&self.requests, &prior.requests),
         )
     }
+
+    pub fn report_digest(&self, host: Host) -> Option<String> {
+        self.reports.get(&host).map(|key| file::sha256(key))
+    }
+
+    pub fn request_digest(&self, host: Host) -> Option<String> {
+        self.requests.get(&host).map(|key| file::sha256(key))
+    }
 }
 
 /// The checked directory in the file at `path`.

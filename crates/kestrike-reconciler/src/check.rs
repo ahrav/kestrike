@@ -1,5 +1,5 @@
-use std::fmt;
 use std::path::{Path, PathBuf};
+use std::{fmt, io};
 
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
@@ -7,11 +7,13 @@ use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use crate::change::{self, Keyed};
 use crate::config::{self, ConfigError};
 use crate::directory::{self, DirectoryError, SUCCESSION};
+use crate::file::FileError;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     Repeats(u64),
     Succeeds(Vec<String>),
+    First(Vec<String>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -23,16 +25,19 @@ pub struct Checked {
 impl fmt::Display for Checked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let compared = self.compared.display();
-        write!(
-            f,
-            "a loop that last admitted directory file {compared} admits it: "
-        )?;
+        let admits = format!("a loop that last admitted directory file {compared} admits it: ");
         match &self.change {
             Change::Repeats(version) => write!(
                 f,
-                "it repeats version {version}, with the same listing and keys"
+                "{admits}it repeats version {version}, with the same listing and keys"
             ),
-            Change::Succeeds(phrases) => f.write_str(&phrases.join("; ")),
+            Change::Succeeds(phrases) => write!(f, "{admits}{}", phrases.join("; ")),
+            Change::First(listing) => write!(
+                f,
+                "no directory file stands at {compared}, so a run that starts on it admits it as its first \
+                 directory, compared with no earlier directory: {}",
+                listing.join("; ")
+            ),
         }
     }
 }
@@ -96,12 +101,23 @@ fn read(path: &Path, zone: Zone) -> Result<Keyed, Unread> {
     Ok(keyed)
 }
 
+fn absent(path: &Path, error: &io::Error) -> bool {
+    let missing = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    missing(error) && path.symlink_metadata().is_err_and(|error| missing(&error))
+}
+
 pub fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Result<Checked, Refused> {
     let (zone, configured) = config::target(config).map_err(Refused::Config)?;
     let next = read(candidate, zone).map_err(Refused::Candidate)?;
     let compared = prior.map_or(configured, Path::to_owned);
     let held = match read(&compared, zone) {
         Ok(held) => held,
+        Err(Unread::File(DirectoryError::File(FileError::Io(error))))
+            if prior.is_none() && absent(&compared, &error) =>
+        {
+            let change = Change::First(change::listing(&next));
+            return Ok(Checked { compared, change });
+        }
         Err(error) => return Err(Refused::Uncompared(compared, error)),
     };
     let change = if next.0.repeats(&held.0) {

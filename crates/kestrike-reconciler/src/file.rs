@@ -13,6 +13,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 #[derive(Debug)]
 pub enum FileError {
     Relative,
@@ -263,6 +265,11 @@ pub fn key(text: &str) -> Option<[u8; 32]> {
         *byte = (nibble(*high)? << 4) | nibble(*low)?;
     }
     Some(key)
+}
+
+pub fn sha256(bytes: &[u8]) -> String {
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]
