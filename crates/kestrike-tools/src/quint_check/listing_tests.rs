@@ -236,7 +236,8 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     let [_, joined, _] = array(&projections[0]) else {
         panic!("a projection row has a position, name and module");
     };
-    let wanted = [text(joined), "read-safety", "typecheck"].map(OsStr::new);
+    let twin = "fill-run-replacement-reached";
+    let wanted = [text(joined), "read-safety", twin, "typecheck"].map(OsStr::new);
     let recorded: Vec<_> = digests
         .iter()
         .map(|row| {
@@ -257,8 +258,16 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     let listed: Vec<_> = named
         .iter()
         .map(|case| {
-            let digest = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
-            (text_of(object(case), "name").to_owned(), digest)
+            let name = text_of(object(case), "name");
+            let frozen = if name == twin {
+                let eight = Value::Integer(8usize.into());
+                assert_eq!(object(case).get("trace"), Some(&eight));
+                recorded_tests::untraced_text(case).expect("a twin at its recipe's length")
+            } else {
+                json::text(case)
+            };
+            let digest = format!("sha256:{}", hexdigest(frozen.as_bytes()));
+            (name.to_owned(), digest)
         })
         .collect();
     let recorded: Vec<_> = recorded
