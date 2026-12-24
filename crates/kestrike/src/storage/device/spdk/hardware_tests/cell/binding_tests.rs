@@ -706,6 +706,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
+        ("rules_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
     ]
@@ -740,6 +741,193 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         }
         assert!(recipe.contains(&format!("`{row}")), "{row}");
     }
+}
+
+fn record_names(source: &str) -> std::collections::BTreeSet<String> {
+    let tokens = crate::oracle::guard_tests::tokens(source);
+    let path = [concat!("rec", "ords"), "::"];
+    let mut named = std::collections::BTreeSet::new();
+    for at in 0..tokens.len() {
+        if !tokens[at..].starts_with(&path) {
+            continue;
+        }
+        let rest = &tokens[at + path.len()..];
+        if rest.first() != Some(&"{") {
+            named.extend(rest.first().map(|name| (*name).to_owned()));
+            continue;
+        }
+        let (mut depth, mut leads) = (0_usize, true);
+        for &token in &rest[1..] {
+            match token {
+                "{" => depth += 1,
+                "}" if depth == 0 => break,
+                "}" => depth -= 1,
+                "," if depth == 0 => leads = true,
+                name if depth == 0 && leads => {
+                    named.insert(name.to_owned());
+                    leads = false;
+                }
+                _ => {}
+            }
+        }
+    }
+    named.remove("self");
+    named
+}
+
+fn top_items(source: &str) -> std::collections::BTreeSet<String> {
+    const KINDS: [&str; 9] = [
+        "struct", "enum", "union", "const", "static", "fn", "type", "trait", "mod",
+    ];
+    let tokens = crate::oracle::guard_tests::tokens(source);
+    let mut held = std::collections::BTreeSet::new();
+    let (mut depth, mut at) = (0_usize, 0);
+    while at < tokens.len() {
+        let ahead = tokens[..at]
+            .iter()
+            .rposition(|token| !["const", "unsafe", "async", "extern", "\"\""].contains(token));
+        let ahead = ahead.map_or(&tokens[..0], |last| &tokens[..=last]);
+        let public = ahead.ends_with(&["pub"]) || ahead.ends_with(&["pub", "(", "crate", ")"]);
+        match tokens[at] {
+            "{" | "(" | "[" => depth += 1,
+            "}" | ")" | "]" => depth = depth.saturating_sub(1),
+            kind if depth == 0 && public && KINDS.contains(&kind) => {
+                let name = tokens[at + 1..]
+                    .iter()
+                    .find(|token| !["fn", "unsafe", "async", "extern", "\"\""].contains(*token));
+                held.extend(name.map(|name| (*name).to_owned()));
+            }
+            "use" if depth == 0 && public => {
+                let mut last = None;
+                for &token in &tokens[at + 1..] {
+                    at += 1;
+                    match token {
+                        ";" | "," | "}" => held.extend(last.take().map(str::to_owned)),
+                        "{" | "::" | "as" => {}
+                        name => last = Some(name),
+                    }
+                    if token == ";" {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    held
+}
+
+#[test]
+fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
+    let names = |text: &str| record_names(text).into_iter().collect::<Vec<_>>();
+    let single = concat!("let cap = crate::failover::rec", "ords::ATTEMPTS_MAX;");
+    assert_eq!(names(single), ["ATTEMPTS_MAX"]);
+    let grouped = concat!(
+        "use crate::failover::rec",
+        "ords::{\n    Ancestry, Layout as Laid, self,\n    nested::{Inner, Other},\n    slot_units,\n};"
+    );
+    assert_eq!(
+        names(grouped),
+        ["Ancestry", "Layout", "nested", "slot_units"]
+    );
+    let apart = concat!(
+        "use crate::failover::rec",
+        "ords;\nlet r = rec",
+        "ords::Reach::Shared;"
+    );
+    assert_eq!(names(apart), ["Reach"]);
+    let other = concat!(
+        "// rec",
+        "ords::Hidden\nlet text = \"rec",
+        "ords::Quoted\"; recorded::Step;"
+    );
+    assert_eq!(names(other), Vec::<String>::new());
+    let items = top_items(concat!(
+        "pub use crate::failover::bounds::{MAX_REGISTRANTS, Bounds as Held};\n",
+        "use crate::net::ownership::Shard;\n",
+        "pub(crate) use super::flip::volume_state;\n",
+        "pub const ATTEMPTS_MAX: u32 = 64;\n",
+        "pub struct Layout { pub slots: u32 }\n",
+        "impl Layout { pub const fn inner(&self) -> u32 { fn local() {} self.slots } }\n",
+        "pub const fn slot_units(slots: u32) -> u64 { 0 }\n",
+        "pub enum Reach { Shared }\n",
+        "pub(crate) const unsafe fn held() {}\n",
+        "fn private() {}\n",
+        "const fn private_const() {}\n",
+        "pub(super) fn of_the_parent() {}\n",
+        "pub(in crate::failover) struct OfTheTree;\n",
+        "struct Private;\n",
+        "mod tests { struct Hidden; }\n",
+    ));
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    assert_eq!(
+        items,
+        [
+            "ATTEMPTS_MAX",
+            "Held",
+            "Layout",
+            "MAX_REGISTRANTS",
+            "Reach",
+            "held",
+            "slot_units",
+            "volume_state",
+        ]
+    );
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let forms = ["binding.rs", "binding_start.rs"];
+    tree.retain(|(path, _)| !forms.contains(&path.as_str()) && !path.starts_with("binding/"));
+    for read in ["owner.rs", "binding_tests.rs", "owner_tests/reach.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let named_in = |files: &[(String, String)]| -> Vec<(String, String)> {
+        let names = |(path, text): &(String, String)| {
+            let names = record_names(&outside_head_form(&uncommented(text, true))).into_iter();
+            names.map(|name| (path.clone(), name)).collect::<Vec<_>>()
+        };
+        files.iter().flat_map(names).collect()
+    };
+    let named = named_in(&tree);
+    for (file, item) in [("owner.rs", "slot_units"), ("shape.rs", "Layout")] {
+        let found = named
+            .iter()
+            .any(|(path, name)| path == file && name == item);
+        assert!(found, "premise: {file} names {item}");
+    }
+    let Some(blob) = start_files() else {
+        return;
+    };
+    let held = top_items(&blob("failover/records.rs"));
+    for item in [
+        "ShardRecord",
+        "ATTEMPTS_MAX",
+        "slot_units",
+        "MAX_REGISTRANTS",
+    ] {
+        assert!(
+            held.contains(item),
+            "premise: the start commit holds {item}"
+        );
+    }
+    let lacking = |files: &[(String, String)]| -> Vec<String> {
+        let lacked = named_in(files)
+            .into_iter()
+            .filter(|(_, name)| !held.contains(name));
+        lacked
+            .map(|(path, name)| format!("{path}: {name}"))
+            .collect()
+    };
+    assert_eq!(lacking(&tree), Vec::<String>::new());
+    let reach = concat!("use crate::failover::rec", "ords::{Ancestry, Reach};\n");
+    let planted = [("planted.rs".to_owned(), reach.to_owned())];
+    assert_eq!(lacking(&planted), ["planted.rs: Reach"]);
+    let opening = concat!("super::binding::head_form", "! {\n");
+    let behind = [("planted.rs".to_owned(), format!("{opening}{reach}}}\n"))];
+    assert_eq!(lacking(&behind), Vec::<String>::new());
 }
 
 #[test]
@@ -914,6 +1102,50 @@ fn the_recovery_report_s_peak_of_warm_reads_is_read_in_the_binding_file_alone() 
 }
 
 #[test]
+fn the_open_reason_and_the_coded_checks_are_named_in_the_binding_file_alone() {
+    let lacked = [concat!("Open", "Reason"), concat!("Cod", "ed")];
+    let names = |text: &str| lacked.iter().any(|name| text.contains(name));
+    for sample in [
+        format!("use crate::storage::{{{}, MetadataOutcome}};", lacked[0]),
+        format!("fn code(check: &impl {}) -> String", lacked[1]),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "super::binding::gated_returned(&open.reason_code)",
+        "use crate::storage::MetadataOutcome;",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["rules.rs", "rules_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        let defined = text.matches("fn gated_returned(").count();
+        assert_eq!(defined, 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(
+        recipe
+            .matches("| `retire_code`, `gated_returned` | ")
+            .count(),
+        1
+    );
+    assert_eq!(names(head), head != start, "binding.rs");
+}
+
+#[test]
 fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone() {
     let shim = concat!("spdk_sys", "_log_");
     let latch = [
@@ -1082,6 +1314,7 @@ const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
+const RETURNED: &str = "returned";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1208,7 +1441,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 63] = [
+const REPLACEMENTS: [(&str, &str, &str); 64] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1755,6 +1988,33 @@ const REPLACEMENTS: [(&str, &str, &str); 63] = [
             "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
             "    Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())\n",
             "}\n",
+            "\n",
+            "pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {\n",
+            "    (lock.0.check_authority_directory())\n",
+            "        .map(drop)\n",
+            "        .map_err(|error| format!(\"{error:?}\"))\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {\n",
+            "    bind::fixture::disk_base(base)\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) type Roots = bind::authority_tests::Roots;\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn volatile_at(root: PathBuf) -> Roots {\n",
+            "    Roots::named(vec![root])\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) type Typed = bind::authority_tests::Typed;\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {\n",
+            "    Typed::new(dir, answer)\n",
+            "}\n",
         ),
         concat!(
             "pub(crate) fn staging_refused(_error: &io::Error) -> bool {\n",
@@ -1797,6 +2057,77 @@ const REPLACEMENTS: [(&str, &str, &str); 63] = [
             "\n",
             "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
             "    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {\n",
+            "    (lock.0.check_authority_directory()).map_err(|error| format!(\"{error:?}\"))?;\n",
+            "    match state_type(lock.0.state_dir()) {\n",
+            "        Ok(kind) if !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => Ok(()),\n",
+            "        Ok(_) | Err(_) => Err(\"StateDirectory\".to_owned()),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.\n",
+            "const RAMFS_MAGIC: libc::c_long = 0x8584_58f6;\n",
+            "\n",
+            "fn state_type(dir: &Path) -> io::Result<libc::c_long> {\n",
+            "    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;\n",
+            "    let held = OpenOptions::new()\n",
+            "        .read(true)\n",
+            "        .custom_flags(flags)\n",
+            "        .open(dir)?;\n",
+            "    #[cfg(test)]\n",
+            "    if let Some((at, answer)) = TYPED.get() {\n",
+            "        let meta = held.metadata()?;\n",
+            "        if at == (meta.dev(), meta.ino()) {\n",
+            "            return answer.map_err(io::Error::from_raw_os_error);\n",
+            "        }\n",
+            "    }\n",
+            "    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();\n",
+            "    // SAFETY: `held` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.\n",
+            "    if unsafe { libc::fstatfs(held.as_raw_fd(), found.as_mut_ptr()) } != 0 {\n",
+            "        return Err(io::Error::last_os_error());\n",
+            "    }\n",
+            "    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized whatever the call wrote.\n",
+            "    Ok(unsafe { found.assume_init() }.f_type)\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "type Answer = ((u64, u64), Result<libc::c_long, i32>);\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "thread_local! {\n",
+            "    static TYPED: Cell<Option<Answer>> = const { Cell::new(None) };\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {\n",
+            "    base\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) struct Roots(());\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn volatile_at(_root: PathBuf) -> Roots {\n",
+            "    Roots(())\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) struct Typed(());\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "impl Drop for Typed {\n",
+            "    fn drop(&mut self) {\n",
+            "        TYPED.set(None);\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {\n",
+            "    let meta = fs::metadata(dir).unwrap();\n",
+            "    TYPED.set(Some(((meta.dev(), meta.ino()), answer)));\n",
+            "    Typed(())\n",
             "}\n",
         ),
     ),
@@ -2039,6 +2370,53 @@ const REPLACEMENTS: [(&str, &str, &str); 63] = [
         concat!("    let _ = volume;\n", "    None\n"),
     ),
     (
+        RETURNED,
+        concat!(
+            "pub(crate) const WAITS: &str = \"Recovery::Waits\";\n",
+            "\n",
+            "pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {\n",
+            "    format!(\"Exit::{ended:?}\")\n",
+            "}\n",
+            "\n",
+            "struct Written<'c, C>(&'c C);\n",
+            "\n",
+            "impl<C: crate::storage::Cod",
+            "ed> std::fmt::Display for Written<'_, C> {\n",
+            "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n",
+            "        self.0.write_code(f)\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn retire_code(check: &impl crate::storage::Cod",
+            "ed) -> String {\n",
+            "    let text = Written(check).to_string();\n",
+            "    let name = text.split(' ').next().unwrap_or_default();\n",
+            "    let retire = ended_code(crate::failover::report::Ended::Retire);\n",
+            "    format!(\"{retire} {name}\")\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn gated_returned(code: &str) -> bool {\n",
+            "    use crate::failover::evidence::NotSole;\n",
+            "    use crate::failover::report::Ended;\n",
+            "    use crate::failover::restart::Check;\n",
+            "    use crate::storage::{MetadataOutcome, Open",
+            "Reason};\n",
+            "    let holding = Check::NotHolding(NotSole::ForeignHolder);\n",
+            "    let stale = Open",
+            "Reason::Metadata(MetadataOutcome::StaleSession);\n",
+            "    code == WAITS\n",
+            "        || code == ended_code(Ended::Retired)\n",
+            "        || code == retire_code(&holding)\n",
+            "        || code == stale.to_string()\n",
+            "}\n",
+        ),
+        concat!(
+            "pub(crate) fn gated_returned(_code: &str) -> bool {\n",
+            "    false\n",
+            "}\n",
+        ),
+    ),
+    (
         SOAK,
         concat!(
             "#[cfg(test)]\n",
@@ -2242,15 +2620,14 @@ fn the_two_forms_of_the_binding_file_differ_in_the_listed_replacements_alone() {
     }
 }
 
-/// `digest_stated` reads the digest for `name` from the recipe line `<digest>  $tree/$cell/<name>`.
-fn digest_stated(name: &str) -> &'static str {
+fn digest_stated(file: &str) -> &'static str {
     let recipe = include_str!("start-commit-recipe.md");
-    let suffix = format!("  $tree/$cell/{name}");
+    let suffix = format!("  $tree/{file}");
     let mut digests = (recipe.lines()).filter_map(|line| line.strip_suffix(suffix.as_str()));
     let digest = digests
         .next()
-        .unwrap_or_else(|| panic!("no digest of {name}"));
-    assert!(digests.next().is_none(), "{name} has two digests");
+        .unwrap_or_else(|| panic!("no digest of {file}"));
+    assert!(digests.next().is_none(), "{file} has two digests");
     digest
 }
 
@@ -2289,7 +2666,10 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions()
         let runs = (lines.windows(added.len())).filter(|run| *run == added.as_slice());
         assert_eq!(runs.count(), 1, "{added:#?}");
     }
-    assert_eq!(sha256_of(patch.as_bytes()), digest_stated("warmed.patch"));
+    assert_eq!(
+        sha256_of(patch.as_bytes()),
+        digest_stated("$cell/warmed.patch")
+    );
     let added = &hunks[1];
     let accessor = [
         "pub(crate) fn install_run() -> usize {",
@@ -2300,51 +2680,144 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions()
     assert_eq!(returns.count(), 1, "{added:#?}");
 }
 
-fn patched(start: &str, patch: &str, path: &str) -> String {
-    let lines: Vec<&str> = start.split_inclusive('\n').collect();
-    let header = format!("+++ b/{path}\n");
-    let section = patch
-        .split("\n--- a/")
-        .find(|section| section.contains(&header))
-        .unwrap_or_else(|| panic!("the patch changes {path}"));
-    let (mut out, mut at) = (String::new(), 0);
-    for hunk in section.split("\n@@ -").skip(1) {
-        let (range, body) = hunk.split_once('\n').expect("a hunk's body");
-        let counts: Vec<usize> = (range.split(" @@").next())
-            .into_iter()
-            .flat_map(|ranges| ranges.split([' ', ',', '+']))
-            .filter(|word| !word.is_empty())
-            .map(|word| word.parse().expect("a hunk's range is four numbers"))
-            .collect();
-        let [first, old, _, new] = counts[..] else {
-            panic!("{path}: the hunk's range {range:?} is no -a,b +c,d");
+struct Hunk<'p> {
+    first: usize,
+    old: usize,
+    lines: Vec<(char, &'p str)>,
+}
+
+fn hunk_number(text: &str) -> Option<(usize, &str)> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let number = text[..digits].parse().ok()?;
+    Some((number, &text[digits..]))
+}
+
+fn hunk_range<'t>(text: &'t str, closing: &str) -> Option<((usize, usize), &'t str)> {
+    let (first, rest) = hunk_number(text)?;
+    let (count, rest) = match rest.strip_prefix(',') {
+        Some(rest) => hunk_number(rest)?,
+        None => (1, rest),
+    };
+    Some(((first, count), rest.strip_prefix(closing)?))
+}
+
+fn hunk_header(line: &str) -> Result<[usize; 4], String> {
+    let refused = || format!("{line:?} is no hunk header");
+    let ranges = line.strip_prefix("@@ -").ok_or_else(refused)?;
+    let ((first, old), ranges) = hunk_range(ranges, " +").ok_or_else(refused)?;
+    let ((second, new), _) = hunk_range(ranges, " @@").ok_or_else(refused)?;
+    Ok([first, old, second, new])
+}
+
+type PatchFile<'p> = (&'p str, Vec<Hunk<'p>>);
+
+fn patch_files(patch: &str) -> Result<Vec<PatchFile<'_>>, String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum At {
+        Outside,
+        Headed,
+        Old,
+        Named,
+        Hunked,
+    }
+    let mut files: Vec<PatchFile<'_>> = Vec::new();
+    let mut at = At::Outside;
+    let mut lines = patch.split_inclusive('\n').enumerate();
+    while let Some((index, line)) = lines.next() {
+        let number = index + 1;
+        let text = line
+            .strip_suffix('\n')
+            .ok_or_else(|| format!("line {number} has no line feed"))?;
+        let opens = text.starts_with("diff --git ");
+        at = match at {
+            At::Outside | At::Hunked if opens => At::Headed,
+            At::Headed if text.starts_with("--- ") => At::Old,
+            At::Headed if !opens && !text.starts_with("@@ -") => At::Headed,
+            At::Old if text.starts_with("+++ b/") => {
+                files.push((&text["+++ b/".len()..], Vec::new()));
+                At::Named
+            }
+            At::Named | At::Hunked if text.starts_with("@@ -") => {
+                let [first, old, _, new] =
+                    hunk_header(text).map_err(|refusal| format!("line {number}: {refusal}"))?;
+                let (mut old_left, mut new_left) = (old, new);
+                let mut body = Vec::new();
+                while old_left > 0 || new_left > 0 {
+                    let short = || {
+                        format!(
+                            "line {number}: the hunk ends {old_left} old and {new_left} new lines short"
+                        )
+                    };
+                    let (index, line) = lines.next().ok_or_else(short)?;
+                    let number = index + 1;
+                    let text = line
+                        .strip_suffix('\n')
+                        .ok_or_else(|| format!("line {number} has no line feed"))?;
+                    let (sign, text) = match text.chars().next() {
+                        None => (' ', ""),
+                        Some(sign @ (' ' | '-' | '+')) => (sign, &text[1..]),
+                        Some(_) => {
+                            return Err(format!("line {number}: {text:?} is no line of a hunk"));
+                        }
+                    };
+                    let (in_old, in_new) = (sign != '+', sign != '-');
+                    if (in_old && old_left == 0) || (in_new && new_left == 0) {
+                        return Err(format!(
+                            "line {number}: {text:?} stands past its hunk's count"
+                        ));
+                    }
+                    old_left -= usize::from(in_old);
+                    new_left -= usize::from(in_new);
+                    body.push((sign, text));
+                }
+                let (_, hunks) = files.last_mut().expect("a named file");
+                hunks.push(Hunk {
+                    first,
+                    old,
+                    lines: body,
+                });
+                At::Hunked
+            }
+            _ => {
+                return Err(format!(
+                    "line {number}: {text:?} stands outside a file's patch"
+                ));
+            }
         };
-        let body: Vec<&str> = body
-            .lines()
-            .take_while(|line| !line.starts_with("--- "))
-            .collect();
-        let kept = |sign: char| body.iter().filter(|line| !line.starts_with(sign)).count();
-        assert_eq!((kept('+'), kept('-')), (old, new), "{path}: {range}");
-        let from = if old == 0 { first } else { first - 1 };
+    }
+    match at {
+        At::Hunked => Ok(files),
+        _ => Err("the patch ends ahead of a file's first hunk".to_owned()),
+    }
+}
+
+fn patched(start: &str, patch: &str, path: &str) -> String {
+    let files = patch_files(patch).unwrap_or_else(|refusal| panic!("{path}: {refusal}"));
+    let mut named = files.into_iter().filter(|(file, _)| *file == path);
+    let (_, hunks) = named
+        .next()
+        .unwrap_or_else(|| panic!("the patch changes {path}"));
+    assert!(named.next().is_none(), "the patch names {path} twice");
+    let lines: Vec<&str> = start.split_inclusive('\n').collect();
+    let (mut out, mut at) = (String::new(), 0);
+    for hunk in hunks {
+        let from = match hunk.old {
+            0 => Some(hunk.first),
+            _ => hunk.first.checked_sub(1),
+        };
+        let from = from.filter(|from| (at..=lines.len()).contains(from));
+        let from = from.unwrap_or_else(|| panic!("{path}: a hunk at line {}", hunk.first));
         out.extend(lines[at..from].iter().copied());
         at = from;
-        for line in body {
-            if let Some(added) = line.strip_prefix('+') {
-                out.push_str(added);
+        for (sign, text) in hunk.lines {
+            if sign == '+' {
+                out.push_str(text);
                 out.push('\n');
                 continue;
             }
-            let (kept, removed) = match line.strip_prefix('-') {
-                Some(removed) => (removed, true),
-                None => (line.strip_prefix(' ').expect("a context line"), false),
-            };
-            assert_eq!(
-                lines[at].strip_suffix('\n'),
-                Some(kept),
-                "{path}: line {}",
-                at + 1
-            );
-            if !removed {
+            let held = lines.get(at).and_then(|line| line.strip_suffix('\n'));
+            assert_eq!(held, Some(text), "{path}: line {}", at + 1);
+            if sign == ' ' {
                 out.push_str(lines[at]);
             }
             at += 1;
@@ -2354,39 +2827,201 @@ fn patched(start: &str, patch: &str, path: &str) -> String {
     out
 }
 
-fn pinned<'r>(recipe: &'r str, file: &str) -> &'r str {
-    let suffix = format!("  $tree/{file}");
-    let mut pins = recipe
-        .lines()
-        .filter_map(|line| line.strip_suffix(suffix.as_str()));
-    let pin = pins.next().unwrap_or_else(|| panic!("no pin of {file}"));
-    assert!(pins.next().is_none(), "{file} has two pins");
-    pin
+fn git_takes(dir: &std::path::Path, patch: &str) -> bool {
+    let file = dir.join("case.patch");
+    std::fs::write(&file, patch).unwrap();
+    let told = git_in(dir, &["apply", "--check", "case.patch"]);
+    std::fs::remove_file(&file).unwrap();
+    told.status.success()
 }
 
-fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
+#[test]
+fn a_hunk_header_is_read_as_git_apply_reads_it() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("tree");
+    repository(&dir, &[]);
+    written(dir.join("file"), "one\ntwo\nthree\n");
+    let whole = " one\n-two\n+2\n three\n";
+    let changed = "one\n2\nthree\n";
+    let taken: [(&str, &str, [usize; 4], &str); 6] = [
+        ("@@ -1,3 +1,3 @@", whole, [1, 3, 1, 3], changed),
+        ("@@ -1,3 +1,3 @@ fn f() {", whole, [1, 3, 1, 3], changed),
+        (
+            "@@ -1,3 +1,3 @@@@ -9,9 +9,9 @@",
+            whole,
+            [1, 3, 1, 3],
+            changed,
+        ),
+        ("@@ -01,003 +1,3 @@", whole, [1, 3, 1, 3], changed),
+        (
+            "@@ -3 +3,2 @@",
+            " three\n+four\n",
+            [3, 1, 3, 2],
+            "one\ntwo\nthree\nfour\n",
+        ),
+        (
+            "@@ -2,2 +2 @@",
+            " two\n-three\n",
+            [2, 2, 2, 1],
+            "one\ntwo\n",
+        ),
+    ];
+    let refused = [
+        "@@ -1,3 +1,3",
+        "@@ -1,3 +1,3@@",
+        "@@ -1,3 +1,3  @@",
+        "@@ -1 3 +1,3 @@",
+        "@@ -1,3,+1,3 @@",
+        "@@ -1,3  +1,3 @@",
+        "@@ -1,3 1,3 @@",
+        "@@ -1,3 -1,3 @@",
+        "@@ -,3 +1,3 @@",
+        "@@ -1, +1,3 @@",
+        "@@ -1,3 +,3 @@",
+        "@@ -1,3 +1, @@",
+        "@@ -+1,3 +1,3 @@",
+        "@@ --1,3 +1,3 @@",
+        "@@ -1,x +1,3 @@",
+        "@@ -1,3 +1,3x @@",
+        "@@ -1.3 +1.3 @@",
+        "@@ - 1,3 +1,3 @@",
+        "@@ +1,3 -1,3 @@",
+        "@@-1,3 +1,3 @@",
+        "@ -1,3 +1,3 @@",
+    ];
+    let patch = |header: &str, body: &str| {
+        format!("diff --git a/file b/file\n--- a/file\n+++ b/file\n{header}\n{body}")
+    };
+    for (header, body, ranges, result) in taken {
+        assert_eq!(hunk_header(header), Ok(ranges), "{header}");
+        let patch = patch(header, body);
+        assert!(git_takes(&dir, &patch), "git apply refuses {header}");
+        assert_eq!(
+            patched("one\ntwo\nthree\n", &patch, "file"),
+            result,
+            "{header}"
+        );
+    }
+    for header in refused {
+        assert!(hunk_header(header).is_err(), "{header}");
+        let patch = patch(header, whole);
+        assert!(!git_takes(&dir, &patch), "git apply takes {header}");
+        assert!(patch_files(&patch).is_err(), "{header}");
+    }
+    let miscounted = [
+        ("@@ -1,3 +1,3 @@", " one\n-two\n+2\n"),
+        ("@@ -1,2 +1,3 @@", whole),
+        ("@@ -1,3 +1,2 @@", whole),
+        ("@@ -1,3 +1,3 @@", " one\n-two\n+2\n three"),
+        ("@@ -1,3 +1,3 @@", " one\n-two\n+2\n=three\n"),
+    ];
+    for (header, body) in miscounted {
+        let patch = patch(header, body);
+        assert!(
+            !git_takes(&dir, &patch),
+            "git apply takes {header} over {body:?}"
+        );
+        assert!(patch_files(&patch).is_err(), "{header} over {body:?}");
+    }
+}
+
+#[test]
+fn a_patch_of_two_files_gives_each_file_the_hunks_behind_its_own_header() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("tree");
+    repository(&dir, &[]);
+    let first = "a\nb\n-- note\nc\nd\ne\nf\ng\nh\ni\nj\n";
+    let second = "one\ntwo\nthree\n";
+    let patch = concat!(
+        "diff --git a/src/first.rs b/src/first.rs\n",
+        "index 1111111..2222222 100644\n",
+        "--- a/src/first.rs\n",
+        "+++ b/src/first.rs\n",
+        "@@ -2,3 +2,3 @@ a\n",
+        " b\n",
+        "--- note\n",
+        "+++ noted\n",
+        " c\n",
+        "@@ -10,2 +10,3 @@\n",
+        " i\n",
+        "+tail\n",
+        " j\n",
+        "diff --git a/src/second.rs b/src/second.rs\n",
+        "index 3333333..4444444 100644\n",
+        "--- a/src/second.rs\n",
+        "+++ b/src/second.rs\n",
+        "@@ -1,3 +1,3 @@\n",
+        " one\n",
+        "-two\n",
+        "+2\n",
+        " three\n",
+    );
+    let files = patch_files(patch).unwrap();
+    let hunks: Vec<(&str, usize)> = files
+        .iter()
+        .map(|(path, hunks)| (*path, hunks.len()))
+        .collect();
+    assert_eq!(hunks, [("src/first.rs", 2), ("src/second.rs", 1)]);
+    let first_patched = "a\nb\n++ noted\nc\nd\ne\nf\ng\nh\ni\ntail\nj\n";
+    let second_patched = "one\n2\nthree\n";
+    assert_eq!(patched(first, patch, "src/first.rs"), first_patched);
+    assert_eq!(patched(second, patch, "src/second.rs"), second_patched);
+    written(dir.join("src/first.rs"), first);
+    written(dir.join("src/second.rs"), second);
+    written(dir.join("case.patch"), patch);
+    let applied = git_in(&dir, &["apply", "case.patch"]);
+    assert!(applied.status.success(), "{}", git_said(&applied));
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(read("src/first.rs"), first_patched);
+    assert_eq!(read("src/second.rs"), second_patched);
+    for cut in [
+        "diff --git a/src/second.rs b/src/second.rs\n",
+        "--- a/src/second.rs\n",
+        "+++ b/src/second.rs\n",
+        "@@ -1,3 +1,3 @@\n",
+        "@@ -1,3 +1,3 @@\n one\n-two\n",
+    ] {
+        let end = patch.find(cut).unwrap() + cut.len();
+        assert!(patch_files(&patch[..end]).is_err(), "{cut:?}");
+    }
+    assert!(patch_files(&patch[patch.find("--- a/src/first.rs").unwrap()..]).is_err());
+}
+
+fn git_command(root: &std::path::Path, words: &[&str]) -> std::process::Command {
     let mut git = std::process::Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"GIT_") {
             git.env_remove(name);
         }
     }
-    git.arg("-C")
+    let own = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut safe = std::ffi::OsString::from("safe.directory=");
+    safe.push(own);
+    git.arg("-c")
+        .arg(safe)
+        .arg("-C")
         .arg(root)
         .args(words)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_NO_REPLACE_OBJECTS", "1");
-    output_quiet(&mut git).expect("git starts")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C");
+    git
+}
+
+fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
+    output_quiet(&mut git_command(root, words)).expect("git starts")
+}
+
+fn git_said(ran: &std::process::Output) -> String {
+    String::from_utf8_lossy(&ran.stderr).into_owned()
 }
 
 fn shallow(root: &std::path::Path) -> bool {
     let told = git_in(root, &["rev-parse", "--is-shallow-repository"]);
-    assert!(
-        told.status.success(),
-        "{}",
-        String::from_utf8_lossy(&told.stderr)
-    );
+    assert!(told.status.success(), "{}", git_said(&told));
     match told.stdout.as_slice() {
         b"true\n" => true,
         b"false\n" => false,
@@ -2397,22 +3032,14 @@ fn shallow(root: &std::path::Path) -> bool {
     }
 }
 
-#[test]
-fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
-    let scratch = Scratch::new();
-    let source = scratch.path().join("source");
-    let clone = scratch.path().join("clone");
-    std::fs::create_dir(&source).expect("the source directory");
+fn repository(dir: &std::path::Path, messages: &[&str]) {
+    std::fs::create_dir(dir).expect("the repository's directory");
     let made = |words: &[&str]| {
-        let told = git_in(&source, words);
-        assert!(
-            told.status.success(),
-            "{words:?}: {}",
-            String::from_utf8_lossy(&told.stderr)
-        );
+        let told = git_in(dir, words);
+        assert!(told.status.success(), "{words:?}: {}", git_said(&told));
     };
-    made(&["init", "--quiet"]);
-    for message in ["one", "two"] {
+    made(&["init", "--quiet", "--template="]);
+    for message in messages {
         made(&[
             "-c",
             "user.name=cell",
@@ -2425,34 +3052,154 @@ fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
             message,
         ]);
     }
-    let url = format!("file://{}", source.display());
-    let cloned = git_in(
-        scratch.path(),
-        &["clone", "--quiet", "--depth", "1", &url, "clone"],
-    );
-    assert!(
-        cloned.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cloned.stderr)
-    );
-    assert!(shallow(&clone));
-    assert!(!shallow(&source));
 }
 
-/// The test skips shallow clones because their history may omit the recipe's `start` commit.
+fn cloned_at_depth_one(source: &std::path::Path, clone: &std::path::Path) {
+    let url = format!("file://{}", source.display());
+    let (parent, name) = (clone.parent().unwrap(), clone.file_name().unwrap());
+    let words = ["clone", "--quiet", "--template=", "--depth", "1", &url];
+    let mut git = git_command(parent, &words);
+    git.arg(name);
+    let cloned = output_quiet(&mut git).expect("git starts");
+    assert!(cloned.status.success(), "{}", git_said(&cloned));
+}
+
+fn hooks(repository: &std::path::Path) -> Vec<std::ffi::OsString> {
+    match std::fs::read_dir(repository.join(".git/hooks")) {
+        Ok(entries) => entries.map(|entry| entry.unwrap().file_name()).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("{}: {error}", repository.display()),
+    }
+}
+
 #[test]
-fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
-    let recipe = include_str!("start-commit-recipe.md");
-    let start = (recipe.lines())
-        .find_map(|line| line.strip_prefix("start="))
-        .expect("the recipe names its start");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let held = git_in(&root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
-    if !held.status.success() && shallow(&root) {
-        eprintln!("the shallow clone holds no start commit {start}");
+fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    let clone = scratch.path().join("clone");
+    repository(&source, &["one", "two"]);
+    cloned_at_depth_one(&source, &clone);
+    assert!(shallow(&clone));
+    assert!(!shallow(&source));
+    assert_eq!(hooks(&source), Vec::<std::ffi::OsString>::new());
+    assert_eq!(hooks(&clone), Vec::<std::ffi::OsString>::new());
+}
+
+/// `start_read` is false only for a shallow clone at `root` that holds no commit `start`.
+fn start_read(root: &std::path::Path, start: &str) -> bool {
+    let held = git_in(root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
+    held.status.success() || !shallow(root)
+}
+
+#[test]
+fn the_overlay_case_passes_over_a_shallow_clone_that_lacks_the_start_commit_and_over_no_other() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    let clone = scratch.path().join("clone");
+    repository(&source, &["one", "two"]);
+    cloned_at_depth_one(&source, &clone);
+    let commit = |name: &str| {
+        let told = git_in(&source, &["rev-parse", "--verify", "--quiet", name]);
+        assert!(told.status.success(), "{name}: {}", git_said(&told));
+        String::from_utf8(told.stdout).unwrap().trim().to_owned()
+    };
+    let (first, second) = (commit("HEAD~1"), commit("HEAD"));
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    assert_ne!(first, second);
+    assert!(!start_read(&clone, &first));
+    assert!(!start_read(&clone, absent));
+    assert!(start_read(&clone, &second));
+    assert!(start_read(&source, &first));
+    assert!(start_read(&source, absent));
+    let shown = git_in(&source, &["show", &format!("{absent}:file")]);
+    assert!(!shown.status.success());
+}
+
+const SCRUBBED: &str = "storage::device::spdk::hardware_tests::cell::binding_tests::the_overlay_case_s_git_reads_its_own_repository_under_git_variables_that_name_another";
+
+#[test]
+fn the_overlay_case_s_git_reads_its_own_repository_under_git_variables_that_name_another() {
+    if !crate::exact_child::is_child(SCRUBBED) {
+        let scratch = Scratch::new();
+        let other = scratch.path().join("other");
+        repository(&other, &["other"]);
+        let git_dir = other.join(".git");
+        let env = [
+            ("GIT_DIR", git_dir.as_os_str()),
+            ("GIT_WORK_TREE", other.as_os_str()),
+            ("GIT_INDEX_FILE", os("/nonexistent/index")),
+            ("GIT_CONFIG_COUNT", os("1")),
+            ("GIT_CONFIG_KEY_0", os("core.bare")),
+            ("GIT_CONFIG_VALUE_0", os("true")),
+        ];
+        super::tools_tests::told_by_a_child_this_process_reaps(SCRUBBED, &env);
         return;
     }
-    let blob = |path: &str| {
+    crate::exact_child::report(&crate::exact_child::entered(SCRUBBED));
+    let named = std::env::var_os("GIT_DIR").expect("premise: the child holds GIT_DIR");
+    let other = std::path::Path::new(&named).parent().unwrap().to_path_buf();
+    let scratch = Scratch::new();
+    let own = scratch.path().join("own");
+    repository(&own, &["own"]);
+    let read = |root: &std::path::Path, words: &[&str]| {
+        let told = git_in(root, words);
+        assert!(told.status.success(), "{words:?}: {}", git_said(&told));
+        String::from_utf8(told.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    let top = std::fs::canonicalize(&own).unwrap();
+    assert_eq!(
+        read(&own, &["rev-parse", "--show-toplevel"]),
+        top.to_str().unwrap()
+    );
+    assert_eq!(read(&own, &["rev-parse", "--is-bare-repository"]), "false");
+    assert_eq!(read(&own, &["log", "-1", "--format=%s"]), "own");
+    assert_eq!(read(&other, &["log", "-1", "--format=%s"]), "other");
+    assert_eq!(read(&other, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[test]
+fn the_overlay_case_s_git_reads_a_repository_that_git_takes_for_another_user_s() {
+    let scratch = Scratch::new();
+    let own = scratch.path().join("own");
+    let elsewhere = scratch.path().join("elsewhere");
+    repository(&own, &["own"]);
+    std::fs::create_dir(&elsewhere).unwrap();
+    let ran = |root: &std::path::Path, words: &[&str]| {
+        let mut git = git_command(root, words);
+        git.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+        output_quiet(&mut git).expect("git starts")
+    };
+    let words = ["rev-parse", "--is-shallow-repository"];
+    let read = ran(&own, &words);
+    assert!(read.status.success(), "{}", git_said(&read));
+    assert_eq!(read.stdout, b"false\n");
+    let reached = ["-C", own.to_str().unwrap(), words[0], words[1]];
+    let refused = ran(&elsewhere, &reached);
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = git_said(&refused);
+    assert!(said.contains("dubious ownership"), "{said}");
+    let plain = git_in(&elsewhere, &reached);
+    assert!(plain.status.success(), "{}", git_said(&plain));
+}
+
+fn recipe_start() -> &'static str {
+    let recipe = include_str!("start-commit-recipe.md");
+    (recipe.lines())
+        .find_map(|line| line.strip_prefix("start="))
+        .expect("the recipe names its start")
+}
+
+fn start_files() -> Option<impl Fn(&str) -> String> {
+    let start = recipe_start();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !start_read(&root, start) {
+        eprintln!("the shallow clone holds no start commit {start}");
+        return None;
+    }
+    Some(move |path: &str| {
         let shown = git_in(
             &root,
             &["show", &format!("{start}:crates/kestrike/src/{path}")],
@@ -2460,9 +3207,18 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
         assert!(
             shown.status.success(),
             "{path} at {start}: {}",
-            String::from_utf8_lossy(&shown.stderr)
+            git_said(&shown)
         );
         String::from_utf8(shown.stdout).expect("the start's file is UTF-8")
+    })
+}
+
+/// The case returns early in a shallow clone that holds no commit `start`. In every other clone
+/// the case attempts to read the start commit's files.
+#[test]
+fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
+    let Some(blob) = start_files() else {
+        return;
     };
     let cycle = "storage/volume/warm_cycle_tests.rs";
     let cycle_file = patched(
@@ -2484,8 +3240,70 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
         ("$volume/warm.rs", &warm_file),
         ("$parent", &parent_file),
     ] {
-        assert_eq!(sha256_of(text.as_bytes()), pinned(recipe, file), "{file}");
+        assert_eq!(sha256_of(text.as_bytes()), digest_stated(file), "{file}");
     }
+}
+
+#[test]
+fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
+    let Some(blob) = start_files() else {
+        return;
+    };
+    let fixture = blob("storage/store_tests.rs");
+    let planned = super::binding::planned_record();
+    let (spare, spare_host) = planned.spare.expect("a spare");
+    let named = [
+        format!("pub(crate) const OWNER: u64 = {};\n", planned.owner.get()),
+        format!("pub(crate) const SPARE: u64 = {};\n", spare_host.get()),
+        format!(
+            "pub(crate) fn shard() -> Shard {{\n    Shard::new({}).unwrap()\n}}\n",
+            planned.shard.get()
+        ),
+    ];
+    for stated in &named {
+        assert_eq!(fixture.matches(stated.as_str()).count(), 1, "{stated}");
+    }
+    let opening = "pub(crate) fn record() -> ShardRecord {\n    ShardRecord {\n";
+    assert_eq!(fixture.matches(opening).count(), 1);
+    let body = &fixture[fixture.find(opening).expect("the fixture") + opening.len()..];
+    let body = &body[..body.find("    }\n}\n").expect("the fixture's end")];
+    let members: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let stated = [
+        "shard: shard(),".to_owned(),
+        format!(
+            "generation: ShardGeneration::new({}).unwrap(),",
+            planned.generation.get()
+        ),
+        format!(
+            "active: VolumeId::new({:?}).unwrap(),",
+            planned.active.as_str()
+        ),
+        "owner: Host::new(OWNER).unwrap(),".to_owned(),
+        format!("attempts: {},", planned.attempts),
+        format!(
+            "spare: Some((VolumeId::new({:?}).unwrap(), Host::new(SPARE).unwrap())),",
+            spare.as_str()
+        ),
+        format!("checkpoint: {:?},", planned.checkpoint),
+        format!("cut: {},", planned.cut),
+        format!("pages: NonZeroU16::new({}).unwrap(),", planned.pages),
+        format!("page_cap: NonZeroU32::new({}).unwrap(),", planned.page_cap),
+        "namespace: crate::storage::store::sim::NAMESPACE,".to_owned(),
+        "ancestry: Default::default(),".to_owned(),
+        format!("standby: {:?},", planned.standby),
+    ];
+    assert_eq!(members, stated);
+    assert_eq!(planned.namespace, crate::storage::store::sim::NAMESPACE);
+    assert_eq!(planned.ancestry, Default::default());
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let shown = format!("{planned:?}");
+    let later = "standby: None, reach: Shared, label: None, binding: None }";
+    assert_eq!(shown.ends_with(later), head_form, "{shown}");
+    assert_eq!(shown.ends_with("standby: None }"), !head_form, "{shown}");
 }
 
 #[test]
@@ -2556,7 +3374,10 @@ fn the_patch_of_the_tick_holds_one_hunk_under_cfg_test_of_this_tree_s_file() {
     let patch = include_str!("tick.patch");
     let file = include_str!("../../../../volume/warm.rs");
     assert_eq!(one_hunk(patch, file), Ok(()));
-    assert_eq!(sha256_of(patch.as_bytes()), digest_stated("tick.patch"));
+    assert_eq!(
+        sha256_of(patch.as_bytes()),
+        digest_stated("$cell/tick.patch")
+    );
     let removed = "pub(super) const INSTALL_RUN: usize = 16;";
     assert_eq!(patch.matches(&format!("\n-{removed}\n")).count(), 1);
     let changed = patch.replacen("b\"shipped\" => 1 << 20,", "b\"shipped\" => 1 << 19,", 1);
@@ -9860,7 +10681,7 @@ fn a_kind_this_form_does_not_attach_is_refused_by_name() {
 
 #[test]
 fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
-    let _quiet = spawn_quiet();
+    let mut quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -9893,7 +10714,18 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
 
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = mkfifo.arg(&path).output().unwrap();
+    let pipe = std::process::Stdio::piped;
+    let made = super::binding::spawned(
+        &mut quiet,
+        mkfifo
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .stderr(pipe())
+            .stdout(pipe()),
+    );
+    let made = made
+        .and_then(std::process::Child::wait_with_output)
+        .unwrap();
     assert!(made.status.success());
     refused_under(&state);
     assert_eq!(
