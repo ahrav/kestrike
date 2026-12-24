@@ -93,8 +93,13 @@ fn named(character: char) -> bool {
 /// version, a trailing `::h<16 hex>` is a legacy hash and `[<hex>]`
 /// behind a name is a crate disambiguator.
 fn function(frame: &str) -> String {
+    let relative = frame.rsplit_once(' ').and_then(|(name, word)| {
+        let (path, number) = word.rsplit_once(':')?;
+        let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+        (numbered && !path.is_empty() && !path.ends_with(':')).then_some(name.len())
+    });
     let cuts = [" /", " ("].iter().filter_map(|cut| frame.find(cut));
-    let name = &frame[..cuts.min().unwrap_or(frame.len())];
+    let name = &frame[..cuts.chain(relative).min().unwrap_or(frame.len())];
     let name = unmarked(name, "+0x", None);
     let name = name.split_once('@').map_or(name, |(name, _)| name);
     let mut rest = unmarked(name, "::h", Some(16));

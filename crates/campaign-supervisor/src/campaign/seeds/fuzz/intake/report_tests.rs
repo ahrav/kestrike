@@ -231,3 +231,29 @@ fn a_report_pairs_with_the_line_that_names_its_input() {
     assert_eq!(paired(cut), BTreeMap::new());
     assert_eq!(paired(&format!("{cut}\n")), [first].into());
 }
+
+#[test]
+fn a_function_ends_at_a_relative_source_position() {
+    let first = Some("kestrike::a::first".to_owned());
+    for position in ["src/a.rs:606:22", "../src/a.rs:606", "./a.rs:606:22"] {
+        let frame = format!("in kestrike::a::first {position}");
+        assert_eq!(placed(&[READ, &frame]), first, "{position}");
+    }
+    let aborted = [
+        "in __pthread_kill_implementation ./nptl/pthread_kill.c:44:76",
+        "in raise ../sysdeps/posix/raise.c:26:13",
+        "in abort ./stdlib/abort.c:79:7",
+        "in kestrike::a::first src/a.rs:606:22",
+        "in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58:16",
+    ];
+    let place = place(&reported("libFuzzer: deadly signal", &aborted));
+    assert_eq!(place, first);
+    for kept in [
+        "<kestrike::a::A as kestrike::b::B>::first",
+        "kestrike::a::first::{closure#0}",
+        "kestrike::a::<impl kestrike::b::B for u8>::first",
+    ] {
+        let frame = format!("in {kept}");
+        assert_eq!(placed(&[READ, &frame]).as_deref(), Some(kept));
+    }
+}
