@@ -5,8 +5,8 @@
   "acceptance_sha256": "a5937e64c35df6aced4f0b3c0456420e914cefba47e8ff1782839f93dc08748a",
   "hardware_profiles_sha256": "c38e09b9767eb748f5bff7bdcdf31ce9b3bee590a1ed4b9313d108f467e55a8e",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "76e3c7d7bd5d78ffccf521006d313452a4c634084d4ec3812fb9348c72364f43",
-  "runbooks_sha256": "e78e3f2150d2fdfe981f46917eb3ce68359bf0de91244ce19b49c38f91790411",
+  "gamedays_sha256": "644e219c4a649663395315833233848886e0905d041ea2cf4081de5d16d0e966",
+  "runbooks_sha256": "999fb4028b9a00187e4e8a6ad5c6a84eb227da94e9fc6dbd7cdd46adce83000d",
   "alarms_sha256": null
  },
  "kinds": [

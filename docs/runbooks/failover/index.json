@@ -3569,6 +3569,16 @@
      "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
      "symbol": "pub fn volume_health",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/silent.rs",
+     "symbol": "pub(super) fn silent",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
     }
    ],
    "alarms": [],

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -578,7 +578,10 @@ phase `Unreserved` with the reservation the tick's plan admitted, and `within`, 
 counts in `enrolling-past-stuck-bound`, a row of the standby-capacity guide
 ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A slot host whose
 live, unenrolled entry the loop never requested is stuck after `attach_stuck_us` (900 s) of surveys that read the
-shard displaced; the plan ends that entry and the named standby takes the census entry back. A displaced shard
+shard displaced; the plan ends that entry, and the named standby takes the census entry back where the loop does
+not read it silent. A silent named standby is no incumbent and no candidate of the shard's start
+(`Zone::incumbent`), so behind that end the entry goes to another host the plan accepts, and the shard reads
+`StandbySilent` where it accepts none. A displaced shard
 whose named standby's pair is enrolled and does not read silent, and that stays displaced, shows only as its
 blocker. Behind a silent standby the entry host is the standby's successor: the row carries the blocker
 `StandbySilent`, and the row `standby-silent` of the standby-capacity guide reads it.
