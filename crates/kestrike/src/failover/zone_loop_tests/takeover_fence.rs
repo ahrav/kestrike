@@ -208,12 +208,12 @@ fn a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings
     cell.clean();
 }
 
-/// A whole survey listing that omits the volume's row or supplies another zone's rows counts as an unread answer
-/// for the volume: it drops the owner's kept listing, and the mark follows two new clean listings at least
-/// `detach_settle_us` apart.
+/// A whole survey listing that omits the volume's row, supplies another zone's rows or was read late counts as an
+/// unread answer for the volume: it drops the owner's kept listing, and the mark follows two new clean listings of
+/// later surveys at least `detach_settle_us` apart.
 #[test]
 fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts_the_mark_s_pair() {
-    for elsewhere in [false, true] {
+    for unread in ["omitted", "elsewhere", "late"] {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby;
         let config = cell.bounds.config();
@@ -228,22 +228,29 @@ fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts
         );
         let active = cell.shard(1).active;
         let world = &mut cell.fixture.world;
-        let rows = match elsewhere {
-            true => world.elsewhere(),
-            false => world.omitting(active),
-        };
-        world.faults.surveys.push_back(rows);
+        match unread {
+            "omitted" => {
+                let rows = world.omitting(active);
+                world.faults.surveys.push_back(rows);
+            }
+            "elsewhere" => {
+                let rows = world.elsewhere();
+                world.faults.surveys.push_back(rows);
+            }
+            _ => world.faults.late.1 = true,
+        }
         let answered = cell.now_us;
         run(&mut cell, standby, 1, |_| false);
-        assert!(!marked(&cell.volume(1), owner), "{elsewhere}");
+        cell.fixture.world.faults.late = (false, false);
+        assert!(!marked(&cell.volume(1), owner), "{unread}");
         let seen = run(&mut cell, standby, TICKS, |cell| {
             marked(&cell.volume(1), owner)
         });
-        assert!(marked(&cell.volume(1), owner), "{elsewhere}: no mark");
+        assert!(marked(&cell.volume(1), owner), "{unread}: no mark");
         let mark = seen.last().unwrap().0;
         assert!(
             mark >= answered + tick + settle,
-            "{elsewhere}: the mark at {mark}, the unread answer at {answered}"
+            "{unread}: the mark at {mark}, the unread answer at {answered}"
         );
         cell.clean();
     }

@@ -3822,6 +3822,7 @@ fn released_behind(unread: impl FnOnce(&mut Cell)) -> (Cell, u64, u64) {
         .all(|queued| queued.is_empty());
     assert!(read, "the call reads every scripted answer");
     (world.faults.volumes, world.faults.sightings) = (false, Vec::new());
+    world.faults.late = (false, false);
     world.faults.unlisted.clear();
     world.faults.listings.clear();
     world.faults.surveys.clear();
@@ -3839,11 +3840,13 @@ fn released_behind(unread: impl FnOnce(&mut Cell)) -> (Cell, u64, u64) {
 fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_release_pair() {
     let settle = config_of(6).detach_settle_us;
     let survey = |cell: &mut Cell| cell.fixture.world.faults.volumes = true;
+    let late = |cell: &mut Cell| cell.fixture.world.faults.late.1 = true;
     let own = |cell: &mut Cell| {
         cell.fixture.world.faults.unlisted.insert(volume(1));
     };
     let runs = [
         ("survey", released_behind(survey)),
+        ("late", released_behind(late)),
         ("own", released_behind(own)),
     ];
     for (name, (cell, answered, released)) in runs {

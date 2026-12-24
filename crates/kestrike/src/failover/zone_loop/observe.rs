@@ -569,7 +569,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .observe(&directory, listed, tick, now_us)
             .is_ok();
         let volumes = sources.volumes(zone);
-        if VolumeSource::late(sources) {
+        let late = VolumeSource::late(sources);
+        if late {
             let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
             debug_assert!(cleared.is_err());
         }
@@ -598,8 +599,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(unlisted)
             }
         };
-        if volumes.is_err() {
-            self.none_listed();
+        match &volumes {
+            Ok(listed) if late => listed.iter().for_each(|row| self.unread(row.volume)),
+            Ok(_) => {}
+            Err(_) => self.none_listed(),
         }
         let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
         let census = present(self.reconciler.read_census(zone))
