@@ -1922,8 +1922,9 @@ fn each_refused_release_stage_ends_the_release_there() {
 /// ahead of the port's close ran and is reported so, the port's close is
 /// called and is not among them, no stage behind it is called, the arena
 /// makes no unmap call and stays mapped, one teardown watchdog covers the
-/// release, and nothing asks for containment, since the port's stop was
-/// proven.
+/// release, and nothing asks for containment behind the port's proven
+/// stop, which the function's clear bus mastering shows beside the stop's
+/// place among the stages that ran.
 fn held_at_the_failed_close(plant: Option<Plant>) {
     let mut process = Process::new();
     let (ended, log) = process.served(None, plant);
@@ -1945,14 +1946,17 @@ fn held_at_the_failed_close(plant: Option<Plant>) {
     assert_eq!(process.unmaps(), 0, "the arena makes no unmap call");
     assert_eq!(process.mapped(), 1, "the held arena stays mapped");
     assert_eq!(process.stages.armed, 1, "one teardown watchdog");
+    let mastering = process.stages.pci.command() & BUS_MASTER;
+    assert_eq!(mastering, 0, "the port's stop cleared bus mastering");
     assert_eq!(process.supervisor.requests(), 0, "the stop was proven");
 }
 
-/// A start whose port's driver fails its close ends with the release held
-/// at the port's close, with the driver's status as the port's cause: the
-/// caller's detach and every later stage are not called, so the caller
-/// keeps what its detach gives up, and the port's close is not among the
-/// stages the release reports as ran.
+/// Record `port-close-returns-the-drivers-failure`: a start whose port's
+/// driver fails its close ends with the release held at the port's close,
+/// with the driver's status as the port's cause. The caller's detach and
+/// every later stage are not called, so the caller keeps what its detach
+/// gives up, and the port's close is not among the stages the release
+/// reports as ran.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1960,6 +1964,21 @@ fn held_at_the_failed_close(plant: Option<Plant>) {
 #[test]
 fn a_port_whose_driver_fails_its_close_holds_the_release_at_the_port_s_close() {
     held_at_the_failed_close(Some(Plant::FailedClose));
+}
+
+/// The control of `port-close-returns-the-drivers-failure`: over a driver
+/// whose close returns zero the release runs to its end, and the same
+/// check fails at its read of the release's outcome, which names the
+/// port's close among the stages that ran. A close that drops its driver's
+/// status gives a failed close that outcome as well.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "the release names the port's close among the stages that ran")]
+fn negative_control_a_driver_whose_close_returns_zero_fails_the_hold_at_the_port_s_close() {
+    held_at_the_failed_close(None);
 }
 
 /// A watched release stage that refuses behind the teardown's deadline is

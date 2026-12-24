@@ -94,6 +94,27 @@ fn close_requires_the_leasing_registrations_undo_proof() {
     assert!(port.close(&own_undone).is_ok());
 }
 
+/// A stopped port's close returns the status of its driver's close: a non-zero status comes back as the stopped port and a native error that names the step `close` and the status, and zero as `Ok`.
+#[test]
+fn close_returns_its_driver_s_failure_with_the_port() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let mut registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
+    registration.map().unwrap();
+    registration.verify().unwrap();
+    let id = registration.id();
+    let dir = Dir::new(0x0402, None);
+    let stopped = || {
+        let function = Function::file_backed(&dir.0).unwrap();
+        EnaPort::detached(function, None, id, true, Arc::new(Quiet))
+    };
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let failing = stopped().driver_close(-libc::EIO);
+    let (port, error) = *failing.close(&undone).unwrap_err();
+    assert_eq!(error, PortError::Native("close", -libc::EIO));
+    assert!(port.is_stopped(), "the port comes back stopped");
+    assert!(stopped().driver_close(0).close(&undone).is_ok());
+}
+
 fn leased_port(
     dir: &Dir,
     registration: &mut ArenaRegistration<'_>,

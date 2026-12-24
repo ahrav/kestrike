@@ -840,12 +840,15 @@ impl<'e> EnaPort<'e> {
     /// # Errors
     ///
     /// `State`, with the port back, unless its stop was proven and `undone` undid its registration.
+    /// `Native` with the step `close` and the status, with the port back, where the driver's close returns a non-zero status: the port stays stopped, and the status does not say whether the native port was released.
     pub fn close(self, undone: &Unregistered<'_>) -> Result<(), Box<(Self, PortError)>> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
             return Err(Box::new((self, PortError::State)));
         }
-        self.close_driver();
-        Ok(())
+        match native("close", self.close_driver()) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(Box::new((self, error))),
+        }
     }
 }
 
@@ -1112,6 +1115,16 @@ impl EnaPort<'_> {
     /// stopped port, and returns the close's result.
     fn close_driver(&self) -> c_int {
         match &self.driver {
+            // The unregistration's status is dropped. The pinned ethdev
+            // library fails it for an ID that names no port, which the close
+            // then reports as its own failure, and for a callback that is
+            // executing at that moment, which it leaves registered. Neither
+            // leaves a callback a freed context, since the flag is leaked,
+            // and the close that follows ends the device's events: the
+            // driver raises the reset event from its watchdog timer alone,
+            // which its start arms and its stop ends, waiting out a run in
+            // progress, and the close refuses a started device and releases
+            // the port behind the driver's own close.
             // SAFETY: the port is stopped; the flag stays allocated whatever the unregister returns.
             Driver::Native => unsafe {
                 sys::rte_eth_dev_callback_unregister(
