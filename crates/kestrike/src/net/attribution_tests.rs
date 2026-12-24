@@ -65,6 +65,7 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
             replies: 1,
             ..OWNER.serve
         },
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_with(config, &PRINCIPALS, |mut scene| {

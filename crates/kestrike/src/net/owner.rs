@@ -70,8 +70,8 @@ use super::permit::PutPermits;
 use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Retag, Verdict};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
-    Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, ReadEnd, ServeConfig, ServeCore,
-    header,
+    Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
+    ServeConfig, ServeCore, header,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Bootstrap, Caps, RekeyError, Role, SessionReject, Sessions};
@@ -272,7 +272,7 @@ impl std::fmt::Display for OwnerError {
         match self {
             Self::ReplyRing { replies, floor } => write!(
                 f,
-                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one PARKED answer for each {} GETs the peer can have waiting on reads at once, the least of peer_requests, caps.slots and the read-backed count",
+                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one PARKED answer for each GET the peer can hold parked behind fills and one for each {} further GETs it can have waiting on reads at once, counted over the least of peer_requests, caps.slots and the read-backed count",
                 super::serve::READ_ROUNDS
             ),
             other => write!(f, "{other:?}"),
@@ -1494,7 +1494,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return refuse(error, bundle, transport);
         }
         let gets = share.min(config.caps.slots).min(read_backed);
-        let floor = ServeConfig::read_answers(gets);
+        let follow = config.follow;
+        let parked = if follow.followers == 0 {
+            0
+        } else {
+            follow.peer_followers.min(follow.followers).min(gets)
+        };
+        let reading = if config.serve.max_wait_us > READ_ANSWER_US {
+            ServeConfig::read_answers(gets - parked)
+        } else {
+            0
+        };
+        let floor = parked + reading;
         #[cfg(test)]
         let floor = if super::parked::planted(super::parked::Plant::RingUnchecked) {
             0

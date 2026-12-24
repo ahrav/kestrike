@@ -1304,6 +1304,7 @@ fn negative_control_parked_gets_that_end_as_silent_give_up_their_places() {
 /// answers holds one for each of that GET's frames. The first waits on.
 #[test]
 fn a_ring_narrower_than_one_peers_parked_gets_drops_the_same_gets_answers_each_round() {
+    PLANT.with(|plant| plant.set(Plant::RingUnchecked));
     let config = OwnerConfig {
         serve: ServeConfig {
             replies: 1,

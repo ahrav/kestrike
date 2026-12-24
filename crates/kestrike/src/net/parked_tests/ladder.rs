@@ -398,6 +398,27 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
             parked_answers: 1,
         }
     );
+    let mismatched: Frames = |wire, other| {
+        let later = Admitted {
+            epoch: SESSION.epoch + 1,
+            ..SESSION
+        };
+        vec![
+            (1_500, SESSION, start(wire)),
+            (3_500, SESSION, parked(wire, OTHER_KEY)),
+            (3_500, later, parked(wire, KEY)),
+            (3_500, SESSION, parked(other, OTHER_KEY)),
+        ]
+    };
+    assert_eq!(
+        run(WAIT_US, 30_000, mismatched, false),
+        Run {
+            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            ended: spent(16_500),
+            parked_answers: 1,
+        },
+        "frames that name the started GET under another key or session, or another request, leave its ladder, and the one that names the second GET counts"
+    );
 }
 
 /// START restarts the count with the retries: a GET answered at 7,500,

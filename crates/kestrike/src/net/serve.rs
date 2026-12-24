@@ -51,13 +51,18 @@ pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
 /// The maximum number of frames a data-round visit sends for its request before the round advances to the next ready request.
 pub const DATA_BURST: usize = 8;
 
+const ANSWERED: u8 = 1;
+const OWED: u8 = 2;
+
 const _: () = assert!(DATA_BURST <= u8::MAX as usize);
 
 /// The owner queues at most one PARKED answer for a waiting read in each `READ_ANSWER_US` microseconds.
 pub const READ_ANSWER_US: u64 = 100_000;
 
-pub(super) const READ_ROUNDS: u32 =
-    READ_ANSWER_US.div_ceil(FetchConfig::DEFAULT_RETRY_US << RETRY_DOUBLINGS) as u32;
+pub(super) const READ_ROUNDS: u32 = {
+    let rounds = READ_ANSWER_US / (FetchConfig::DEFAULT_RETRY_US << RETRY_DOUBLINGS);
+    if rounds == 0 { 1 } else { rounds as u32 }
+};
 
 /// Timing and limits of the owner's transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +166,7 @@ enum Terminal {
     /// INVALIDATED for the inclusive interval `(low, high)`.
     Invalidated(u64, u64),
     Parked,
+    Reading,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -423,7 +429,7 @@ impl<C: Chunk> Serve<C> {
     }
 
     fn awaits_read(&self) -> bool {
-        if self.ended || self.read_complete || self.retry_at(0).is_some() {
+        if self.ended || self.read_complete || self.awaits_receipt() {
             return false;
         }
         let Some(manifest) = self.manifest else {
@@ -453,10 +459,13 @@ impl<C> Serve<C> {
 
     /// When a request waiting on receipt, for START or for a sent fragment, retries without progress; `None` while it waits on nothing.
     fn retry_at(&self, retry_us: u64) -> Option<u64> {
+        self.awaits_receipt()
+            .then(|| self.retry_from_progress(retry_us))
+    }
+
+    fn awaits_receipt(&self) -> bool {
         let count = self.manifest.map_or(0, |manifest| manifest.count());
-        let waiting =
-            self.manifest.is_some() && (!self.start_acked || self.base < self.next.min(count));
-        waiting.then(|| self.retry_from_progress(retry_us))
+        self.manifest.is_some() && (!self.start_acked || self.base < self.next.min(count))
     }
 
     /// The request's next retry time from its last progress: `retry_us` doubled once for each retry since then, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
@@ -582,6 +591,7 @@ pub struct ServeCore {
     put_results: u32,
     /// One bit per peer, set exactly while the peer's ring queues an entry, so a reply round visits only those peers.
     reply_busy: Box<[u64]>,
+    turns: Box<[u8]>,
     /// The first peer the next reply round visits.
     reply_cursor: u16,
     /// The first request slot the next data round visits.
@@ -654,6 +664,7 @@ impl ServeCore {
                     .checked_mul(size_of::<Option<Reply>>())?,
             )?
             .checked_add(usize::from(peers) * size_of::<(u32, u32)>())?
+            .checked_add(usize::from(peers) * size_of::<u8>())?
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
             .checked_add(4 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
@@ -752,6 +763,7 @@ impl ServeCore {
             queued: 0,
             put_results: 0,
             reply_busy: vec![0; Self::ready_words(u32::from(peers))].into_boxed_slice(),
+            turns: vec![0; usize::from(peers)].into_boxed_slice(),
             reply_cursor: 0,
             cursor: 0,
             open_burst: None,
@@ -933,6 +945,12 @@ impl ServeCore {
         if !pacer.ready(now_us) {
             return Step::Paced;
         }
+        let reading = matches!(reply.terminal, Terminal::Reading);
+        let turn = &mut self.turns[usize::from(peer)];
+        if reading && *turn == OWED {
+            *turn = 0;
+            return Step::Paced;
+        }
         // A terminal reply carries no body. While requests stage first, replies leave `egress_need` bytes in the bucket, so the waiting request's credit accumulates across polls.
         let bytes = wire_bytes(0);
         let reserved = if self.replies_first {
@@ -944,6 +962,7 @@ impl ServeCore {
             return Step::Throttled;
         }
         pacer.spend();
+        *turn = if reading { ANSWERED } else { 0 };
         let taken = self.shaper.take(now_us, bytes);
         debug_assert!(taken, "the shaper admits the bytes it reported ready");
         self.pass_reply(peer);
@@ -1210,6 +1229,16 @@ impl ServeCore {
         request: u64,
         key: [u8; 32],
     ) -> Answer {
+        self.queue_answer(peer, epoch, (request, key), Terminal::Parked)
+    }
+
+    fn queue_answer(
+        &mut self,
+        peer: PeerId,
+        epoch: u64,
+        (request, key): (u64, [u8; 32]),
+        terminal: Terminal,
+    ) -> Answer {
         let shared = self.parked_at(peer, epoch, request, &key).is_some();
         #[cfg(test)]
         let shared = shared && !super::parked::planted(super::parked::Plant::AnswerEach);
@@ -1222,7 +1251,7 @@ impl ServeCore {
             epoch,
             request,
             key,
-            terminal: Terminal::Parked,
+            terminal,
             first: false,
         });
         if queued {
@@ -1241,7 +1270,7 @@ impl ServeCore {
             .map(|at| ring + if at >= width { at - width } else { at })
             .find(|&at| {
                 self.replies[at].is_some_and(|reply| {
-                    matches!(reply.terminal, Terminal::Parked)
+                    matches!(reply.terminal, Terminal::Parked | Terminal::Reading)
                         && reply.epoch == epoch
                         && reply.request == request
                         && reply.key == *key
@@ -1369,7 +1398,6 @@ impl ServeCore {
         if serve.ended {
             return false;
         }
-        self.end_read_wait(serve);
         debug_assert!(
             window_crcs.len() <= self.windows,
             "a chunk spans at most the core's windows"
@@ -1425,6 +1453,9 @@ impl ServeCore {
                 false,
                 "a read holds at most a slot's rows of backing buffers"
             ),
+        }
+        if !serve.awaits_read() {
+            self.end_read_wait(serve, now_us);
         }
         self.mark(id);
         true
@@ -1492,7 +1523,7 @@ impl ServeCore {
         match end {
             ReadEnd::Complete(_) => {
                 serve.read_complete = true;
-                self.end_read_wait(serve);
+                self.end_read_wait(serve, now_us);
                 serve.complete_due |= serve
                     .manifest
                     .is_some_and(|m| serve.base == m.count() && serve.start_acked);
@@ -1642,7 +1673,7 @@ impl ServeCore {
         }
         let (peer, epoch) = (serve.peer, serve.epoch);
         let (request, key) = (serve.request, serve.fingerprint.key);
-        let answer = self.queue_parked(peer, epoch, request, key);
+        let answer = self.queue_answer(peer, epoch, (request, key), Terminal::Reading);
         if answer == Answer::Queued {
             serve.answered_us = now_us;
         }
@@ -1650,10 +1681,14 @@ impl ServeCore {
     }
 
     #[inline]
-    fn end_read_wait<C>(&mut self, serve: &Serve<C>) {
-        if serve.answered_us != 0 {
-            let key = serve.fingerprint.key;
-            self.clear_parked(serve.peer, serve.epoch, serve.request, &key);
+    fn end_read_wait<C>(&mut self, serve: &mut Serve<C>, now_us: u64) {
+        if serve.answered_us == 0 {
+            return;
+        }
+        let key = serve.fingerprint.key;
+        self.clear_parked(serve.peer, serve.epoch, serve.request, &key);
+        if serve.answered_us >= serve.progress_us {
+            serve.progress_us = now_us;
         }
     }
 
@@ -1975,6 +2010,7 @@ impl ServeCore {
             let (_, len) = self.reply_heads[usize::from(peer.0)];
             self.queued -= len;
             self.reply_heads[usize::from(peer.0)] = (0, 0);
+            self.turns[usize::from(peer.0)] = 0;
             self.reply_busy[usize::from(peer.0) / 64] &= !(1 << (peer.0 % 64));
         }
     }
@@ -2336,7 +2372,11 @@ impl ServeCore {
             Next::Data { len, .. } => u64::from(len),
             Next::Error(_) | Next::Start | Next::Complete => 0,
         });
+        let turn = &mut self.turns[usize::from(serve.peer.0)];
         if !pacer.ready(now_us) {
+            if *turn == ANSWERED {
+                *turn = OWED;
+            }
             return Step::Paced;
         }
         if !self.shaper.take(now_us, bytes) {
@@ -2345,6 +2385,7 @@ impl ServeCore {
         }
         let (peer, epoch) = (serve.peer, serve.epoch);
         pacer.spend();
+        *turn = 0;
         // The hand-over builds the header and borrows the payload from the retained chunks.
         let source = match next {
             Next::Error(status) => {
@@ -2480,6 +2521,7 @@ impl Clone for ServeCore {
             queued,
             put_results,
             reply_busy,
+            turns,
             reply_cursor,
             cursor,
             open_burst,
@@ -2519,6 +2561,7 @@ impl Clone for ServeCore {
             queued: *queued,
             put_results: *put_results,
             reply_busy: reply_busy.clone(),
+            turns: turns.clone(),
             reply_cursor: *reply_cursor,
             cursor: *cursor,
             open_burst: *open_burst,
@@ -2562,6 +2605,7 @@ impl std::fmt::Debug for ServeCore {
             queued,
             put_results,
             reply_busy,
+            turns,
             reply_cursor,
             cursor,
             open_burst,
@@ -2598,6 +2642,7 @@ impl std::fmt::Debug for ServeCore {
             .field("queued", queued)
             .field("put_results", put_results)
             .field("reply_busy", reply_busy)
+            .field("turns", turns)
             .field("reply_cursor", reply_cursor)
             .field("cursor", cursor)
             .field("open_burst", open_burst)
@@ -2856,7 +2901,9 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
                     offset: high,
                     ..header(Kind::Invalidated, reply.request, reply.key)
                 },
-                Terminal::Parked => header(Kind::Parked, reply.request, reply.key),
+                Terminal::Parked | Terminal::Reading => {
+                    header(Kind::Parked, reply.request, reply.key)
+                }
             };
             (header, empty, 0, None)
         }

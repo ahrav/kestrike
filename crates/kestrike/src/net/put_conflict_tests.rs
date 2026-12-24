@@ -216,6 +216,7 @@ fn a_changed_prepare_to_a_draining_failed_row_conflicts_and_keeps_the_binding() 
             replies: 1,
             ..OWNER.serve
         },
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_with(config, &PRINCIPALS, |mut scene| {

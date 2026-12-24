@@ -13,7 +13,7 @@ use crate::net::serve::ServeConfig;
 use crate::net::session::Caps;
 use crate::net::upload::UploadOutcome;
 use crate::sim::round::Actor;
-use crate::storage::owner_fixture::Fault;
+use crate::storage::owner_fixture::{Fault, SimControl};
 use crate::storage::{DeviceStatus, Operation};
 
 use super::{NAME, drive, fragment};
@@ -22,7 +22,6 @@ const TURN_US: u64 = 100;
 const WAIT_US: u64 = 30_000_000;
 const SPAN_US: u64 = 100_000;
 const CAPPED_US: u64 = 24_000;
-const LADDER_US: u64 = 693_000;
 const LIMIT: u64 = 400_000;
 
 struct Disk {
@@ -31,6 +30,8 @@ struct Disk {
     stopped_us: Option<u64>,
     resumed: bool,
     period: u64,
+    poll_every: u64,
+    once: bool,
 }
 
 impl Disk {
@@ -41,6 +42,8 @@ impl Disk {
             stopped_us: None,
             resumed: false,
             period: 1,
+            poll_every: 1,
+            once: false,
         }
     }
 
@@ -60,29 +63,37 @@ impl Disk {
     }
 }
 
+fn pending_reads(control: &SimControl) -> Vec<crate::storage::CommandToken> {
+    (control.held().into_iter())
+        .filter(|command| command.operation == Operation::Read && !command.posted)
+        .map(|command| command.token)
+        .collect()
+}
+
 fn turn(scene: &mut Scene<'_, '_>, disk: &mut Disk) {
     let now = scene.turn * TURN_US;
+    let polls = scene.turn.is_multiple_of(disk.poll_every);
     scene.turn_then(
         &mut [
             (Actor::Client(0), &mut |clients, _, now| {
-                let _ = clients[0].poll(now);
+                if polls {
+                    let _ = clients[0].poll(now);
+                }
             }),
             (Actor::Client(1), &mut |clients, _, now| {
-                let _ = clients[1].poll(now);
+                if polls {
+                    let _ = clients[1].poll(now);
+                }
             }),
         ],
         &mut |control, _| {
-            let pending = || {
-                (control.held().into_iter())
-                    .filter(|command| command.operation == Operation::Read && !command.posted)
-            };
             if disk.period > 1 {
                 let ticks = (now / TURN_US + 1).is_multiple_of(disk.period);
-                for command in pending() {
+                for token in pending_reads(control) {
                     if ticks {
-                        control.release(command.token);
+                        control.release(token);
                     } else {
-                        let _ = control.try_hold(command.token);
+                        let _ = control.try_hold(token);
                     }
                 }
                 return;
@@ -92,8 +103,12 @@ fn turn(scene: &mut Scene<'_, '_>, disk: &mut Disk) {
                 return;
             }
             disk.stopped_us.get_or_insert(now);
-            for command in pending() {
-                let _ = control.try_hold(command.token);
+            let pending = pending_reads(control);
+            for token in &pending {
+                let _ = control.try_hold(*token);
+            }
+            if disk.once && !pending.is_empty() {
+                disk.resumed = true;
             }
         },
     );
@@ -141,13 +156,6 @@ impl Read {
     }
 }
 
-fn pending_reads(scene: &Scene<'_, '_>) -> Vec<crate::storage::CommandToken> {
-    (scene.control.held().into_iter())
-        .filter(|command| command.operation == Operation::Read && !command.posted)
-        .map(|command| command.token)
-        .collect()
-}
-
 fn reads(
     scene: &mut Scene<'_, '_>,
     (reader, name, count): (usize, u8, usize),
@@ -192,7 +200,7 @@ fn reads(
             }
             Then::ReadFails(at) if due(at) && !acted => {
                 acted = true;
-                for token in pending_reads(scene) {
+                for token in pending_reads(&scene.control) {
                     let status = DeviceStatus::Kernel(-libc::EIO);
                     scene.control.fault(token, Fault::Status(status));
                 }
@@ -300,7 +308,7 @@ fn the_stalled_reads(rows: &[(&str, u8, usize, u64)]) {
             );
             assert!(
                 read.after_stall_us() >= stall_us && answers_fit(&read, stall_us),
-                "a read stalled {row} draws one answer in each 100 to 124 ms: ended {} us after the stall with {} answers queued, {} dropped and {} counted",
+                "a read stalled {row} draws at most one answer for each 100 ms of its stall and at least one for each 124 ms less one, with none dropped and none counted that was not queued: ended {} us after the stall with {} answers queued, {} dropped and {} counted",
                 read.after_stall_us(),
                 read.answers,
                 read.dropped,
@@ -424,57 +432,55 @@ fn a_read_that_fails_after_the_ladders_end_ends_the_get_with_the_owners_status()
                 Some(Outcome::Failed(Status::DeviceError)),
                 Some(Decider::Owner)
             )
-            && read.after_stall_us() >= FAILS_US
-            && read.after_stall_us() > LADDER_US,
-        "a GET whose stalled read fails after 1 s ends with the owner's status, past its ladder's end: {:?} {} us after the stall",
+            && read.after_stall_us() >= FAILS_US,
+        "a GET whose stalled read fails after 1 s, past its ladder of 693 ms, ends with the owner's status: {:?} {} us after the stall",
         read.one(),
         read.after_stall_us()
     );
 }
 
-const GETS: u32 = 8;
-
-fn ring_owner(replies: u32) -> OwnerConfig {
+fn ring_owner(gets: u32, replies: u32) -> OwnerConfig {
     OwnerConfig {
         caps: Caps {
-            slots: GETS,
+            slots: gets,
             ..OWNER.caps
         },
         serve: ServeConfig {
-            slots: GETS,
+            slots: gets,
             replies,
             ..OWNER.serve
         },
-        request_slots: 2 * GETS,
-        peer_requests: GETS,
+        request_slots: 2 * gets,
+        peer_requests: gets,
+        follow: crate::net::parked::FollowConfig::OFF,
         ..OWNER
     }
 }
 
-fn ring_reader() -> ClientConfig {
+fn ring_reader(gets: u32) -> ClientConfig {
     let base = client_config(0);
     ClientConfig {
         caps: Caps {
-            slots: GETS,
+            slots: gets,
             window: 2,
         },
         fetch: crate::net::fetch::FetchConfig {
             window: 2,
-            boxes: 2 * GETS,
+            boxes: 2 * gets,
             ..base.fetch
         },
         ..base
     }
 }
 
-fn eight_gets(replies: u32) -> (usize, Read) {
-    let storage = crate::storage::owner_fixture::storage_windowed(4, 2 * GETS);
-    let owner = (ring_owner(replies), true);
+fn ring_gets(gets: u32, replies: u32, poll_every: u64) -> (usize, Read) {
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 2 * gets);
+    let owner = (ring_owner(gets, replies), true);
     let mut ran = None;
     scene_built(
         storage,
         owner,
-        ring_reader(),
+        ring_reader(gets),
         4,
         &PRINCIPALS,
         None,
@@ -486,9 +492,12 @@ fn eight_gets(replies: u32) -> (usize, Read) {
                 "premise: the scene's own GET ended"
             );
             drained(&mut scene);
-            let disk = Disk::stopping(&scene, 0);
-            let gets = (0, 1, GETS as usize);
-            let read = reads(&mut scene, gets, disk, Then::Resumes(5_000_000), WAIT_US);
+            let disk = Disk {
+                poll_every,
+                ..Disk::stopping(&scene, 0)
+            };
+            let cohort = (0, 1, gets as usize);
+            let read = reads(&mut scene, cohort, disk, Then::Resumes(5_000_000), WAIT_US);
             let object = payload(1000, 1);
             let complete = (read.outcomes.iter().zip(&read.bytes))
                 .filter(|(outcome, bytes)| {
@@ -501,10 +510,42 @@ fn eight_gets(replies: u32) -> (usize, Read) {
     ran.expect("the scene ran")
 }
 
+fn starved(read: &Read) -> usize {
+    let unanswered = Some(Outcome::Failed(Status::OwnerUnavailable));
+    (read.outcomes.iter().zip(&read.deciders))
+        .filter(|(outcome, decider)| **outcome == unanswered && **decider == Some(Decider::Wait))
+        .count()
+}
+
+fn refused(gets: u32, replies: u32, max_wait_us: u64) -> Result<(), OwnerError> {
+    let mut config = ring_owner(gets, replies);
+    config.serve.max_wait_us = max_wait_us;
+    started(config)
+}
+
+fn started(config: OwnerConfig) -> Result<(), OwnerError> {
+    let slots = config.request_slots;
+    let storage = crate::storage::owner_fixture::storage_windowed(4, slots);
+    let buffers = crate::storage::owner_fixture::arena(2 * slots);
+    let receive = crate::net::owner_tests::pool();
+    let net = |seed| crate::net::link::network(4, 8384, seed, Default::default()).1;
+    crate::net::put_tests::start_owner(
+        &storage,
+        &buffers,
+        &receive,
+        vec![net(1), net(2)],
+        config,
+        &PRINCIPALS,
+        crate::net::auth::os_entropy,
+    )
+    .map(|_| ())
+    .map_err(|(error, _)| error)
+}
+
 fn eight_gets_over_the_narrowest_ring() {
-    let (complete, read) = eight_gets(2);
+    let (complete, read) = ring_gets(8, 2, 1);
     assert!(
-        complete == GETS as usize && read.after_stall_us() >= 5_000_000,
+        complete == 8 && read.after_stall_us() >= 5_000_000 && read.dropped > 0,
         "eight GETs of one peer behind a disk stalled for 5 s complete over a reply ring of two: {complete} of 8, with {} answers queued and {} dropped: {:?}",
         read.answers,
         read.dropped,
@@ -527,15 +568,48 @@ fn negative_control_an_owner_that_answers_every_frame_of_a_waiting_read_fails_th
 #[test]
 fn a_ring_of_one_that_start_refuses_starves_three_of_eight_gets() {
     PLANT.with(|plant| plant.set(Plant::RingUnchecked));
-    let (complete, read) = eight_gets(1);
-    let starved = Some(Outcome::Failed(Status::OwnerUnavailable));
-    let by_wait = (read.outcomes.iter().zip(&read.deciders))
-        .filter(|(outcome, decider)| **outcome == starved && **decider == Some(Decider::Wait))
-        .count();
+    let (complete, read) = ring_gets(8, 1, 1);
     assert_eq!(
-        (complete, by_wait),
-        (5, 3),
-        "a ring of one carries five resend rounds of answers in each 100 ms, so five of eight GETs complete and three end by their own wait: {:?} with {} answers queued and {} dropped",
+        (complete, starved(&read), read.dropped > 0),
+        (5, 3, true),
+        "a ring of one carries five resend rounds of 24 ms in each 100 ms, so five of eight GETs complete and three end by their own wait: {:?} with {} answers queued and {} dropped",
+        read.outcomes,
+        read.answers,
+        read.dropped
+    );
+}
+
+#[test]
+fn five_gets_of_a_reader_polled_every_5_ms_complete_over_the_narrowest_ring_start_admits() {
+    assert_eq!(
+        (refused(5, 1, WAIT_US), refused(5, 2, WAIT_US)),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 1,
+                floor: 2
+            }),
+            Ok(())
+        ),
+        "five waiting reads of one peer need a ring of two: a reader polled every 5 ms resends 25 ms apart, four rounds in each 100 ms"
+    );
+    let (complete, read) = ring_gets(5, 2, 50);
+    assert!(
+        complete == 5 && read.after_stall_us() >= 5_000_000,
+        "five GETs of a reader polled every 5 ms complete over a reply ring of two: {complete} of 5, with {} answers queued and {} dropped: {:?}",
+        read.answers,
+        read.dropped,
+        read.outcomes
+    );
+}
+
+#[test]
+fn a_ring_of_one_starves_the_fifth_get_of_a_reader_polled_every_5_ms() {
+    PLANT.with(|plant| plant.set(Plant::RingUnchecked));
+    let (complete, read) = ring_gets(5, 1, 50);
+    assert_eq!(
+        (complete, starved(&read)),
+        (4, 1),
+        "a ring of one carries four resend rounds of 25 ms in each 100 ms, so four of five GETs complete and one ends by its own wait: {:?} with {} answers queued and {} dropped",
         read.outcomes,
         read.answers,
         read.dropped
@@ -544,36 +618,33 @@ fn a_ring_of_one_that_start_refuses_starves_three_of_eight_gets() {
 
 #[test]
 fn start_refuses_a_ring_narrower_than_one_peers_waiting_reads_need() {
-    let storage = crate::storage::owner_fixture::storage_windowed(4, 2 * GETS);
-    let buffers = crate::storage::owner_fixture::arena(4 * GETS);
-    let receive = crate::net::owner_tests::pool();
-    let ends = || {
-        let net = |seed| crate::net::link::network(4, 8384, seed, Default::default()).1;
-        vec![net(1), net(2)]
-    };
-    let refused = crate::net::put_tests::start_owner(
-        &storage,
-        &buffers,
-        &receive,
-        ends(),
-        ring_owner(1),
-        &PRINCIPALS,
-        crate::net::auth::os_entropy,
-    )
-    .map(|_| ())
-    .map_err(|(error, _)| error);
+    let narrow = refused(8, 1, WAIT_US);
     assert_eq!(
-        refused,
-        Err(OwnerError::ReplyRing {
-            replies: 1,
-            floor: 2
-        }),
-        "eight waiting reads of one peer over five resend rounds a spacing need a ring of two"
+        (narrow, refused(8, 2, WAIT_US)),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 1,
+                floor: 2
+            }),
+            Ok(())
+        ),
+        "eight waiting reads of one peer over four resend rounds a spacing need a ring of two"
     );
     assert_eq!(
-        refused.unwrap_err().to_string(),
-        "serve.replies is 1, below 2: a peer's reply ring holds one PARKED answer for each 5 GETs the peer can have waiting on reads at once, the least of peer_requests, caps.slots and the read-backed count",
+        narrow.unwrap_err().to_string(),
+        "serve.replies is 1, below 2: a peer's reply ring holds one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, counted over the least of peer_requests, caps.slots and the read-backed count",
         "the refusal's message names both counts and the rule"
+    );
+    assert_eq!(
+        (refused(8, 1, SPAN_US), refused(8, 1, SPAN_US + 1)),
+        (
+            Ok(()),
+            Err(OwnerError::ReplyRing {
+                replies: 1,
+                floor: 2
+            })
+        ),
+        "an owner whose longest wait is one spacing queues no read answer and starts over a ring of one"
     );
 }
 
@@ -588,13 +659,162 @@ fn a_slow_healthy_disk_draws_no_answer() {
             let disk = Disk::slow(&scene, period);
             let ran = reads(&mut scene, (1, NAME, 1), disk, Then::Resumes(0), WAIT_US);
             let exact = ran.outcomes[0] == Some(Outcome::Complete) && ran.bytes[0] == object;
-            read = Some((exact, ran.answers, ran.dropped, ran.counted));
+            let slow = ran.ended_us - ran.admitted_us >= 2 * period * TURN_US;
+            read = Some((exact, slow, ran.answers, ran.dropped, ran.counted));
         });
         read.expect("the scene ran")
     });
     assert_eq!(
         counts,
-        [(true, 0, 0, 0); 3],
-        "a read whose commands take 1, 4 and 40 ms each completes with no answer queued, dropped or counted"
+        [(true, true, 0, 0, 0); 3],
+        "a read whose commands take up to 1, 4 and 40 ms each completes exact, takes two command times or more, and has no answer queued, dropped or counted"
     );
+}
+
+fn mixed_owner(replies: u32) -> OwnerConfig {
+    OwnerConfig {
+        serve: ServeConfig {
+            replies,
+            ..OWNER.serve
+        },
+        request_slots: 8,
+        peer_requests: 4,
+        ..OWNER
+    }
+}
+
+fn mixed_cohort(replies: u32, parked_first: bool) -> (usize, Vec<Option<Outcome>>) {
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
+    let owner = (mixed_owner(replies), true);
+    let mut ran = None;
+    scene_built(
+        storage,
+        owner,
+        client_config(0),
+        4,
+        &PRINCIPALS,
+        None,
+        |mut scene| {
+            let (put, object) = super::open_upload(&mut scene);
+            drive(&mut scene, 40);
+            let template = scene.template_id(1);
+            assert!(
+                scene.clients[1].retire(template),
+                "premise: the scene's own GET ended"
+            );
+            let mut disk = Disk::stopping(&scene, 0);
+            let now = scene.turn * TURN_US;
+            let names = if parked_first {
+                [NAME, NAME, 1, 1]
+            } else {
+                [1, 1, NAME, NAME]
+            };
+            let ids = names.map(|name| {
+                scene.clients[1]
+                    .get(key(name), 0, 1 << 20, now, WAIT_US)
+                    .expect("the reader admits the GET")
+            });
+            for _ in 0..3 * 693_000 / 2 / TURN_US {
+                turn(&mut scene, &mut disk);
+            }
+            assert_eq!(
+                super::parked(&scene),
+                2,
+                "premise: two GETs of the peer are parked behind the open fill"
+            );
+            let alive = (ids.iter())
+                .filter(|id| scene.clients[1].outcome(**id).is_none())
+                .count();
+            super::finish_upload(&mut scene, put, &object);
+            disk.resume(&scene);
+            let mut bytes = [0; 4];
+            for _ in 0..20_000 {
+                turn(&mut scene, &mut disk);
+                for (id, bytes) in ids.iter().zip(&mut bytes) {
+                    while let Some(fragment) = scene.clients[1].take(*id) {
+                        *bytes += fragment.bytes().len();
+                    }
+                }
+                if (ids.iter()).all(|id| scene.clients[1].outcome(*id).is_some()) {
+                    break;
+                }
+            }
+            let outcomes = (ids.iter().zip(names).zip(bytes))
+                .map(|((id, name), bytes)| {
+                    let whole = if name == NAME { object.len() } else { 1000 };
+                    (scene.clients[1].outcome(*id)).filter(|_| bytes == whole)
+                })
+                .collect();
+            ran = Some((alive, outcomes));
+        },
+    );
+    ran.expect("the scene ran")
+}
+
+#[test]
+fn parked_and_reading_gets_of_one_peer_outlive_their_ladders_over_the_narrowest_ring_start_admits()
+{
+    let narrowest = (1..=8).find(|&replies| started(mixed_owner(replies)).is_ok());
+    let ring = narrowest.expect("start admits a ring of eight");
+    let runs = [true, false].map(|parked_first| mixed_cohort(ring, parked_first));
+    let complete = vec![Some(Outcome::Complete); 4];
+    assert_eq!(
+        (ring, runs),
+        (3, [(4, complete.clone()), (4, complete)]),
+        "a peer that can park two GETs and hold two more on reads needs a ring of three; over it two parked and two reading GETs admitted in one turn all stand undecided one and a half ladders in, in either slot order, and complete once the fill publishes and the disk resumes"
+    );
+}
+
+#[test]
+fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() {
+    let config = OwnerConfig {
+        serve: ServeConfig {
+            rate_per_sec: 5,
+            burst: 1,
+            ..OWNER.serve
+        },
+        ..OWNER
+    };
+    crate::net::put_tests::scene_with(config, &PRINCIPALS, |mut scene| {
+        drive(&mut scene, 6_000);
+        let mut disk = Disk {
+            once: true,
+            ..Disk::stopping(&scene, 0)
+        };
+        let get = |scene: &mut Scene<'_, '_>| {
+            let now = scene.turn * TURN_US;
+            (scene.clients[1].get(key(1), 0, 1 << 20, now, WAIT_US)).expect("the reader admits")
+        };
+        let stalled = get(&mut scene);
+        for _ in 0..4_000 {
+            turn(&mut scene, &mut disk);
+        }
+        let before = scene.clients[1].fetch_report().parked_answers;
+        assert!(
+            disk.resumed && before >= 1 && scene.clients[1].outcome(stalled).is_none(),
+            "premise: the first GET's read is held and it drew an answer: {before} counted"
+        );
+        let ready = get(&mut scene);
+        let mut bytes = 0;
+        for _ in 0..30_000 {
+            turn(&mut scene, &mut disk);
+            while let Some(fragment) = scene.clients[1].take(ready) {
+                bytes += fragment.bytes().len();
+            }
+            if scene.clients[1].outcome(ready).is_some() {
+                break;
+            }
+        }
+        let answered = scene.clients[1].fetch_report().parked_answers - before;
+        assert_eq!(
+            (
+                scene.clients[1].outcome(ready),
+                bytes,
+                scene.clients[1].outcome(stalled),
+                answered >= 2
+            ),
+            (Some(Outcome::Complete), 1000, None, true),
+            "under one pacing token in 200 ms the peer's ready GET completes while its stalled GET goes on drawing answers: {answered} counted beside the transfer"
+        );
+    });
 }

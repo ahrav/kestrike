@@ -6139,6 +6139,7 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
             replies: 1,
             ..OWNER.serve
         },
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     for (remaining_ms, answer) in [(60_000, Status::Cancelled), (30, Status::UnknownOutcome)] {
@@ -11000,6 +11001,7 @@ fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
             replies: 1,
             ..OWNER.serve
         },
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
