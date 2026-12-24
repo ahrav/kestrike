@@ -669,7 +669,7 @@ fn a_refused_visit_carries_the_side_list_mark_its_guard_read() {
         ),
         (Stood::Unwound, Standing::Closed, refused(Closed, Unread)),
     ];
-    let visit = |s: &Storage<TestPlatform>, counter| s.capture_visit(counter, 4, |_| {});
+    let visit = |s: &Storage<TestPlatform>, counter| s.capture_visit_marked(counter, 4, |_| {});
     let got =
         cases.map(|(stood, standing, _)| (stood, standing, pass_standing(stood, standing, visit)));
     assert_eq!(got, cases);
@@ -684,11 +684,11 @@ fn a_refused_visit_carries_the_side_list_mark_its_guard_read() {
     assert_eq!(ended, refused(Idle, Unread));
     for standing in [Standing::GateHeld, Standing::GatePoisoned] {
         let later = pass_standing(Stood::Active, standing, |s, counter| {
-            s.capture_visit(counter + 1, 4, |_| panic!("the sink runs"))
+            s.capture_visit_marked(counter + 1, 4, |_| panic!("the sink runs"))
         });
         assert_eq!(later, refused(Superseded, Unread), "{standing:?}");
         let none = pass_standing(Stood::Active, standing, |s, counter| {
-            s.capture_visit(counter, 0, |_| panic!("the sink runs"))
+            s.capture_visit_marked(counter, 0, |_| panic!("the sink runs"))
         });
         let unsized_batch = refused(CaptureError::InvalidConfig, Clear);
         assert_eq!(none, unsized_batch, "{standing:?}");
@@ -738,7 +738,7 @@ fn a_removal_past_the_side_list_word_capacity_abandons_the_pass() {
         .unwrap();
     s.remove(&key(1), long, TRIES, &mut budget()).unwrap();
     assert_eq!(
-        s.capture_visit(started.counter, 4, |_| {}),
+        s.capture_visit_marked(started.counter, 4, |_| {}),
         Err(Unvisited {
             error: CaptureError::Abandoned,
             side_list: SideMark::Overflowed,
@@ -2783,7 +2783,7 @@ fn a_returned_member_copy_panic_poisons_the_gate_and_capture_serialization() {
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
     assert_eq!(
-        s.capture_visit(1, 4, |_| {}),
+        s.capture_visit_marked(1, 4, |_| {}),
         Err(Unvisited {
             error: CaptureError::Poisoned,
             side_list: SideMark::Clear,
@@ -2823,7 +2823,7 @@ fn a_returned_member_copy_panic_during_unwinding_poisons_the_gate_and_capture_se
         (Some(GateError::Poisoned), Some(GateError::Poisoned))
     );
     assert_eq!(
-        s.capture_visit(1, 4, |_| {}),
+        s.capture_visit_marked(1, 4, |_| {}),
         Err(Unvisited {
             error: CaptureError::Poisoned,
             side_list: SideMark::Clear,

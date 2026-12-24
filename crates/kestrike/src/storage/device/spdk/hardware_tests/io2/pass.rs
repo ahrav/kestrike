@@ -359,11 +359,9 @@ impl<'s> Pass<'s> {
 
     fn walk(&mut self, mut cut: checkpoint::Cut) -> Stage {
         let (budget, mut copied) = (EngineBudget::unlimited(), true);
-        let visited = (self.storage)
-            .capture_visit(self.counter, UNIT_ENTRIES as usize, |entry| {
-                copied = copied && cut.push(entry, &budget).is_ok();
-            })
-            .map_err(|unvisited| unvisited.error);
+        let visited = (self.storage).capture_visit(self.counter, UNIT_ENTRIES as usize, |entry| {
+            copied = copied && cut.push(entry, &budget).is_ok();
+        });
         match visited {
             _ if !copied => self.early("capture-walk: no memory for the cut".to_owned(), None),
             Ok(0) => Stage::Saving(cut),

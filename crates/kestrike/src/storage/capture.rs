@@ -442,11 +442,19 @@ impl<P: Platform> Storage<P> {
     #[cfg(any(test, feature = "measure"))]
     pub fn capture_next(&self, counter: u32) -> Result<Option<CaptureEntry>, CaptureError> {
         let mut found = None;
-        self.capture_visit(counter, 1, |entry| found = Some(entry.clone()))
-            .map_err(|unvisited| unvisited.error)?;
+        self.capture_visit(counter, 1, |entry| found = Some(entry.clone()))?;
         Ok(found)
     }
-    /// `capture_visit` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
+    pub fn capture_visit(
+        &self,
+        counter: u32,
+        max: usize,
+        sink: impl FnMut(&CaptureEntry),
+    ) -> Result<usize, CaptureError> {
+        self.capture_visit_marked(counter, max, sink)
+            .map_err(|unvisited| unvisited.error)
+    }
+    /// `capture_visit_marked` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
     ///
     /// `sink` runs under the `capture` mutex and pool gate, so membership changes it attempts fail their nonblocking lock acquisition.
     ///
@@ -454,10 +462,10 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// `Closed` and `Unavailable` from `capture` contention carry [`SideMark::Unread`]. After acquiring `capture`, `capture_visit` reads `side_mark(counter)` under the guard and includes it in subsequent refusals, even when the mutex is poisoned.
+    /// `Closed` and `Unavailable` from `capture` contention carry [`SideMark::Unread`]. After acquiring `capture`, `capture_visit_marked` reads `side_mark(counter)` under the guard and includes it in subsequent refusals, even when the mutex is poisoned.
     ///
-    /// `capture_visit` returns `Closed` when `live_pool()` yields `None`. A poisoned `capture` mutex takes precedence over errors from `check_counter(counter)` and `batch(max)`; both checks precede pool gate acquisition. An entry-copy error abandons the pass.
-    pub fn capture_visit(
+    /// `capture_visit_marked` returns `Closed` when `live_pool()` yields `None`. A poisoned `capture` mutex takes precedence over errors from `check_counter(counter)` and `batch(max)`; both checks precede pool gate acquisition. An entry-copy error abandons the pass.
+    pub fn capture_visit_marked(
         &self,
         counter: u32,
         max: usize,

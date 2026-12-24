@@ -106,7 +106,7 @@ fn a_zero_batch_is_refused_and_leaves_the_cursor_in_place() {
     completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
     s.start_capture(4, true, 4).unwrap();
     assert_eq!(
-        s.capture_visit(1, 0, |_| {}),
+        s.capture_visit_marked(1, 0, |_| {}),
         refused(CaptureError::InvalidConfig)
     );
     let mut seen = 0;
@@ -126,7 +126,7 @@ fn a_panicking_sink_abandons_the_pass_and_keeps_membership_usable() {
     }));
     assert!(caught.is_err());
     assert_eq!(
-        s.capture_visit(1, 4, |_| {}),
+        s.capture_visit_marked(1, 4, |_| {}),
         refused(CaptureError::Abandoned)
     );
     assert!(s.pool().capture_lock().is_ok());
@@ -184,7 +184,7 @@ fn a_corrupt_member_walked_during_unwinding_poisons_the_gate_and_capture_seriali
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
     let poisoned = Err(CaptureError::Poisoned);
     assert_eq!(
-        s.capture_visit(1, 4, |_| {}),
+        s.capture_visit_marked(1, 4, |_| {}),
         refused(CaptureError::Poisoned)
     );
     assert_eq!(s.capture_next(1).map(|_| 0), poisoned);
@@ -290,7 +290,7 @@ fn a_removal_walk_panic_during_unwinding_poisons_the_gate_and_capture_serializat
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
     assert_eq!(
-        s.capture_visit(1, 4, |_| {}),
+        s.capture_visit_marked(1, 4, |_| {}),
         refused(CaptureError::Poisoned)
     );
     assert!(s.pool().capture_membership_guard().is_ok());

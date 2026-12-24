@@ -681,7 +681,7 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
     assert_eq!(s.capture_side_len(counter), Ok(1), "the side list is full");
     s.remove(&key(2), members[1], TRIES, &mut budget()).unwrap();
     assert_eq!(
-        s.capture_visit(counter, 4, |_| {}),
+        s.capture_visit_marked(counter, 4, |_| {}),
         Err(Unvisited {
             error: CaptureError::Abandoned,
             side_list: SideMark::Overflowed,
