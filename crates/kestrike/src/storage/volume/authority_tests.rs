@@ -6901,6 +6901,96 @@ fn a_report_submit_refused_for_good_is_made_once_a_period_and_a_busy_one_on_each
     );
 }
 
+/// A serving clock that reads the cell's time and then adds `step` to it, and that logs each reading beside the
+/// driver's count of refused reservation submits. While `fails` is set, the first reading behind a further refused
+/// submit fails once.
+struct Logged {
+    time: Rc<Cell<u64>>,
+    step: Rc<Cell<u64>>,
+    fails: Rc<Cell<Option<usize>>>,
+    registry: super::gate_fixture::Control,
+    log: Rc<std::cell::RefCell<Vec<(u64, usize)>>>,
+}
+impl ServingClock for Logged {
+    fn now_us(&self) -> Option<u64> {
+        let refusals = self.registry.borrow().refusals;
+        if self.fails.get().is_some_and(|before| refusals > before) {
+            self.fails.set(None);
+            return None;
+        }
+        let now = self.time.get();
+        self.time.set(now + self.step.get());
+        self.log.borrow_mut().push((now, refusals));
+        Some(now)
+    }
+}
+
+#[test]
+fn a_refused_report_submit_is_paced_from_the_reading_of_its_own_attempt_which_stays_the_latest_sample()
+ {
+    use super::super::device::RefusalReason;
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    let mut observed = Vec::new();
+    for fails in [false, true] {
+        let arm = format!("the reading behind the attempt fails: {fails}");
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let (time, step) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let failing = Rc::new(Cell::new(None));
+        let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+        volume.set_serving_clock(Box::new(Logged {
+            time: Rc::clone(&time),
+            step: Rc::clone(&step),
+            fails: Rc::clone(&failing),
+            registry: Rc::clone(&registry),
+            log: Rc::clone(&log),
+        }));
+        ticks(&mut volume, &control, 64);
+        let period = volume.authority.bounds.report_period();
+        assert!(
+            matches!(volume.authority_state(), State::Recovering | State::Serving)
+                && volume.authority.report.is_none(),
+            "{arm}: premise: a standing tenure past its gate with no Report outstanding"
+        );
+        registry.borrow_mut().refuse = Some(RefusalReason::NotVerified);
+        let before = registry.borrow().refusals;
+        failing.set(fails.then_some(before));
+        log.borrow_mut().clear();
+        time.set(1_000);
+        step.set(10);
+        ticks(&mut volume, &control, 1);
+        step.set(0);
+        let made = |registry: &super::gate_fixture::Control| registry.borrow().refusals - before;
+        let readings = log.borrow().clone();
+        let ahead: Vec<_> = (readings.iter())
+            .filter(|(_, refusals)| *refusals == before)
+            .map(|(at, _)| *at)
+            .collect();
+        let attempt = *ahead.last().expect("a reading ahead of the refused submit");
+        assert!(
+            made(&registry) == 1 && ahead.len() >= 2 && attempt > ahead[0],
+            "{arm}: premise: the turn made one refused submit, at a reading above its first deadline \
+             sample: {readings:?}"
+        );
+        let kept = volume.serving_sample();
+        time.set(attempt + period - 1);
+        ticks(&mut volume, &control, 4);
+        let inside = made(&registry);
+        time.set(attempt + period);
+        ticks(&mut volume, &control, 4);
+        observed.push((kept == attempt, inside, made(&registry)));
+    }
+    assert_eq!(
+        observed,
+        [(true, 1, 2), (true, 1, 2)],
+        "with a good and with a failed reading behind the refused attempt: the attempt's own reading is the \
+         latest sample, no further submit is made at the last reading inside one Report period behind it, and \
+         the retry is made one Report period behind it"
+    );
+}
+
 #[test]
 fn a_bring_up_whose_report_submits_the_driver_refuses_for_good_ends_held_behind_its_retries() {
     use super::super::device::RefusalReason;

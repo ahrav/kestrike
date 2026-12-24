@@ -953,8 +953,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             && !lost(refusal)
         {
             let a = &mut self.authority;
-            let attempted = a.reading().unwrap_or(a.now);
-            a.next_report = attempted.saturating_add(a.bounds.report_period());
+            a.next_report = a.now.saturating_add(a.bounds.report_period());
             a.refusal = Some(AuthorityRefusal::ReportMalformed);
             if super::tick::for_good(refusal) {
                 a.refused = a.refused.saturating_add(1);
@@ -994,12 +993,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         if near || a.faulted_at.is_some_and(|at| now <= at) || !a.report_fits(now) {
             return Err(Unsent::Deferred);
         }
+        // The submission's reading becomes the last sample, so a clock fault seen after it closes the window at or after this Report's submission and the Report renews nothing.
+        a.now = now;
         let token = self.submit_ordered(|ordinal| ReservationCommand::Report {
             not_before: ordinal,
         })?;
         let a = &mut self.authority;
-        // The submission's reading becomes the last sample, so a clock fault seen after it closes the window at or after this Report's submission and the Report renews nothing.
-        a.now = now;
         a.report = Some((token, a.machine.token(), now));
         a.next_report = now.saturating_add(a.bounds.report_period());
         Ok(token)
