@@ -59,6 +59,15 @@
 //!   - `record:<catalog id>`, a catalog record whose lane receipt grants the credit, at the kind
 //!     [`JOB_KINDS`] gives the lane's job;
 //!   - `runbook:<index id>`, of the kind `rehearsal`;
+//!   - `runbooks`, for the item [`RUNBOOKS_ITEM`] of the kind `rehearsal`: `judge` grades it over
+//!     the alarm catalog, `MISSING` while the catalog is absent, holds no row or holds a row whose
+//!     runbook has no index entry, and otherwise as the worst of the entries its rows name, each
+//!     aged by the item's `max_age_days`; a `VERIFIED` item holds the earliest of their rehearsal
+//!     dates under `oldest_rehearsal`, which bounds the receipt's `valid_until`, and an item of
+//!     another grade names, behind the worst entry's reason, each other runbook that keeps it
+//!     down. A lift of the `runbooks` gate is contradicted while this item is unresolved. The item
+//!     `operator-procedures` cites no source: its criterion speaks of every operator action, and
+//!     the repository holds no inventory of them;
 //!   - `gameday:<GD-n>`, of its package's [`MODE_KINDS`] kind;
 //!   - `hit-gate` or `fis:<profile>`, of the kind `hardware`.
 //!
@@ -127,12 +136,21 @@
 //! rung is an open item of the `runbooks` gate.
 //!
 //! `paths` lists the file's anchors the rehearsal exercised, each a heading slug or an explicit
-//! anchor of the file ([`anchors`]). A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT
-//! entry. `check` validates only the commit format of `verified_revision`. One file may serve
+//! anchor of the file ([`anchors`]). `check` refuses an entry that reads VERIFIED while its `paths`
+//! leave out the anchor of a step heading of its file, and holds such an entry over a page with a
+//! line that looks like a step heading and is none the rule counts; "Recording a rehearsal" of
+//! the README states both forms. An entry that reads VERIFIED WITH LIMITATIONS may leave steps
+//! out. The rule runs on an entry with no stale reason: a step added after the rehearsal reads
+//! the entry STALE. A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT
+//! entry. `check` validates only the commit format of `verified_revision`: that the recorded
+//! digests' bytes are the ones the rehearsal met at that commit is the recorder's comparison, which
+//! the README orders ahead of the commit that holds the entry and neither `check` nor `judge`
+//! proves. One file may serve
 //! several slugs, one entry each, and entries that share a file carry equal [`SHARED`] fields: one
 //! list of actions, one verification and one rehearsal.
 //!
-//! `verified_sha256` is the digest of what the rehearsal ran ([`rested_digest`]): the SHA-256 of
+//! `verified_sha256` is the digest of the runbook and what it cites as the tree held them when the
+//! entry was recorded ([`rested_digest`]): the SHA-256 of
 //! the runbook's bytes when the runbook names no README.md; otherwise the SHA-256 of the 32-byte
 //! SHA-256 digests of the runbook's bytes and of each section of
 //! `docs/runbooks/failover/README.md` it cites, in the README's order ([`cited_anchors`],
@@ -154,7 +172,7 @@
 //! columns.
 //!
 //! A byte change of the file, of a README section it links, of a source such a section cites (the
-//! digest's input holds each such source's SHA-256 at the rehearsal) or of an action's source
+//! digest's input holds each such source's SHA-256 at the recording) or of an action's source
 //! after its digest was recorded reads STALE, as does a linked README anchor that the README no
 //! longer holds. Where the README stays one that [`sectioned`] reads and every cited anchor still
 //! resolves to the same section, an edit confined to a README section outside every rehearsed
@@ -494,8 +512,9 @@
 //!   the producer alone attests to the outcome, `judge` reports an otherwise VERIFIED grade as
 //!   UNVERIFIED marked `unjudged` (see the catalog's `judge`). One record per package: the receipt
 //!   covers the runs supplied, and the owner reads any earlier attempt apart.
-//! - `runbooks`, `{index id: rehearsal record file}`, each id an index entry. `judge` hashes the
-//!   file's bytes and compares the SHA-256 with the `record_sha256` the committed entry records, so
+//! - `runbooks`, `{index id: rehearsal record file}`, each id an index entry that records a
+//!   rehearsal. `judge` hashes the file's bytes and refuses, naming the entry, a file it cannot
+//!   read and one whose SHA-256 is not the `record_sha256` the committed entry records, so
 //!   the operator holds the record the reviewed index names. The index entry supplies the record's
 //!   reviewed result, paths, executor and author. A runbook item binds by bytes: the runbook file's
 //!   digest and each action source's digest, which `check` compares on every run, and this
@@ -733,25 +752,31 @@ pub use effect::{
     EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
     readings, routed, shown, stated_effect, stated_status, unlived,
 };
-pub use entry::{check_entry, check_rehearsal, read_index};
+pub use entry::{check_entry, check_rehearsal, entry_place, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
 pub use gameday_grade::{CONFIRMS, Confirm, confirmation, gameday_grade, independent, unjudged};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
-pub use grades::{grade_item, handoff_of, hit_grade, hit_stop, runbook_grade, source_grade};
+pub use grades::{
+    OLDEST, grade_item, handoff_of, hit_grade, hit_stop, runbook_grade, source_grade,
+};
 pub use inputs::{
     CELL_GRADES, DATED, EXCEPTION_KEYS, FIS_DOUBTS, GAMEDAY_INPUT_KEYS, GRADES, HIT_GRADES,
-    INPUT_KEYS, ORDER, PRESERVATION, REAL_PATH, RERUN_KEYS, RESOLVED, REVIEW_GRADES, REVIEW_KEYS,
-    VERDICT_GRADES, acceptance_cell, acceptance_stop, bound, check_inputs, dated_source, graded,
-    unusable, worst,
+    INPUT_KEYS, Misplaced, ORDER, PRESERVATION, REAL_PATH, RERUN_KEYS, RESOLVED, REVIEW_GRADES,
+    REVIEW_KEYS, SHOWN, VERDICT_GRADES, acceptance_cell, acceptance_stop, bound, check_inputs,
+    dated_source, graded, misplaced, unusable, worst,
 };
-pub use items::{check_item, check_items, check_launch, item_source};
+pub use items::{
+    RUNBOOKS_ITEM, RUNBOOKS_SOURCE, check_item, check_items, check_launch, item_source,
+};
 pub use judges::{Adapters, Judges, RUN_TEXTS, guard_output, resolved};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
 pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
-pub use receipt::{Caller, ENVELOPE, Shown, evidence_identity, judge, objectives_of};
+pub use receipt::{
+    Caller, ENVELOPE, Shown, evidence_identity, index_place, inputs_place, judge, objectives_of,
+};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
     DELEGATE, DELEGATED_FAILURE_CLASSES, DOMAINS, END, ENTRY_KEYS, FAILURE_CLASSES, FLOOR_ITEMS,

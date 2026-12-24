@@ -88,8 +88,8 @@
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
     [a host owner's failed watermark log](#a-host-owners-failed-watermark-log).
   - No client withdrew and the unit does not run: it reads inactive or failed after exit 2 or 4 or after a
-    stop, or it starts again every 30 s after exit 1, another exit status or a signal (`Restart=always`,
-    `RestartSec=30`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
+    stop, or it starts again every 75 s after exit 1, another exit status or a signal (`Restart=always`,
+    `RestartSec=75`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. By the last
     run's exit status and journal line (`journalctl -u kestrike-reconciler -n 50`):
     - A unit that step R1 of this runbook recorded and still holds stays stopped, whatever its exit status

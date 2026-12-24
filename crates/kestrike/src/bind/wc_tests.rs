@@ -189,8 +189,8 @@ fn only_a_manifest_root_alone_can_write_is_read() {
         assert_eq!(
             WcManifest::read(&directory),
             Err(WcError::ManifestFile {
-                step: ManifestStep::Read,
-                kind: io::ErrorKind::IsADirectory,
+                step: ManifestStep::Open,
+                kind: io::ErrorKind::InvalidData,
             })
         );
     } else {
@@ -204,9 +204,14 @@ fn only_a_manifest_root_alone_can_write_is_read() {
 
 #[test]
 fn each_manifest_step_prints_its_name() {
-    let names =
-        [ManifestStep::Open, ManifestStep::Fstat, ManifestStep::Read].map(|step| step.to_string());
-    assert_eq!(names, ["open", "fstat", "read"]);
+    let names = [
+        ManifestStep::Open,
+        ManifestStep::Fstatfs,
+        ManifestStep::Fstat,
+        ManifestStep::Read,
+    ]
+    .map(|step| step.to_string());
+    assert_eq!(names, ["open", "fstatfs", "fstat", "read"]);
 }
 
 /// A variant added to `WcError` fails the build at this match until the
@@ -232,11 +237,16 @@ const fn first_line_row(error: &WcError) -> usize {
 fn a_refusal_prints_its_first_line_under_debug_and_display_alike() {
     let file = |step, kind| WcError::ManifestFile { step, kind };
     let approved = || "6.1.0-wc".to_owned();
-    let cases: [(usize, WcError, &str); 18] = [
+    let cases: [(usize, WcError, &str); 19] = [
         (0, WcError::Manifest("mode"), "Manifest(\"mode\")"),
         (
             1,
             file(ManifestStep::Open, io::ErrorKind::NotFound),
+            "Manifest(\"file\")",
+        ),
+        (
+            1,
+            file(ManifestStep::Fstatfs, io::ErrorKind::PermissionDenied),
             "Manifest(\"file\")",
         ),
         (

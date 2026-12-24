@@ -2297,6 +2297,86 @@ fn each_single_reach_row_ends_by_its_reach_code(
 
 const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
 
+const REMEDY: &str = "kestrike-soak: remedy: the record is of an earlier boot of this instance; a release clears \
+    such a record where each device it names is on its kernel driver, and restores the devices of a record of this \
+    boot instead, so keep every other bind, release and client start off the directory from this line until the \
+    release has returned; where a bind or a release has run there since this line, or that hold cannot be kept, \
+    release nothing and escalate with this output to the owner of the host's bindings; where the release prints \
+    cleared the record of the earlier boot, run the bind again and then the soak, and where it prints anything \
+    else, run no bind and escalate with its output; the release, to which each other owner's state directory on \
+    this host is added as --other-state-dir: ";
+
+#[track_caller]
+fn plain(path: &Path) -> &str {
+    let text = path.to_str().expect("premise: a scratch path of UTF-8");
+    let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+    assert!(
+        text.bytes().all(bare),
+        "premise: the scratch path {text:?} holds letters, digits and /._- alone, so a shell takes it bare"
+    );
+    text
+}
+
+pub(super) fn another_boot(state: &Path) -> String {
+    let state = fs::canonicalize(state).unwrap();
+    format!(
+        "mappings: Boot\n{REMEDY}kestrike-bind --release --state-dir {}",
+        plain(&state)
+    )
+}
+
+#[test]
+fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_or_in_words() {
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::DirBuilderExt;
+    let setup = Setup::new();
+    let mut record = setup.lock.mappings().unwrap();
+    record.boot = "6f2a9a1c-0000-4000-8000-00000000000f".to_owned();
+    let state = fs::canonicalize(&setup.state).unwrap();
+    let refused = |name: &str| {
+        let dir = state.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        record.write(&dir.join("mappings")).unwrap();
+        let lock = OwnerLock::acquire(&dir).unwrap();
+        let refused = super::bound::recorded(setup.host(), &lock).map(drop);
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        refused.unwrap_err()
+    };
+    let above = plain(&state);
+    let command = "kestrike-bind --release --state-dir";
+    assert_eq!(
+        refused("plain"),
+        format!("mappings: Boot\n{REMEDY}{command} {above}/plain"),
+        "a name of letters stands as it is, and the line ends behind it"
+    );
+    let rows = [
+        ("a$b", format!("'{above}/a$b'")),
+        ("a`b", format!("'{above}/a`b'")),
+        ("a,", format!("{above}/a,")),
+        (
+            "a $HOME `b` it's",
+            format!("'{above}/a $HOME `b` it'\\''s'"),
+        ),
+    ];
+    for (name, word) in rows {
+        assert_eq!(
+            refused(name),
+            format!("mappings: Boot\n{REMEDY}{command} {word}"),
+            "{name:?} prints as one shell word, and the line ends behind the word"
+        );
+    }
+    let worded = refused("a\nkestrike-soak: remedy: forged");
+    assert_eq!(
+        worded,
+        format!(
+            "mappings: Boot\n{REMEDY}kestrike-bind --release with --state-dir naming the directory of \
+             KESTRIKE_MAPPINGS"
+        ),
+        "a name with a control character prints in no line"
+    );
+}
+
 #[test]
 fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
     each_single_reach_row_ends_by_its_reach_code("", |setup| setup.host().clone());
@@ -2329,8 +2409,11 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
             called.set(true);
             Ok(())
         });
-        let refusal = if boot { "Boot" } else { "Instance" };
-        assert_eq!(ended.map(drop), Err(format!("mappings: {refusal}")));
+        let refusal = match boot {
+            true => another_boot(&setup.state),
+            false => "mappings: Instance".to_owned(),
+        };
+        assert_eq!(ended.map(drop), Err(refusal));
         assert!(
             called.get(),
             "control: an ebs mapping reaches the receipt first"

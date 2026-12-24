@@ -1,4 +1,5 @@
-//! `read` opens a path once with `O_NONBLOCK`, so a FIFO opens immediately even when it has no writer, and accepts
+//! `read` rejects a FIFO with `FileError::NotRegular`, leaving a waiting writer blocked.
+//! `read` accepts
 //! only a regular file of at most its limit that belongs to root or to the process's user and whose group and other
 //! write bits are clear. A key file ([`Access::Private`]) must belong to the process's user and give no permission
 //! to its group or to others. The checks read the opened file, the inode whose bytes `read` returns; the
@@ -7,6 +8,7 @@
 use std::fmt;
 use std::fs::{Metadata, OpenOptions};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -66,6 +68,17 @@ fn trusted(owner: u32, user: u32) -> bool {
     owner == 0 || owner == user
 }
 
+/// `holder` identifies two directories by device and inode number: the parent of `path` as written, and the
+/// parent of the file that `path` resolves to.
+pub(crate) fn holder(path: &Path) -> Result<[(u64, u64); 2], FileError> {
+    let real = std::fs::canonicalize(path).map_err(FileError::Io)?;
+    let parent = |file: &Path| {
+        let meta = std::fs::metadata(file.parent().unwrap_or(file)).map_err(FileError::Io)?;
+        Ok((meta.dev(), meta.ino()))
+    };
+    Ok([parent(path)?, parent(&real)?])
+}
+
 /// The bytes of the regular file at the absolute `path`, at most `limit` of them, under the rule `access` names.
 ///
 /// # Errors
@@ -78,12 +91,12 @@ pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileErro
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
-    let file = OpenOptions::new()
+    let pin = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .custom_flags(libc::O_PATH)
         .open(path)
         .map_err(FileError::Io)?;
-    let meta = file.metadata().map_err(FileError::Io)?;
+    let meta = pin.metadata().map_err(FileError::Io)?;
     if !meta.is_file() {
         return Err(FileError::NotRegular);
     }
@@ -96,6 +109,11 @@ pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileErro
     if access == Access::Private && !private(&meta).map_err(FileError::Io)? {
         return Err(FileError::Shared);
     }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(format!("/proc/self/fd/{}", pin.as_raw_fd()))
+        .map_err(FileError::Io)?;
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
