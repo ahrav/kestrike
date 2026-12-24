@@ -2047,6 +2047,7 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
 /// H3 stays unhealthy, and the loop reserves a successor for each of H3's two standby roles.
 #[test]
 fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
+    use crate::failover::zone_loop::actuate::Verdict as StepVerdict;
     use crate::failover::zone_loop::plan::Step;
     let unpublished = run(&Config::stall(1).hostile(Plant::WaitUnpublished, FAULTED as u32));
     let unpublished = unpublished.expect("a run inside the limits");
@@ -2057,8 +2058,11 @@ fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
     assert_eq!(moves(&unpublished, S3), 0);
     assert!(unpublished.hosts.takeovers.is_empty());
     assert_eq!(unpublished.hosts.exempt, BTreeSet::from([S3]));
+    let advanced = |stepped: &&super::reconcile::Stepped| {
+        matches!(stepped.step, Step::Reserve { .. }) && stepped.verdict == StepVerdict::Advance
+    };
     let reserved: Vec<u32> = (unpublished.recon.outcomes.iter())
-        .filter(|stepped| matches!(stepped.step, Step::Reserve { .. }))
+        .filter(advanced)
         .map(|stepped| stepped.step.shard().get())
         .collect();
     assert_eq!(reserved, [1, 2], "the shards H3 stands by for");
