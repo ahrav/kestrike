@@ -148,6 +148,14 @@ impl DeviceLease {
     }
 }
 
+/// Why a refused attach leaves its device attached with its lease counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// The device's stop stays unproven.
+    Unproven,
+    Undetached,
+}
+
 /// Proof that one leased device stopped and can no longer reach the arena.
 /// Only [`DeviceLease`] creates one, and it names that lease's device.
 #[derive(Debug)]
@@ -261,6 +269,8 @@ pub struct ArenaRegistration<'a> {
     devices: u32,
     /// Leases made, which numbers the next one; one per nanosecond takes about 584 years to reach `u64::MAX`.
     leases: u64,
+    /// Why the latest refused attach keeps its device's lease counted.
+    kept: Option<Kept>,
 }
 
 impl fmt::Debug for ArenaRegistration<'_> {
@@ -408,6 +418,7 @@ impl<'a> ArenaRegistration<'a> {
             verified: Readiness::default(),
             devices: 0,
             leases: 0,
+            kept: None,
         })
     }
 
@@ -623,6 +634,17 @@ impl<'a> ArenaRegistration<'a> {
         }
         self.devices = self.devices.saturating_sub(1);
         Ok(())
+    }
+
+    pub(crate) fn device_kept(&mut self, lease: DeviceLease, why: Kept) {
+        drop(lease);
+        self.kept = Some(why);
+    }
+
+    /// The reason the most recent [`device_kept`](Self::device_kept) call recorded, or `None` before the first
+    /// call.
+    pub(crate) fn kept(&self) -> Option<Kept> {
+        self.kept
     }
 
     /// Undoes the registration: SPDK first, while DPDK's external memory
