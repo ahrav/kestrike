@@ -2581,6 +2581,7 @@
             "failover::zone_loop::tests::successor::a_successor_with_no_wait_entry_takes_no_designation_behind_a_survey_gap",
             "failover::zone_loop::tests::successor::a_takeover_by_the_silent_standby_behind_the_moved_entry_commits_and_the_new_tenure_gets_a_standby",
             "failover::zone_loop::tests::successor::a_zone_with_no_other_host_reads_standby_silent_and_keeps_its_standby_named",
+            "failover::zone_loop::tests::successor::an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designated_once_it_waits",
             "failover::zone_loop::tests::successor::an_enrolled_successor_that_never_waits_yields_its_slot_behind_the_bound",
             "failover::zone_loop::tests::successor::an_enrolled_successor_that_seals_no_wait_entry_holds_no_in_flight_unit",
             "failover::zone_loop::tests::successor::an_entry_that_returns_behind_the_reservation_leaves_the_successor_s_enrollment_standing",

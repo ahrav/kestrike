@@ -709,3 +709,29 @@ fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby(
     assert_eq!(state_of(survey.plan(), 1), PROTECTED);
     assert_eq!((named, slot), (Some(second), Some(second)));
 }
+
+/// The owner's report reads `Unhealthy` from the tick behind the successor's reservation, and the successor seals
+/// no wait entry for twenty ticks. The loop reads no standby silent beside such an owner, so the successor keeps
+/// the census slot and takes the designation on the tick its entry stands. A slot that returns to the named
+/// standby at the successor's bound leaves the shard `Protected` beside a standby with no waiting process, and
+/// the successor without the role once it waits.
+#[test]
+fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designated_once_it_waits()
+{
+    let (mut cell, silent, successor) = succeeding(6);
+    let owner = cell.shard(1).owner;
+    cell.fixture.stopped.insert((successor.get(), 1));
+    cell.fixture.unhealthy.insert(owner.get());
+    for at in 0..20 {
+        let (survey, named, slot) = tick(&mut cell);
+        let steps = kinds(&survey);
+        let moves = |step: &(&str, Host)| step.0 == "designate" || step.0 == "reserve";
+        assert!(!steps.iter().any(moves), "tick {at}: {steps:?}");
+        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+    }
+    cell.fixture.stopped.remove(&(successor.get(), 1));
+    let (survey, named, _) = tick(&mut cell);
+    assert_eq!(kinds(&survey), [("designate", successor)]);
+    assert_eq!(named, Some(successor));
+    assert_eq!(take_over(&cell, 1), successor);
+}

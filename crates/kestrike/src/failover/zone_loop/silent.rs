@@ -28,14 +28,21 @@ use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::Health;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
-use crate::failover::zone_loop::observe::Observation;
+use crate::failover::zone_loop::observe::{HostView, Observation};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
 /// Per shard, the current run of surveys on which the evidence of SILENT-STANDBY stands.
 pub(crate) type Named = BTreeMap<Shard, Run>;
 
+/// For each shard, `Slots` stores the census slot host, active volume, and loop time at the start of the
+/// SLOT-WAITS run.
 pub(crate) type Slots = BTreeMap<Shard, (Host, VolumeId, u64)>;
+
+fn owner_verdict(view: &HostView) -> Option<HostEvidence> {
+    let health = view.report.as_ref().and_then(|report| report.host.health);
+    (health != Some(Health::Unhealthy)).then_some(view.verdict)
+}
 
 /// A shard starts a new run when its standby, active volume, standby's live attach sequence number, or enrolled
 /// `Pair` changes. When a survey leaves the shard's records unread, `silent` judges `owner` and `standby` by that
@@ -99,9 +106,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if owner_unread {
                 return Some(HostEvidence::Live);
             }
-            let seen = seen(host)?;
-            let health = seen.report.as_ref().and_then(|report| report.host.health);
-            (health != Some(Health::Unhealthy)).then_some(seen.verdict)
+            owner_verdict(seen(host)?)
         };
         let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
             Some(HostEvidence::Live) => true,
@@ -196,6 +201,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             at.ok().map(|at| &view.hosts[at])
         };
         let live = |host: Host| seen(host).is_some_and(|seen| seen.verdict == HostEvidence::Live);
+        let serves = |host: Host| seen(host).and_then(owner_verdict) == Some(HostEvidence::Live);
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 continue;
@@ -206,7 +212,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let named = record.standby.filter(|&named| named != slot.host)?;
                 let enrolled =
                     active.volume == record.active && active.enrolled(slot.host).is_some();
-                (enrolled && slot.host != record.owner && live(named) && live(slot.host))
+                let judged = serves(record.owner) && live(named) && live(slot.host);
+                (enrolled && slot.host != record.owner && judged)
                     .then_some((slot.host, record.active))
             });
             let Some((host, volume)) = slot else {
