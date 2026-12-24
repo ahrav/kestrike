@@ -1453,7 +1453,10 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     // another name. The file each brings in names the listed adapter. A walk
     // that took the followed file's visible declarations as all of them
     // passes each tree; one that found a definition alone, a call alone or a
-    // call inside no brace alone passes one of them; and one that refused
+    // call inside no brace alone passes one of them; one that found a call
+    // with a parenthesis alone, or behind a `;` and a `{` alone, passes a
+    // call with a bracket at the file's start, one with a brace behind an
+    // attribute or one behind an item's closing brace; and one that refused
     // each `!` refuses the last file, whose calls stand in an initializer
     // and in a function's body.
     let enters = "#[path = \"../benches/tool/entry.rs\"]\nmod entry;\nfn main() {}";
@@ -1467,6 +1470,9 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
         ("use std::include as inc;\ninc!(\"hidden.rs\");".to_owned(), true),
         (format!("{defined}\nfn f() {{ m!(hidden); }}"), true),
         ("mod inner {\n    kestrike_aws::declare!(hidden);\n}".to_owned(), true),
+        ("kestrike_aws::declare![hidden];".to_owned(), true),
+        ("#[cfg(unix)]\nkestrike_aws::declare! { hidden }".to_owned(), true),
+        ("fn f() {}\nkestrike_aws::declare!(hidden);".to_owned(), true),
         (
             "#![allow(dead_code)]\nstatic WORDS: &str = concat!(\"a\", \"b\");\nfn f() { assert!(!WORDS.is_empty()); }"
                 .to_owned(),
@@ -1481,6 +1487,17 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
             "{entry}"
         );
     }
+    // A directory named `src` below a `benches` is no `src` tree of a member.
+    // A walk that took a source with a `src` anywhere on its way as one
+    // under such a tree passes the macro of a followed file there.
+    let deep = "crates/kestrike-aws/benches/src/entry.rs";
+    let enters_deep = "#[path = \"../benches/src/entry.rs\"]\nmod entry;\nfn main() {}";
+    let calls = format!("{defined}\nfn f() {{ m!(hidden); }}");
+    let below_benches = planted(files.clone(), &[(MAIN, enters_deep), (deep, &calls)]);
+    assert_eq!(
+        adapter_findings(&below_benches, &[]),
+        [format!("{deep}: {MACRO}")]
+    );
     let ambiguous = planted(
         files.clone(),
         &[
