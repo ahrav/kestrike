@@ -3689,8 +3689,9 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
     reshaped(&mut pair, &sized(under));
     shape_admitted(&pair, &sized(under));
     let usage = super::merge::USAGE.replace('\n', " ");
-    let stated = "a read_ops whose read records, ready set and waiting set take more than the 268435456 \
-                  bytes of an attach's budget";
+    let stated = "a read_ops whose read records, ready set and waiting set take more than 268435456 \
+                  bytes, the merge's own bound, which is an attach's budget where the workload holds \
+                  no composition";
     assert!(usage.contains(stated));
     assert_eq!(budget, 268_435_456);
 }

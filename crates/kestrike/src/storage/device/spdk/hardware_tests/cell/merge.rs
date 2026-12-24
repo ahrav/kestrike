@@ -146,7 +146,8 @@ hit counted under gets_reported_from_draining; an executable_sha256, tools_sha25
 nor null; a seed of 16777216 or more; a shape with a read_ops or a metadata_commands of 0, read and receive pools
 whose counts pass 32 bits, pools whose records take more than 268435456 bytes or whose backing takes more than
 34359738368 bytes, the input check's two byte bounds, a read_ops whose read records, ready set and waiting set
-take more than the 268435456 bytes of an attach's budget, a
+take more than 268435456 bytes, the merge's own bound, which is an attach's budget where the workload holds no
+composition, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
 table_depth, a read_ahead above the build's limit, a buffer_bytes that is no power of two from 8192 to
@@ -1239,9 +1240,9 @@ impl MergedPhase {
             sum(|entry| entry.fill_bytes),
         ];
         let stated = [self.rows, self.hit_bytes, self.fill_bytes].map(Some);
-        let held = |entry: &Spanned| counted(entry.rows, entry.hit_bytes, entry.fill_bytes);
-        let hitless = |entry: &Spanned| entry.hit_bytes == 0;
         let fills = |entry: &Spanned| entry.acked.unwrap_or(entry.rows);
+        let held = |entry: &Spanned| counted(fills(entry), entry.hit_bytes, entry.fill_bytes);
+        let hitless = |entry: &Spanned| entry.hit_bytes == 0;
         let first = entries()
             .next()
             .map(|entry| (fills(entry), entry.fill_bytes));
