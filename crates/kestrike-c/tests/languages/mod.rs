@@ -23,12 +23,18 @@ pub fn include() -> PathBuf {
     shipped::crate_dir().join("include")
 }
 
-/// `header` without its block comments, the one kind the header writes: the
-/// text from each `/*` to the next `*/` is left out.
-pub fn uncommented(header: &str) -> String {
-    (header.split("/*"))
-        .map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code))
-        .collect()
+/// `header` without its block comments, the one kind the header writes: a
+/// space stands for the text from each `/*` to the next `*/`, as a compiler
+/// reads a comment. A header that holds `//` is refused: the readers of its
+/// text know no line comment, and a compiler reads the marks behind one as
+/// no comment's.
+pub fn uncommented(header: &str) -> Result<String, String> {
+    let pieces = header.split("/*");
+    let code = pieces.map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code));
+    match header.contains("//") {
+        true => Err("a `//` in the header, which takes block comments alone".to_owned()),
+        false => Ok(code.collect::<Vec<_>>().join(" ")),
+    }
 }
 
 /// Compiles `source` alone with `compiler` under `language`'s words and

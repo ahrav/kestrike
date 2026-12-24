@@ -326,7 +326,7 @@ type Call = (String, Vec<String>);
 /// `void` alone holds none. The rule reads names and their order: a
 /// parameter's type and width are the ABI table's to hold.
 fn declared(header: &str) -> Vec<Call> {
-    let code = uncommented(header);
+    let code = uncommented(header).expect("the header takes block comments alone");
     let name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
     let named = |parameter: &str| {
         let parameter = parameter.trim();
