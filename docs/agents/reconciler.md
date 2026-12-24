@@ -306,7 +306,12 @@ Two readings wait on a tick that leaves a shard unread:
   listings and the one complete listing behind it for a volume that stays
   in state `error`. A failed listing right behind that complete listing
   finds no kept volume and counts none lost, so the row can fire again
-  for the same volume. A volume that left state `error`
+  for the same volume. Each start of the service counts a volume's
+  `error` observations from its own first complete listing, so one
+  volume that stays lost pages once for each start: a count of 0 on a
+  run's first status is the run's own, and no sign that the volume came
+  back ([the device guide](../runbooks/failover/RB-route-device.md) holds
+  the whole reading). A volume that left state `error`
   counts by that listing's judgement at once, and a loss that begins while
   another volume counts as lost raises no page of its own, since the row
   reads the zone's count (LOST-CARRIED in

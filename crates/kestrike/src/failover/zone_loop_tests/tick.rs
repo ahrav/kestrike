@@ -1869,3 +1869,43 @@ fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again_once_the
     assert_eq!(lost_counts(true), (vec![0, 1, 1, 0, 1, 1], 2));
     assert_eq!(lost_counts(false), (vec![0, 1, 1, 1, 2, 2], 1));
 }
+
+/// The restarted `ZoneLoop` confirms the loss again while the volume remains in state `error`.
+#[test]
+fn a_volume_that_stays_lost_across_a_restart_of_the_loop_fires_volume_lost_once_for_each_run() {
+    use crate::failover::report::alarm_tests::controls::{Step, sealed};
+    use crate::failover::report::alarm_tests::{Deltas, catalog, evaluate, row};
+    use crate::failover::report::status::health_at;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), super::observe::error());
+    let (mut steps, mut lost) = (Vec::new(), Vec::new());
+    for run in 0..2 {
+        if run == 1 {
+            let recording = Recording {
+                inner: AsReconciler(fixture.store.clone()),
+                log: fixture.world.log.clone(),
+            };
+            let client = Client::open(recording, MemLog::default()).unwrap();
+            let bounds = fixture.zone.bounds.clone();
+            fixture.zone =
+                crate::failover::zone_loop::ZoneLoop::new(Reconciler::new(client), bounds);
+            steps.push(Step::StatusBoot(2));
+        }
+        for step in 0..6 {
+            let part = tick(&mut fixture, START + (200 + run * 200 + step * 10) * S).part;
+            assert_eq!(part.tick, [13, 1][run as usize] + step, "run {run}");
+            assert!(
+                part.flags.volumes && part.flags.store,
+                "run {run} step {step}"
+            );
+            lost.push(part.volumes[health_at(Some(Health::Lost))]);
+            steps.push(Step::Status(vec![part]));
+        }
+    }
+    assert_eq!(lost, [0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1]);
+    let (inputs, refused) = sealed(&steps);
+    assert_eq!((inputs.len(), refused), (12, vec![]));
+    let fired = evaluate(&row(&catalog(), "volume-lost"), &inputs, Deltas::ResetAware);
+    assert_eq!(fired.len(), 2);
+}
