@@ -60,13 +60,14 @@ impl PutConfig {
     pub(super) fn fits(
         &self,
         (peers, slots): (u16, u32),
-        (data_cap, write_cap, segment_len): (u32, u64, usize),
+        (data_cap, write_cap, segment_len, joins): (u32, u64, usize, bool),
     ) -> bool {
         u64::from(peers) * u64::from(self.peer_puts) <= u64::from(self.puts)
             && self.puts <= slots
             && u64::from(self.puts) * u64::from(self.window) <= u64::from(data_cap)
             && self.publish_tries > 0
             && self.publish_work > 0
+            && (self.commands > 0 || !joins)
             && (self.puts == 0
                 || self.commands > 0
                     && self.get_backlog > 0
