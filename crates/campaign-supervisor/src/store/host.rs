@@ -1410,8 +1410,16 @@ impl HeldDir {
     }
 
     pub fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
+        self.names_within(usize::MAX)
+    }
+
+    /// # Errors
+    ///
+    /// `names_within` returns an error when the directory holds more than
+    /// `bound` entries.
+    pub fn names_within(&self, bound: usize) -> io::Result<Vec<std::ffi::OsString>> {
         use std::os::unix::ffi::OsStringExt;
-        let names = match super::read::entries_in(&self.0, usize::MAX) {
+        let names = match super::read::entries_in(&self.0, bound) {
             Ok(names) => names,
             Err(super::Error::Io(error)) => return Err(error),
             Err(error) => return Err(io::Error::other(error)),
@@ -1946,9 +1954,24 @@ impl<'a> ListFile<'a> {
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.append_within(bytes, u64::MAX)
+    }
+
+    /// # Errors
+    ///
+    /// `append_within` propagates the same I/O errors as
+    /// [`ListFile::append`]. It returns `InvalidData`, with the list
+    /// unchanged, if the list and `bytes` together hold more than `bound`
+    /// bytes.
+    pub fn append_within(&mut self, bytes: &[u8], bound: u64) -> io::Result<()> {
         use std::os::unix::fs::FileExt;
         let file = &self.file;
         let length = step::call(Step::Stat, || file.metadata())?.len();
+        if length.saturating_add(bytes.len() as u64) > bound {
+            let path = self.path.display();
+            let reason = format!("{path} would pass {bound} bytes");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
         if length > 0 {
             let mut last = [0];
             file.read_exact_at(&mut last, length - 1)?;
