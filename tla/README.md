@@ -1133,7 +1133,7 @@ small. A count of a case with the symmetry is a count of classes of states:
 The model abstracts these things, and each bounds what a pass shows:
 
 - A listing shows exactly the attached instances: a failed or unreadable
-  listing, which drops the first listing (`ZoneLoop::unlisted`,
+  listing, which drops the first listing (`ZoneLoop::none_listed`,
   `ZoneLoop::forget_sighted` and the fence step's `Unlisted` path), has no
   step, and a detach whose effect is pending stays listed. A survey whose
   zone listing fails reads no row of the volume, and a wait behind it writes

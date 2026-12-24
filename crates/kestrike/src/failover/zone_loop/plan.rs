@@ -458,6 +458,8 @@ pub struct Plan {
     pub capped: Vec<Step>,
     pub relisted: Vec<Step>,
     pub deferred: Vec<Step>,
+    pub unlisted: Vec<Step>,
+    pub nominated: Vec<(Shard, Host)>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
     pub inflight: usize,
@@ -899,6 +901,8 @@ struct Zone<'a> {
     capped: Vec<Step>,
     relisted: Vec<Step>,
     deferred: Vec<Step>,
+    unlisted: Vec<Step>,
+    nominated: Vec<(Shard, Host)>,
 }
 
 impl<'a> Zone<'a> {
@@ -970,6 +974,8 @@ impl<'a> Zone<'a> {
             capped: Vec::new(),
             relisted: Vec::new(),
             deferred: Vec::new(),
+            unlisted: Vec::new(),
+            nominated: Vec::new(),
         }
     }
 
@@ -1963,6 +1969,9 @@ impl<'a> Zone<'a> {
         }
         let live = self.verdict(standby) == HostEvidence::Live;
         let deposes = live && self.nominated(record, standby);
+        if deposes && event.kind == EventKind::Attach {
+            self.nominated.push((shard, owner));
+        }
         let listed = || view.directory.host(owner);
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
@@ -1999,15 +2008,20 @@ impl<'a> Zone<'a> {
             }
             EventKind::Ended if volume.pinned(owner, seq).is_some() => {
                 let host = owner;
-                match self.shows(records, event.instance?)? {
-                    true => Some(Step::Detach { shard, host }),
-                    false if awaits => {
+                let release = Step::ReleaseAttach { shard, host };
+                match self.shows(records, event.instance?) {
+                    Some(true) => Some(Step::Detach { shard, host }),
+                    Some(false) if awaits => {
                         if self.stalled.contains(&shard) {
-                            self.deferred.push(Step::ReleaseAttach { shard, host });
+                            self.deferred.push(release);
                         }
                         None
                     }
-                    false => Some(Step::ReleaseAttach { shard, host }),
+                    Some(false) => Some(release),
+                    None => {
+                        self.unlisted.push(release);
+                        None
+                    }
                 }
             }
             _ => None,
@@ -2953,6 +2967,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         capped: Vec::new(),
         relisted: Vec::new(),
         deferred: Vec::new(),
+        unlisted: Vec::new(),
+        nominated: Vec::new(),
         shards,
         holds,
         inflight,
@@ -3247,6 +3263,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         capped: std::mem::take(&mut zone.capped),
         relisted: std::mem::take(&mut zone.relisted),
         deferred: std::mem::take(&mut zone.deferred),
+        unlisted: std::mem::take(&mut zone.unlisted),
+        nominated: std::mem::take(&mut zone.nominated),
         shards,
         holds,
         inflight,
