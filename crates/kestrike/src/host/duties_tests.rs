@@ -226,7 +226,7 @@ impl Gets {
     }
 }
 
-pub(super) type Filling<'w> = Option<(WritableFill<'w, 'w, TestPlatform>, usize)>;
+pub(crate) type Filling<'w> = Option<(WritableFill<'w, 'w, TestPlatform>, usize)>;
 
 pub(super) fn fill_step<'w>(
     owner: &mut TestOwner<'w>,
