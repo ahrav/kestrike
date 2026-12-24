@@ -230,6 +230,21 @@ soak/mod.rs :: state ^= state >> 7; :: c_client.c :: *state ^= *state >> 7;
 soak/mod.rs :: state ^= state << 17; :: c_client.c :: *state ^= *state << 17;
 ";
 
+/// A program of the backing's case: it prints the pages that `backing_pages`
+/// of the words' header gives for a start's words, the figure `serve` takes.
+const PROBE: &str = "#define _GNU_SOURCE
+#include \"c_words.h\"
+int main(int argc, char **argv)
+{
+\tstatic struct start start;
+
+\tif (!start_read(argc - 1, argv + 1, &start))
+\t\treturn 2;
+\tprintf(\"%llu\\n\", (unsigned long long)backing_pages(&start));
+\treturn 0;
+}
+";
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod program {
@@ -240,8 +255,10 @@ mod program {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
+
     use super::{
-        OTHER, STATED, Scene, client, entries, keyed, ran, reload, shipped, symlink, valued,
+        OTHER, PROBE, STATED, Scene, client, entries, keyed, ran, reload, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -495,6 +512,70 @@ mod program {
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
+    /// The pages `serve` takes as the arena's backing are the cache crate's
+    /// validator's for the same pools and page size. A program of the
+    /// case's own, [`PROBE`], prints the C figure for a start's words, and
+    /// the case holds it to `BufferConfig::validate` and to a figure worked
+    /// by hand, for three sets: the scene's, whose pools fill nine pages
+    /// with no padding; pools given out of the order of their kinds that
+    /// the layout pads to three pages, where the sum of their bytes rounds
+    /// to two; and pools of the 1 GiB page.
+    #[test]
+    fn the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words() {
+        let scene = Scene::made();
+        let (source, probe) = (scene.own.join("probe.c"), scene.own.join("probe"));
+        fs::write(&source, PROBE).expect("the probe's source is written");
+        let dirs = ["include", "native"].map(|name| shipped::crate_dir().join(name));
+        let mut compile = Command::new("cc");
+        compile.args(["-std=c11", "-O2", "-I"]).arg(&dirs[0]);
+        compile.arg("-I").arg(&dirs[1]).arg(&source).arg("-o");
+        shipped::output(compile.arg(&probe));
+        let names =
+            "read-response receive-write maintenance packet-receive packet-header reservation";
+        let names = names.split(' ').collect::<Vec<_>>();
+        let words = scene.words(&scene.key);
+        let sets = "2M 9 read-response:1x16384 packet-receive:1024x16384 packet-header:508x4096
+2M 3 packet-header:1x4096 packet-receive:1x2097152 read-response:1x4096
+1G 2 reservation:1x1073741824 read-response:3x1048576";
+        for set in sets.lines() {
+            let pools = set.split(' ').collect::<Vec<_>>();
+            let (page, pages, pools) = (pools[0], pools[1], &pools[2..]);
+            let spec = |pool: &&str| {
+                let (name, size) = pool.split_once(':').expect("a kind");
+                let (count, bytes) = size.split_once('x').expect("a count");
+                let kind = names.iter().position(|held| *held == name);
+                let kind = PoolKind::ALL[kind.expect("its kind")];
+                let (count, buffer_len) = (count.parse().expect("a count"), bytes.parse());
+                let buffer_len = buffer_len.expect("a length");
+                PoolSpec {
+                    kind,
+                    count,
+                    buffer_len,
+                }
+            };
+            let specs = pools.iter().map(spec).collect::<Vec<_>>();
+            let hugepage = [HugepageSize::TwoMiB, HugepageSize::OneGiB][usize::from(page == "1G")];
+            let nodes = NodeMask::from_nodes(&[0]).expect("a node");
+            let config = BufferConfig {
+                hugepage,
+                nodes,
+                pools: &specs,
+            };
+            let valid = config.validate().expect("the validator takes the pools");
+            let valid = (valid.backing_len() / hugepage.bytes()).to_string();
+            assert_eq!(valid, pages, "the validator's pages for: {set}");
+            let more = format!("--page {page} --pool {}", pools.join(" --pool "));
+            let kept = |pair: &&[String]| pair[0] != "--pool" && pair[0] != "--page";
+            let line = words[1..].chunks(2).filter(kept).flatten().cloned();
+            let line = line
+                .chain(more.split(' ').map(str::to_owned))
+                .collect::<Vec<_>>();
+            let printed = (Some(0), format!("{valid}\n"), String::new());
+            assert_eq!(ran(&probe, &line), printed, "the C figure: {set}");
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
     /// Each value of [`STATED`] stands once in its Rust source, as the
     /// whole line the table states, and once in its C source, as the whole
     /// line that follows it: a Rust line that changes fails here until its
@@ -534,10 +615,14 @@ mod program {
     /// reason: words that end at 3, with and without a record standing, a
     /// record that stood ahead of the words, a record of another run, a
     /// stage held, a first count of one page more than the host's, a
-    /// record that is not the writer's (cut ahead of its last line feed, a
-    /// pair given twice, a pair left out, another format, the hosted
-    /// program's among them, a verdict that its own rule does
-    /// not give again), one its group can write, no record, a `ready`
+    /// record of 1,024, 1,013 and 1,014 pages over a backing of nine, of
+    /// which one came back, where one of 1,022 passes on to the host's
+    /// count, a record that is not the writer's (cut ahead of its last line
+    /// feed, a pair given twice, a pair left out, another format, the
+    /// hosted program's among them, a shortfall that is not the first count
+    /// less the third, a verdict that its own rule does not give again,
+    /// over a third count above the first among them), one its group can
+    /// write, no record, a `ready`
     /// record cut ahead of its last line feed, and a state directory its
     /// group can write or on a
     /// file system outside the rule of owner's list. Where the host's count
@@ -560,11 +645,13 @@ mod program {
         );
         // A start's second count is below its first, so no record passes for a pool with no free page.
         let first = free.max(1);
-        let record = |run: &str, held: &str, first: u64, second: u64, verdict: &str| {
-            let counts =
-                format!("first={size}:{first}\nsecond={size}:{second}\nthird={size}:{first}");
-            let facts = format!("run={run}\nready=true\nfailed=none\nheld={held}\n{counts}");
-            format!("format=c1\nword=serve\n{facts}\nok={verdict}\n")
+        let record = |run: &str, held: &str, counts: [u64; 3], backing: u64, verdict: &str| {
+            let short = counts[0] as i64 - counts[2] as i64;
+            let [first, second, third] = counts.map(|pages| format!("{size}:{pages}"));
+            let facts = format!("run={run}\nready=true\nfailed=none\nheld={held}");
+            let counts = format!("first={first}\nsecond={second}\nthird={third}");
+            let last = format!("backing={backing}\nshortfall={short}\nok={verdict}\n");
+            format!("format=c1\nword=serve\n{facts}\n{counts}\n{last}")
         };
         let counts = format!("first={size}:{first}\nsecond={size}:{}", first - 1);
         let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
@@ -579,15 +666,21 @@ mod program {
         let failed = |reason: &str| (Some(1), format!("c_client: {reason}\n"));
         let other = "the host's free hugepages are not the count ahead of the start: ";
         let other = failed(&format!("{other}{size}:{free}"));
-        let passed = if free > 0 {
-            (Some(0), String::new())
-        } else {
-            other.clone()
+        let passes = |count: u64| {
+            if count == free {
+                (Some(0), String::new())
+            } else {
+                other.clone()
+            }
         };
-        let whole = record("a", "none", first, first - 1, "true");
+        let near = [first, first - 1, first];
+        let whole = record("a", "none", near, 1, "true");
         let leaving = leaves(&whole);
         let held = format!("exec 9<'{state}/c_client.lock'; flock 9; (sleep 1; {leaving}) &");
-        let mut runs = vec![(stop(&leaving), passed.clone()), (stop(&held), passed)];
+        let mut runs = vec![
+            (stop(&leaving), passes(first)),
+            (stop(&held), passes(first)),
+        ];
         let replaced = ready.replace("run=a", "run=b");
         let taken = "exec 9<'{state}/c_client.lock'; flock 9; (sleep 1) & printf '%s' '{replaced}'";
         let taken = taken
@@ -604,22 +697,29 @@ mod program {
         let stood = "an end record stood ahead of the stop's words: no served start was up";
         runs.push((stop("true"), failed(stood)));
         let another = failed("the end record is another start's than the one that was up");
-        let theirs = record("b", "none", first, first - 1, "true");
+        let theirs = record("b", "none", near, 1, "true");
         runs.push((stop(&leaves(&theirs)), another));
         let unfreed = failed("the end record reads no stop that freed");
-        let stage = record("a", "3", first, first - 1, "false");
-        runs.push((stop(&leaves(&stage)), unfreed));
-        let more = record("a", "none", first + 1, first - 1, "true");
-        runs.push((stop(&leaves(&more)), other));
+        let stage = record("a", "3", near, 1, "false");
+        runs.push((stop(&leaves(&stage)), unfreed.clone()));
+        let more = record("a", "none", [first + 1, first - 1, first + 1], 1, "true");
+        runs.push((stop(&leaves(&more)), other.clone()));
+        // Eleven pages left the pool over a backing of nine: one came back, and then nine.
+        let short = record("a", "none", [1024, 1013, 1014], 9, "false");
+        runs.push((stop(&leaves(&short)), unfreed));
+        let back = record("a", "none", [1024, 1013, 1022], 9, "true");
+        runs.push((stop(&leaves(&back)), passes(1024)));
         let none = failed("the state directory holds no whole end record");
         let unwritten = [
             whole.trim_end().to_owned(),
             whole.replace("ok=true\n", "ok=true\nok=true\n"),
             whole.replace("failed=none\n", ""),
             whole.replace("format=c1", "format=1"),
-            record("a", "none", first, first, "true"),
-            record("a", "3", first, first - 1, "true"),
-            record("a", "none", first, first - 1, "false"),
+            whole.replace("shortfall=0", "shortfall=1"),
+            record("a", "none", [1024, 1013, 1014], 9, "true"),
+            record("a", "none", [first, first - 1, first + 1], 1, "true"),
+            record("a", "3", near, 1, "true"),
+            record("a", "none", near, 1, "false"),
         ];
         for record in &unwritten {
             runs.push((stop(&leaves(record)), none.clone()));

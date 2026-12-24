@@ -322,6 +322,32 @@ static int start_read(int count, char **given, struct start *start)
 }
 
 /*
+ * The pages of the words' page size that back the arena of the words' pools,
+ * by the layout rule of the cache crate's validator of a buffer arena, stated
+ * here again since no call of the header gives the figure: the pools in the
+ * order of their kinds, each pool's start rounded up to a multiple of its
+ * buffer length, and the last pool's end rounded up to the page size. The
+ * figure is the start's own for words a start took; the test target holds it
+ * to the validator's.
+ */
+static inline uint64_t backing_pages(const struct start *start)
+{
+	uint64_t page = start->config.page == KESTRIKE_PAGE_1G ? UINT64_C(1) << 30 : UINT64_C(2) << 20;
+	uint64_t end = 0;
+	uint32_t kind, at;
+
+	for (kind = KESTRIKE_POOL_READ_RESPONSE; kind <= KESTRIKE_POOL_RESERVATION; kind++)
+		for (at = 0; at < start->config.pools_count; at++) {
+			uint64_t length = start->pools[at].buffer_len;
+
+			if (start->pools[at].kind == kind && length != 0)
+				end = (end + length - 1) / length * length +
+				      start->pools[at].count * length;
+		}
+	return (end + page - 1) / page;
+}
+
+/*
  * The file systems THE RULE OF OWNER reads an owner and a mode on: tmpfs, the
  * ext family, XFS, Btrfs, F2FS, bcachefs and overlayfs, the hosted program's
  * list. A network or a user-space file system takes each entry's owner and
