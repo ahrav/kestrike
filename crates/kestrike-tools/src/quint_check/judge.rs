@@ -950,6 +950,17 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     if longest < shortest {
         refuse! { Mismatch, name, "the longest trace holds {longest} states, fewer than the shortest, {shortest}" }
     }
+    let limit = Integer::sum([&number(STEPS)?, &Integer::from(1u64)]);
+    if let Some(limit) = limit.filter(|limit| longest > *limit) {
+        refuse! { Mismatch, name, "the longest trace holds {longest} states, more than the {limit} states of {STEPS} steps" }
+    }
+    let mean = Value::Float(average);
+    let [low, high] = [&shortest, &longest].map(|bound| Value::Integer(bound.clone()));
+    let outside = python::less(&mean, &low) == Some(true) || python::less(&high, &mean) == Some(true);
+    if average.is_finite() && outside {
+        let average = python::repr_float(average);
+        refuse! { Mismatch, name, "the average trace holds {average} states, outside its shortest, {shortest}, and its longest, {longest}" }
+    }
     if let Some((witness, hit)) = over.iter().next() {
         refuse! { Mismatch, name, "{witness} was witnessed in {hit} traces of {explored} explored" }
     }

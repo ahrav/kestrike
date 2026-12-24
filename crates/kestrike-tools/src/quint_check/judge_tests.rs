@@ -4039,3 +4039,63 @@ fn a_replay_s_credit_holds_each_line_of_libtest_to_the_case_s_test() {
         foreign("connect-replay", &shown, own)
     );
 }
+
+#[test]
+fn a_simulation_s_trace_lengths_stay_within_the_command_s_steps_and_around_their_average() {
+    let refused = |sentence: &str| Err(Refused::Mismatch(sentence.to_owned()));
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let whole = rejudged(simulation, log);
+    assert!(whole.is_ok(), "{whole:?}");
+    let lengths = "Trace length statistics: max=41, min=41, average=41.00";
+    assert_eq!(log.matches(lengths).count(), 1);
+    let with = |max: &str, average: &str| {
+        let line = format!("Trace length statistics: max={max}, min=41, average={average}");
+        rejudged(simulation, &log.replace(lengths, &line))
+    };
+    assert_eq!(STEPS, "40");
+    for (longest, average) in [("42", "41.00"), ("42", "41.50"), ("4100", "41.00")] {
+        assert_eq!(
+            with(longest, average),
+            refused(&format!(
+                "simulation: the longest trace holds {longest} states, more than the 41 states of \
+                 40 steps"
+            )),
+            "{longest} {average}"
+        );
+    }
+    for (average, shown) in [
+        ("41.01", "41.01"),
+        ("40.99", "40.99"),
+        ("0.00", "0.0"),
+        ("4100", "4100.0"),
+        ("41.00000000000001", "41.00000000000001"),
+    ] {
+        assert_eq!(
+            with("41", average),
+            refused(&format!(
+                "simulation: the average trace holds {shown} states, outside its shortest, 41, \
+                 and its longest, 41"
+            )),
+            "{average}"
+        );
+    }
+    let length = |facts: Result<Object, Refused>| {
+        let facts = facts.unwrap_or_else(|refused| panic!("{refused:?}"));
+        object(facts.get("lengths").unwrap())
+            .get("average")
+            .cloned()
+    };
+    for average in ["41", "41.", "41.0", "41.000"] {
+        assert_eq!(
+            length(with("41", average)),
+            Some(Value::Float(41.0)),
+            "{average}"
+        );
+    }
+    let digits = format!("1{}", "0".repeat(309));
+    assert_eq!(
+        length(with("41", &digits)),
+        Some(Value::Float(f64::INFINITY))
+    );
+}
