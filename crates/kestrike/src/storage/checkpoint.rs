@@ -74,6 +74,7 @@ use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
 use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
 pub use super::recovery::suffix::SuffixLimits;
+use super::recovery::suffix::widest_span;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
 pub use super::volume::PlacementRefusal;
@@ -1014,6 +1015,51 @@ pub struct SuffixBounds {
     pub limits: SuffixLimits,
     pub step: u64,
     pub margin: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundsRefusal {
+    Limits,
+    Margin { margin: u64, span: u64 },
+    Step { step: u64, span: u64 },
+    Region { step: u64, margin: u64, region: u64 },
+}
+
+impl SuffixBounds {
+    /// # Errors
+    ///
+    /// If several checks fail, `admitted` returns the first error in this order: [`BoundsRefusal::Limits`],
+    /// [`BoundsRefusal::Margin`], [`BoundsRefusal::Step`].
+    pub fn admitted(&self) -> Result<(), BoundsRefusal> {
+        let (margin, step, span) = (self.margin, self.step, widest_span());
+        if !self.limits.bounded() {
+            return Err(BoundsRefusal::Limits);
+        }
+        if margin < span {
+            return Err(BoundsRefusal::Margin { margin, span });
+        }
+        if step <= span {
+            return Err(BoundsRefusal::Step { step, span });
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// `admitted_over` propagates errors from [`SuffixBounds::admitted`]. If that check succeeds, `admitted_over`
+    /// returns [`BoundsRefusal::Region`] when `step > region` or `margin >= region`.
+    pub fn admitted_over(&self, region: u64) -> Result<(), BoundsRefusal> {
+        self.admitted()?;
+        let (step, margin) = (self.step, self.margin);
+        if step > region || margin >= region {
+            return Err(BoundsRefusal::Region {
+                step,
+                margin,
+                region,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
