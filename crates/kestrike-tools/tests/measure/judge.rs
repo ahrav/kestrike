@@ -626,6 +626,8 @@ fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_b
     let golden = String::from_utf8(read(&golden("job-flush.fio"))).expect("UTF-8");
     assert!(rated_and_syncing(&sections(&golden)).is_empty());
     let (dsync, fsync) = ("\nsync=dsync\n", "\nfsync=1\n");
+    // These lists stand apart from `RATE_KEYS` and `SYNC_KEYS`, so a key dropped from a
+    // constant fails here.
     let rates = ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"];
     let syncs = [
         "fsync",
@@ -637,8 +639,10 @@ fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_b
     for (at, keys, job) in [(fsync, rates, "[write-rate]"), (dsync, syncs, "[write]")] {
         assert_eq!(golden.matches(at).count(), 1, "{at:?}");
         for key in keys {
-            let added = golden.replacen(at, &format!("\n{key}=1{at}"), 1);
-            assert_eq!(rated_and_syncing(&sections(&added)), [job], "{key}");
+            for value in ["0", "1", "1k", ",500k"] {
+                let added = golden.replacen(at, &format!("\n{key}={value}{at}"), 1);
+                assert_eq!(rated_and_syncing(&sections(&added)), [job], "{key}={value}");
+            }
         }
     }
 }
