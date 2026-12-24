@@ -5879,7 +5879,8 @@ pull request that cites a mutation report, follow
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
   `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri`,
-  `rust-lane.sh sweep`, `rust-lane.sh asan` and `rust-lane.sh qemu`,
+  `rust-lane.sh sweep`, `rust-lane.sh asan`, `rust-lane.sh qemu`,
+  `rust-lane.sh rc11` and `rust-lane.sh verus`,
   `rust-lane.sh toolchains`, which a job runs ahead
   of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on

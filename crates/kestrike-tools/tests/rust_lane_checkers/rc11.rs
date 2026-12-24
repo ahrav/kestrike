@@ -271,6 +271,7 @@ fn a_checker_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_cre
             earlier.contains(&credited),
             "{words:?}: the earlier run: {earlier}"
         );
+        written(&lane.path("evidence/failure.txt"), "an earlier refusal\n");
         let command = lane.lane(&root, &checkout(SCRIPT), words);
         let (status, stdout, stderr) =
             stopped_in_the_lock_digest(&lane, command, &format!("{words:?}"));
@@ -281,10 +282,51 @@ fn a_checker_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_cre
             stopped.contains(&format!("### {title}: red")) && !stopped.contains(&credited),
             "{words:?}: the stopped run: {stopped}"
         );
-        for name in JUDGED {
+        assert!(
+            stopped.contains("reason: the judgment did not run"),
+            "{words:?}: the stopped run states an earlier run's refusal: {stopped}"
+        );
+        for name in JUDGED.into_iter().chain(["failure.txt"]) {
             assert!(
                 !exists(&lane.path("evidence").join(name)),
                 "{words:?}: {name} of an earlier run stands beside the stop's 143"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_rc11_or_a_verus_run_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kept() {
+    for name in ["rc11", "verus"] {
+        let lane = Lane::new();
+        let (root, archive) = (lane.path("root"), lane.path("archive"));
+        made(&root);
+        written(&root.join("Cargo.lock"), "# tracked\n");
+        made(&archive);
+        for record in JUDGED {
+            written(&archive.join(record), EARLIER);
+        }
+        let link = lane.path("linked");
+        symlink(&archive, &link).expect("the link is made");
+        for path in [link, lane.path("evidence/../archive")] {
+            let mut command = lane.lane(&root, &checkout(SCRIPT), &[name]);
+            command.env("EVIDENCE", &path);
+            let step = lane.run_within(command, Duration::from_secs(120));
+            for record in JUDGED {
+                assert_eq!(
+                    read_file(&archive.join(record)),
+                    EARLIER,
+                    "{name}: {record} behind {}: {step:?}",
+                    path.display()
+                );
+            }
+            assert_eq!((step.code, step.stdout.as_str()), (Some(2), ""), "{step:?}");
+            assert_eq!(
+                step.stderr,
+                format!(
+                    "{name}: the evidence path is a symbolic link or holds a `..` step: {}\n",
+                    lane.quoted(&path)
+                )
             );
         }
     }
