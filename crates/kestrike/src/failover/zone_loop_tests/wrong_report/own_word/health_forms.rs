@@ -970,3 +970,44 @@ fn row_5_at_scale_one_restarting_owner() {
     }
     assert_eq!(played[0].moved(), []);
 }
+
+#[test]
+fn a_start_longer_than_the_grace_at_30_hosts_under_the_rule_as_it_stands() {
+    println!(
+        "== main, 30 hosts and 72 shards: one owner restarts, and every start takes the same time"
+    );
+    let mut seen = Vec::new();
+    for start_s in [50, 70] {
+        let case = Case {
+            size: ZONE,
+            ..slow(start_s)
+        };
+        let run = play(FORMS[0], &case);
+        let moved = run.moved();
+        let mut shards: Vec<u32> = moved.iter().map(|moved| moved.0).collect();
+        shards.sort_unstable();
+        shards.dedup();
+        let first: Vec<String> = (moved.iter().take(12))
+            .map(|(shard, from, to, at)| format!("{shard}: {from}->{to} at {}", seconds(*at)))
+            .collect();
+        let most = run
+            .mesh
+            .seen
+            .unwell
+            .iter()
+            .map(|(_, mask)| mask.count_ones());
+        let repairs: usize = run.mesh.seen.repair_turns.values().sum();
+        println!(
+            "   {start_s} s: {} takeovers of {} shards {shards:?} | first {first:?} | serving statuses behind a start {} | \
+             starts still rising at 600 s {} | most hosts unhealthy at one step {:?} | turns with a repair demand {repairs}",
+            moved.len(),
+            shards.len(),
+            run.mesh.seen.served.len(),
+            run.mesh.procs.len(),
+            most.max()
+        );
+        seen.push((moved.len(), shards.len(), run.mesh.procs.len()));
+    }
+    assert_eq!(seen[0], (0, 0, 0), "a start inside the grace serves");
+    assert!(seen[1].0 >= 8 && seen[1].2 >= 1, "70 s: {:?}", seen[1]);
+}
