@@ -7,7 +7,7 @@ use super::checkpoint_tests::{
 };
 use super::delta::{BlockHole, Cause, Record, identity_of};
 use super::delta_replay::Hole;
-use super::delta_tests::{block, packed_at, packed_sectored_at};
+use super::delta_tests::{block, packed, packed_at, packed_sectored_at, wide};
 use super::{GuardedLoad, LoadCause, LoadRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::device::BlockWrite;
@@ -612,8 +612,81 @@ fn a_block_of_the_other_encoding_behind_an_earlier_hole_in_a_read_of_its_own_tak
     ] {
         let behind: [&[u8]; 2] = [&sealed, second];
         let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
-        let (load, issues) = read_by_read(&units, (0, 2), &reads);
+        let (load, issues) = read_by_read(&units, (1, 2), &reads);
         assert_eq!(issues, [2, 2], "{what}: each read is issued twice");
+        assert_eq!(
+            (&load.suffix.other[..], &load.suffix.unread[..]),
+            (other, unread),
+            "{what}"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn a_record_of_three_blocks_whose_first_block_stands_in_a_read_of_its_own_has_each_of_its_reads_issued_twice()
+ {
+    let (_, units) = hundred();
+    let past = wide(limits().slot_count, 8, 1400);
+    let record = packed(0, &[Record::Insert(past)]);
+    assert_eq!(record.len(), 3, "the insert spans three blocks");
+    let first = record[0].to_vec();
+    let rest: Vec<u8> = record[1..].iter().flat_map(|unit| unit.to_vec()).collect();
+    let content = Hole {
+        lsn: 2,
+        cause: BlockHole::Content,
+    };
+    let other = chunk_torn(&record[0]).to_vec();
+    for (what, again, unread) in [
+        ("alike", &first, &[][..]),
+        ("the first block differs", &other, &[0][..]),
+    ] {
+        let ahead: [&[u8]; 2] = [&first, again];
+        let behind: [&[u8]; 2] = [&rest, &rest];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (0, 3), &reads);
+        assert_eq!(
+            issues,
+            [2, 2],
+            "{what}: the read of each block the record check read"
+        );
+        assert_eq!(
+            (&load.suffix.damage[..], &load.suffix.unread[..]),
+            (&[content][..], unread),
+            "{what}: the check fails in block 2, whose two reads agree"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn a_failed_record_check_in_one_read_and_a_block_behind_it_in_a_read_issued_twice_keep_their_own_classes()
+ {
+    let (entries, units) = hundred();
+    let past = wide(limits().slot_count, 8, 1);
+    let failing = packed(0, &[Record::Insert(past)]);
+    assert_eq!(failing.len(), 1, "the insert fills one block");
+    let record = Record::Remove {
+        identity: identity_of(&entries[1]),
+        cause: Cause::Evict,
+    };
+    let sealed = packed_sectored_at(block(1), 1, std::slice::from_ref(&record))[0].to_vec();
+    let mut torn = sealed.clone();
+    torn[UNIT_LEN / 2] ^= 1;
+    let content = Hole {
+        lsn: 0,
+        cause: BlockHole::Content,
+    };
+    let ahead: [&[u8]; 2] = [&failing[0][..], &failing[0][..]];
+    for (what, second, other, unread) in [
+        ("alike", &sealed, &[1][..], &[][..]),
+        ("the block behind differs", &torn, &[][..], &[1][..]),
+    ] {
+        let behind: [&[u8]; 2] = [&sealed, second];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (0, 2), &reads);
+        assert_eq!(issues, [2, 2], "{what}");
+        assert_eq!(&load.suffix.damage[..], &[content][..], "{what}");
         assert_eq!(
             (&load.suffix.other[..], &load.suffix.unread[..]),
             (other, unread),
