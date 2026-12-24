@@ -806,7 +806,7 @@ fn table<Call: AsRef<str>>(values: &[Value], calls: &[Call]) -> String {
         let (result, rest) = row.as_ref().split_once(' ').unwrap_or_default();
         let (name, list) = rest.split_once('(').unwrap_or_default();
         text.push_str(&format!(
-            "\t{{ {result} (*call)({list} = {name}; (void)call; }}\n"
+            "\t{{ {result} (*call)({list} = &{name}; (void)call; }}\n"
         ));
     }
     text.push_str("\treturn 0;\n}\n");
@@ -921,8 +921,7 @@ mod pins {
 
     use super::{
         EXPORTS, LANGUAGES, Row, STRICT, alike, compiled, declared, defined, digest, exported,
-        header, kept, object, printed, probe, reading, rows, rust, shipped, stated, uncommented,
-        written,
+        header, kept, object, printed, probe, reading, rows, rust, shipped, uncommented, written,
     };
 
     /// The stored plants, each beside the case of this target that reads it
@@ -1115,13 +1114,9 @@ mod pins {
         let packed = format!("#pragma pack(push, 1)\n{include}#pragma pack(pop)\n");
         let packed = text.replacen(include, &packed, 1);
         for (compiler, language) in LANGUAGES {
-            assert_eq!(
-                compiled(compiler, &language, &probe()),
-                Ok(()),
-                "{compiler}"
-            );
-            let refused = written(&packed, |source| compiled(compiler, &language, source));
-            let refused = refused.expect_err("a probe under another packing");
+            let taken = |text: &str| written(text, |source| compiled(compiler, &language, source));
+            assert_eq!(taken(&text), Ok(()), "{compiler}");
+            let refused = taken(&packed).expect_err("a probe under another packing");
             let asserted = "kestrike_ticket is laid out under another packing";
             assert!(refused.contains(asserted), "{compiler}: {refused}");
         }
@@ -1152,6 +1147,9 @@ mod pins {
                 refused.contains(&beside) && refused.contains(&outside),
                 "{refused}"
             );
+            let listed = [&EXPORTS[..], &[stray]].concat();
+            let refused = exported(&names, &listed).expect_err("a listed name with no prefix");
+            assert!(refused.contains("defines [] beside the list and lacks [] of it"));
         }
         let lost = listing.replacen(&line(&"kestrike_wait"), "", 1);
         let names = defined(&lost).expect("a listing of the closed form");
@@ -1177,9 +1175,9 @@ mod pins {
         let source = own.join("planted.c");
         let text = "unsigned kestrike_version(void) { return 1; }\n";
         fs::write(&source, text).expect("the planted object's source");
-        for (flag, mapped) in [
-            (None, "mapped 0\n"),
-            (Some("-Wl,-z,nodelete"), "mapped 1\nsame 1\n"),
+        for (flag, hosts) in [
+            (None, "closed 0\nmapped 0\nsame 0\n"),
+            (Some("-Wl,-z,nodelete"), "closed 0\nmapped 1\nsame 1\n"),
         ] {
             let object = own.join("libplanted.so");
             let (compiler, language) = LANGUAGES[0];
@@ -1190,16 +1188,16 @@ mod pins {
             assert_eq!(copied, digest(&object), "the copy is the object");
             assert!(symbols.ends_with(" T kestrike_version\n"), "{symbols}");
             assert_eq!(kept(&dynamic), flag.is_some(), "{flag:?}: {dynamic}");
-            assert!(hosted.contains(mapped), "{flag:?}: {hosted}");
+            assert_eq!(hosted, hosts, "{flag:?}");
         }
         fs::remove_dir_all(&own).expect("the planted object's directory is removed");
     }
 
-    /// Each closed form refuses what stands outside it: a row, a line of
-    /// `nm` and a directive of another form, a member or a struct of the
-    /// header that is of another form, and a statement outside the structs
-    /// that is no prototype of one exported call; and a member the header
-    /// gains has no committed row.
+    /// Each closed form refuses what stands outside it: a row and a line of
+    /// `nm` of another form, a member or a struct of the header that is of
+    /// another form, a statement outside the structs that is no prototype
+    /// of one exported call, and a header with a line comment; and a member
+    /// the header gains has no committed row.
     #[test]
     fn control_each_closed_form_refuses_what_stands_outside_it() {
         let pool = "struct kestrike_pool size 12 alignment 4";
@@ -1269,22 +1267,11 @@ mod pins {
         let more = declared(&more).expect("a member of the closed form");
         assert_ne!(more, committed().1);
         assert_eq!(
-            uncommented("typedef/**/struct"),
-            Ok("typedef struct".to_owned())
+            uncommented("typedef/**/struct").as_deref(),
+            Ok("typedef struct")
         );
         let line = declared(&format!("{header}\n// a line comment\n")).expect_err("a line comment");
         assert!(line.starts_with("a `//` in the header"), "{line}");
-        for other in [
-            "#undef KESTRIKE_OK",
-            "#define KESTRIKE_OK (0)",
-            "#if 0",
-            "# define A 1",
-            "#include \"more.h\"",
-            "#ifdef KESTRIKE_WIDE",
-        ] {
-            let refused = stated(&format!("{header}\n{other}\n")).expect_err(other);
-            assert!(refused.contains(other), "{refused}");
-        }
     }
 }
 
@@ -1346,12 +1333,26 @@ mod table {
 
     /// A planted row reads red in each reader. A call's row with one
     /// parameter's width changed is not the row its exported item spells,
-    /// and neither compiler takes the probe that holds it, while both take
-    /// the committed rows' probe. A table in which the busy cause and the
+    /// and neither compiler takes the probe that holds it, nor one whose
+    /// call is a variable that points to a function, while both take the
+    /// committed rows' probe. A table in which the busy cause and the
     /// invalid cause exchange their numbers is not what Rust reads and not
-    /// what either compiler's probe prints.
+    /// what either compiler's build of that table's probe prints. The
+    /// reader of the header's numbers refuses a directive of another form.
     #[test]
     fn control_a_planted_row_reads_red_in_each_reader() {
+        for other in [
+            "#undef KESTRIKE_OK",
+            "#define KESTRIKE_OK (0)",
+            "#if 0",
+            "# define A 1",
+            "#include \"more.h\"",
+            "#ifdef KESTRIKE_WIDE",
+            "//",
+        ] {
+            let refused = stated(&format!("{}\n{other}\n", header())).expect_err(other);
+            assert!(refused.contains(other), "{refused}");
+        }
         let stated = "const uint8_t *, uint32_t, uint64_t *)";
         let widened =
             |row: &&str| row.replacen(stated, "const uint8_t *, uint64_t, uint64_t *)", 1);
@@ -1359,6 +1360,8 @@ mod table {
         assert_ne!(planted, CALLS, "a row states `{stated}`");
         assert_ne!(items(), planted);
         let (committed, planted) = (table(VALUES, &CALLS), table(VALUES, &planted));
+        let variable = "#include <kestrike.h>\n#define kestrike_version held\nstatic uint32_t (*held)(void);\n";
+        let variable = committed.replacen("#include <kestrike.h>\n", variable, 1);
         let exchanged = |&(name, number, rust): &Value| match name {
             "KESTRIKE_CAUSE_BUSY" => (name, 2, rust),
             "KESTRIKE_CAUSE_INVALID" => (name, 1, rust),
@@ -1375,7 +1378,9 @@ mod table {
                 refused.contains("kestrike_lent_write"),
                 "{compiler}: {refused}"
             );
-            let printed = compiler_reads(compiler, &language, &committed);
+            let refused = taken(&variable).expect_err("a variable in a call's place");
+            assert!(refused.contains("(**)"), "{compiler}: {refused}");
+            let printed = compiler_reads(compiler, &language, &table(&exchanged, &CALLS));
             let refused = read_alike(&printed, &exchanged).expect_err("exchanged numbers");
             assert!(
                 refused.contains("`KESTRIKE_CAUSE_BUSY 1`"),
