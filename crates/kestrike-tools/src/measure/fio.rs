@@ -645,7 +645,7 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Overtime(job) => write!(
                 f,
-                "job {job}: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds, twice where its syncs are below the most its writes and passes give"
+                "job {job}: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request and 1 percent of its seconds; for write-rate under raw_flush the sync's longest latency as well, and a further 1 percent of its seconds where its syncs are below the most its writes and passes give"
             ),
             Refusal::Behind(job) => write!(
                 f,
@@ -1199,7 +1199,11 @@ fn judged(
     let spread = spread(&sizes);
     let (least, largest) = (spread.least, spread.largest);
     let aligned = sizes.iter().all(|share| share.0 % least == 0);
-    let whole_passes = span % least == 0 && aligned;
+    let pass = match (aligned, span % least) {
+        (true, 0) => None,
+        (true, _) => Some(span / least * least),
+        (false, _) => Some(span - least + 1),
+    };
     let mut table_last = 0;
     for entry in &checked {
         let job = entry.job();
@@ -1267,14 +1271,11 @@ fn judged(
         if holds_fsync(job) {
             let (sync, path) = entry.side("sync")?;
             let syncs = integer(sync, "total_ios", &path)?;
-            let pass_syncs = match whole_passes {
-                true => 0,
-                false => bytes / (span - least + 1),
-            };
+            let pass_syncs = pass.map_or(0, |pass| bytes / pass);
             let most_syncs = requests + pass_syncs;
             grace += longest("sync")?;
-            let final_sync_uncounted = syncs < most_syncs;
-            if final_sync_uncounted {
+            let final_sync_possible = syncs < most_syncs;
+            if final_sync_possible {
                 grace += percent;
             }
             counted = Some((syncs, most_syncs));

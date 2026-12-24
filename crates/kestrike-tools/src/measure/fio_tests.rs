@@ -3554,7 +3554,7 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     bound(&workload, &busy, "write-rate", "write", &[1009, 1017]);
     assert_eq!(
         Refusal::Overtime("read".to_owned()).to_string(),
-        "job read: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds, twice where its syncs are below the most its writes and passes give"
+        "job read: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request and 1 percent of its seconds; for write-rate under raw_flush the sync's longest latency as well, and a further 1 percent of its seconds where its syncs are below the most its writes and passes give"
     );
 }
 
@@ -3580,6 +3580,18 @@ fn a_write_rate_job_whose_syncs_leave_room_for_an_uncounted_final_sync_takes_1_p
         ("10615017", "10618924"),
         "the recorded maxima: 1,031 ms without the final sync's 10 ms"
     );
+    let short = latency(RESTARTED, "write-rate", "write", "max", 11_500_000);
+    let pass = 4369 * 245_760u128;
+    assert_eq!(pass, 1_073_725_440, "the whole least blocks of a pass");
+    let bases = [
+        (6000u128, 2 * pass - 245_760),
+        (4369, 2 * pass - 245_760),
+        (4369, pass),
+    ];
+    let [begun, mixed, ended] = bases.map(|(writes, bytes)| {
+        let output = moved(&short, "write-rate", "write", writes, bytes);
+        latency(&output, "write-rate", "sync", "max", 18_500_000)
+    });
     for (workload, output, syncs, total, held) in [
         (flushed_mixed(), &first, 949u128, 1014u128, true),
         (flushed_mixed(), &first, 949, 1015, false),
@@ -3596,6 +3608,15 @@ fn a_write_rate_job_whose_syncs_leave_room_for_an_uncounted_final_sync_takes_1_p
         (paced(), &recorded, 934, 1032, true),
         (paced(), &recorded, 934, 1041, true),
         (paced(), &recorded, 934, 1042, false),
+        (restarted(), &begun, 6001, 30_330, true),
+        (restarted(), &begun, 6001, 30_331, false),
+        (restarted(), &begun, 6000, 30_331, true),
+        (restarted(), &mixed, 4370, 30_330, true),
+        (restarted(), &mixed, 4370, 30_331, false),
+        (restarted(), &mixed, 4369, 30_630, true),
+        (restarted(), &mixed, 4369, 30_631, false),
+        (restarted(), &ended, 4370, 30_331, false),
+        (restarted(), &ended, 4369, 30_630, true),
     ] {
         let output = synced(output, "write-rate", syncs);
         let output = whole(&output, "write-rate", "job_runtime", total);
@@ -3610,6 +3631,13 @@ fn a_write_rate_job_whose_syncs_leave_room_for_an_uncounted_final_sync_takes_1_p
             ),
         }
     }
+    let alone = whole(&recorded, "write-rate", "job_runtime", 1042);
+    let alone = member(&alone, "write-rate", "write", "runtime", 1042);
+    assert_eq!(
+        judge(&paced(), alone.as_bytes()),
+        Err(Refusal::Overtime("write-rate".to_owned())),
+        "job_runtime alone past the limit, beside a side's runtime that the limit takes"
+    );
 }
 
 fn unshaped(marked: &str, key: &str) -> [String; 2] {

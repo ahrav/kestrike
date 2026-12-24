@@ -960,7 +960,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "The slack is two blocks of each size for a section of one job a size",
             "under raw_flush, a write-rate job that reports a count of syncs outside its count of \
              writes less one up to that count",
-            "writes + floor(bytes / (span - least + 1)) syncs",
+            "writes + floor(bytes / P) syncs",
+            "the span's whole least blocks where every size is a multiple of the least size",
             "a section runs below its cap where the device is slower",
             "counted up to its seconds plus 1 ms",
             "a timed section of K jobs, K being 1 for a section of one job, whose job_runtime is \
@@ -1058,17 +1059,13 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "One job's limit is seconds * 1000 + 1 ms with its driven side's longest request \
              (lat_ns.max), for write-rate under raw_flush the sync's longest latency as well, and \
              1 percent of its seconds.",
-            "fio runs the final sync of end_fsync=1 behind a last write that no sync followed, \
-             inside the job's job_runtime and its write side's runtime, and neither counts nor \
-             times it: it stands in no total_ios and no lat_ns, and no figure of the output \
-             bounds it.",
-            "Where write-rate under raw_flush reports fewer syncs than the most its writes and \
-             passes give, one job's limit therefore takes a further 1 percent of its seconds \
-             (seconds * 10 ms) as the allowance of that final sync; at that most every sync of \
-             the job is counted and the limit stands as stated.",
-            "The allowance is a cutoff of the judge and no measure of a flush: fio's output holds \
-             no time of the final sync, and a run whose run time passes the limit is refused, \
-             though fio completed it.",
+            "fio runs a final sync of end_fsync=1 where its last request was no sync",
+            "behind a pass begun again whose first request the deadline cut off",
+            "in no total_ios and no lat_ns, so the output holds no time of its own for it",
+            "leaves room for such a sync and does not show one",
+            "takes a further 1 percent of its seconds (seconds * 10 ms) as that sync's allowance",
+            "The allowance is a cutoff of the judge and no measure of a flush",
+            "a refused run prints no line",
             "a split block above 1/1024 of the span",
             "could hold more than 1 in 100 of a size the span's end forced",
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",
