@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 #[cfg(target_pointer_width = "64")]
 use kestrike_tools::tools::no_python::LEFT_PATH;
 use kestrike_tools::tools::no_python::{
-    FOUND, NAME, Tree, WHOLE, output_within, ranged, read_within, tips,
+    FOUND, NAME, Tree, WHOLE, chain, output_within, ranged, read_within, tips,
 };
 
 use super::entries::{
@@ -919,6 +919,46 @@ fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_
          base {base} ends, so the range has no verdict"
     );
     assert_eq!(since("true"), Err(endless));
+}
+
+/// One child reads the commits of a shallow base's history that Git gives no parent. The
+/// base here joins two branches of one commit each, and the clone holds the tip at depth
+/// three, so it cuts both branches below their commits and Git names two commits without
+/// a parent for the base. The tip stands above both cuts, so its range is listed, and
+/// `chain` starts one `git cat-file` for the two. A reader that starts a child for each
+/// such commit starts two.
+#[test]
+fn the_parentless_commits_of_a_shallow_base_are_read_by_one_child() {
+    let repo = passing("no-python-range-base-ends");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit(&[("side.txt", "s\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "side"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "o\n")]);
+    let clone = repo.temp.join("ends");
+    let path = clone.to_str().expect("the scratch path is UTF-8");
+    let source = format!("file://{}", repo.repo.display());
+    repo.git(&["clone", "-q", "--depth", "3", &source, path]);
+    let ends = repo.git(&["-C", path, "rev-list", "--max-parents=0", &base]);
+    assert_eq!(ends.lines().count(), 2, "{ends}");
+    let batches = Cell::new(0);
+    let start = |args: &[&str], piped: bool| {
+        batches.set(batches.get() + u32::from(args[0] == "cat-file"));
+        let mut git = repo.command("git");
+        git.current_dir(&clone)
+            .args(args)
+            .stdin(if piped { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        git.spawn()
+    };
+    assert_eq!(
+        chain(&start, &tip, &base),
+        Ok(vec![(tip.clone(), Some(base.clone()))])
+    );
+    assert_eq!(batches.get(), 1);
 }
 
 /// The fault lines of a range are charged to one room across its commits. Each of the two

@@ -44,7 +44,8 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// names a parent, the history is cut there, and what the whole history holds below the cut
 /// is not left out of the range. The range then has a verdict only where its oldest commit
 /// descends from each such commit, so that none of its commits can stand below a cut. `chain`
-/// fetches nothing and shortens no range.
+/// fetches nothing and shortens no range. One child gives every such commit of the base's
+/// history, each as [`headers`] keeps it.
 ///
 /// # Errors
 ///
@@ -54,7 +55,7 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// a shallow repository that is neither word, as the reply of a Git that does not know the
 /// question, an error for a shallow history in which Git names no commit without a parent
 /// for the base, and an error for a base whose history is cut where a commit of the range
-/// may stand below the cut.
+/// may stand below the cut. It returns the errors of [`headers`] as well.
 pub fn chain(
     start: Start<'_>,
     head: &str,
@@ -136,13 +137,23 @@ pub fn chain(
             }
         };
         let form = || "git rev-list --max-parents=0: a line has another form".to_owned();
-        for end in std::str::from_utf8(&ends).map_err(|_| form())?.lines() {
-            if !is_object_id(end.as_bytes()) {
-                return Err(form());
-            }
-            match rooted(&output(start, &["cat-file", "commit", end])?) {
+        let ids: Vec<&str> = std::str::from_utf8(&ends)
+            .map_err(|_| form())?
+            .lines()
+            .collect();
+        if !ids.iter().all(|id| is_object_id(id.as_bytes())) {
+            return Err(form());
+        }
+        // One child gives every such commit, each within the bound of a stored header. A
+        // history that is whole names none, and no child starts for it.
+        let stored = match ids.is_empty() {
+            true => Vec::new(),
+            false => headers(start, &ids)?,
+        };
+        for (end, stored) in ids.iter().zip(stored) {
+            match rooted(&stored) {
                 Some(true) => {}
-                Some(false) => cut.push(end),
+                Some(false) => cut.push(*end),
                 None => {
                     return Err(format!(
                         "the commit {end} is stored with no whole header, which shows no \
