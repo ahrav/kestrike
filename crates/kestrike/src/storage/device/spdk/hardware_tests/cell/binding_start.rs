@@ -131,16 +131,21 @@ impl OwnerLock {
     pub(crate) fn acquire(state: &Path) -> io::Result<Self> {
         let lock = bind::OwnerLock::acquire(state).map(Self)?;
         let dir = held_state(&lock);
-        let moved = dir.join(DISCARD);
-        if Mappings::read_regular(&moved).is_err() {
+        let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));
+        let Ok((held, Ok(_))) = parked(&moved) else {
             return Ok(lock);
-        }
-        match state::aside(&moved, &bind::mappings_path(&dir)) {
-            Ok(()) => Ok(lock),
-            Err(error) => match error.kind() {
-                io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists => Ok(lock),
-                _ => Err(error),
-            },
+        };
+        #[cfg(test)]
+        handing(Handing::Read);
+        match back(Some(&held), &moved, &named) {
+            Back::Returned | Back::Taken => Ok(lock),
+            Back::Unmoved(error) if error.kind() == io::ErrorKind::NotFound => Ok(lock),
+            Back::Unmoved(error) | Back::Unconfirmed(error) => Err(error),
+            Back::Foreign(returned) => {
+                returned?;
+                let foreign = format!("another entry took {DISCARD} behind its read");
+                Err(io::Error::other(foreign))
+            }
         }
     }
 }
@@ -354,7 +359,8 @@ pub(crate) fn held(
     let mappings = match lock.0.mappings() {
         Ok(mappings) => mappings,
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(None);
+            let parked = |refused| format!("the mappings file: no file, and {refused}");
+            return discard_vacant(lock).map(|()| None).map_err(parked);
         }
         Err(error) => return Err(format!("the mappings file: {error:?}")),
     };
@@ -402,6 +408,8 @@ pub(crate) enum Handing {
     Held,
     /// `discarded` reaches `Moved` after renaming the mappings file to `DISCARD` and before reading the renamed file.
     Moved,
+    /// `discarded` reaches `Read` after reading the entry at `DISCARD` and before the next rename or unlink.
+    Read,
 }
 
 #[cfg(test)]
@@ -550,21 +558,18 @@ pub(crate) fn handoff_cleared_with(
     }
 }
 
-/// `discarded` moves the mappings file of the state directory `lock` holds to `DISCARD` and reads the entry at `DISCARD`. It calls `record_discarded` only if that entry reads as `record`. On a mismatch or read error, `discarded` attempts to restore the mappings name and returns the refusal for a replaced or unread file.
+/// `discarded` moves the mappings file of the state directory `lock` holds to `DISCARD` and reads the entry at `DISCARD` through one descriptor. It calls `record_discarded` only when the mappings read from `DISCARD` equal `record` and `DISCARD` still names the file read. If the name check finds a different entry or fails, `discarded` returns an error immediately. If the entry reads as another record or is unread, or `record_discarded` fails, `discarded` attempts to restore the mappings name through `back`.
 ///
 /// # Errors
 ///
-/// `discarded` reports a missing mappings file as unread. If `DISCARD` already holds an entry, both entries stay in place and the error names `DISCARD`. If restoration fails, the entry stays at `DISCARD` and the error names `DISCARD` and reports the restore error kind. If `record_discarded` fails, the error string includes its I/O error kind.
+/// If the first `state::aside` call returns `AlreadyExists`, `discarded` reports that `DISCARD` holds an entry. For every other error from that call, `discarded` reports the mappings file as unread and includes the `MappingsError::Io` diagnostic.
 fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
     let dir = held_state(lock);
     let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));
     match state::aside(&named, &moved) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let stands = "an entry of an earlier discard stands at";
-            return Err(format!(
-                "the mappings file: {stands} {DISCARD} beside the file"
-            ));
+            return Err(format!("the mappings file: {DISCARD} holds an entry"));
         }
         Err(error) => {
             let unread = MappingsError::Io(error);
@@ -573,20 +578,121 @@ fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
     }
     #[cfg(test)]
     handing(Handing::Moved);
-    let refused = match Mappings::read_regular(&moved) {
-        Ok(standing) if standing == *record => {
-            let kind = |error: io::Error| format!("the mappings file: {:?}", error.kind());
-            return record_discarded(lock).map_err(kind);
+    let read = parked(&moved);
+    #[cfg(test)]
+    handing(Handing::Read);
+    let kind = |error: &io::Error| format!("{:?}", error.kind());
+    let (held, refused) = match read {
+        Ok((held, Ok(standing))) if standing == *record => match names(&moved, &held) {
+            Ok(true) => match record_discarded(lock) {
+                Ok(()) => return Ok(()),
+                Err(error) => (Some(held), format!("the mappings file: {}", kind(&error))),
+            },
+            Ok(false) => {
+                let other = "holds another entry than the record read";
+                return Err(format!("the mappings file: {DISCARD} {other}"));
+            }
+            Err(error) => {
+                let unread = "is unread behind the record's read";
+                let unread = format!("{DISCARD} {unread}: {}", kind(&error));
+                return Err(format!("the mappings file: {unread}"));
+            }
+        },
+        Ok((held, Ok(_))) => (
+            Some(held),
+            "the mappings file: mappings-replaced".to_owned(),
+        ),
+        Ok((held, Err(error))) => (Some(held), format!("the mappings file: unread, {error:?}")),
+        Err(error) => {
+            let unread = MappingsError::Io(error);
+            (None, format!("the mappings file: unread, {unread:?}"))
         }
-        Ok(_) => "the mappings file: mappings-replaced".to_owned(),
-        Err(error) => format!("the mappings file: unread, {error:?}"),
     };
-    match state::aside(&moved, &named) {
-        Ok(()) => Err(refused),
-        Err(error) => Err(format!(
-            "{refused}; the file read stays at {DISCARD} and its return to the mappings name failed: {:?}",
-            error.kind()
-        )),
+    let left = match back(held.as_ref(), &moved, &named) {
+        Back::Returned => return Err(refused),
+        Back::Unmoved(error) if error.kind() == io::ErrorKind::NotFound => return Err(refused),
+        Back::Taken => {
+            format!("the mappings name holds a later entry, and the entry read stays at {DISCARD}")
+        }
+        Back::Unmoved(error) => {
+            let failed = "to the mappings name failed";
+            format!("the return from {DISCARD} {failed}: {}", kind(&error))
+        }
+        Back::Foreign(Ok(())) => {
+            format!("another entry took {DISCARD} behind the read and stands there again")
+        }
+        Back::Foreign(Err(error)) => {
+            let failed = "behind the read, and its return there failed";
+            format!("another entry took {DISCARD} {failed}: {}", kind(&error))
+        }
+        Back::Unconfirmed(error) => {
+            let unconfirmed = "the entry is back at the mappings name, unconfirmed";
+            format!("{unconfirmed}: {}", kind(&error))
+        }
+    };
+    Err(format!("{refused}; {left}"))
+}
+
+fn parked(moved: &Path) -> io::Result<(File, Result<Mappings, MappingsError>)> {
+    use std::io::Read;
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let file = (OpenOptions::new().read(true))
+        .custom_flags(flags)
+        .open(moved)?;
+    let invalid = || MappingsError::Io(io::ErrorKind::InvalidData.into());
+    let mut text = String::new();
+    let record = match file.metadata()?.is_file() {
+        false => Err(invalid()),
+        true => match (&file).take(FORMAT_3_BYTES + 1).read_to_string(&mut text) {
+            Ok(read) if read as u64 <= FORMAT_3_BYTES => parsed(&text),
+            Ok(_) => Err(invalid()),
+            Err(error) => Err(MappingsError::Io(error)),
+        },
+    };
+    Ok((file, record))
+}
+
+fn names(path: &Path, held: &File) -> io::Result<bool> {
+    let (named, own) = (fs::symlink_metadata(path)?, held.metadata()?);
+    Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
+}
+
+enum Back {
+    /// `named` holds the entry and its directory is synced.
+    Returned,
+    /// An existing entry at `named` blocked the rename.
+    Taken,
+    /// The rename to `named` failed with this error.
+    Unmoved(io::Error),
+    /// After the rename, `named` referred to a different file than `held`. The result records whether `back` renamed that entry back to `moved`.
+    Foreign(io::Result<()>),
+    /// The entry is at `named`, and the read of its identity or the directory's sync failed with this error.
+    Unconfirmed(io::Error),
+}
+
+/// `back` uses `state::aside` to rename `moved` to `named`. If `held` is present and the entry at `named` differs from the file referenced by `held`, `back` attempts to rename the entry back to `moved`. `Back::Returned` confirms that `back` synced the parent directory of `named`.
+fn back(held: Option<&File>, moved: &Path, named: &Path) -> Back {
+    match state::aside(moved, named) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Back::Taken,
+        Err(error) => return Back::Unmoved(error),
+    }
+    match held.map(|held| names(named, held)) {
+        Some(Ok(false)) => return Back::Foreign(state::aside(named, moved)),
+        Some(Err(error)) => return Back::Unconfirmed(error),
+        Some(Ok(true)) | None => {}
+    }
+    match Mappings::sync_directory_of(named) {
+        Ok(()) => Back::Returned,
+        Err(error) => Back::Unconfirmed(error),
+    }
+}
+
+fn discard_vacant(lock: &OwnerLock) -> Result<(), String> {
+    match fs::symlink_metadata(held_state(lock).join(DISCARD)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(format!("{DISCARD} holds an entry")),
+        Err(error) => Err(format!("{DISCARD} is unread: {:?}", error.kind())),
     }
 }
 
@@ -740,19 +846,33 @@ fn format_3_serial(text: &str) -> Result<String, String> {
 
 fn mappings_serial(
     state: &Path,
-    admit: impl FnOnce(&Mappings) -> Result<String, String>,
+    admit: impl Fn(&Mappings) -> Result<String, String>,
 ) -> Result<Option<String>, String> {
-    let path = bind::mappings_path(state);
-    match Mappings::read_regular(&path) {
+    unlocked(state, |path| match Mappings::read_regular(path) {
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(MappingsError::Version) => {
-            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)
+            let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true)
                 .map_err(|error| format!("the mappings record: {:?}", error.kind()))?;
             let text = String::from_utf8(bytes).map_err(|_| "the mappings record: UTF-8")?;
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
         Ok(mappings) => admit(&mappings).map(Some),
+    })
+}
+
+pub(crate) fn unlocked<T>(
+    state: &Path,
+    read: impl Fn(&Path) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    let (named, moved) = (bind::mappings_path(state), state.join(DISCARD));
+    let vacant = matches!(fs::symlink_metadata(&named), Err(error) if error.kind() == io::ErrorKind::NotFound);
+    if !vacant || !matches!(parked(&moved), Ok((_, Ok(_)))) {
+        return read(&named);
+    }
+    match read(&moved)? {
+        Some(found) => Ok(Some(found)),
+        None => read(&named),
     }
 }
 
@@ -871,7 +991,7 @@ fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
 }
 
 pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
-    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
+    let Some(mappings) = unlocked(state, read_whole)? else {
         return Ok(None);
     };
     let (recorded, _) = standing(&mappings, Ok(()))?;
@@ -1448,6 +1568,8 @@ impl Binder {
             let why = "release: the admitted serial resolves at another address or namespace";
             return Err(why.to_owned());
         }
+        discard_vacant(&lock)
+            .map_err(|refused| format!("release: the mappings file: {refused}"))?;
         let handoff = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let dir = handoff.anchored();

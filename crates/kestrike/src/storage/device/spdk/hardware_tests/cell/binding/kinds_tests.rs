@@ -21,8 +21,8 @@ use super::super::super::owner::{Refused, cpus_of};
 use super::super::super::owner_tests::{Scratch, put, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
-    Binder, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep, Recorded,
-    Scripted, held, mappings_path, moved, serial_admitted, spawn_quiet,
+    Binder, DISCARD, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep,
+    Recorded, Scripted, held, mappings_path, moved, serial_admitted, spawn_quiet,
 };
 use super::{KIND, Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding, SerialRule, SysfsKernel};
@@ -4687,6 +4687,31 @@ fn a_release_at_a_time_the_clock_cannot_add_refuses_a_first_miss_inside_a_window
     let after = (handed.cell.record(), listing(&handed.cell.state));
     assert_eq!(after, before);
     assert_eq!(handed.device().2, "nvme");
+}
+
+#[test]
+fn the_local_kinds_reader_takes_a_record_parked_at_the_discard_name_and_its_probe_refuses_a_file_there()
+ {
+    let handed = Handed::new();
+    let state = &handed.cell.state;
+    let read = || handed.local.recorded_serial();
+    let shown = Ok(Some(LOCAL_SERIAL.to_owned()));
+    assert_eq!(read(), shown, "the record at the mappings name");
+    let kept = state.with_file_name("kept");
+    std::fs::rename(mappings_path(state), state.join(DISCARD)).unwrap();
+    assert_eq!(read(), shown, "the record at the discard name alone");
+    std::fs::rename(state.join(DISCARD), &kept).unwrap();
+    std::fs::write(state.join(DISCARD), b"no record\n").unwrap();
+    assert_eq!(
+        read(),
+        Ok(None),
+        "a file that is no record at the discard name"
+    );
+    let lock = handed.cell.lock();
+    let pair = (super::super::INSTANCE, handed.boot.as_str());
+    let parked = format!("the mappings file: no file, and {DISCARD} holds an entry");
+    assert_eq!(handed.local.held(&lock, pair), Err(parked));
+    assert_eq!(std::fs::read(state.join(DISCARD)).unwrap(), b"no record\n");
 }
 
 /// A record whose saved override is a text is released with that text as the function's override, and the guard over that record passes no other value for a function on the kernel driver.

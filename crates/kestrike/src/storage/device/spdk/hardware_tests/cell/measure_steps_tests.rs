@@ -2129,7 +2129,9 @@ fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
     assert_eq!(std::fs::read(&path).ok(), Some(standing));
     assert_eq!(cleared(Binding::RemoveThenBind, &lock, stale), Ok(()));
     assert_eq!(entries(scratch.path()), ["bind.lock"]);
-    assert!(cleared(Binding::RemoveThenBind, &lock, stale).is_err());
+    let gone = cleared(Binding::RemoveThenBind, &lock, stale).unwrap_err();
+    let unread = "the mappings file: unread, Io(";
+    assert!(gone.starts_with(unread), "{gone}");
 }
 
 #[test]

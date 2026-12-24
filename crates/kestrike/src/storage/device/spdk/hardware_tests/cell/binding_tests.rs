@@ -11420,11 +11420,12 @@ fn a_record_left_at_the_discard_name_returns_to_the_mappings_name_under_the_next
     let kind = io::Error::from_raw_os_error(libc::EIO).kind();
     let unremoved = format!("release: the mappings file: {kind:?}");
     assert_eq!(released, Err(unremoved), "{reached:?}");
-    assert_eq!(listing(&bound.state), names(&["bind.lock", DISCARD]));
-    assert_eq!(std::fs::read(bound.state.join(DISCARD)).ok(), admitted);
+    let stands = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&bound.state), stands, "behind the failed unlink");
+    assert_eq!(bound.record(), admitted, "behind the failed unlink");
+    std::fs::rename(mappings_path(&bound.state), bound.state.join(DISCARD)).unwrap();
     for tenure in 0..2 {
         drop(locked(&bound.state));
-        let stands = names(&["bind.lock", "mappings"]);
         assert_eq!(listing(&bound.state), stands, "tenure {tenure}");
         assert_eq!(bound.record(), admitted, "tenure {tenure}");
     }
@@ -11455,12 +11456,10 @@ fn a_record_at_the_discard_name_beside_a_mappings_file_stays_through_two_tenures
         stand(tenure);
     }
     let released = freed(|| bound.binder().release(SERIAL, None, AMPLE));
-    let earlier = format!("an entry of an earlier discard stands at {DISCARD} beside the file");
-    assert_eq!(
-        released,
-        Err(format!("release: the mappings file: {earlier}"))
-    );
+    let taken = format!("release: the mappings file: {DISCARD} holds an entry");
+    assert_eq!(released, Err(taken));
     stand("the release");
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
 }
 
 /// Operator input at `DISCARD` retains its inode and bytes across an owner-lock tenure while the `mappings` path is vacant. After `mappings` returns, `release` rejects the conflict and preserves both files.
@@ -11479,19 +11478,20 @@ fn a_file_at_the_discard_name_that_is_no_record_stays_there_through_a_tenure_and
         ((meta.dev(), meta.ino()), std::fs::read(&moved).unwrap())
     };
     let stood = identity();
-    drop(locked(&bound.state));
+    let lock = locked(&bound.state);
     assert_eq!(listing(&bound.state), names(&["bind.lock", DISCARD]));
     assert_eq!(identity(), stood);
+    let parked = format!("the mappings file: no file, and {DISCARD} holds an entry");
+    assert_eq!(held(&lock, bound.mappings.pair()), Err(parked));
+    drop(lock);
     std::fs::rename(&kept, &named).unwrap();
     let released = freed(|| bound.binder().release(SERIAL, None, AMPLE));
-    let earlier = format!("an entry of an earlier discard stands at {DISCARD} beside the file");
-    assert_eq!(
-        released,
-        Err(format!("release: the mappings file: {earlier}"))
-    );
+    let taken = format!("release: the mappings file: {DISCARD} holds an entry");
+    assert_eq!(released, Err(taken));
     let both = names(&["bind.lock", DISCARD, "mappings"]);
     assert_eq!(listing(&bound.state), both);
     assert_eq!((identity(), bound.record()), (stood, admitted));
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
 }
 
 #[test]
@@ -11513,24 +11513,125 @@ fn a_replaced_record_stays_at_the_discard_name_where_a_third_takes_the_mappings_
         }
     };
     let (from, to) = (mappings_path(&later), mappings_path(&bound.state));
-    HANDING.set(Some(Box::new(move |reached| {
+    let takes = move |reached| {
         if reached == Handing::Moved {
             std::fs::rename(&from, &to).unwrap();
         }
-    })));
+    };
     let binder = bound.binder();
     let release = || freed(|| binder.release(SERIAL, None, AMPLE));
-    let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
-    HANDING.set(None);
+    let (released, reached) = handing(takes, || scripted(Vec::new(), Box::new(observe), release));
     let kept =
-        format!("the file read stays at {DISCARD} and its return to the mappings name failed");
-    let taken = io::ErrorKind::AlreadyExists;
-    let refused = format!("release: the mappings file: mappings-replaced; {kept}: {taken:?}");
+        format!("the mappings name holds a later entry, and the entry read stays at {DISCARD}");
+    let refused = format!("release: the mappings file: mappings-replaced; {kept}");
     assert_eq!(released, Err(refused), "{reached:?}");
     let both = names(&["bind.lock", DISCARD, "mappings"]);
     assert_eq!(listing(&bound.state), both);
     assert_eq!(std::fs::read(bound.state.join(DISCARD)).unwrap(), other);
     assert_eq!(bound.record(), Some(third));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+}
+
+#[test]
+fn a_file_that_takes_the_discard_name_behind_the_discard_s_read_stands_and_the_release_refuses() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let moved = bound.state.join(DISCARD);
+    let at = moved.clone();
+    let takes = move |reached| {
+        if reached == Handing::Read {
+            std::fs::remove_file(&at).unwrap();
+            std::fs::write(&at, b"foreign\n").unwrap();
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(takes, || freed(|| binder.release(SERIAL, None, AMPLE)));
+    let other =
+        format!("release: the mappings file: {DISCARD} holds another entry than the record read");
+    assert_eq!(released, Err(other));
+    assert_eq!(listing(&bound.state), names(&["bind.lock", DISCARD]));
+    assert_eq!(std::fs::read(&moved).unwrap(), b"foreign\n");
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+}
+
+#[test]
+fn a_file_that_takes_the_discard_name_behind_a_tenure_s_read_is_returned_there_and_no_lock_is_given()
+ {
+    let bound = Bound::on("nvme");
+    let (named, moved) = (mappings_path(&bound.state), bound.state.join(DISCARD));
+    std::fs::rename(&named, &moved).unwrap();
+    let at = moved.clone();
+    let takes = move |reached| {
+        if reached == Handing::Read {
+            std::fs::remove_file(&at).unwrap();
+            std::fs::write(&at, b"foreign\n").unwrap();
+        }
+    };
+    let acquired = handing(takes, || OwnerLock::acquire(&bound.state));
+    let refused = acquired.map(drop).map_err(|error| error.to_string());
+    let foreign = format!("another entry took {DISCARD} behind its read");
+    assert_eq!(refused, Err(foreign));
+    assert_eq!(listing(&bound.state), names(&["bind.lock", DISCARD]));
+    assert_eq!(std::fs::read(&moved).unwrap(), b"foreign\n");
+    drop(locked(&bound.state));
+    assert_eq!(listing(&bound.state), names(&["bind.lock", DISCARD]));
+}
+
+#[test]
+fn a_replaced_record_s_return_whose_directory_sync_fails_is_refused_with_the_record_at_its_name() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let aside = bound.scratch.path().join("aside");
+    let other = bound.other_at(&aside);
+    let (staged, target) = (mappings_path(&aside), mappings_path(&bound.state));
+    let mut pending = true;
+    let observe = move |step: RecordStep| {
+        if step == RecordStep::Unlink && std::mem::replace(&mut pending, false) {
+            std::fs::rename(&staged, &target).unwrap();
+        }
+    };
+    let passed = (RecordStep::DirectorySync, Scripted::Pass);
+    let unsynced = vec![
+        passed,
+        passed,
+        (RecordStep::DirectorySync, eio_on(&bound.state)),
+    ];
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(unsynced, Box::new(observe), release);
+    let kind = io::Error::from_raw_os_error(libc::EIO).kind();
+    let back = format!("the entry is back at the mappings name, unconfirmed: {kind:?}");
+    let refused = format!("release: the mappings file: mappings-replaced; {back}");
+    assert_eq!(released, Err(refused), "{reached:?}");
+    assert_eq!(bound.record(), Some(other));
+    assert_eq!(listing(&bound.state), names(&["bind.lock", "mappings"]));
+}
+
+#[test]
+fn a_file_that_is_no_record_put_at_the_mappings_name_behind_the_admission_returns_there_unread() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let target = mappings_path(&bound.state);
+    let staged = bound.scratch.path().join("staged");
+    std::fs::write(&staged, b"no record\n").unwrap();
+    let mut pending = true;
+    let (from, to) = (staged.clone(), target.clone());
+    let observe = move |step: RecordStep| {
+        if step == RecordStep::Unlink && std::mem::replace(&mut pending, false) {
+            std::fs::rename(&from, &to).unwrap();
+        }
+    };
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
+    let unread = released.unwrap_err();
+    let named = "release: the mappings file: unread, ";
+    assert!(unread.starts_with(named), "{unread}: {reached:?}");
+    assert_eq!(listing(&bound.state), names(&["bind.lock", "mappings"]));
+    assert_eq!(std::fs::read(&target).unwrap(), b"no record\n");
 }
 
 /// A release that the product refuses, or whose handoff copy is not written, leaves the record, the device and the state directory as they stood and frees the owner lock. A failed unlink of the copy keeps the record behind the restore, and a failed sync behind that unlink removes it, as the product's release does with its own record.
@@ -12076,6 +12177,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let live = (self.host.shown(serial))",
         "if live.is_some_and(|live| !live.sits_at(&admitted)) {",
+        "discard_vacant(&lock)",
         "let handoff = handed(&lock, &record)",
         "let dir = handoff.anchored();",
         "let copy = bind::mappings_path(&dir);",
@@ -12133,7 +12235,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
             rest = &rest[at + step.len()..];
         }
-        assert_eq!(helpers.matches("held_state(lock)").count(), 2);
+        assert_eq!(helpers.matches("held_state(lock)").count(), 3);
         let unnamed = "the helpers take the state directory from the lock";
         assert_eq!(helpers.matches("state_dir").count(), 0, "{unnamed}");
         let reads = "the helpers read the lock through the admission's record read";
@@ -12156,17 +12258,30 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             "let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));",
             "match state::aside(&named, &moved) {",
             "handing(Handing::Moved);",
-            "match Mappings::read_regular(&moved) {",
-            "Ok(standing) if standing == *record => {",
-            "return record_discarded(lock).map_err(kind);",
-            "match state::aside(&moved, &named) {",
+            "let read = parked(&moved);",
+            "handing(Handing::Read);",
+            "Ok((held, Ok(standing))) if standing == *record => match names(&moved, &held) {",
+            "Ok(true) => match record_discarded(lock) {",
+            "let left = match back(held.as_ref(), &moved, &named) {",
         ];
         let mut rest = between(helpers, "fn discarded(", "\n}\n");
         for step in discard {
             let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
             rest = &rest[at + step.len()..];
         }
-        assert_eq!(helpers.matches("state::aside(").count(), 2);
+        assert_eq!(helpers.matches("state::aside(").count(), 3);
+        let returns = between(helpers, "fn back(", "\n}\n");
+        let checked = [
+            "match state::aside(moved, named) {",
+            "match held.map(|held| names(named, held)) {",
+            "Some(Ok(false)) => return Back::Foreign(state::aside(named, moved)),",
+            "match Mappings::sync_directory_of(named) {",
+        ];
+        let mut rest = returns;
+        for step in checked {
+            let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
+            rest = &rest[at + step.len()..];
+        }
     }
 }
 
@@ -12940,6 +13055,58 @@ fn vacated(at: Handing, marked: bool) {
     let mark = std::fs::read(aside.join("cell-unstopped")).unwrap();
     assert_eq!(mark, boot.as_bytes(), "the locked directory's mark");
     drop(locked(&aside));
+}
+
+#[test]
+fn a_reader_without_the_owner_lock_takes_a_record_parked_at_the_discard_name_while_the_mappings_name_is_free()
+ {
+    use super::binding::{exercise_serial, recorded_serial, stop_serial};
+    let bound = Bound::on("nvme");
+    let state = bound.state.as_path();
+    let (named, moved) = (mappings_path(state), state.join(DISCARD));
+    let reads = || {
+        [
+            stop_serial(state),
+            recorded_serial(state),
+            exercise_serial(state),
+        ]
+    };
+    let all = |read: Option<&str>| [(); 3].map(|()| Ok(read.map(str::to_owned)));
+    assert_eq!(
+        reads(),
+        all(Some(SERIAL)),
+        "the record at the mappings name"
+    );
+    std::fs::rename(&named, &moved).unwrap();
+    assert_eq!(
+        reads(),
+        all(Some(SERIAL)),
+        "the record at the discard name alone"
+    );
+    let kept = bound.scratch.path().join("kept");
+    std::fs::rename(&moved, &kept).unwrap();
+    std::fs::write(&moved, b"no record\n").unwrap();
+    assert_eq!(
+        reads(),
+        all(None),
+        "a file that is no record at the discard name"
+    );
+    std::fs::rename(&kept, &moved).unwrap();
+    let aside = bound.scratch.path().join("aside");
+    bound.other_at(&aside);
+    std::fs::rename(mappings_path(&aside), &named).unwrap();
+    assert_eq!(reads(), all(Some(OTHER_SERIAL)), "a record at each name");
+    std::fs::remove_file(&named).unwrap();
+    if let Some(other) = bound.mappings.of_another_kind() {
+        other.write(&bound.held_at(&aside));
+        std::fs::rename(mappings_path(&aside), &moved).unwrap();
+        let refused = Err("the mappings file records a device of another kind".to_owned());
+        assert_eq!(
+            stop_serial(state),
+            refused,
+            "a record of another kind at the discard name"
+        );
+    }
 }
 
 #[test]
