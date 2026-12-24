@@ -956,6 +956,7 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
 fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_release() {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(10, 2, true, bounds);
+    cell.fixture.waiting = true;
     cell.run_until(400, Cell::designated);
     let first = cell.shard(1).standby.unwrap();
     cell.lose(first.get());
@@ -1573,6 +1574,7 @@ fn drop_pairs(cell: &Cell, number: u32) {
 fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_call_budget() {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(12, 2, true, bounds);
+    cell.fixture.waiting = true;
     spread_partitions(&mut cell);
     cell.run_until(400, Cell::designated);
     let left = cell.shard(2).standby.unwrap();
