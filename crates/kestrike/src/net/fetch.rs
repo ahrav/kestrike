@@ -493,6 +493,9 @@ pub struct Fetch {
     /// `outcome` is `None`.
     decided_us: u64,
     decided_by: Decider,
+    /// `admitted` counts the START and DATA frames that pass the session, shard-route and request-name checks while `outcome` is `None`. START frames count before manifest handling; DATA frames count before window handling.
+    #[cfg(test)]
+    admitted: u32,
 }
 
 impl Fetch {
@@ -550,6 +553,11 @@ impl Fetch {
 
     pub(super) fn handed(&self) -> u32 {
         self.handed
+    }
+
+    #[cfg(test)]
+    pub(super) fn admitted(&self) -> u32 {
+        self.admitted
     }
 
     /// Fragments of the bound manifest are still owed.
@@ -941,6 +949,8 @@ impl<'p> FetchCore<'p> {
                     admitted_us: Some(now_us),
                     decided_us: 0,
                     decided_by: Decider::Owner,
+                    #[cfg(test)]
+                    admitted: 0,
                 })
             })
             .map_err(FetchPressure::Identity)?;
@@ -968,6 +978,10 @@ impl<'p> FetchCore<'p> {
         let manifest = manifest_of(header);
         if fetch.outcome.is_some() {
             return;
+        }
+        #[cfg(test)]
+        {
+            fetch.admitted += 1;
         }
         match fetch.manifest {
             Some(bound) if bound != manifest => return,
@@ -1074,6 +1088,10 @@ impl<'p> FetchCore<'p> {
             self.report.dropped += 1;
             return;
         };
+        #[cfg(test)]
+        if fetch.outcome.is_none() {
+            fetch.admitted += 1;
+        }
         let manifest = manifest_of(header);
         let window = self.config.window;
         let held = if fetch.fits(header, manifest) {

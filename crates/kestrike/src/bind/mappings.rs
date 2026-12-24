@@ -25,6 +25,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use super::behind_open::Opened;
 use super::eni::{Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast};
 use super::held_directory::HeldDirectory;
 use super::host::{STATUS_BYTES, serial_of};
@@ -301,7 +302,8 @@ fn removed_staging(
         return Err(Keeping::Bound(meta.len()));
     }
     if meta.len() > 0 {
-        let file = super::held_directory::reopened(&pinned, false).map_err(Keeping::Unopened)?;
+        let file =
+            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
         if !(family.whole)(record, &file).map_err(Keeping::Unexamined)? {
             return Err(Keeping::Unproved);
         }
@@ -345,7 +347,12 @@ enum Failure {
 }
 
 impl KeptStaging {
+    /// If any entry satisfies `misplaced()`, `joined` formats every entry with an empty `act`.
     pub fn joined(kept: &[Self], directory: &Path, act: &str) -> String {
+        let act = match kept.iter().any(Self::misplaced) {
+            true => "",
+            false => act,
+        };
         let lines: Vec<String> = kept
             .iter()
             .map(|kept| kept.located(directory, act).to_string())
@@ -353,8 +360,19 @@ impl KeptStaging {
         lines.join("; ")
     }
 
+    pub fn misplaced(&self) -> bool {
+        let placement = |cause: &Keeping| match cause {
+            Keeping::Unopened(error) | Keeping::Unexamined(error) => {
+                super::Misplaced::of(error).is_some()
+            }
+            _ => false,
+        };
+        matches!(&self.0, Kept::Entry(_, cause) if placement(cause))
+    }
+
     /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
     /// failure of the sweep uses [`KeptStaging`]'s display format.
+    /// If the entry satisfies `misplaced()` or `act` is empty, the display ends at `<cause>`.
     pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
         Located {
             kept: self,
@@ -433,10 +451,11 @@ impl std::fmt::Display for Located<'_> {
         let (directory, act) = (self.directory.display(), self.act);
         match &self.kept.0 {
             Kept::Entry(name, cause) => {
-                write!(
-                    f,
-                    "kept the staging entry {name:?} in {directory}: {cause}; {act}"
-                )
+                write!(f, "kept the staging entry {name:?} in {directory}: {cause}")?;
+                match act.is_empty() || self.kept.misplaced() {
+                    true => Ok(()),
+                    false => write!(f, "; {act}"),
+                }
             }
             Kept::Sweep(_) => self.kept.fmt(f),
         }
@@ -988,7 +1007,10 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// `read_bytes` propagates open, metadata and read errors, including `NotFound` for an absent file. It returns
+    /// `read_bytes` propagates open errors, including `NotFound` for an absent file.
+    /// `read_bytes` reports a post-open `fstat` failure with `NotFound` as `Other`, retaining the operation,
+    /// path, and OS error as the cause.
+    /// It returns
     /// `InvalidData` for directories, special files, metadata `accept` refuses, or files longer than `bound` bytes,
     /// checked against the opened file's length before the read and against the bytes read after it.
     pub(crate) fn read_bytes(
@@ -996,7 +1018,8 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        Self::read_opened(&HeldDirectory::regular_at(path, false)?, bound, accept)
+        let file = HeldDirectory::regular_at(path, false)?;
+        Self::read_through(Opened::Named(path.as_os_str()), &file, bound, accept)
     }
 
     /// Reads the opened regular `file` in full when `accept` admits its metadata.
@@ -1010,12 +1033,23 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        let meta = file.metadata()?;
+        Self::read_through(Opened::Descriptor(file), file, bound, accept)
+    }
+
+    fn read_through(
+        opened: Opened<'_>,
+        file: &File,
+        bound: u64,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> io::Result<Vec<u8>> {
+        let meta = opened.read("fstat", || file.metadata())?;
         if !meta.is_file() || !accept(&meta) || meta.len() > bound {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
+        opened.read("read", || {
+            file.take(bound.saturating_add(1)).read_to_end(&mut bytes)
+        })?;
         let read = bytes.len() as u64;
         if read > bound || read < meta.len() {
             return Err(io::ErrorKind::InvalidData.into());
@@ -1074,8 +1108,13 @@ impl Mappings {
     /// [`Unconfirmed::DisplacedUncleared`], with the kind of the failure, where the look at the staging name or
     /// the unlink failed: the staging file may then stand, and the sweep of the watermark log's next open keeps
     /// a staged file that holds marks beside an absent log, over which that open is refused.
-    pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
-        Self::kept(path, bytes, true, Some(read))
+    pub(crate) fn write_kept_over(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        read: &File,
+    ) -> io::Result<File> {
+        Self::kept_in(directory, name, bytes, true, Some(read))
     }
 
     /// The write of [`write_kept`](Self::write_kept); with `private` that of
@@ -1084,11 +1123,21 @@ impl Mappings {
     fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
-        let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes, private, read)?;
-        let installed = directory.links(name, &file);
+        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, private, read)
+    }
+
+    pub(crate) fn kept_in(
+        directory: impl std::borrow::Borrow<HeldDirectory>,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+        read: Option<&File>,
+    ) -> io::Result<File> {
+        let file = Self::installed_in(directory.borrow(), name, bytes, private, read)?;
+        let installed = directory.borrow().links(name, &file);
+        // A directory passed by value closes when this closure returns, ahead of the directory's sync.
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
-            directory.readable()
+            directory.borrow().readable()
         }));
         Self::confirmed(installed, synced.map_err(Unsynced::error))?;
         Ok(file)
@@ -1423,7 +1472,8 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        Self::read_opened(&directory.regular(name, false)?, bound, accept)
+        let file = directory.regular(name, false)?;
+        Self::read_through(Opened::Named(name), &file, bound, accept)
     }
 
     fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {
