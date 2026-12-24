@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "a-second-open-refused",
-    "reason": "A refused attach's detach released the device lock and returned the lease on the driver's return value alone. SPDK's detach returns zero without a read of CC.EN and CSTS.RDY, so the lock could be free and the arena's registration undone while the controller was still enabled. The record now holds the release of the lock to the register proof, with three cases of the rollback over the scripted native: a proven disable ahead of one detach on ebs, nvme and hdd, register reads that prove nothing with no detach on each kind, and a refused detach behind the proven disable; and two cases of the acceptance step's attach under its phase deadline."
+    "reason": "A refused attach's detach released the device lock and returned the lease on the driver's return value alone. SPDK's detach returns zero without a read of CC.EN and CSTS.RDY, so the lock could be free and the arena's registration undone while the controller was still enabled. The record now holds the release of the lock to the register proof, with three cases of the rollback over the scripted native: a proven disable ahead of one detach on ebs, nvme and hdd, register reads that prove nothing with no detach on each kind, and a refused detach behind the proven disable; two cases of the acceptance step's attach under its phase deadline; and two cases of the step's own guard, a phase that returns at its deadline and a step that ends inside its deadlines."
   }
 }

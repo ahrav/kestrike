@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-second-open-refused-step-guard-and-closes",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of a-second-open-refused said more than the code and the cases hold. The clause on the acceptance step's own guard of the device lock said that the step drops the guard behind a phase that ended inside its deadline. The step (soak::acceptance::step) drops it at two places: behind an attach that refused inside the attach phase's deadline, and, behind an attach that returned its driver, at the step's return where the stop phase ended inside its deadline. Between a returned attach and that return the step holds the guard, and past a phase that outlived its deadline it keeps the guard for the life of the process, as the clause said. The clause now names the two places. The limit said that, where the lock goes back at the process's end with no register read, the kernel then releases the function, which put the lock's return ahead of that release. At the process's end the kernel closes the lock's descriptor and releases the function, and nothing in the record states an order of the two. The limit now says so. No code changes, and the clauses on the second open, the rollback's stop, the refused detach, the kept connect, the dropped drivers and the unwind stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-second-open-refused",
+    "reason": "The record cites five cases of the acceptance step: three of its attach under its phase deadline (a connect that returns behind the deadline, a configuration call that returns at it and a rollback's disconnect that returns at it), one of a phase that returns at its deadline, and one of a step that ends inside its deadlines. The last holds both places of the guard's drop on ebs: a step whose attach refuses, inside its deadline, a controller that shows another serial than the recorded one, and a step that attaches, stops and detaches inside its deadlines, each leave the device lock free. The case of a phase that returns at its deadline holds the kept guard: behind a late attach and behind a late stop, with its detach made or refused, the lock stays held. No case here runs the kernel's close of the lock's descriptor or its release of the function."
+  }
+}
