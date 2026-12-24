@@ -469,11 +469,8 @@ fn credit_job(command: &str) -> Result<&str, String> {
         .ok_or("the command does not start the verifier's credit")?
         .split_ascii_whitespace()
         .collect();
-    let options: Vec<&str> = words
-        .iter()
-        .copied()
-        .filter(|word| word.starts_with('-'))
-        .collect();
+    let option = |word: &&str| word.starts_with('-');
+    let options: Vec<&str> = words.iter().copied().filter(option).collect();
     if let Some(other) = options
         .iter()
         .find(|option| !CREDIT_OPTIONS.contains(option))
@@ -488,12 +485,38 @@ fn credit_job(command: &str) -> Result<&str, String> {
     {
         return Err(format!("the credit command holds {twice} twice"));
     }
+    let plain = |word: &str| {
+        let path = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
+        !word.is_empty() && word.chars().all(path)
+    };
+    let value = |word: &&str| {
+        let variable = word
+            .strip_prefix("\"$")
+            .and_then(|behind| behind.strip_suffix('"'));
+        plain(word)
+            || variable.is_some_and(|name| plain(name) && !name.starts_with(['.', '/', '-']))
+    };
+    if let Some(other) = words.iter().find(|word| !(option(word) || value(word))) {
+        return Err(format!(
+            "the credit command holds {other}, which is no option and no value the reader reads"
+        ));
+    }
+    for pair in words.chunks(2) {
+        if !option(&pair[0]) {
+            return Err(format!(
+                "the credit command holds {} behind no option",
+                pair[0]
+            ));
+        }
+        if pair.get(1).is_none_or(option) {
+            return Err(format!("the credit command gives {} no value", pair[0]));
+        }
+    }
     words
         .iter()
         .position(|word| *word == "--job")
         .and_then(|at| words.get(at + 1))
         .copied()
-        .filter(|job| !job.starts_with('-'))
         .ok_or_else(|| "the credit command gives --job no value".to_owned())
 }
 
@@ -545,6 +568,34 @@ fn a_credit_command_names_one_job_in_options_written_whole_and_once() {
         (
             "--job --evidence evidence",
             "the credit command gives --job no value",
+        ),
+        (
+            "--job fuzz --evidence evidence '--help'",
+            "the credit command holds '--help', which is no option and no value the reader reads",
+        ),
+        (
+            "--job fuzz --evidence evidence \\--help",
+            "the credit command holds \\--help, which is no option and no value the reader reads",
+        ),
+        (
+            "--job fuzz --evidence evidence $EXTRA",
+            "the credit command holds $EXTRA, which is no option and no value the reader reads",
+        ),
+        (
+            "--job fuzz --evidence evidence || true",
+            "the credit command holds ||, which is no option and no value the reader reads",
+        ),
+        (
+            "--job fuzz \"$EXTRA\" --evidence evidence",
+            "the credit command holds \"$EXTRA\" behind no option",
+        ),
+        (
+            "--job fuzz --evidence evidence extra",
+            "the credit command holds extra behind no option",
+        ),
+        (
+            "--job fuzz --evidence",
+            "the credit command gives --evidence no value",
         ),
     ] {
         let command = planted(arguments);
