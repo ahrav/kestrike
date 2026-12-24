@@ -1292,7 +1292,7 @@ fn drive_under<N: Native, P: Platform, W: Write>(
     };
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => format!(
-            "{error}; ahead of this stop the run recorded the failure {failure:?}, which its lifecycle line holds"
+            "{error}; ahead of this stop the run recorded the failure {failure:?}"
         ),
         _ => error,
     })?;
