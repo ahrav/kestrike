@@ -43,7 +43,9 @@
 //!   ends at 1 with no lock taken, no record removed and no count read.
 //!   The refusal names a principal, a line or the rule of the file that
 //!   refused it and holds no key text, and no
-//!   line, record or reply of the program holds any.
+//!   line, record or reply of the program holds any. `--help` or `-h` as
+//!   the one word names no step: it asks for the program's text, and with
+//!   a second word it is refused as words are.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
@@ -102,7 +104,9 @@
 //!   lock, as a start takes its own: `check` ends at 1 where that
 //!   duplicate, the line's write or its flush fails, as a write does on a
 //!   descriptor open for reading alone, and at 0 once the line went out
-//!   whole.
+//!   whole. `--help` reads no directory and takes no lock, and ends as
+//!   `check` does on its line: at 0 once its text went out whole through
+//!   such a duplicate, and at 1 where the duplicate or the write fails.
 //! - RECORDS: a start holds the lock of its mappings' directory and the
 //!   lock of its state directory, one lock where the two are one directory,
 //!   and under them removes the state directory's `end` and `ready`
@@ -315,10 +319,13 @@ use runtime::{Observer, Rig, Wire};
 use trust::{client_inventory, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --help\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --help or -h as the one word prints the text of every step, record and reason code; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
+/// The program's text of its steps, records and reason codes, which `--help` prints: the file that the
+/// program's source takes as its documentation.
+const HELP: &str = include_str!("../../help/kestrike-client.md");
 /// The kernel's directory of hugepage pools, one entry for each page size.
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
 /// The kernel's source of a fresh identity at each read.
@@ -466,6 +473,8 @@ impl Kind {
     reason = "a process parses one step and moves it once"
 )]
 pub(crate) enum Step {
+    /// `--help` or `-h` as the one word: the program's text, on standard output.
+    Help,
     Start(Kind, Start),
     /// The service manager's stop of the unit, as `program` with
     /// `arguments`, for the client `state` addresses.
@@ -796,6 +805,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
     let step = step.to_str().unwrap_or_default();
+    if matches!(step, "--help" | "-h") {
+        // WORDS: the help is the one word's alone, so no step's word and no value reads as a request for it.
+        return match args.next() {
+            None => Ok(Step::Help),
+            Some(_) => Err(format!("{step} stands as the one word")),
+        };
+    }
     if let Some(kind) = Kind::of(step) {
         let words = Words::read(args, &START_WORDS)?;
         if words.rest.is_some() {
@@ -2352,6 +2368,16 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
         }
     };
     match step {
+        Step::Help => {
+            // SIGNAL and STATUS, as for `check`: the text goes out with SIGXFSZ blocked on this thread, through a duplicate of standard output, so a write the descriptor refuses ends the step at 1.
+            if !file_size_signal_blocked() {
+                return 1;
+            }
+            match said(HELP) {
+                Ok(()) => 0,
+                Err(refused) => failed(refused),
+            }
+        }
         Step::Start(kind, words) => {
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
@@ -2440,7 +2466,7 @@ fn admitted_state(state: &Path) -> Result<Trusted, String> {
     admitted.map_err(|refused| format!("--state: {refused}"))
 }
 
-/// Writes `line`, which ends with its line feed, through a duplicate of
+/// Writes `line`, a line or the help's text, which ends with its line feed, through a duplicate of
 /// standard output. The process's own handle reports a write that fails
 /// with a bad descriptor as written; the duplicate reports it as it fails.
 fn said(line: &str) -> Result<(), String> {

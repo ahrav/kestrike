@@ -1,8 +1,9 @@
-//! `kestrike-client` refuses its words before any effect, answers `check`
+//! `kestrike-client` refuses its words before any effect, prints its text
+//! for `--help`, answers `check`
 //! with one line, written with no lock held, runs the stop's words
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
-//! ahead of any stage, ends a start, a `check` and refused words whose
+//! ahead of any stage, ends a start, a `check`, a `--help` and refused words whose
 //! writes meet the file size limit by their status, refuses a directory named through a process-relative
 //! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
@@ -54,6 +55,8 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
         &["serve", "--state", "--version"],
         &["check", "--state", "/nonexistent", "-V"],
         &["bogus", "--version"],
+        &["--help", "--version"],
+        &["-V", "-h"],
         &["stop", "-V", "--", "true"],
     ] {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -409,7 +412,8 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// Every refused command line exits 2 with the usage line, prints nothing
 /// on standard output and leaves the state directory it names as it was,
 /// the records an earlier start left there byte for byte: no
-/// first word, an unknown step, a start without one of its words, with an
+/// first word, an unknown step, `help` among them, a `--help` or a `-h`
+/// with a second word or behind a step, a start without one of its words, with an
 /// unknown word, with a word outside its grammar or with words behind `--`,
 /// a stop without its words, and a check with a word it does not take or
 /// with a state directory that is no absolute path.
@@ -437,6 +441,21 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         vec!["stop".as_ref(), "--state".as_ref(), state, "--".as_ref()],
         vec!["stop".as_ref(), "--".as_ref(), "true".as_ref()],
         vec!["check".as_ref()],
+        vec!["help".as_ref()],
+        vec![
+            "--help".as_ref(),
+            "check".as_ref(),
+            "--state".as_ref(),
+            state,
+        ],
+        vec!["-h".as_ref(), "--help".as_ref()],
+        vec![
+            "check".as_ref(),
+            "--state".as_ref(),
+            state,
+            "--help".as_ref(),
+        ],
+        vec!["check".as_ref(), "-h".as_ref(), "--state".as_ref(), state],
         vec!["check".as_ref(), "--state".as_ref(), "state".as_ref()],
         vec![
             "check".as_ref(),
@@ -1194,13 +1213,14 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// A `check` whose standard output is a regular file, and a command line whose words the program refuses and
-/// whose error stream is one, end by their status at the process's file size limit, not by SIGXFSZ. The
-/// controls, with no limit: the `check` exits 0 with its `RESULT` line in the file, and `serve` with no
-/// further word exits 2 with the usage in the file. Under a limit of zero the line's write and the usage's
-/// write each fail as a write: the `check` exits 1, the refused words exit 2, and each file stays empty.
+/// A `check` and a `--help` whose standard output is a regular file, and a command line whose words the
+/// program refuses and whose error stream is one, end by their status at the process's file size limit, not
+/// by SIGXFSZ. The controls, with no limit: the `check` exits 0 with its `RESULT` line in the file, the
+/// `--help` exits 0 with its text there, and `serve` with no further word exits 2 with the usage in the
+/// file. Under a limit of zero the line's, the text's and the usage's write each fail as a write: the
+/// `check` and the `--help` exit 1, the refused words exit 2, and each file stays empty.
 #[test]
-fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_by_the_signal() {
+fn a_check_a_help_and_refused_words_at_the_file_size_limit_end_by_status_and_not_by_signal() {
     let root = scratch("limit-check");
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
@@ -1219,8 +1239,10 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
     );
     let check: [&OsStr; 3] = ["check".as_ref(), "--state".as_ref(), state.as_os_str()];
     let refused: [&OsStr; 1] = ["serve".as_ref()];
+    let help: [&OsStr; 1] = ["--help".as_ref()];
     for (words, status, stream, said) in [
         (&check[..], [0, 1], "out", "RESULT {"),
+        (&help[..], [0, 1], "out", "kestrike-client --help\n"),
         (&refused[..], [2, 2], "err", "usage: kestrike-client "),
     ] {
         let step = |under_limit: bool| {
@@ -1541,24 +1563,45 @@ fn a_directory_named_through_a_process_relative_link_is_refused() {
     assert_eq!(entries(&client.bound), Vec::<String>::new(), "no lock");
 }
 
-/// A `check` whose standard output refuses the line exits 1 and says so on
-/// the error stream, where it would otherwise exit 0 with no line: here
+/// A `check` and a `--help` whose standard output refuses their write exit 1
+/// and say so on the error stream, where each would otherwise exit 0 with
+/// nothing written: here
 /// descriptor 1 is open for reading alone, and a write to it fails as a
 /// write to a bad descriptor.
 #[test]
-fn a_check_whose_standard_output_takes_no_write_exits_one() {
+fn a_check_and_a_help_whose_standard_output_takes_no_write_exit_one() {
     let client = Locked::new("unwritten");
-    let mut check = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
     let state = client.state.as_os_str();
-    check
-        .env_clear()
-        .args(["check".as_ref(), "--state".as_ref(), state])
-        .stdin(Stdio::null())
-        .stdout(fs::File::open("/dev/null").unwrap());
-    let output = ran(&mut check);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("standard output: "), "{stderr}");
+    let check: [&OsStr; 3] = ["check".as_ref(), "--state".as_ref(), state];
+    let help: [&OsStr; 1] = ["--help".as_ref()];
+    for words in [&check[..], &help[..]] {
+        let mut step = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        step.env_clear()
+            .args(words)
+            .stdin(Stdio::null())
+            .stdout(fs::File::open("/dev/null").unwrap());
+        let output = ran(&mut step);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{words:?}: {stderr}");
+        assert!(stderr.contains("standard output: "), "{words:?}: {stderr}");
+    }
+}
+
+/// The text `--help` prints: the file the program's source takes as its documentation.
+const HELP: &str = include_str!("../help/kestrike-client.md");
+
+/// `--help` and `-h` as the one word print the help file's text on standard output and nothing on the error
+/// stream, and exit 0, with no state directory named. A help that answered with the usage line, as an
+/// unknown first word is answered, or that wrote its text on the error stream, fails here.
+#[test]
+fn help_as_the_one_word_prints_the_program_s_text_on_standard_output_and_exits_zero() {
+    for word in ["--help", "-h"] {
+        let helped = client(&[word.as_ref()]);
+        let stderr = String::from_utf8_lossy(&helped.stderr);
+        assert_eq!(helped.status.code(), Some(0), "{word}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&helped.stdout), HELP, "{word}");
+        assert!(helped.stderr.is_empty(), "{word}: {stderr}");
+    }
 }
 
 /// The request words of a served start and the checker beside them, each against a scripted service.

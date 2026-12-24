@@ -20,10 +20,12 @@ The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
-is the file of `kestrike-owner`. Of these programs, `kestrike-bind` and
-`kestrike-record` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md` and of
-`crates/kestrike/help/kestrike-record.txt`.
+is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
+`kestrike-client` and `kestrike-record` answer `--help`, with the text of
+`crates/kestrike/help/kestrike-bind.md`, of
+`crates/kestrike/help/kestrike-client.md` and of
+`crates/kestrike/help/kestrike-record.txt`; the source file of each of the
+first two takes that text as its head comment.
 Run with `--help` as its only argument, each of the others prints one line or
 its usage and exits 2; `kestrike-soak` does so while its variables are unset.
 It reads environment variables and no argument, so `--help` does not stop a
@@ -121,7 +123,7 @@ target/release/kestrike-client check --state DIR
 
 `check:record` says that `check` found no whole `end` record it accepts in the
 directory, the record that `kestrike-client serve` publishes there as it ends.
-The head comment of `kestrike-client` lists the other reason codes in the
+`kestrike-client --help` lists the other reason codes in the
 order `check` tries them. `check` takes the directory's lock, as a start and a
 bind do, and each taking removes whole or empty staging files of the
 directory's records: ahead of a first `check` of a directory that an earlier
@@ -132,7 +134,7 @@ build wrote, read the entry conditions of
 
 A start of the hosted client needs a device. `kestrike-client serve` runs as
 root on a host with reserved hugepages and a network interface (ENI) that
-`kestrike-bind` has bound. The head comment of `kestrike-client` states each
+`kestrike-bind` has bound. `kestrike-client --help` states each
 argument of a start, and the help file of `kestrike-bind`,
 `crates/kestrike/help/kestrike-bind.md`, describes the bind of an ENI.
 [The runbook of the bind](docs/runbooks/failover/RB-bind-volume.md) covers the
