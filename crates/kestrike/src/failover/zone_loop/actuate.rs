@@ -20,9 +20,7 @@
 //!   time, or a failed read, the spend takes nothing, the step waits `Reason::Overrun`, and the next survey
 //!   plans it again. After a pause, the loop can spend a call only if the clock still reads less than `tick_us`
 //!   past the survey's `now_us`. `ZoneConfig::validate` requires `detach_settle_us` to exceed `tick_us`, the
-//!   window in which a loop can spend a call for a survey. A settle time that starts at a read of the records
-//!   or of a listing ends after the last spend any loop of the zone makes for a survey taken at or before that
-//!   read (RECORD-SETTLED; RELEASE-SETTLED in `zone_loop::reclaim`).
+//!   window in which a loop can spend a call for a survey.
 //!   The caller owns the clock and passes it as [`Elapsed`]: the clock behind each survey's `now_us`, which in
 //!   `kestrike-reconciler` is the `CLOCK_BOOTTIME` reader `run::serve` takes. Time spent suspended counts
 //!   toward `tick_us`. The provider adapter dates its signatures by a wall clock that may step in either
