@@ -711,3 +711,39 @@ fn a_shard_whose_standby_no_other_agent_can_hear_is_taken_over_when_its_owner_en
         "host 8 ended at 60 s and the run ends at 600 s: the shards it owned that have an owner again"
     );
 }
+
+fn roll_down(size: (u64, u32), gone: u64, apart: u64) -> Vec<Leave> {
+    let hosts = 1..=size.0;
+    hosts
+        .map(|number| leave(5 + (size.0 - number) * apart, number, gone))
+        .collect()
+}
+
+#[test]
+fn a_roll_against_the_order_of_the_standbys_moves_as_few_shards_as_one_along_it() {
+    let rows = [
+        (SMALL, (10, 2), (2, 0), (0, 12)),
+        (SMALL, (10, 4), (4, 0), (2, 0)),
+        (SMALL, (20, 4), (4, 12), (2, 12)),
+        (ZONE, (10, 2), (1, 1), (1, 30)),
+        (ZONE, (10, 4), (3, 0), (3, 0)),
+    ];
+    for (size, (gone, apart), upward, downward) in rows {
+        let (twin, _) = restarts(size, &[], &[], 60);
+        for (leaves, pinned) in [
+            (roll(size, gone, apart), upward),
+            (roll_down(size, gone, apart), downward),
+        ] {
+            let (mesh, from) = restarts(size, &leaves, &[], 60);
+            let first = leaves[0].at;
+            let name =
+                format!("{size:?}: every agent gone {gone}, {apart} apart, host 1 at step {first}");
+            let read = tell(&name, &mesh, from, &twin);
+            let counts = (read.moves.len(), read.suspecting);
+            assert_eq!(
+                counts, pinned,
+                "{size:?}, gone {gone}, apart {apart}, {first}"
+            );
+        }
+    }
+}
