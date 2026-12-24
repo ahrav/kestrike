@@ -7,8 +7,8 @@ use std::rc::Rc;
 use crate::failover::records::{Record, VolumeRecord};
 use crate::failover::restart::tests::{self as restart_tests, shard_now, volume_id};
 use crate::failover::takeover::tests::{
-    Card, b_host, b_pair, c_host, c_pair, holder_of, holds_registered, lineage, shard_record,
-    stored_c, takeover_of, with_c, with_c_and_b,
+    Card, b_host, b_pair, c_host, c_pair, holder_of, holds_registered, lineage, marked_for,
+    shard_record, stored_c, takeover_of, with_c, with_c_and_b,
 };
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
@@ -48,13 +48,20 @@ type Table = Rc<RefCell<crate::failover::takeover::tests::Reservation>>;
 /// enrollments, and the reservation table. With `own_last`, C enrolled behind B and the earlier item holds B alone;
 /// otherwise B enrolled behind C and the earlier item holds C alone. With `registered`, the table lists C and B
 /// beside the holder A; otherwise it lists A alone.
-fn world(own_last: bool, registered: bool) -> (Shared, Item, Table) {
+fn world(own_last: bool, registered: bool, fenced: bool) -> (Shared, Item, Table) {
     let (first, both) = match own_last {
         true => (
             lineage(&[(b_host(), b_pair())]),
             lineage(&[(b_host(), b_pair()), (c_host(), c_pair())]),
         ),
         false => (with_c(), with_c_and_b()),
+    };
+    let (first, both) = match fenced {
+        true => (
+            marked_for(first, restart_tests::host()),
+            marked_for(both, restart_tests::host()),
+        ),
+        false => (first, both),
     };
     let store = restart_tests::store(shard_record(), first);
     let key = Key::Volume(volume_id());
@@ -105,7 +112,7 @@ fn holder(table: &Table) -> &'static str {
 /// `restart_row` runs A's same-host restart. At `at = 0`, the store serves every volume read; otherwise, `Aged`
 /// returns the earlier item if the restart reaches volume read `at`.
 fn restart_row(own_last: bool, registered: bool, at: usize) -> String {
-    let (store, before, table) = world(own_last, registered);
+    let (store, before, table) = world(own_last, registered, false);
     let (mut client, reads) = aged(&store, &before, at);
     let mut card = Card::new(restart_tests::own(), &table);
     let path = restart_tests::restart_of(shard(), holder_of(restart_tests::host()));
@@ -137,7 +144,7 @@ fn takeover_row(
     (at, stopped): (usize, bool),
     behind: usize,
 ) -> String {
-    let (store, before, table) = world(own_last, registered);
+    let (store, before, table) = world(own_last, registered, true);
     let (mut client, reads) = aged(&store, &before, at);
     let mut card = Card::new(c_pair(), &table);
     card.stop_at = stopped.then_some(0);
