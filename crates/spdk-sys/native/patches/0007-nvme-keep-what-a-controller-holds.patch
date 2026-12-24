@@ -1,4 +1,4 @@
-nvme: keep what a controller holds until its registers read disabled
+nvme: keep what a failed connect gave a controller until it reads disabled
 
 The line numbers below are those of the pinned commit, ahead of every patch.
 
@@ -6,8 +6,9 @@ nvme_pcie_ctrlr_enable (nvme_pcie.c line 1001) writes the admin queue
 addresses into ASQ and ACQ, and nvme_ctrlr_enable (nvme_ctrlr.c line 1312)
 then sets CC.EN. Where a later step of the initialization fails, by an error
 or by a state past its time, nvme_ctrlr_poll_internal (nvme.c line 698) fails
-the controller and starts its destruction. At the pinned commit the shutdown
-of that destruction writes CC.SHN and leaves CC.EN at 1. It ends at once
+the controller and starts its destruction. With the default options the
+pinned commit's shutdown of that destruction writes CC.SHN and leaves CC.EN
+at 1. It ends at once
 where the admin queue pair carries a failure reason (nvme_ctrlr.c line 1208),
 and it ends with status 0 where CSTS.SHST has not read complete inside its
 bound (line 1281). nvme_ctrlr_destruct_poll_async (line 4427) then calls
@@ -21,17 +22,17 @@ that the process has given to another use.
 The patch adds init_gave_adminq to the controller. nvme_pcie_ctrlr_enable
 sets it ahead of its first write, and nvme_ctrlr_process_init clears it
 where the initialization reaches the ready state. While it is set, the
-shutdown reads CSTS ahead of its write. Where CC.EN reads set and CSTS.RDY
-reads clear, or CSTS cannot be read, the enable has not completed: a
+shutdown reads CSTS ahead of its write. Where CC.EN reads set, and CSTS.RDY
+reads clear or CSTS cannot be read, the enable is not shown complete: a
 CSTS.RDY of 0 behind a clear of CC.EN proves a disable only where CSTS.RDY
 read 1 first, so the shutdown ends there with CC.EN set. In every other case
-the shutdown writes CC.EN = 0 in place of CC.SHN and waits for CSTS.RDY to
-read clear inside the shutdown's bound, the largest of RTD3E, ten seconds and
-the controller's CAP.TO.
+that reaches the write, the shutdown writes CC.EN = 0 in place of CC.SHN and
+waits for CSTS.RDY to read clear inside the shutdown's bound, the largest of
+RTD3E, ten seconds and the controller's CAP.TO.
 At the shutdown's end nvme_ctrlr_destruct_poll_async reads CC and CSTS.
-Where CC.EN or CSTS.RDY reads set, it returns -EBUSY ahead of every free:
-the controller, its admin queue pair, its mapped BAR and its claimed device
-stay as they are for the life of the process, and
+Where CC.EN or CSTS.RDY reads set, it returns -EBUSY ahead of every free of
+its own: the controller, its admin queue pair, its mapped BAR and its claimed
+device stay as they are for the life of the process, and
 spdk_nvme_kept_ctrlr_count() counts one more. A register read that fails
 gives all ones (spdk_nvme_ctrlr_get_regs_cc), which has both bits set.
 spdk_nvme_connect returns null as it does for every failed initialization,
@@ -54,18 +55,22 @@ Create I/O Submission Queue fails (nvme_completion_create_sq_cb,
 nvme_pcie_common.c line 474), and the deletion of the completion queue that
 follows can fail as well (line 461), so the controller can still hold the
 address of the completion ring. At the pinned commit the function then
-deletes the queue pair (line 509), and nvme_pcie_ctrlr_delete_io_qpair
+deletes the queue pair (nvme_ctrlr.c line 509), and
+nvme_pcie_ctrlr_delete_io_qpair
 (nvme_pcie_common.c line 1110) frees both rings whatever its two Delete
 commands returned. The patch marks a queue pair once its Create I/O
 Completion Queue command is submitted (ring_given). A connect that fails
 with the mark clear takes the pinned commit's road and returns the queue ID.
-One that fails with the mark set returns null, and the library keeps the
-queue pair with its rings and its queue ID until the controller reads
-disabled. Two roads led a kept queue pair out of that rule while it stood
-among the active queue pairs: nvme_ctrlr_destruct_async frees every active
-queue pair with no read of a register, and the re-initialization of a reset
-connects every active queue pair again. So the kept queue pair moves to a
-list of its own, kept_io_qpairs, which neither road reads.
+One that fails inside this function with the mark set also returns null, and
+the library keeps the queue pair with its rings and its queue ID until the
+controller reads disabled. A connect of the caller's own behind create_only,
+a connect in async mode and a reset's connect of an active queue pair take
+the pinned commit's road. Two roads would lead a kept queue pair out of that
+rule if it stayed among the active queue pairs: nvme_ctrlr_destruct_async
+frees every active queue pair with no read of a register, and the
+re-initialization of a reset connects every active queue pair again. So the
+kept queue pair moves to a list of its own, kept_io_qpairs, which neither
+road reads.
 nvme_ctrlr_destruct_poll_async frees the kept queue pairs, with no Delete
 command, where CC.EN and CSTS.RDY read clear at the shutdown's end. Where
 they read set at the detach of a ready controller, the kept queue pairs stay
@@ -120,9 +125,9 @@ diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
 -		nvme_transport_ctrlr_delete_io_qpair(ctrlr, qpair);
 +		if (qpair->ring_given) {
 +			/*
-+			 * The controller may hold the address of a ring of this queue pair. The queue
-+			 * pair keeps its rings and its queue ID on the kept list, where a reset connects
-+			 * no queue pair and a destruction frees one only behind CC.EN and CSTS.RDY clear.
++			 * The controller may hold the address of a ring of this queue pair, so the queue
++			 * pair keeps its rings on the kept list, and its queue ID until a reset. A reset
++			 * connects no kept queue pair, and a destruction frees one only behind a disabled read.
 +			 */
 +			TAILQ_INSERT_TAIL(&ctrlr->kept_io_qpairs, qpair, tailq);
 +		} else {
@@ -240,8 +245,8 @@ diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
 +			}
 +		} else if (ctrlr->init_gave_adminq) {
 +			/*
-+			 * The controller holds the admin queue addresses and its registers read enabled
-+			 * or ready, so the controller, its queue pairs and its device stay allocated.
++			 * The controller holds the admin queue addresses and reads enabled or ready, so
++			 * the controller, its admin and kept queue pairs and its device stay allocated.
 +			 */
 +			NVME_CTRLR_ERRLOG(ctrlr, "kept: CC.EN or CSTS.RDY reads set behind a failed initialization\n");
 +			__atomic_add_fetch(&g_nvme_kept_ctrlrs, 1, __ATOMIC_RELAXED);
