@@ -4844,6 +4844,7 @@ fn a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone
         ledger_of(lines(&pattern.acts()[..keys], &sessions))
     };
     let returned = opening(Opened::Refused, session(3, 4));
+    let above = opening(Opened::Refused, session(5, 4));
     let unnamed = Opening {
         generation: None,
         session: None,
@@ -4871,7 +4872,7 @@ fn a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone
         &'r [Answer],
         Option<Order>,
     );
-    let rows: [Row<'_>; 9] = [
+    let rows: [Row<'_>; 10] = [
         (
             "the own generation alone",
             &returned,
@@ -4900,6 +4901,14 @@ fn a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone
             "a later session of the own generation",
             &returned,
             session(3, 8),
+            Event::Return,
+            &[],
+            Some(Order::Unshown),
+        ),
+        (
+            "lines of an earlier generation alone",
+            &above,
+            session(3, 2),
             Event::Return,
             &[],
             Some(Order::Unshown),
