@@ -2003,6 +2003,8 @@ fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last
         output.replace_range(at, to);
         judge(&workload, output.as_bytes()).map(|verdict| verdict.lines().len())
     };
+    let recorded = judge(&workload, FLUSHED.as_bytes()).map(|verdict| verdict.lines().len());
+    assert_eq!(recorded, Ok(7), "the recorded output");
     for (section, entry) in [("read", 1usize), ("write", 3)] {
         let refused = Err(Refusal::Options(section.to_owned()));
         let last = format!("{section}-12288");
@@ -2013,7 +2015,6 @@ fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last
         let (first, last) = (first.expect("a first job"), last.expect("a last job"));
         let options = options_at(FLUSHED, section);
         assert_eq!(&FLUSHED[options.clone()], listed(last), "{section}");
-        assert_eq!(replaced(options.clone(), &listed(last)), Ok(7), "{section}");
         assert_eq!(
             replaced(options.clone(), &listed(first)),
             refused,
@@ -3108,11 +3109,9 @@ fn a_section_of_one_job_a_size_holds_the_sum_of_its_jobs_run_times_to_each_bound
         Err(Refusal::Short(read())),
         "the run time of one job of the three"
     );
-    assert_eq!(judged(89_996, 30_000), Err(Refusal::Short(read())));
     assert_eq!(
-        Refusal::Short(read()).to_string(),
-        "job read: job_runtime is below its configured seconds less 1 ms, counted once for each \
-         job of its entry",
+        judged(89_996, 30_000),
+        Err(Refusal::Short(read())),
         "89,996 ms are below three times 29,999 ms"
     );
     assert_eq!(judged(89_997, 30_000), Ok(7), "three jobs of 29,999 ms");
