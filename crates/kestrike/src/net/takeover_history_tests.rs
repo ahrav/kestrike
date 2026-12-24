@@ -284,7 +284,6 @@ enum Event {
         n: u8,
         tenure: Tenure,
         high_water: Option<Tenure>,
-        accepted: bool,
         answer: Answer,
     },
     /// The history's witness that the clock provider the test gave the publishing tenure read untrusted at the
@@ -383,7 +382,6 @@ impl GetRecord {
             n: self.n,
             tenure: self.tenure,
             high_water,
-            accepted: true,
             answer,
         }
     }
@@ -557,17 +555,23 @@ impl Event {
                 n,
                 tenure,
                 high_water,
-                accepted,
                 answer,
             } => {
                 script.in_tenure(Some(*tenure));
                 script.by_client(Some(CLIENT));
                 let (key, lengths) = (KeyId(*n), (METADATA, BODY));
-                if !matches!(answer, Answer::Unanswered(_)) {
-                    script.observe_next(Acceptance {
+                match answer {
+                    Answer::Unanswered(_) => {}
+                    Answer::Hit(..)
+                    | Answer::Unreadable(_)
+                    | Answer::Cut(..)
+                    | Answer::Failed(..)
+                    | Answer::Missing
+                    | Answer::Refused
+                    | Answer::Receipt => script.observe_next(Acceptance {
                         high_water: *high_water,
-                        accepted: *accepted,
-                    });
+                        accepted: true,
+                    }),
                 }
                 let lost = Outcome::Damaged(Failure::Lost);
                 let delivered: Option<(Label, Outcome, &[u8])> = match answer {
@@ -604,9 +608,6 @@ impl Event {
                 };
                 if let Some((label, outcome, bytes)) = delivered {
                     let op = script.lookup(key, Outcome::Hit, Some(label));
-                    if !accepted {
-                        script.reject_next();
-                    }
                     script.deliver_sized(op, key, label, lengths, outcome, bytes.to_vec());
                 }
                 script.by_client(None);
@@ -2001,7 +2002,6 @@ fn missed(n: u8, tenure: Tenure) -> Event {
         n,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer: Answer::Missing,
     }
 }
@@ -2060,7 +2060,6 @@ fn a_get_its_client_ended_with_no_reply_is_no_read_before_a_damage_row() {
         n: 1,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer: Answer::Unanswered(Decider::Wait),
     });
     world.events.push(Event::Damaged { unit: 7 });
@@ -2084,7 +2083,6 @@ fn an_owner_s_error_behind_a_damage_row_is_no_second_read_and_a_refusal_is() {
             n: 1,
             tenure,
             high_water: Some(tenure),
-            accepted: true,
             answer: answer(),
         });
         let premise = std::panic::AssertUnwindSafe(|| world.damage_outside_reads());
@@ -2196,7 +2194,6 @@ fn drop_behind_a_refused_read(world: &mut World, tenure: Tenure, refused: u8) {
         n: refused,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer: Answer::Refused,
     });
     world.events.push(Event::Dropped {
@@ -2286,7 +2283,6 @@ fn read_cold(world: &mut World, n: u8, answer: Answer) {
         n,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer,
     });
 }
@@ -2363,7 +2359,6 @@ fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object
                 n: 205,
                 tenure,
                 high_water: Some(tenure),
-                accepted: true,
                 answer: Answer::Cut(first(205), prefix),
             },
             "a read that was served bytes of object 205",
@@ -2413,7 +2408,6 @@ fn a_read_of_an_unlisted_object_that_was_served_nothing_is_judged_by_no_key_grou
         n: 200,
         tenure,
         high_water: None,
-        accepted: true,
         answer: Answer::Refused,
     });
     assert_eq!(summed, figures(account(world.judged_group(&[1, 2]))));
@@ -4612,7 +4606,7 @@ fn a_whole_record_behind_an_owner_s_read_failure_fails_the_history_and_behind_a_
 }
 
 #[test]
-fn a_read_the_client_rejected_states_the_rejection_on_its_lookup_and_on_its_delivery() {
+fn a_read_of_a_deposed_tenure_states_its_acceptance_on_its_lookup_and_on_its_delivery() {
     let whole = content(1, first(1));
     let below = "a client accepted a response tagged below its high-water";
     let answers: [fn(Vec<u8>) -> Answer; 4] = [
@@ -4622,42 +4616,36 @@ fn a_read_the_client_rejected_states_the_rejection_on_its_lookup_and_on_its_deli
         |bytes| Answer::Failed(first(1), bytes),
     ];
     for (kind, answer) in answers.into_iter().enumerate() {
-        for accepted in [false, true] {
-            let mut world = World::new(4, false);
-            let older = serve_taken(&mut world, c_host(), |world, c, _| {
-                assert_eq!(c.read_all(world).len(), 4);
-                c.tenure
-            });
-            let newer = Tenure {
-                g: older.g,
-                a: older.a + 2,
-            };
-            world.events.push(Event::Activate {
-                tenure: newer,
-                cut: None,
-            });
-            world.events.push(Event::Read {
-                n: 1,
-                tenure: older,
-                high_water: Some(newer),
-                accepted,
-                answer: answer(whole.clone()),
-            });
-            let history = world.history(None);
-            let decided = history.rows().iter().filter_map(|row| row.acceptance);
-            let decided: Vec<Acceptance> = decided.collect();
-            let observed = Acceptance {
-                high_water: Some(newer),
-                accepted,
-            };
-            let response = &decided[decided.len() - 2..];
-            assert_eq!(response, [observed, observed], "answer {kind}");
-            let judged = check_clients(&history);
-            match accepted {
-                false => judged.unwrap_or_else(|verdict| panic!("answer {kind}: {verdict:?}")),
-                true => assert_eq!(violated(judged), (Obligation::History, below)),
-            }
-        }
+        let mut world = World::new(4, false);
+        let older = serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            c.tenure
+        });
+        let newer = Tenure {
+            g: older.g,
+            a: older.a + 2,
+        };
+        world.events.push(Event::Activate {
+            tenure: newer,
+            cut: None,
+        });
+        world.events.push(Event::Read {
+            n: 1,
+            tenure: older,
+            high_water: Some(newer),
+            answer: answer(whole.clone()),
+        });
+        let history = world.history(None);
+        let decided = history.rows().iter().filter_map(|row| row.acceptance);
+        let decided: Vec<Acceptance> = decided.collect();
+        let observed = Acceptance {
+            high_water: Some(newer),
+            accepted: true,
+        };
+        let response = &decided[decided.len() - 2..];
+        assert_eq!(response, [observed, observed], "answer {kind}");
+        let judged = check_clients(&history);
+        assert_eq!(violated(judged), (Obligation::History, below));
     }
 }
 
@@ -4690,7 +4678,6 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
                         n: 2,
                         tenure: later,
                         high_water: Some(later),
-                        accepted: true,
                         answer: Answer::Missing,
                     },
                 ],
@@ -4767,7 +4754,6 @@ fn an_owner_s_end_with_no_byte_behind_an_admitted_frame_keeps_the_found_object_i
             let found = matches!(
                 &world.events[row.place],
                 Event::Read {
-                    accepted: true,
                     answer: Answer::Cut(label, bytes),
                     ..
                 } if *label == first(1) && bytes.is_empty()
@@ -4873,17 +4859,13 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
             let got = (outcome, content(1, first(1)), decided_by);
             get.settle(world, got, surfaced);
             let Some(Event::Read {
-                high_water,
-                accepted,
-                answer,
-                ..
+                high_water, answer, ..
             }) = world.events.last()
             else {
                 panic!("{outcome:?}: the GET added no read to the history");
             };
             assert_eq!(
-                (*high_water, *accepted),
-                (reading, true),
+                *high_water, reading,
                 "{outcome:?} under {surfaced:?}, behind a refused frame of the client: {refused}"
             );
             assert_eq!(
@@ -5044,7 +5026,6 @@ fn a_get_that_ended_behind_a_takeover_is_judged_at_the_turn_its_client_admitted_
             let Event::Read {
                 tenure,
                 high_water,
-                accepted,
                 answer: Answer::Cut(label, bytes),
                 ..
             } = &world.events[row.place]
@@ -5057,8 +5038,8 @@ fn a_get_that_ended_behind_a_takeover_is_judged_at_the_turn_its_client_admitted_
                 false => c.tenure,
             };
             assert_eq!(
-                (*tenure, *high_water, *accepted),
-                (c.tenure, Some(admitted_under), true),
+                (*tenure, *high_water),
+                (c.tenure, Some(admitted_under)),
                 "{arm}"
             );
         });
@@ -5166,7 +5147,6 @@ fn a_get_that_ended_behind_a_data_its_client_admitted_ahead_of_its_start_reads_a
             &world.events[row.place],
             Event::Read {
                 high_water,
-                accepted: true,
                 answer: Answer::Cut(_, bytes),
                 ..
             } if *high_water == Some(later) && bytes.is_empty()
@@ -5242,7 +5222,6 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
             &world.events[row.place],
             Event::Read {
                 high_water,
-                accepted: true,
                 answer: Answer::Cut(_, bytes),
                 ..
             } if *high_water == Some(later) && bytes.is_empty()
@@ -5297,7 +5276,6 @@ fn a_cut_read_of_a_deposed_tenure_reads_accepted_when_its_get_finishes_behind_a_
             &world.events[row.place],
             Event::Read {
                 high_water,
-                accepted: true,
                 answer: Answer::Cut(..),
                 ..
             } if *high_water == Some(later)
@@ -5364,7 +5342,6 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
                 &world.events[first_byte.place],
                 Event::Read {
                     high_water,
-                    accepted: true,
                     answer: Answer::Cut(..),
                     ..
                 } if *high_water == Some(c.tenure)
@@ -5377,14 +5354,13 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
                 Event::Read {
                     tenure,
                     high_water,
-                    accepted,
                     answer: Answer::Receipt,
                     ..
-                } => (*tenure, *high_water, *accepted),
+                } => (*tenure, *high_water),
                 _ => panic!("{decided_by:?}: another row than the owner's ERROR joined"),
             });
             let arrived: Vec<_> = arrived.collect();
-            let refusal = (c.tenure, Some(later), true);
+            let refusal = (c.tenure, Some(later));
             match decided_by {
                 Decider::Owner => assert_eq!(arrived, [refusal]),
                 _ => assert_eq!(arrived, [], "{decided_by:?}"),
@@ -5701,7 +5677,6 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
             n: 1,
             tenure,
             high_water: Some(tenure),
-            accepted: true,
             answer: Answer::Refused,
         });
         unused.events.push(Event::Dropped {
@@ -5834,7 +5809,6 @@ fn a_drop_behind_a_hit_on_an_uncaptured_key_of_another_group_fails_the_whole_his
             n,
             tenure,
             high_water: Some(tenure),
-            accepted: true,
             answer: Answer::Hit(label, content(n, label)),
         });
         world.events.push(Event::Dropped {

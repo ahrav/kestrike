@@ -2010,7 +2010,6 @@ fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused(
         n: 1,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer: Answer::Hit(first(1), content(1, first(1))),
     });
     let lost = "a retained entry outside every damage set was lost on host loss";

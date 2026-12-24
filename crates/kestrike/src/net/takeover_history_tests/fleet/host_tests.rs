@@ -15307,12 +15307,10 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
             n: read,
             tenure: of,
             high_water,
-            accepted,
             answer: Answer::Cut(label, bytes),
         },
         Event::Read {
             high_water: later,
-            accepted: admitted,
             answer: Answer::Cut(_, rest),
             ..
         },
@@ -15320,13 +15318,10 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     else {
         panic!("each interrupted GET's read cut short stands in the row its flight reserved");
     };
-    assert_eq!(
-        (*read, *of, *high_water, *accepted),
-        (n, tenure, Some(earlier), true)
-    );
+    assert_eq!((*read, *of, *high_water), (n, tenure, Some(earlier)));
     assert!(*label == super::super::first(n), "the object's first label");
     assert_eq!(bytes, &[7, 8]);
-    assert_eq!((*later, *admitted), (Some(tenure), true));
+    assert_eq!(*later, Some(tenure));
     assert_eq!(rest, &[7]);
 }
 
@@ -15473,17 +15468,13 @@ fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_s
                 n: read,
                 tenure: of,
                 high_water,
-                accepted,
                 answer: Answer::Cut(label, bytes),
             },
         ] = &fleet.cells[at].world.events[events..]
         else {
             panic!("the GET added no single read cut short in the row its first byte reserved");
         };
-        assert_eq!(
-            (*read, *of, *high_water, *accepted),
-            (n, tenure, Some(tenure), true)
-        );
+        assert_eq!((*read, *of, *high_water), (n, tenure, Some(tenure)));
         assert!(*label == first(n), "the object's first label");
         assert_eq!(bytes, &whole, "the one fragment the client surfaced");
         let gets = fleet.neighbours[settled..].iter();
@@ -15578,7 +15569,6 @@ fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unser
                 ..
             },
             Event::Read {
-                accepted: true,
                 answer: Answer::Receipt,
                 ..
             },
@@ -15744,7 +15734,6 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
                 &world.events[row],
                 Event::Read {
                     high_water,
-                    accepted: true,
                     answer: Answer::Cut(..),
                     ..
                 } if *high_water == route
@@ -15918,7 +15907,6 @@ fn deposed_reply_behind_a_refused_frame(reply: Reply) -> Judged {
             n: read,
             tenure: of,
             high_water,
-            accepted,
             answer: answer @ (Answer::Cut(_, bytes) | Answer::Hit(_, bytes)),
         }) = fleet.cells[at].world.events.last()
         else {
@@ -15930,8 +15918,8 @@ fn deposed_reply_behind_a_refused_frame(reply: Reply) -> Judged {
             (cut, &whole_bytes)
         );
         assert_eq!(
-            (*read, *of, *high_water, *accepted),
-            (n, tenure, Some(later), true),
+            (*read, *of, *high_water),
+            (n, tenure, Some(later)),
             "the client took the frames of the reply it admitted"
         );
         let gets = fleet.neighbours.iter().rev().take(2);
@@ -16052,7 +16040,6 @@ fn a_background_get_that_drops_behind_an_admitted_start_joins_the_history_at_its
             let Event::Read {
                 tenure: of,
                 high_water,
-                accepted,
                 answer: Answer::Cut(label, bytes),
                 ..
             } = &world.events[row.place]
@@ -16060,7 +16047,7 @@ fn a_background_get_that_drops_behind_an_admitted_start_joins_the_history_at_its
                 panic!("deposed {deposed}: the dropped GET left no read in the row of its START");
             };
             assert!(*label == first(n) && bytes.is_empty());
-            assert_eq!((*of, *high_water, *accepted), (tenure, Some(route), true));
+            assert_eq!((*of, *high_water), (tenure, Some(route)));
             let judged = check_clients(&world.history(None));
             match deposed {
                 false => judged.unwrap_or_else(|verdict| panic!("{verdict:?}")),
@@ -16104,7 +16091,6 @@ fn a_sweep_get_its_owner_answers_missing_counts_a_miss_behind_a_refused_frame_of
             fleet.cells[at].world.events.last(),
             Some(Event::Read {
                 high_water,
-                accepted: true,
                 answer: Answer::Missing,
                 ..
             }) if *high_water == Some(serving.tenure)
@@ -16183,7 +16169,6 @@ fn a_background_get_whose_client_holds_its_outcome_at_the_drop_settles_by_that_o
                 Event::Surfaced,
                 Event::Read {
                     high_water,
-                    accepted: true,
                     answer: Answer::Hit(label, bytes),
                     ..
                 },
