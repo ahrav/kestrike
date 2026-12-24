@@ -909,6 +909,28 @@ fn a_line_clamps_its_bounds_around_its_value_and_prints_each_unit() {
     );
 }
 
+fn composed_workload() -> Workload {
+    let text = std::str::from_utf8(WORKLOAD).expect("the made workload is UTF-8");
+    let seeds = "\"seeds\": [6, 5]";
+    assert_eq!(text.matches(seeds).count(), 1);
+    let member = r#""composition": {"retired_units": 531, "invalidate_share": 0.01, "replace_share": 0.01, "attach_budget_bytes": 536870912}"#;
+    let composed = text.replace(seeds, &format!("{member}, {seeds}"));
+    Workload::read(composed.as_bytes()).expect("the made workload with a composition reads")
+}
+
+fn composed() -> (Workload, Made) {
+    let (plain, composed) = (workload(), composed_workload());
+    let mut made = made();
+    assert_eq!(made.header.matches(plain.sha256()).count(), 1);
+    made.header = made.header.replace(plain.sha256(), composed.sha256());
+    (composed, made)
+}
+
+fn judged(workload: &Workload, made: &Made) -> Result<Verdict, Refusal> {
+    let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+    judge(workload, &samples)
+}
+
 fn first_recovered(made: &Made) -> String {
     let verdict = made.verdict().expect("judged");
     let line = verdict
@@ -1670,17 +1692,14 @@ fn a_hit_behind_an_acknowledged_replace_of_its_key_in_the_restart_is_no_recovere
             r#"MEASURE {{"target": "made.first-recovered-hit", "value": {seconds}, "low": {seconds}, "high": {seconds}}}"#
         )
     };
-    let origin_load = |made: &Made| {
-        let verdict = made.verdict().expect("judged");
-        let line = verdict
-            .lines()
-            .iter()
-            .find(|line| line.name() == "origin-load");
+    let (workload, mut made) = composed();
+    let line = |made: &Made, name: &str| {
+        let verdict = judged(&workload, made).expect("judged");
+        let line = verdict.lines().iter().find(|line| line.name() == name);
         line.expect("the line stands").render("made")
     };
-    let mut made = made();
     let lines = |made: &Made| -> Vec<String> {
-        let verdict = made.verdict().expect("judged");
+        let verdict = judged(&workload, made).expect("judged");
         (verdict.lines().iter().map(|line| line.render("made"))).collect()
     };
     let plain = lines(&made);
@@ -1695,21 +1714,103 @@ fn a_hit_behind_an_acknowledged_replace_of_its_key_in_the_restart_is_no_recovere
         plain,
         "the steady's rows of the two words move no line"
     );
-    let before = origin_load(&made);
-    assert_eq!(first_recovered(&made), expect("0.299950"));
+    let before = line(&made, "origin-load");
+    assert_eq!(line(&made, "first-recovered-hit"), expect("0.299950"));
     for unwritten in ["refused", "error"] {
         made.rows(3)
             .push(row(7_000_100, 7_299_999, "replace", 3, LARGE, unwritten));
-        assert_eq!(first_recovered(&made), expect("0.299950"), "{unwritten}");
+        assert_eq!(
+            line(&made, "first-recovered-hit"),
+            expect("0.299950"),
+            "{unwritten}"
+        );
     }
     made.rows(3)
         .push(row(7_000_100, 7_299_999, "invalidate", 3, LARGE, "acked"));
-    assert_eq!(first_recovered(&made), expect("0.299950"));
+    assert_eq!(line(&made, "first-recovered-hit"), expect("0.299950"));
     made.rows(3)
         .push(row(7_000_100, 7_300_000, "replace", 3, LARGE, "acked"));
-    assert_eq!(first_recovered(&made), expect("0.299950"));
+    assert_eq!(line(&made, "first-recovered-hit"), expect("0.299950"));
     made.rows(3)
         .push(row(7_000_100, 7_299_999, "replace", 3, LARGE, "acked"));
-    assert_eq!(first_recovered(&made), expect("0.399950"));
-    assert_eq!(origin_load(&made), before, "a replace answers no miss");
+    assert_eq!(line(&made, "first-recovered-hit"), expect("0.399950"));
+    assert_eq!(
+        line(&made, "origin-load"),
+        before,
+        "a replace answers no miss"
+    );
+}
+
+#[test]
+fn a_mutation_row_under_a_workload_with_no_composition_is_refused_with_its_line() {
+    for (phase, word) in [(1, "invalidate"), (3, "replace")] {
+        let mut made = made();
+        let at = match phase {
+            1 => row(3_000_100, 3_200_000, word, 900, LARGE, "acked"),
+            _ => row(7_000_100, 7_299_999, word, 3, LARGE, "acked"),
+        };
+        made.rows(phase).push(at.clone());
+        let text = made.text();
+        let line = 1 + text.lines().position(|line| line == at).expect("the row");
+        let refused = made
+            .verdict()
+            .map(drop)
+            .expect_err("a mutation of no composition");
+        let article = match word {
+            "invalidate" => "an invalidate",
+            _ => "a replace",
+        };
+        assert_eq!(
+            refused.to_string(),
+            format!("line {line} holds {article}, and the workload holds no composition")
+        );
+        let (workload, mut composed) = composed();
+        composed.rows(phase).push(at);
+        assert!(judged(&workload, &composed).is_ok(), "{word}");
+    }
+}
+
+#[test]
+fn a_composed_samples_file_of_two_units_gives_no_first_recovered_hit_line_and_says_why() {
+    let (workload, mut made) = composed();
+    let unit = |made: &Made| {
+        let verdict = judged(&workload, made).expect("judged");
+        let stands = verdict
+            .lines()
+            .iter()
+            .any(|line| line.name() == "first-recovered-hit");
+        let noted = verdict
+            .notes()
+            .iter()
+            .any(|note| note.contains("the rows of more than one unit"));
+        (stands, noted)
+    };
+    made.rows(3)
+        .push(row(7_000_100, 7_050_000, "replace", 9, LARGE, "acked"));
+    assert_eq!(unit(&made), (true, false), "one unit keeps its line");
+    let second: Vec<String> = made.phases[0].1.clone();
+    made.rows(0).extend(second);
+    assert_eq!(unit(&made), (false, true), "two units' loads in one file");
+    let origin = |made: &Made| {
+        let verdict = judged(&workload, made).expect("judged");
+        let line = verdict
+            .lines()
+            .iter()
+            .find(|line| line.name() == "origin-load");
+        line.map(|line| line.render("made"))
+    };
+    assert!(origin(&made).is_some(), "origin-load counts fills alone");
+
+    let mut pooled = super::tests::made();
+    let second: Vec<String> = pooled.phases[0].1.clone();
+    pooled.rows(0).extend(second);
+    let verdict = pooled.verdict().expect("judged");
+    let stands = verdict
+        .lines()
+        .iter()
+        .any(|line| line.name() == "first-recovered-hit");
+    assert!(
+        stands,
+        "a file of a workload with no composition keeps its line"
+    );
 }
