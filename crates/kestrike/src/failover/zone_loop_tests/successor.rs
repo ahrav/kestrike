@@ -834,8 +834,8 @@ fn a_live_rival_reserved_behind_the_survey_keeps_the_slot_from_a_silent_standby_
         panic!("{:?}", survey.plan().steps)
     };
     let taken = [successor, silent, record.owner];
-    let hosts = (1..=9).map(crate::failover::sim::host);
-    let rival = hosts.filter(|host| !taken.contains(host)).next().unwrap();
+    let mut hosts = (1..=9).map(crate::failover::sim::host);
+    let rival = hosts.find(|host| !taken.contains(host)).unwrap();
     let mut other = Reconciler::new(super::actuate::reconciler_client(cell.store()));
     let reserved = other.reserve(
         &StandbyGate::qualified(),

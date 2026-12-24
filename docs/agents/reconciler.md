@@ -587,6 +587,16 @@ and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that
 remain cover the enrollments in flight; the service refuses to start otherwise, with
 `zone configuration refused: Calls`.
+Of the `attach_starts_per_window` new attach starts that one
+`attach_window_us` admits (16 in 600 s by default), the shards whose named
+standby or census slot host the loop reads silent take at most half, rounded
+up: such a shard gets a new start only while the window holds fewer starts
+than that of shards the loop still reads silent, the tick's own starts
+counted (`Zone::admit` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`). A shard whose successor
+took the standby role leaves that count, so a zone whose standbys all stop
+keeps the whole window while its successors wait, and the needs of a lost
+host keep the other half beside shards whose successors never wait.
 The service reads the configuration file and the status key file once, at
 its start: a change to either takes effect at the next start. A directory
 change the loop admits applies at the next tick, a shard it adds included,

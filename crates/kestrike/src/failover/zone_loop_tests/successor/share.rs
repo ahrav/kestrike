@@ -2,6 +2,8 @@ use super::*;
 
 const HOSTS: u64 = 12;
 
+type Starts = Vec<(usize, u32)>;
+
 fn zone(shards: u32, per_window: u32) -> Cell {
     let mut config = config_of(shards as usize);
     config.attach_starts_per_window = per_window;
@@ -22,7 +24,7 @@ fn stop_every_wait(cell: &mut Cell, shards: u32) {
     }
 }
 
-fn starts(cell: &mut Cell, ticks: usize) -> Vec<(usize, u32)> {
+fn starts(cell: &mut Cell, ticks: usize) -> Starts {
     let mut seen = Vec::new();
     for at in 0..ticks {
         let (survey, _) = cell.tick();
@@ -32,7 +34,7 @@ fn starts(cell: &mut Cell, ticks: usize) -> Vec<(usize, u32)> {
     seen
 }
 
-fn at_tick(at: usize, shards: std::ops::RangeInclusive<u32>) -> Vec<(usize, u32)> {
+fn at_tick(at: usize, shards: std::ops::RangeInclusive<u32>) -> Starts {
     shards.map(|shard| (at, shard)).collect()
 }
 
@@ -44,7 +46,7 @@ fn a_lone_silent_shard_takes_its_turns_inside_the_share() {
     assert_eq!(turns, [9, 23, 37, 86, 100, 149, 163]);
 }
 
-fn lost_standby_s_start(silent: u32) -> (Vec<(usize, u32)>, Option<(usize, u32)>) {
+fn lost_standby_s_start(silent: u32) -> (Starts, Option<(usize, u32)>) {
     let mut cell = zone(10, 8);
     stop_every_wait(&mut cell, silent);
     let before = starts(&mut cell, 50);
