@@ -330,7 +330,7 @@ const REFUSED: &str = concat!(
 /// The case rejects a runner that opens the function only where its start ends: it probes first, and then holds its host for a refusal that stood ahead of the probe.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
 fn the_runner_refuses_a_function_it_cannot_claim_ahead_of_every_stage() {
