@@ -1093,6 +1093,7 @@ impl<P: Platform> Storage<P> {
                 removed,
             );
             let refused = &self.maintain.refused_commits;
+            report.contended += usize::from(evicted.hand_gate.is_some());
             if !short {
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
@@ -1104,7 +1105,6 @@ impl<P: Platform> Storage<P> {
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
                 report.beyond_allowance = true;
-                report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
                 return;
             }
             if evicted.commit == Some(Commit::History) {
@@ -1114,6 +1114,10 @@ impl<P: Platform> Storage<P> {
                 return;
             }
             if matches!(evicted.commit, Some(Commit::Poisoned | Commit::Corrupt)) {
+                if evicted.hand_gate == Some(GateError::Contended) {
+                    report.more_work = true;
+                    return;
+                }
                 // The hand has passed the refused member. Before SIEVE chooses an
                 // evictable member of a healthy shard, it refuses each member of a
                 // poisoned shard at most once per pass and clears a visited member

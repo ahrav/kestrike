@@ -226,6 +226,7 @@ pub(crate) struct EvictReport {
     /// Members the step priced against the retired allowance behind its
     /// first refused candidate. Each costs one comparison.
     pub priced: usize,
+    pub hand_gate: Option<GateError>,
     /// Units the chosen candidate's extents hold, read under the selection
     /// hold; zero when selection chose none.
     pub units: usize,
@@ -301,21 +302,29 @@ impl<P: Platform> Storage<P> {
             if !admit(tables, budget) {
                 return None;
             }
-            let visits = funded_visits(budget, reserve);
-            let chosen = select_within_allowance(tables, live, visits, &mut report, &mut ahead);
+            let Some(steps) = budget.remaining().checked_sub(reserve) else {
+                report.budget_exhausted = true;
+                return None;
+            };
+            let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
+            let chosen =
+                select_within_allowance(tables, live, visits, spare, &mut report, &mut ahead);
             pay_visits(budget, report.visited);
             let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
             if report.passed_over > 0 {
-                behind_refused = chosen.map(|victim| victim.id.slot().0);
+                behind_refused = chosen.map(|victim| victim.id);
             }
             chosen
         })?;
-        if let Some(slot) = behind_refused
+        if let Some(victim) = behind_refused
             && !matches!(framed.commit, Some(Commit::Evicted { .. }))
-            && let Some(past) = self.hand_past(live, slot, budget)
         {
-            ahead = past;
+            match self.hand_past(live, victim, budget) {
+                Ok(Some(past)) => ahead = past,
+                Ok(None) => {}
+                Err(error) => report.hand_gate = Some(error),
+            }
         }
         self.prefetch_past_hand(live, ahead);
         report.commit = framed.commit;
@@ -399,31 +408,31 @@ impl<P: Platform> Storage<P> {
         Ok(framed)
     }
 
-    /// Makes one nonblocking pool-gate try and, under the gate, one update:
-    /// when `slot` is a member of the queue, the hand moves to `slot`'s
-    /// head-side neighbour, which the call returns. After a successful
-    /// `hand_past`, the next step examines the head-side neighbour of `slot`
-    /// first. Returns `None` with the hand unchanged when the gate is busy or
-    /// poisoned or `slot` has left the queue. The caller's budget holds the
-    /// two steps of the commit bundle's mark try.
-    fn hand_past(&self, live: &Pool, slot: usize, budget: &mut WorkBudget) -> Option<u32> {
+    fn hand_past(
+        &self,
+        live: &Pool,
+        victim: AllocationId,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<u32>, GateError> {
         budget
             .debit(WorkKind::CoordinationAttempt)
             .expect("the commit bundle covered the mark try");
-        let access = try_pool(live).ok()?;
+        let access = try_pool(live)?;
         budget
             .debit(WorkKind::Update)
             .expect("the commit bundle covered the mark try");
         let mut access = access.poison_on_unwind();
         let mut tables = access.tables();
+        let slot = victim.slot().0;
+        let current = tables.owner(slot) == victim;
         let mut queue = tables.queue();
-        let past = queue.is_member(slot).then(|| {
+        let past = (current && queue.is_member(slot)).then(|| {
             let past = live.records()[slot].prev();
             queue.set_hand(past);
             past
         });
         access.release();
-        past
+        Ok(past)
     }
 
     /// Hints the chain summary and both lines of the base bucket
@@ -647,6 +656,7 @@ fn select_within_allowance(
     tables: &mut Tables<'_>,
     live: &Pool,
     visits: usize,
+    spare: usize,
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
@@ -654,16 +664,31 @@ fn select_within_allowance(
     let fits = |units: u32| room.is_some_and(|room| u64::from(units) <= room);
     let chosen = select(tables, live, visits, report, ahead)?;
     let units = tables.held_units(chosen.id.slot().0);
-    report.units = units as usize;
     if fits(units) {
+        report.units = units as usize;
         return Some(chosen);
     }
     let first = chosen.id.slot().0 as u32;
     report.passed_over = 1;
-    let funded = (visits - report.visited) * SELECT_PER_VISIT / (SELECT_PER_VISIT + PRICE);
-    let found = match pass_behind(tables, live, funded, fits, report) {
-        Behind::Unfunded => {
+    let cleared = report.cleared;
+    let behind = if room.is_some_and(|room| room > 0) {
+        let steps = (visits - report.visited) * SELECT_PER_VISIT + spare;
+        pass_behind(
+            tables,
+            live,
+            steps / (SELECT_PER_VISIT + PRICE),
+            fits,
+            report,
+        )
+    } else {
+        Behind::Refused
+    };
+    let found = match behind {
+        Behind::Unfunded(stop) => {
             report.budget_exhausted = true;
+            hint_read(std::ptr::from_ref(&live.records()[stop as usize]).cast());
+            tables.queue().set_hand(stop);
+            *ahead = stop;
             return None;
         }
         Behind::Refused => None,
@@ -673,7 +698,7 @@ fn select_within_allowance(
             Some(victim)
         }
     };
-    report.beyond_allowance = found.is_none();
+    report.beyond_allowance = found.is_none() && report.cleared == cleared;
     tables.queue().set_hand(first);
     *ahead = first;
     found
@@ -685,7 +710,7 @@ const PRICE: usize = 1;
 enum Behind {
     Fits(Victim, u32),
     Refused,
-    Unfunded,
+    Unfunded(u32),
 }
 
 #[inline(never)]
@@ -703,8 +728,7 @@ fn pass_behind(
     let mut found = Behind::Refused;
     while rest > 0 {
         if visited == visits {
-            tables.queue().set_hand(at);
-            found = Behind::Unfunded;
+            found = Behind::Unfunded(at);
             break;
         }
         visited += 1;
@@ -716,32 +740,30 @@ fn pass_behind(
             POLICY_NONE => tables.queue().tail(),
             newer => newer,
         };
-        let decided = visit(current);
-        if let Visit::Kept(kept) = decided {
-            match kept {
-                Kept::Detach => {
-                    tables.queue().detach(slot);
-                    probe::event(Event::Detached { slot });
-                    report.detached_seen += 1;
+        match visit(current) {
+            Visit::Kept(Kept::Detach) => {
+                tables.queue().detach(slot);
+                probe::event(Event::Detached { slot });
+                report.detached_seen += 1;
+            }
+            Visit::Kept(Kept::Retain(Retained::Unpublished)) => report.unpublished += 1,
+            Visit::Kept(Kept::Retain(Retained::Held)) => report.held += 1,
+            Visit::Clear => {
+                report.priced += 1;
+                if fits(tables.held_units(slot)) {
+                    record.ident.fetch_and(!VISITED, Ordering::Relaxed);
+                    report.cleared += 1;
                 }
-                Kept::Retain(Retained::Unpublished) => report.unpublished += 1,
-                Kept::Retain(Retained::Held) => report.held += 1,
             }
-            continue;
-        }
-        report.priced += 1;
-        let units = tables.held_units(slot);
-        match decided {
-            Visit::Candidate(incarnation) if fits(units) => {
-                found = Behind::Fits(Victim::read(live, slot, incarnation), units);
-                break;
+            Visit::Candidate(incarnation) => {
+                report.priced += 1;
+                let units = tables.held_units(slot);
+                if fits(units) {
+                    found = Behind::Fits(Victim::read(live, slot, incarnation), units);
+                    break;
+                }
+                report.passed_over += 1;
             }
-            Visit::Candidate(_) => report.passed_over += 1,
-            _ if fits(units) => {
-                record.ident.fetch_and(!VISITED, Ordering::Relaxed);
-                report.cleared += 1;
-            }
-            _ => {}
         }
     }
     report.visited += visited;

@@ -1961,7 +1961,7 @@ fn a_retired_allowance_of_the_largest_charge_validates_and_one_unit_short_refuse
 }
 
 /// A reservation like [`reserve_big`]'s, cancelled so it retires nothing.
-fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
+pub(super) fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
     storage
         .reserve(Some(4), Some(100), &mut generous())
         .map(|owner| owner.cancel().unwrap())

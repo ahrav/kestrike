@@ -7,15 +7,17 @@ use std::thread::JoinHandle;
 
 use super::allocation::AllocationId;
 use super::attempt_tests::invalidate;
-use super::budget::{BudgetDimension, WorkBudget};
+use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::checkpoint::SuffixLimits;
 use super::config::StorageConfig;
-use super::evict::{Commit, INTERPOSE_BEFORE_COMMIT, OBSERVE_COMMIT, SELECT_MIN};
+use super::evict::{Commit, INTERPOSE_BEFORE_COMMIT, OBSERVE_COMMIT, SELECT_MIN, SELECT_PER_VISIT};
+use super::gate::GateError;
 use super::lookup_tests::{key, lookup, publish, replace};
 use super::maintain::{DomainReport, MaintainReport, MaintainStage, RemovedMember};
-use super::maintain_tests::{behind_wide, fill_big, ready, storage_arena, storage_with};
+use super::maintain_tests::{behind_wide, claim_big, fill_big, ready, storage_arena, storage_with};
 use super::owner::Storage;
 use super::owner_fixture::{PUTS, Shape, sequence_storage_for_puts, sequence_storage_retiring};
+use super::policy_tests::hand;
 use super::publication::FillPublishError;
 use super::publication_tests::{DEADLINE, filled};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
@@ -763,17 +765,6 @@ fn removals(
     (report, removed)
 }
 
-fn claim_a_unit(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
-    storage
-        .reserve(Some(4), Some(100), &mut generous())
-        .map(|owner| owner.cancel().unwrap())
-}
-
-fn hand(storage: &Storage<TestPlatform>) -> u32 {
-    let mut access = storage.live_pool().unwrap().lock().unwrap();
-    access.tables().domain.hand
-}
-
 fn oldest_first(storage: &Storage<TestPlatform>) -> Vec<usize> {
     let mut access = storage.live_pool().unwrap().lock().unwrap();
     let mut tables = access.tables();
@@ -796,7 +787,7 @@ fn one_unit_members_behind_a_wide_member_the_allowance_refuses_are_taken_and_a_f
                 !removed.contains(&wide),
                 "allowance {allowance}: the lease leaves one unit of room, and the wide member holds two"
             );
-            calls.push((report.evicted, claim_a_unit(storage)));
+            calls.push((report.evicted, claim_big(storage)));
         }
         let mut expected = vec![(1, Err(ReserveError::CleanReserve))];
         expected.extend([(1, Ok(())); 3]);
@@ -903,11 +894,10 @@ fn a_search_the_budget_ends_leaves_the_hand_where_it_stopped_and_the_next_step_t
 }
 
 #[test]
-fn a_queue_the_allowance_refuses_whole_costs_each_call_one_pass_and_names_the_allowance() {
+fn a_queue_refused_with_no_room_costs_each_call_one_visit_and_names_the_allowance() {
     let scene = wide_at_the_hand(3, 2);
     let storage = scene.storage;
     let wide = oldest_first(storage)[0];
-    let queue = 1 + scene.members.len();
     for call in 0..3 {
         let report = open(storage, &mut generous());
         assert_eq!(
@@ -920,9 +910,9 @@ fn a_queue_the_allowance_refuses_whole_costs_each_call_one_pass_and_names_the_al
                 report.contended,
                 report.clock_unavailable
             ),
-            (0, queue, true, true, false, 0, false),
-            "call {call}: two retired units of 3 leave no room, and the step visits each of the {queue} \
-             members once: {report:?}"
+            (0, 1, true, true, false, 0, false),
+            "call {call}: two retired units of 3 leave no room, so the step prices its first candidate \
+             alone: {report:?}"
         );
         assert_eq!(hand(storage), wide as u32, "call {call}");
         assert_eq!(
@@ -975,8 +965,14 @@ fn a_commit_a_poisoned_shard_refuses_behind_a_passed_over_member_leaves_the_hand
     });
     let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
     assert_eq!(
-        (step.commit, step.passed_over, step.visited),
-        (Some(Commit::Poisoned), 1, 2),
+        (
+            step.commit,
+            step.passed_over,
+            step.visited,
+            step.beyond_allowance,
+            step.units
+        ),
+        (Some(Commit::Poisoned), 1, 2, false, 1),
         "the step passes the wide member over and its shard refuses the member behind it"
     );
     assert_eq!(
@@ -1013,14 +1009,7 @@ fn a_read_member_the_allowance_refuses_keeps_its_visited_bit_and_one_that_fits_i
         retired_units: 3,
     };
     let two_units = crate::storage::IO_UNIT + 1;
-    let storage: Leaked = Box::leak(Box::new(storage_arena(
-        16,
-        Some(marks),
-        two_units,
-        1,
-        0,
-        40,
-    )));
+    let storage = &storage_arena(16, Some(marks), two_units, 1, 0, 40);
     publish(storage, key(WIDE), u64::MAX, &vec![0; two_units]);
     let second = publish(storage, key(WIDE + 1), u64::MAX, &vec![0; two_units]).slot_index();
     let keys = fill_big(storage);
@@ -1059,4 +1048,203 @@ fn a_read_member_the_allowance_refuses_keeps_its_visited_bit_and_one_that_fits_i
         "the two-unit member the allowance refuses keeps its visited bit through both calls"
     );
     drop(lease);
+}
+
+fn two_unit_members_alone() -> Leased {
+    let marks = VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: 4,
+    };
+    let two_units = crate::storage::IO_UNIT + 1;
+    let storage: Leaked = Box::leak(Box::new(storage_arena(
+        16,
+        Some(marks),
+        two_units,
+        1,
+        0,
+        40,
+    )));
+    let keys: Vec<u8> = (WIDE..WIDE + 7).collect();
+    for &n in &keys {
+        publish(storage, key(n), u64::MAX, &vec![0; two_units]);
+    }
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(keys[6]), RETRIES).unwrap();
+    invalidate(storage, &key(keys[6])).unwrap();
+    Leased {
+        storage,
+        members: keys[..6].to_vec(),
+        leases: vec![lease],
+        reader,
+    }
+}
+
+#[test]
+fn a_queue_of_members_wider_than_the_room_costs_each_call_one_pass_and_names_the_allowance() {
+    let scene = two_unit_members_alone();
+    let storage = scene.storage;
+    let wide = oldest_first(storage)[0];
+    for call in 0..3 {
+        let report = open(storage, &mut generous());
+        assert_eq!(
+            (
+                report.evicted,
+                report.headroom.visited,
+                report.beyond_allowance,
+                report.headroom.done,
+                report.contended
+            ),
+            (0, 6, true, true, 0),
+            "call {call}: two retired units of 4 leave one unit of room, and the step visits each of the \
+             six two-unit members once: {report:?}"
+        );
+        assert_eq!(hand(storage), wide as u32, "call {call}");
+        assert_eq!(report.more_work, call == 0, "call {call}: {report:?}");
+    }
+}
+
+#[test]
+fn a_pass_the_budget_ends_partway_rests_the_hand_on_its_next_member_and_keeps_the_commit_reserve() {
+    let scene = two_unit_members_alone();
+    let storage = scene.storage;
+    let oldest = oldest_first(storage);
+    let bundle = storage.commit_bundle();
+    let mut budget = WorkBudget::new(SELECT_MIN + bundle + 12);
+    let step = storage.evict_step(&mut budget, |_, _| true).unwrap();
+    assert_eq!(
+        (
+            step.visited,
+            step.priced,
+            step.passed_over,
+            step.commit,
+            step.budget_exhausted,
+            step.beyond_allowance,
+            step.units
+        ),
+        (3, 2, 3, None, true, false, 0),
+        "17 steps above the commit bundle fund the first visit of 5 and two priced visits of 6"
+    );
+    assert_eq!(
+        (budget.remaining(), hand(storage)),
+        (bundle, oldest[3] as u32),
+        "the step spent its controls, three visits and two comparisons, and the hand rests on the \
+         fourth member"
+    );
+}
+
+#[test]
+fn a_step_whose_admission_spends_into_the_commit_reserve_selects_nothing_and_reads_the_budget() {
+    let scene = wide_at_the_hand(3, 1);
+    let storage = scene.storage;
+    let bundle = storage.commit_bundle();
+    let before = hand(storage);
+    let mut budget = WorkBudget::new(SELECT_MIN + bundle);
+    let step = storage
+        .evict_step(&mut budget, |_, budget| {
+            budget.debit_n(WorkKind::Comparison, bundle).unwrap();
+            true
+        })
+        .unwrap();
+    assert_eq!(
+        (
+            step.visited,
+            step.commit,
+            step.budget_exhausted,
+            budget.remaining(),
+            hand(storage)
+        ),
+        (0, None, true, SELECT_PER_VISIT, before),
+        "the admission left one visit's steps and no commit bundle"
+    );
+}
+
+#[test]
+fn a_pass_behind_a_refused_candidate_is_funded_from_the_steps_its_first_visit_leaves() {
+    for (extra, taken) in [(5, None), (6, Some(1))] {
+        let scene = wide_at_the_hand(3, 1);
+        let storage = scene.storage;
+        let oldest = oldest_first(storage);
+        let bundle = storage.commit_bundle();
+        let mut budget = WorkBudget::new(SELECT_MIN + bundle + extra);
+        let step = storage.evict_step(&mut budget, |_, _| true).unwrap();
+        let victim = match step.commit {
+            Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
+            _ => None,
+        };
+        assert_eq!(
+            (victim, step.budget_exhausted, step.priced, step.visited),
+            (
+                taken.map(|at: usize| oldest[at]),
+                taken.is_none(),
+                usize::from(taken.is_some()),
+                1 + usize::from(taken.is_some())
+            ),
+            "{extra} steps above the first visit: a priced visit costs 6: {step:?}"
+        );
+        if taken.is_none() {
+            assert_eq!(
+                (budget.remaining(), hand(storage)),
+                (bundle + extra, oldest[1] as u32),
+                "the step spent its controls and one visit, and the hand rests behind the wide member"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pass_that_clears_a_member_that_fits_leaves_work_and_does_not_name_the_allowance() {
+    let mut scene = wide_at_the_hand(3, 1);
+    let storage = scene.storage;
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    for &n in &scene.members {
+        drop(lookup(&mut scene.reader, &key(n), RETRIES).unwrap());
+    }
+    let (report, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        (
+            removed,
+            report.beyond_allowance,
+            report.headroom.done,
+            report.more_work
+        ),
+        (vec![], false, true, true),
+        "every one-unit member was read, so the pass clears their bits and takes none: {report:?}"
+    );
+    let (report, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        removed,
+        vec![fingerprint(storage, scene.members[0])],
+        "the next call takes the oldest member the pass cleared: {report:?}"
+    );
+}
+
+#[test]
+fn a_busy_pool_gate_at_the_hand_s_move_past_a_refused_commit_is_counted_and_leaves_work() {
+    let scene = wide_at_the_hand(3, 1);
+    let storage = scene.storage;
+    let oldest = oldest_first(storage);
+    super::attempt_tests::gate(storage)
+        .try_lock()
+        .unwrap()
+        .poison();
+    for call in 0..2 * oldest.len() + 2 {
+        let holder = super::evict_tests::hold_pool_gate_during_commit(storage);
+        let report = open(storage, &mut generous());
+        super::evict_tests::release_holder(holder);
+        assert_eq!(
+            (report.evicted, report.contended, report.more_work),
+            (0, 2, true),
+            "call {call}: the shard refuses the commit and the busy pool gate refuses the hand's move, so \
+             the same member is the next call's candidate: {report:?}"
+        );
+        assert_eq!(hand(storage), oldest[0] as u32, "call {call}");
+    }
+    let report = open(storage, &mut generous());
+    assert_eq!(
+        (report.evicted, report.contended, hand(storage)),
+        (0, 1, oldest[2] as u32),
+        "with the pool gate free the hand moves past the refused candidate: {report:?}"
+    );
 }
