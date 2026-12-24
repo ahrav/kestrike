@@ -991,7 +991,13 @@ kept the input as a failure and its claim file is missing, and
    dirty checkout does not name its source; report it as such. A record
    without `revision`, `dirty` and `untracked` is a failure that another
    build's run left: read the three from the `build` file of the archive
-   with the recorded digest.
+   with the recorded digest. `input_sha256`, in a record of a failure
+   that kept an input, is the SHA-256 of `failures/ID/input`. Reduce or
+   edit a copy of the input outside the root: while the stored bytes
+   differ from that digest, each repeat of the key keeps its files and
+   is counted nowhere, as
+   [the fuzz root](../../crates/campaign-supervisor/README.md#the-fuzz-root)
+   states.
 2. Rerun the input with the recorded rerun arguments, `rerun_arguments`
    in `record.json`, into a new empty artifact directory, since the
    worker keeps the first failure of a directory. The block runs the
