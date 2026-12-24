@@ -87,8 +87,9 @@
 //!   answers of the GETs one peer may park beside the refusals, replays and
 //!   PUT replies that peer's frames in one receive step can draw
 //!   (`ServeConfig::replies` against `peer_followers`). With joins on,
-//!   start refuses a ring below `peer_followers`
-//!   ([`OwnerError::ParkedAnswers`](super::OwnerError::ParkedAnswers)). That
+//!   start refuses a ring below `peer_followers`, by
+//!   [`OwnerError::ParkedAnswers`](super::OwnerError::ParkedAnswers) where
+//!   no earlier check of its order refuses first. That
 //!   refusal holds the ring's width against the peer's cap and promises no
 //!   more: the ring queues one answer at most for a request, so a ring that
 //!   starts empty has an entry for the answer of each GET of a fixed set
@@ -118,9 +119,14 @@
 //!   ([`ServeCore::poll`](super::ServeCore::poll)), and a ready START or
 //!   ERROR of the peer then takes the peer's pacing token ahead of a queued
 //!   answer. With `p` GETs of one peer
-//!   parked and a pacer that frees `d` of the peer's replies in a resend
-//!   round, an answer with no other reply ahead of it leaves within
-//!   `ceil(p / d)` rounds of the frame that queued it, and the answers a
+//!   parked and `d` of the peer's replies leaving in a resend round, an
+//!   answer with no other reply ahead of it leaves within
+//!   `ceil(p / d)` rounds of the frame that queued it. A reply leaves
+//!   where a poll stages it under the pacer and the shaper and the
+//!   transport takes it; a round in which the transport takes none of the
+//!   peer's replies counts for nothing toward the bound, since a staged
+//!   reply that the transport leaves goes back to its ring with its pacing
+//!   token refunded. The answers a
 //!   ring queues at one time take one pacing token each, at most one for
 //!   each parked GET. A pacer
 //!   that frees no more of the peer's frames in a capped retry wait than
@@ -215,9 +221,10 @@ pub struct FollowConfig {
     /// answers of the GETs one peer may park, one PARKED answer each in a
     /// receive step that starts with the ring empty, beside the refusals,
     /// replays and PUT replies that peer's frames in the step can draw. With
-    /// joins on, start refuses a ring below this cap
-    /// (`OwnerError::ParkedAnswers`), which the answers of that many parked
-    /// GETs alone overfill. The refusal holds also where another bound, the
+    /// joins on, start refuses a ring below this cap, by
+    /// `OwnerError::ParkedAnswers` where no earlier check of its order
+    /// refuses first: the answers of that many parked GETs alone overfill
+    /// such a ring. The refusal holds also where another bound, the
     /// owner's `followers` or the peer's request share, keeps a peer's
     /// parked GETs below this cap. Start checks neither the room for those
     /// other replies, nor the entries that emptied answers keep until the
