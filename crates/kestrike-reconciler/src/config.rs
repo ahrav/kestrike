@@ -46,8 +46,6 @@ pub struct Service {
     pub(crate) status_key: StatusKey,
     /// The validated zone configuration; its `directory` is the fleet directory file's path.
     pub(crate) bounds: ZoneBounds,
-    /// `inputs` pairs each path with its configuration field and a function that maps `file::holder` failures to
-    /// `ConfigError`, starting with the configuration file (`None`).
     pub(crate) inputs: [Input; 3],
 }
 
@@ -64,11 +62,11 @@ impl Service {
         &self.bounds
     }
 
-    /// `outside` rejects an input file in the directory held by `state`.
+    /// `outside` rejects an input file whose path passes an entry of the directory held by `state`.
     pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
         for (field, path, unread) in &self.inputs {
-            let held = file::holder(path).map_err(unread)?;
-            if held.iter().any(|directory| state.holds(*directory)) {
+            let passed = file::passed(path).map_err(unread)?;
+            if passed.iter().any(|directory| state.holds(*directory)) {
                 return Err(ConfigError::InState(*field, self.state.clone()));
             }
         }

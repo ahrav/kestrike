@@ -5,12 +5,13 @@
 //! to its group or to others. The checks read the opened file, the inode whose bytes `read` returns; the
 //! directories above it are the deployment's to protect.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug)]
 pub enum FileError {
@@ -68,15 +69,65 @@ fn trusted(owner: u32, user: u32) -> bool {
     owner == 0 || owner == user
 }
 
-/// `holder` identifies two directories by device and inode number: the parent of `path` as written, and the
-/// parent of the file that `path` resolves to.
-pub(crate) fn holder(path: &Path) -> Result<[(u64, u64); 2], FileError> {
-    let real = std::fs::canonicalize(path).map_err(FileError::Io)?;
-    let parent = |file: &Path| {
-        let meta = std::fs::metadata(file.parent().unwrap_or(file)).map_err(FileError::Io)?;
-        Ok((meta.dev(), meta.ino()))
+/// `passed` applies this limit to the entire path resolution, including nested symbolic links.
+const LINKS_MAX: usize = 40;
+
+enum Step {
+    Root,
+    Up,
+    Name(OsString),
+}
+
+/// `steps` returns the components in reverse, so `Vec::pop` yields them in path order.
+fn steps(path: &Path) -> Vec<Step> {
+    let step = |component| match component {
+        Component::RootDir => Some(Step::Root),
+        Component::ParentDir => Some(Step::Up),
+        Component::Normal(name) => Some(Step::Name(name.to_owned())),
+        Component::CurDir | Component::Prefix(_) => None,
     };
-    Ok([parent(path)?, parent(&real)?])
+    path.components().rev().filter_map(step).collect()
+}
+
+/// `passed` identifies, by device and inode number, each directory in which the resolution of the absolute `path`
+/// looks a name up, including the directories that a symbolic link's target passes.
+///
+/// # Errors
+///
+/// `passed` returns `ELOOP` when resolution encounters a symbolic link after following [`LINKS_MAX`] links.
+pub(crate) fn passed(path: &Path) -> Result<Vec<(u64, u64)>, FileError> {
+    let mut rest = steps(path);
+    let mut at = PathBuf::from("/");
+    let mut passed = Vec::new();
+    let mut links = 0;
+    while let Some(step) = rest.pop() {
+        let name = match step {
+            Step::Root => {
+                at = PathBuf::from("/");
+                continue;
+            }
+            Step::Up => {
+                at.pop();
+                continue;
+            }
+            Step::Name(name) => name,
+        };
+        let held = std::fs::metadata(&at).map_err(FileError::Io)?;
+        passed.push((held.dev(), held.ino()));
+        let entry = at.join(name);
+        let meta = std::fs::symlink_metadata(&entry).map_err(FileError::Io)?;
+        if !meta.is_symlink() {
+            at = entry;
+            continue;
+        }
+        links += 1;
+        if links > LINKS_MAX {
+            return Err(FileError::Io(io::Error::from_raw_os_error(libc::ELOOP)));
+        }
+        let target = std::fs::read_link(&entry).map_err(FileError::Io)?;
+        rest.extend(steps(&target));
+    }
+    Ok(passed)
 }
 
 /// `pin` must be an `O_PATH` descriptor of the calling thread. `/proc/thread-self/fd` names that thread's
