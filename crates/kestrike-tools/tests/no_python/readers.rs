@@ -924,6 +924,74 @@ fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_
     assert_eq!(since("true"), Err(endless));
 }
 
+/// A reply of Git that lost its lines gives a range no verdict. The range here holds two
+/// commits that change a note and the tip, a merge whose second parent brings the file
+/// `a.py`: with Git itself its verdict is the tip's line, written by hand, where a reader
+/// that compares another parent of a merge than its first gives none. Each stand-in is Git
+/// for every question but those its arms name. The first gives the listing of the range
+/// without its last line, at status 0: the range has no verdict, in the line that names the
+/// tip, where a reader that checks each line's form alone judges the two older commits,
+/// which pass. The second gives it without its second line, where a reader that holds the
+/// list's end to the tip and compares no first parent judges the range without that commit.
+/// The third gives an empty listing: Git does not confirm that the base reaches the tip,
+/// where a reader that takes each empty list for such a base judges the tip's tree alone.
+/// The fourth answers that the repository is shallow and names the base, whose header names
+/// a parent, as the commit at which the base's history ends: the oldest commit descends from
+/// it, by Git's own count, and the range has its verdict. With a reply of nothing to that
+/// count the range has none, where a reader that takes such a reply for descent gives the
+/// verdict.
+#[test]
+fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
+    let repo = passing("no-python-range-whole");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit(&[("a.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    let first = repo.commit(&[("notes.txt", "m\n")]);
+    let second = repo.commit(&[("notes.txt", "o\n")]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "side"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let started = Cell::new(0);
+    let since = |arms: &str| {
+        let script = format!("case \"$1 $2\" in\n{arms}\n*) exec git \"$@\";;\nesac");
+        let start = scripted(&repo, &script, &started);
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND })
+    };
+    let named = "a.py: the file's name is a Python file's".to_owned();
+    let clean = |commit: String| (commit, Vec::new());
+    let judged = Ok(vec![
+        clean(first),
+        clean(second),
+        (tip.clone(), vec![named]),
+    ]);
+    assert_eq!(since(""), judged);
+    let cut = format!(
+        "git rev-list --first-parent --parents: the list is no first-parent chain that ends \
+         at {tip}, so the range has no verdict"
+    );
+    let listing = r#""rev-list --first-parent")"#;
+    for lost in ["$d", "2d"] {
+        let arm = format!(r#"{listing} git "$@" | sed '{lost}';;"#);
+        assert_eq!(since(&arm), Err(cut.clone()), "{lost}");
+    }
+    let unconfirmed = format!(
+        "Git lists no commit of the range and does not confirm that the base {base} reaches \
+         {tip}, so the range has no verdict: git merge-base --is-ancestor {tip} {base}: exit \
+         status: 1:"
+    );
+    assert_eq!(since(&format!("{listing} exit 0;;")), Err(unconfirmed));
+    let ends = format!(
+        r#""rev-parse --is-shallow-repository") echo true;;
+"rev-list --max-parents=0") echo {base};;"#
+    );
+    assert_eq!(since(&ends), judged);
+    let uncounted = "git rev-list --count: the reply is no count, so the range has no verdict";
+    assert_eq!(
+        since(&format!("{ends}\n\"rev-list --count\") exit 0;;")),
+        Err(uncounted.to_owned())
+    );
+}
+
 /// One child reads the commits of a shallow base's history that Git gives no parent. The
 /// base here joins two branches of one commit each, and the clone holds the tip at depth
 /// three, so it cuts both branches below their commits and Git names two commits without

@@ -34,6 +34,11 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 
 /// `chain` lists the commits on `head`'s first-parent chain that are unreachable from `base`,
 /// oldest first, each with its first parent's id. `head` and `base` are full object ids.
+/// A list that holds a commit is held whole: it ends at `head`, and the first parent of each
+/// commit behind the oldest is the commit listed ahead of it, the first of the parents that
+/// a merge's line lists. The first parent of the oldest commit stands outside the list and
+/// is compared with nothing. An empty list is returned as it is: [`ranged`] asks Git
+/// whether `base` reaches `head` before it takes the list for that.
 /// `chain` reads the stored header of a commit only where Git lists the commit with no
 /// parent, in the range and, in a shallow repository, in the base's history: it checks the
 /// header of no other commit. Such a commit has no parent where that header is whole and
@@ -47,18 +52,28 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// parent. Where the stored header of one names a parent, the history is cut there, and what
 /// the whole history holds below the cut may no longer be excluded by the base walk. The
 /// range then has a verdict only where its oldest commit descends from each such commit, so
-/// that none of its commits can stand below a cut. `chain` fetches nothing and shortens no
+/// that none of its commits can stand below a cut. Git answers that as a count of the commits
+/// that such a commit reaches and the oldest commit does not: `0` is descent, and a reply of
+/// nothing is no answer. `chain` fetches nothing and shortens no
 /// range. One child gives every such commit of the base's history, each as [`headers`]
 /// keeps it.
+///
+/// Two replies have no mark of their end, and one that is cut at a record's end is read as
+/// whole: the list of the commits at which the base's history ends, here, and the listing of
+/// a tree, which [`read`] takes. `chain` refuses a listing of the range that lost lines, and
+/// claims no guard against a Git that answers falsely.
 ///
 /// # Errors
 ///
 /// `chain` returns the errors of [`output`], an error for a reply line that is not a
-/// commit id followed by parent ids, an error for a commit that the reply lists with no
+/// commit id followed by parent ids, an error for a list that holds a commit and does not
+/// end at `head` or names a commit whose first parent is not the commit listed ahead of it,
+/// an error for a commit that the reply lists with no
 /// parent and whose header names one or is not whole, an error for a reply to the question of
 /// a shallow repository that is neither word, as the reply of a Git that does not know the
 /// question, an error for a shallow history in which Git names no commit without a parent
-/// for the base, and an error for a base whose history is cut where a commit of the range
+/// for the base, an error for a count of another form than digits, and an error for a base
+/// whose history is cut where a commit of the range
 /// may stand below the cut. It returns the errors of [`headers`] as well.
 pub fn chain(
     start: Start<'_>,
@@ -89,6 +104,21 @@ pub fn chain(
         commits.push((
             commit.to_owned(),
             parents.first().map(|id| (*id).to_owned()),
+        ));
+    }
+    // Git lists a first-parent chain, oldest first, so a whole list ends at the head and
+    // each commit behind the oldest names the one ahead of it as its first parent. A reply
+    // that lost its last lines ends below the head, and its commits would be judged without
+    // the newest.
+    let joined = |pair: &[(String, Option<String>)]| pair[1].1.as_ref() == Some(&pair[0].0);
+    let joined = commits.windows(2).all(joined);
+    if commits
+        .last()
+        .is_some_and(|(tip, _)| tip != head || !joined)
+    {
+        return Err(format!(
+            "git rev-list --first-parent --parents: the list is no first-parent chain that \
+             ends at {head}, so the range has no verdict"
         ));
     }
     // A shallow history may be cut on the base's side as well. What stands below a boundary
@@ -149,16 +179,28 @@ pub fn chain(
                 }
             }
         }
+        // The question is asked as a count, which a reply of nothing does not answer: `0`
+        // says that the oldest commit descends from each cut commit.
         let above = format!("^{oldest}");
-        let mut args = vec!["rev-list", "--max-count=1"];
+        let mut args = vec!["rev-list", "--count"];
         args.extend(cut.iter().copied());
         args.push(&above);
-        if !cut.is_empty() && !output(start, &args)?.is_empty() {
-            return Err(format!(
-                "the history of the base {base} is cut in this repository, and the commit \
-                 {oldest} may stand below the cut, so the range has no verdict: fetch the \
-                 base's history and run again"
-            ));
+        if !cut.is_empty() {
+            let reply = output(start, &args)?;
+            let count = reply.strip_suffix(b"\n").unwrap_or(&reply);
+            if count.is_empty() || !count.iter().all(u8::is_ascii_digit) {
+                return Err(
+                    "git rev-list --count: the reply is no count, so the range has no verdict"
+                        .to_owned(),
+                );
+            }
+            if count != b"0" {
+                return Err(format!(
+                    "the history of the base {base} is cut in this repository, and the commit \
+                     {oldest} may stand below the cut, so the range has no verdict: fetch the \
+                     base's history and run again"
+                ));
+            }
         }
     }
     // Git gives no parent for a root commit and for a commit at the boundary of a shallow
@@ -245,8 +287,10 @@ fn kept(held: &Held, spare: &mut usize) -> Result<Kept, String> {
 
 /// `ranged` returns each commit of [`chain`], oldest first, with its faults: the tree's rule
 /// faults, then the lines of [`gained`] against the first parent's list, then one line per
-/// shell path the commit adds relative to its first parent. For an empty chain it returns
-/// `head` with its tree's faults. Each line is charged to `room`, the room of the fault lines
+/// shell path the commit adds relative to its first parent. For an empty chain it asks Git
+/// whether `base` reaches `head`, since a reply that lost every line of a range is empty as
+/// well, and returns `head` with its tree's faults where Git confirms it. Each line is
+/// charged to `room`, the room of the fault lines
 /// that the run holds. `most` is the room of the lists read from port lists for each commit,
 /// which a run sets to the rule's `LISTED`: it holds the rows of the commit's list, the view and
 /// the count of its verdict, the rows of its first parent's list, though an earlier turn read
@@ -257,6 +301,8 @@ fn kept(held: &Held, spare: &mut usize) -> Result<Kept, String> {
 /// # Errors
 ///
 /// `ranged` returns the errors of [`chain`], [`read`], [`compared`], [`rows`] and [`verdict`],
+/// an error for an empty chain where Git fails or does not confirm that `base` reaches
+/// `head`,
 /// and [`full`] where `room` does not hold a line of its own or a commit's room does not hold
 /// its lists. `ranged` requires a port list in
 /// each commit it judges, including `head` when the chain is empty.
@@ -270,6 +316,15 @@ pub fn ranged(
     let commits = chain(start, head, base)?;
     let missing = || format!("the tree holds no port list at {LEFT_PATH}");
     if commits.is_empty() {
+        // The empty list is taken for a base that reaches the head, so Git confirms that it
+        // does: with status 1 it says that the head is no ancestor of the base.
+        output(start, &["merge-base", "--is-ancestor", head, base]).map_err(|error| {
+            format!(
+                "Git lists no commit of the range and does not confirm that the base {base} \
+                 reaches {head}, so the range has no verdict: {}",
+                error.trim_end()
+            )
+        })?;
         let held = read(start, Tree::Commit(head))?;
         let mut spare = most;
         let list = rows(&held, &mut spare)?.ok_or_else(missing)?;
