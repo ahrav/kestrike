@@ -194,12 +194,14 @@ use std::num::NonZeroU32;
 use sha2::{Digest, Sha256};
 
 use crate::failover::attachments::InstanceId;
-use crate::failover::records::{ATTEMPTS_MAX, Host, ShardRecord, VolumeId, VolumeState};
+use crate::failover::records::{
+    ATTEMPTS_MAX, Host, SHARD_VERSION, SINGLE_REACH_VERSION, ShardRecord, VolumeId, VolumeState,
+};
 use crate::failover::report::status::positions;
 use crate::failover::report::{
     Exit, ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry,
 };
-use crate::failover::rollout::formats::{FormatSet, compatible};
+use crate::failover::rollout::formats::{Family, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
     standby_of, target,
@@ -542,7 +544,8 @@ pub enum Reason {
     Unknown,
     /// A reported digest has no format set in the release.
     Digest,
-    /// A reported build or the target fails to read a format version the other writes.
+    /// A reported build or the target fails to read a format version the other writes. An owned shard's stored
+    /// record version falls outside the write range of the restart target or of the shard's named standby build.
     Incompatible,
     /// A shard of a watched action reports a refused or held restart, a hold or a retirement request. The gate
     /// watches each unreleased action, and each restart of the installed release from its basic evidence to its full
@@ -1088,7 +1091,7 @@ impl Admitted {
     /// which it then keeps. Verification ends grading for a transfer, even when `full` is false. A row that stays
     /// unverified takes `observation.now_us` as its resume time when it holds none and the observation shows it
     /// resumed in place.
-    fn read(&self, observation: &Observation<'_>, bounds: &Bounds) -> Self {
+    fn read(&self, observation: &Observation<'_>, bounds: &Bounds, backed: bool) -> Self {
         let mut row = self.clone();
         let restart = target(&row.action).is_none();
         let settled = match row.progress {
@@ -1105,6 +1108,7 @@ impl Admitted {
         };
         if let Grade::Healthy { full } = graded
             && (restart || row.latched == Latched::Both)
+            && backed
         {
             let kept = row.progress == Progress::Verified { full: true };
             row.progress = Progress::Verified { full: full || kept };
@@ -1950,6 +1954,25 @@ impl Gate {
         (self.bound()).is_some_and(|held| held.id == release && held.target != digest)
     }
 
+    pub fn unwritten(&self, action: &Action, observation: &Observation<'_>) -> Option<Shard> {
+        let ActionKind::Restart { release, digest } = action.kind else {
+            return None;
+        };
+        let held = self.bound().filter(|held| held.id == release);
+        let host = action.host;
+        let running = (observation.report(host)).and_then(|report| report.host.build.digest);
+        let parked = |record: &&ShardRecord| match record.owner == host {
+            true => !writes(held, Some(digest), record),
+            false => {
+                record.standby == Some(host)
+                    && writes(held, running, record)
+                    && !writes(held, Some(digest), record)
+            }
+        };
+        let parked = observation.records().find(parked)?;
+        Some(parked.shard)
+    }
+
     /// The unreleased actions, oldest first.
     pub fn unreleased(&self) -> impl Iterator<Item = &Action> {
         (self.actions.iter())
@@ -2466,18 +2489,22 @@ impl Gate {
     /// evidence of restarts alone. A transfer verifies on a healthy grade only once both of its latched facts hold
     /// ([`Latched`]), whichever ticks read them.
     fn grade_all(&mut self, observation: &Observation<'_>) {
+        let held = self.bound();
+        let backed: Vec<bool> = (self.actions.iter())
+            .map(|admitted| standby_writes(&admitted.action, observation, held))
+            .collect();
         let mut verified = Vec::new();
-        for admitted in &mut self.actions {
+        for (admitted, backed) in self.actions.iter_mut().zip(backed) {
             let ended = self.began.ended.contains(&admitted.action.id.bytes());
             if ended && target(&admitted.action).is_some() {
                 let mut standing = admitted.clone();
                 standing.progress = Progress::Unverified;
-                let read = standing.read(observation, &self.bounds);
+                let read = standing.read(observation, &self.bounds, backed);
                 if matches!(read.progress, Progress::Verified { .. }) {
                     verified.push(read.action);
                 }
             }
-            let read = admitted.read(observation, &self.bounds);
+            let read = admitted.read(observation, &self.bounds, backed);
             let released = admitted.progress == Progress::Unverified
                 && matches!(read.progress, Progress::Verified { .. });
             if released && target(&read.action).is_some() {
@@ -3150,8 +3177,17 @@ impl Gate {
         // The move takes the host down as a restart of the gate does, so each owner the host stands by for passes
         // the check that restart's admission runs for it.
         let guarded = (observation.records()).filter(|record| record.standby == Some(host));
+        let held = self.bound();
+        let running = fact.report.and_then(|report| report.host.build.digest);
         for record in guarded {
             owner_ready(record, observation)?;
+            let leaves = held.is_some_and(|held| {
+                writes(Some(held), running, record)
+                    && !writes(Some(held), Some(held.target), record)
+            });
+            if leaves {
+                return Err(Reason::Incompatible);
+            }
         }
         Ok(())
     }
@@ -3480,7 +3516,10 @@ impl Gate {
     }
 
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
-        let read = |row: &Admitted| row.read(observation, &self.bounds) == *row;
+        let read = |row: &Admitted| {
+            let backed = standby_writes(&row.action, observation, self.bound());
+            row.read(observation, &self.bounds, backed) == *row
+        };
         if self.omitted.is_empty() && self.actions.iter().all(read) {
             return Cow::Borrowed(self);
         }
@@ -4172,10 +4211,13 @@ impl Gate {
         if !entry.is_some_and(usable) {
             return Err(Reason::OwnerNotServing);
         }
+        if self.unwritten(action, observation).is_some() {
+            return Err(Reason::Incompatible);
+        }
         for fact in &observation.shards {
             let Some(record) = fact.record else { continue };
             if record.owner == host {
-                standby_ready(fact, record, own, observation)?;
+                standby_ready(fact, record, own, (observation, self.bound()))?;
             }
             if record.standby == Some(host) {
                 owner_ready(record, observation)?;
@@ -4287,15 +4329,18 @@ fn standby_ready(
     fact: &ShardFact<'_>,
     record: &ShardRecord,
     own: Placement,
-    observation: &Observation<'_>,
+    (observation, release): (&Observation<'_>, Option<&Release>),
 ) -> Result<(), Reason> {
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::StandbyUnchecked, || {
-        standby_ready(fact, record, own, observation).is_err()
+        standby_ready(fact, record, own, (observation, release)).is_err()
     }) {
         return Ok(());
     }
     let (standby, report) = standby_of(fact, record, observation)?;
+    if !writes(release, report.host.build.digest, record) {
+        return Err(Reason::Incompatible);
+    }
     let room = match report.host.headroom.recovery {
         Gauge::Known { used, limit } => used < limit.get(),
         Gauge::Unavailable => false,
@@ -4308,6 +4353,29 @@ fn standby_ready(
         return Err(Reason::Placement);
     }
     Ok(())
+}
+
+/// Whether the write range of `digest`'s build holds `record`'s stored version. A digest `release` leaves unlisted
+/// uses the inclusive write range `SHARD_VERSION..=SINGLE_REACH_VERSION`.
+fn writes(release: Option<&Release>, digest: Option<[u8; 32]>, record: &ShardRecord) -> bool {
+    let listed = release.zip(digest.as_ref());
+    let listed = listed.and_then(|(release, digest)| release.formats(digest));
+    let narrow = (SHARD_VERSION.into(), SINGLE_REACH_VERSION.into());
+    let (low, high) = listed.map_or(narrow, |set| set.versions(Family::ShardRecord).writes);
+    (low..=high).contains(&u32::from(record.version()))
+}
+
+fn standby_writes(
+    action: &Action,
+    observation: &Observation<'_>,
+    release: Option<&Release>,
+) -> bool {
+    let fact = observation.shard(action.shard.0);
+    let record = fact.and_then(|fact| fact.record);
+    fact.zip(record).is_some_and(|(fact, record)| {
+        standby_of(fact, record, observation)
+            .is_ok_and(|(_, report)| writes(release, report.host.build.digest, record))
+    })
 }
 
 fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<(), Reason> {

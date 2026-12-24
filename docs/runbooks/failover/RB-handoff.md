@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -235,7 +235,7 @@
   each of which refuses every handoff ([RB-wave](RB-wave.md) step 4 states the four causes). Record the decision, release
   `{directory_lock}`, read the reports and the attachment listings and escalate as [RB-wave](RB-wave.md) step 4
   states for `inventory`, and once the directory lists the shard again or a fresh report reads the volume
-  retired or deleted, or that step's two reads show the end of the
+  retired or deleted and no fresh report lists that volume in a state that may hold a role, or that step's two reads show the end of the
   attachment of the owner host and of the target, start again at step 1, under a fresh lock and read, while the
   escalation stands as that step states. An entry that only leaves the reports ends no naming, and the gate
   refuses the handoff again. The retired or deleted reading has one exception: where the gate holds an unreleased action bound to that volume on the omitted shard and no fresh report lists that shard's volume in a state that may hold a role, the reading ends the name and starts the third cause's refusal of every handoff and restart of the zone ([RB-wave](RB-wave.md) step 4), so start again only once that cause has ended. A fresh entry that may hold a role keeps the pair named, and the named-volume checks still decide the handoff. The admitted target reads `draining`
@@ -422,6 +422,20 @@
   another `(g, E)` or another standby goes to
   [RB-wave](RB-wave.md) step 4's `moved`; a change of another field moves nothing, and a record that cannot be
   read is no proof of a move.
+  RB-wave step 4 takes that referral only where the published `gate` pair reads `Held` with `moved`: its
+  Precondition asks `gate.state` `Held`, and its `moved` input and RB-wave step 7's proof 2 ask that reason. A
+  latched halt and a zone input are read ahead of every retry, and of several resumed actions the pair reads
+  the refusal of the first in admission order (`Gate::advance`), so the pair can read `Halted`, `Held` with
+  another reason, `Verifying` or `Admitting` while the record stands changed. Under `Halted` or such a `Held`
+  follow the step the pair names, RB-wave step 5 for the
+  halt or step 4 under the hold's own reason; under `Verifying` or `Admitting` follow no other step. In each
+  case keep this step's record open: the action stays unreleased and
+  keeps its handoff slot, so send no new `Handoff` and no `Abandon`, and read the pair and the shard record
+  again on each tick. The wait ends when the pair reads `Held` with `moved`, which RB-wave step 4 then takes,
+  or when a shard-record read names step 2's owner, `(g, E)` and standby again, which returns the retry to this
+  step's wait. Where neither shows within `{wave_hold_alarm_us}` of the read that found the record changed,
+  escalate to `{escalation_owner}` with both shard-record reads, the owner's `resumed-<reason>` entry and the
+  pair as read, and keep reading.
   Where the record stands as admitted and both reads hold: the action stays unreleased and
   the gate checks its retry again on each tick on which it reaches the retry, no new `Handoff` is sent, the
   retry's id below applies once the
