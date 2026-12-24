@@ -753,10 +753,15 @@ runner_variable() {
   local host upper
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  case $host in
+    *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*)
+      fail "rustc +$STABLE -vV names a host target of another form than lowercase letters, digits, \`_\` and \`-\`: $(printf '%q' "$host")"
+      ;;
+  esac
   BUILT=target/tools/$host/debug/kestrike-tools
   # Cargo reads the runner from a variable named in ASCII capitals, and `${host^^}` follows the caller's locale,
   # so the case change runs in the C locale.
-  upper=$(LC_ALL=C; printf '%s' "${host^^}")
+  upper=$(unset LC_ALL && LC_ALL=C && printf '%s' "${host^^}")
   [ -n "$upper" ] || fail "the host target $host has no upper-case form in the C locale, so Cargo's runner variable has no name"
   RUNNER=CARGO_TARGET_${upper//-/_}_RUNNER
 }

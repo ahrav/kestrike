@@ -1299,6 +1299,21 @@ fn the_runner_variable_holds_ascii_capitals_under_a_turkish_locale_and_an_empty_
             ""
         )
     );
+    let attributed = format!(
+        "declare -l LC_ALL\ndeclare -p LC_ALL\n{function}runner_variable\necho \"$RUNNER\"\n"
+    );
+    let mut attributed = bash(&lane, &attributed);
+    attributed.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(attributed);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "declare -xl LC_ALL=\"tr_TR.UTF-8\"\nCARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        ),
+        "a lowercase attribute on LC_ALL"
+    );
     let emptied =
         format!("{function}printf() {{ :; }}\nrunner_variable\necho \"reached $RUNNER\"\n");
     let ran = lane.run(bash(&lane, &emptied));
@@ -1333,6 +1348,10 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
     let lane = Lane::new();
     made(&lane.path("evidence"));
     let no_host = regex::escape("rustc +1.99.0 -vV names no host target\n");
+    let other = "rustc +1.99.0 -vV names a host target of another form than lowercase letters, \
+                 digits, `_` and `-`: ";
+    let two = regex::escape(&format!("{other}$'a-b\\nc-d'\n"));
+    let slash = regex::escape(&format!("{other}a/b\n"));
     let command = r#"rust-lane\.sh failed at line \d+: host=\$\(rustc "\+\$STABLE" -vV \| sed -n 's/\^host: //p'\)\n"#;
     for (case, stand_in, reason, once) in [
         (
@@ -1342,6 +1361,18 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
             true,
         ),
         ("rustc fails", "exit 1", command, false),
+        (
+            "two host lines",
+            "echo 'host: a-b'; echo 'host: c-d'",
+            two.as_str(),
+            true,
+        ),
+        (
+            "a host with a slash",
+            "echo 'host: a/b'",
+            slash.as_str(),
+            true,
+        ),
     ] {
         let rustc = lane.bin().join("rustc");
         fs::remove_file(&rustc).expect("the lane's rustc is removed");
