@@ -1155,8 +1155,7 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 }
 
 /// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel
-/// queues `IN_OPEN` for data opens of the watched inode, for reading or writing; an `O_PATH` pin only takes a
-/// reference to the inode.
+/// queues `IN_OPEN` when a process opens the watched inode for reading or writing.
 ///
 /// # Panics
 ///
