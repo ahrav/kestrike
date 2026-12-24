@@ -1035,26 +1035,31 @@ pub(crate) fn admitted_by(
 
 /// `retired` removes what an earlier run left in the state directory: the entries at the two names of this
 /// process that a removal takes the record's and the samples' entries aside to ([`state::aside_name`]), the
-/// stop mark of an earlier boot, where one stands, and the entries at the record's and the samples' names. A
-/// file at a name aside was taken from one of the two names by an earlier process of this number, and it
-/// would refuse this run's own removals, those of the seal of a run that `retired` refuses among them. So
-/// `retired` takes the two names aside first, ahead of every check that can refuse at another name: it checks
-/// the type of both, returns an error that names the first that is no regular file, with nothing removed, and
-/// removes both. It then reads the stop mark and checks the type of every other name, returns an error that
-/// names the first entry that is no regular file, with none of those removed, and removes them in that
-/// order. It returns at the first removal that fails. The caller holds the owner lock.
+/// stop mark of an earlier boot, where one stands, and the entries at the record's and the samples' names. An
+/// earlier process of this number that stopped inside a removal left at a name aside the entry it took from
+/// one of the two names, a symbolic link itself where one stood there, and that entry would refuse this run's
+/// own removals, those of the seal of a run that `retired` refuses among them. So `retired` takes the two names
+/// aside first, ahead of every check that can refuse at another name: it checks the type of both, returns an
+/// error that names the first that holds a directory, which no unlink removes, with nothing removed, and
+/// removes every other entry at the two, a symbolic link itself and not the file it names. It then reads the
+/// stop mark and checks the type of every other name, returns an error that names the first entry that is no
+/// regular file, with none of those removed, and removes them in that order. It returns at the first removal
+/// that fails. The caller holds the owner lock.
 pub(crate) fn retired(state: &Path, boot: &str) -> Result<(), String> {
-    let regular = |name: &&str| match fs::symlink_metadata(state.join(name)) {
-        Ok(meta) if meta.is_file() => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(format!("{name}: no regular file")),
-        Err(error) => Err(format!("{name}: {:?}", error.kind())),
+    let of_type = |admits: fn(&fs::Metadata) -> bool| {
+        move |name: &&str| match fs::symlink_metadata(state.join(name)) {
+            Ok(meta) if admits(&meta) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Ok(_) => Err(format!("{name}: no regular file")),
+            Err(error) => Err(format!("{name}: {:?}", error.kind())),
+        }
     };
+    let regular = of_type(fs::Metadata::is_file);
     let failed = |name: &str, error: io::Error| format!("{name}: {:?}", error.kind());
     let removed = |name: &&str| state::remove(state, name).map_err(|error| failed(name, error));
     let asides = [super::record::RECORD, super::record::SAMPLES].map(state::aside_name);
     let asides = asides.each_ref().map(String::as_str);
-    asides.iter().try_for_each(regular)?;
+    asides.iter().try_for_each(of_type(|meta| !meta.is_dir()))?;
     asides.iter().try_for_each(removed)?;
     let names = [super::record::RECORD, super::record::SAMPLES];
     let stale = stale_mark(state, boot)?.then_some(UNSTOPPED);

@@ -3475,7 +3475,8 @@ fn a_file_at_this_process_s_aside_names_is_removed_ahead_of_the_run_and_the_seal
 /// The seal's two publications then fail at their writes, and its retirement removes the earlier record by
 /// the identity of its look: no record of exit 0 stands beside the end of exit 1. A directory at an aside
 /// name refuses the sweep with the error that names it and with nothing removed, a file at the other aside
-/// name included.
+/// name included. The read of the stop mark stands behind the two names as well: a stop mark of this boot
+/// refuses the sweep, and a file at an aside name is gone behind that refusal.
 #[test]
 fn a_sweep_refused_at_another_name_removes_this_process_s_aside_names_and_the_seal_retires_the_record()
  {
@@ -3529,6 +3530,78 @@ fn a_sweep_refused_at_another_name_removes_this_process_s_aside_names_and_the_se
     let mut stand = vec![asides[0].as_str(), asides[1].as_str(), "cell-record"];
     stand.sort_unstable();
     assert_eq!(entries(dir), stand, "nothing is removed behind the refusal");
+
+    std::fs::remove_dir(dir.join(&asides[1])).unwrap();
+    mark(dir, later).unwrap();
+    assert_eq!(
+        retired(dir, later),
+        Err(
+            "a driver's stop was unproven in this boot: reboot the host before the next bind"
+                .to_owned()
+        ),
+        "a stop mark of this boot refuses the sweep"
+    );
+    assert_eq!(
+        entries(dir),
+        ["cell-record", "cell-unstopped"],
+        "the aside file is gone behind the stop mark's refusal, and the record and the mark stand"
+    );
+}
+
+/// A removal can leave a symbolic link at an aside name: the seal's look holds a link itself, and its removal
+/// takes the link through the aside name, where it stays when the process stops there. The sweep removes
+/// every entry but a directory at this process's two aside names, a link itself and not the file it names. A
+/// link to a file outside the state directory stands at the record's aside name, a directory at the samples'
+/// name and an earlier run's record of exit 0 at the record's name. `retired` returns the error that names
+/// the samples' name, the link is gone and its target keeps its bytes. The seal's two publications then fail
+/// at their writes, and its retirement removes the earlier record by the identity of its look: no record of
+/// exit 0 stands beside the end of exit 1.
+#[test]
+fn a_link_at_this_process_s_aside_name_is_removed_by_a_refused_sweep_and_the_seal_retires_the_record()
+ {
+    use super::binding::{RecordStep, Scripted};
+    let later = "7a3b0c2d-0000-4000-8000-000000000002";
+    let (held, outside) = (Scratch::new(), Scratch::new());
+    let dir = held.path();
+    let target = outside.path().join("target");
+    std::fs::write(&target, "a file outside the state directory\n").unwrap();
+    symlink(&target, dir.join(state::aside_name(RECORD))).unwrap();
+    std::fs::create_dir(dir.join("cell-samples")).unwrap();
+    state::publish(&held.anchored(), RECORD, b"{\"exit\":0}\n").unwrap();
+    assert_eq!(
+        retired(dir, later),
+        Err("cell-samples: no regular file".to_owned()),
+        "the sweep refuses at the samples' name"
+    );
+    assert_eq!(
+        entries(dir),
+        ["cell-record", "cell-samples"],
+        "the link is gone, and the entries at the other names stand"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "a file outside the state directory\n",
+        "the link's target keeps its bytes"
+    );
+    let end = passing_end(&Scratch::new());
+    let unwritten = (RecordStep::Write, Scripted::Errno(libc::EIO));
+    let outcomes = vec![unwritten, unwritten];
+    let (refused, reached) = sealed_under(dir, end, outcomes, Box::new(|_| {}));
+    assert_eq!(
+        (publications(&reached), refused.exit),
+        (2, 1),
+        "two publications, and the end reads exit 1"
+    );
+    assert_failure_record(&refused);
+    assert!(
+        !reached.contains(&RecordStep::Rename),
+        "premise: both publications failed ahead of their renames: {reached:?}"
+    );
+    assert_eq!(
+        entries(dir),
+        ["cell-samples"],
+        "no record of exit 0 stands at the record's name"
+    );
 }
 
 #[test]
