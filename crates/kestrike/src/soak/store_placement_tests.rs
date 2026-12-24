@@ -249,3 +249,44 @@ fn a_marked_log_whose_read_returns_not_found_keeps_its_marks_at_a_first_run() {
         "the log loads its marks once the read succeeds"
     );
 }
+
+#[test]
+fn an_undecodable_shard_record_beside_a_watermark_whose_read_returns_eio_answers_other() {
+    let root = state("log-eio");
+    let directory = root.join("store");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let marks = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let path = directory.join("watermark");
+    staged(&path, marks);
+    staged(&directory.join("shard-1"), b"no whole record");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
+    let loaded = seeded(&store).map(|_| "seeded").map_err(class);
+    crate::storage::store::READ_ERRNO.set(Some(libc::EIO));
+    let failed = seeded(&store).map(|_| "seeded").map_err(class);
+    let consumed = crate::storage::store::READ_ERRNO.take().is_none();
+    let kept = fs::read(&path).unwrap();
+    drop(store);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(
+        consumed,
+        "premise: the open's load of the log met the failed read"
+    );
+    assert_eq!(
+        loaded,
+        Err((
+            "records",
+            format!("soak store: invalid data; {UNREAD_RECORD}")
+        )),
+        "control: beside a log that loads, the shard record's own refusal"
+    );
+    assert_eq!(
+        failed,
+        Err((
+            "other",
+            "soak watermark: Input/output error (os error 5)".to_owned()
+        )),
+        "beside a log whose read returns `EIO`"
+    );
+    assert!(kept == marks, "the log keeps its bytes");
+}

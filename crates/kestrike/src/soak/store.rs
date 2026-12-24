@@ -1409,13 +1409,9 @@ fn first_run(store: &LocalStore, log: &mut impl WatermarkLog) -> Result<bool, Un
     let first = match store.load(&Key::Shard(shard)) {
         Ok(item) => item.is_none(),
         Err(error) => {
-            // `UnreadLog` takes precedence over the shard error so the diagnostic directs the operator to run the
-            // binary that wrote the log.
-            let unread =
-                |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
-            return Err(match log.load() {
-                Err(logged) if logged.get_ref().is_some_and(unread) => unopened(logged),
-                _ => Unopened::unread(&error),
+            return Err(match log.load().map_err(unopened) {
+                Err(logged @ Unopened::Other(_)) => logged,
+                Ok(_) | Err(Unopened::Records(_)) => Unopened::unread(&error),
             });
         }
     };
