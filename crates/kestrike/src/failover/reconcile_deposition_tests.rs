@@ -1619,63 +1619,107 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
 }
 
 #[test]
-fn a_gone_entry_between_its_host_s_ended_entry_and_its_mark_is_no_shed_candidate() {
+fn a_gone_entry_behind_an_older_entry_of_its_host_is_no_shed_candidate() {
+    use crate::failover::reconcile::admits;
     use crate::failover::standbys::Closed;
-    use EventKind::{Detach, Ended, Gone};
+    use EventKind::{Attach, Detach, Ended, Gone};
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
-    let older = instance_of(b_host());
-    let front = [
-        event(Ended, b_host(), Some(older)),
-        event(Gone, b_host(), Some(instance_of(d_host()))),
-        event(Detach, b_host(), None),
-    ];
-    let other = Host::new(shard_record().owner.get() + GENERATED).unwrap();
-    let gone_other = event(Gone, other, Some(instance_of(other)));
-    let rows: [(&str, Events<'_>, Option<Closed>); 2] = [
-        ("the only gone entry", &[], Some(Closed::EntryCap)),
+    let (older, newer) = (instance_of(b_host()), instance_of(d_host()));
+    let own = |kind, instance| event(kind, b_host(), instance);
+    let (gone, mark_b) = (own(Gone, Some(newer)), own(Detach, None));
+    let between = event(Detach, d_host(), None);
+    let fronts: [(&str, Events<'_>, bool); 6] = [
         (
-            "another gone entry leaves in its place",
-            &[gone_other],
-            None,
+            "an unbound ended entry, the gone entry and a mark",
+            &[own(Ended, None), gone, mark_b],
+            false,
+        ),
+        (
+            "a pinned ended entry and the gone entry as the last event",
+            &[own(Ended, Some(older)), gone],
+            true,
+        ),
+        (
+            "an unbound attach, the gone entry and a detach",
+            &[own(Attach, None), gone, mark_b],
+            false,
+        ),
+        (
+            "an unbound attach behind its detach, the gone entry and a mark",
+            &[own(Attach, None), mark_b, gone, mark_b],
+            false,
+        ),
+        (
+            "a pinned ended entry, the gone entry and a mark",
+            &[own(Ended, Some(older)), gone, mark_b],
+            true,
+        ),
+        (
+            "a pinned ended entry, the gone entry and a mark, each behind another host's event",
+            &[own(Ended, Some(older)), between, gone, between, mark_b],
+            true,
         ),
     ];
-    for (row, behind, closed) in rows {
-        let store = capped(&front, behind, 16, true);
-        let pinned = RecordedPair {
-            host: b_host(),
-            pair: b_pair(),
-            attach: 0,
+    let other = Host::new(shard_record().owner.get() + GENERATED).unwrap();
+    let second = [
+        event(Gone, other, Some(instance_of(other))),
+        event(Detach, other, None),
+    ];
+    let peers = [row(b_host(), newer)];
+    let pinned = RecordedPair {
+        host: b_host(),
+        pair: b_pair(),
+        attach: 0,
+    };
+    for (row, front, pins) in fronts {
+        let at = front.iter().position(|entry| entry.kind == Gone).unwrap();
+        let shown = match pins {
+            true => rows_of(&[older, instance_of(c_host())]),
+            false => rows_of(&[instance_of(c_host())]),
         };
-        rewrite_volume(&store, |volume| volume.pairs.push(pinned));
-        let before = volume_now(&store);
-        assert_eq!(
-            VolumeRecord::decode(&before.encode()),
-            Ok(before.clone()),
-            "{row}"
-        );
-        let fenced = |held: &VolumeRecord| (held.deposed(b_host()), held.preemptable(&pinned));
-        assert_eq!(fenced(&before), (None, false), "{row}");
-        let mut steps = steps(&store);
-        let witness = witness(&mut steps, &store).unwrap();
-        let (written, at) = (commits(&store), version(&store));
-        let shown = rows_of(&[older, instance_of(c_host())]);
-        let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &shown)], SETTLE);
-        let after = volume_now(&store);
-        assert_eq!(fenced(&after), (None, false), "{row}: {after:?}");
-        assert_eq!(after.events[..3], before.events[..3], "{row}");
-        match closed {
-            None => {
-                assert_eq!((wrote, marked(&store)), (Ok(()), true), "{row}");
-                assert!(after.latest(other).is_none(), "{row}: {after:?}");
+        for behind in [&[][..], &second] {
+            let store = capped(front, behind, 16, true);
+            if pins {
+                rewrite_volume(&store, |volume| volume.pairs.push(pinned));
             }
-            Some(_) => {
+            let before = volume_now(&store);
+            let decoded = VolumeRecord::decode(&before.encode());
+            assert_eq!(decoded.as_ref(), Ok(&before), "{row}");
+            let read = |held: &VolumeRecord| {
+                assert!(!held.bound_by_lookup(b_host()), "{row}: {held:?}");
+                assert!(!admits(held, &peers, newer), "{row}: {held:?}");
+                let entry = held.latest_entry(b_host()).map(|(seq, _)| seq);
+                assert_eq!(entry, Some(at as u32), "{row}: {held:?}");
+                let fenced = (held.deposed(b_host()), held.preemptable(&pinned));
+                assert_eq!(fenced, (None, false), "{row}: {held:?}");
+            };
+            read(&before);
+            let leaves = (!behind.is_empty()).then_some(front.len() + 2);
+            let candidates: Vec<usize> = before.removable_gone(c_host()).collect();
+            assert_eq!(candidates, Vec::from_iter(leaves), "{row}");
+            let own: Vec<usize> = before.removable_gone(b_host()).collect();
+            assert_eq!(own, Vec::from_iter([at].into_iter().chain(leaves)), "{row}");
+            let closed = leaves.is_none().then_some(Closed::EntryCap);
+            let third = Host::new(other.get() + 1).unwrap();
+            assert_eq!(Closed::of(&before, third, &bounds), closed, "{row}");
+
+            let mut steps = steps(&store);
+            let witness = witness(&mut steps, &store).unwrap();
+            let [volume, shard] = commits(&store);
+            let listings = [(15, &shown[..]), (20, &shown[..])];
+            let wrote = mark_with(&mut steps, &witness, &peers, listings, SETTLE);
+            let after = volume_now(&store);
+            read(&after);
+            assert_eq!(after.events[..front.len()], before.events[..front.len()]);
+            let Some(left) = leaves else {
                 assert_eq!(wrote, Err(ReconcileError::Conflict), "{row}");
-                assert_eq!((commits(&store), version(&store)), (written, at), "{row}");
-                assert_eq!(after, before, "{row}: a write");
-            }
+                assert_eq!((commits(&store), after), ([volume, shard], before), "{row}");
+                continue;
+            };
+            assert_eq!((wrote, marked(&store)), (Ok(()), true), "{row}");
+            assert_eq!(commits(&store), [volume + 1, shard], "{row}");
+            assert_eq!(after.event(left as u32), None, "{row}: {after:?}");
+            assert_eq!(after.events.len(), before.events.len(), "{row}");
         }
-        let candidates: Vec<usize> = before.removable_gone(other).collect();
-        assert!(!candidates.contains(&1), "{row}: {candidates:?}");
-        assert_eq!(Closed::of(&before, other, &bounds), closed, "{row}");
     }
 }

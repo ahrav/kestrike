@@ -2000,7 +2000,8 @@ impl VolumeRecord {
 
     /// Yields indices of instance-bound `Gone` entries removable when `host` gets a new `Attach`. The iterator skips
     /// another host's final `Gone` entry when that host's preceding event has a kind in `KINDS`: removal would make
-    /// that event the host's latest.
+    /// that event the host's latest. The iterator also skips another host's `Gone` entry whenever `EventKind::listed`
+    /// matches an earlier event of that host, bound to an instance or not.
     pub(crate) fn removable_gone(&self, host: Host) -> impl Iterator<Item = usize> + '_ {
         self.events
             .iter()
@@ -2009,17 +2010,19 @@ impl VolumeRecord {
                 let last = self.events[at + 1..]
                     .iter()
                     .all(|later| later.host != event.host);
-                let earlier = self.events[..at]
+                let mut older = self.events[..at]
                     .iter()
-                    .rfind(|earlier| earlier.host == event.host);
-                let exposed = earlier.is_some_and(|earlier| KINDS.contains(&earlier.kind));
-                let ended = earlier.is_some_and(|earlier| {
-                    earlier.kind == EventKind::Ended && earlier.instance.is_some()
-                });
+                    .rev()
+                    .filter(|older| older.host == event.host)
+                    .map(|older| older.kind);
+                let exposed = last
+                    && older
+                        .clone()
+                        .next()
+                        .is_some_and(|kind| KINDS.contains(&kind));
                 event.kind == EventKind::Gone
                     && event.instance.is_some()
-                    && (event.host == host || !last || !exposed)
-                    && !(ended && self.shed_closes(at, None))
+                    && (event.host == host || !(exposed || older.any(EventKind::listed)))
             })
             .map(|(at, _)| at)
     }
