@@ -7967,7 +7967,7 @@ struct AtItsEnd {
 
 fn published_at_its_reserved_end(
     write: BlockWrite,
-    step: u64,
+    (step, drained): (u64, bool),
     stamp: Option<crate::storage::portable::BootStamp>,
 ) -> AtItsEnd {
     let layout = *suffix_set(1).layout();
@@ -7992,7 +7992,7 @@ fn published_at_its_reserved_end(
         let mut unit = Box::new([0; UNIT_LEN]);
         let mut at = 0;
         loop {
-            while let Some(lsn) = log.take(&mut unit) {
+            while drained && let Some(lsn) = log.take(&mut unit) {
                 log.written(lsn);
             }
             if log.head() == end {
@@ -8081,7 +8081,7 @@ fn a_continuation_that_committed_under_a_lost_reply_takes_its_stamp_at_the_next_
             published,
             bounds,
             end,
-        } = published_at_its_reserved_end(write, 4, Some(stamp));
+        } = published_at_its_reserved_end(write, (4, true), Some(stamp));
         let mut host = client(&store);
         store.schedule(Arm::Timeout { commit: true });
         let (lost, _) = suffix_step(
@@ -8142,7 +8142,7 @@ fn a_continuation_that_committed_while_the_capture_mutex_was_held_takes_its_stam
             published,
             bounds,
             end,
-        } = published_at_its_reserved_end(write, 4, Some(stamp));
+        } = published_at_its_reserved_end(write, (4, true), Some(stamp));
         let continuation = suffix(SESSION, end, end, end + 4);
         let ((hold, holds), (held, taken), (free, frees)) = (channel(), channel(), channel());
         let stepped = std::thread::scope(|scope| {
@@ -8217,7 +8217,7 @@ fn the_steps_behind_the_one_that_sealed_a_continuation_s_stamp_seal_no_second_st
             published,
             bounds,
             end,
-        } = published_at_its_reserved_end(write, 4, Some(stamp));
+        } = published_at_its_reserved_end(write, (4, true), Some(stamp));
         let mut host = client(&store);
         store.schedule(Arm::Timeout { commit: true });
         let lost = suffix_step(
@@ -8273,7 +8273,7 @@ fn a_stamped_tenure_s_continuation_in_the_last_block_below_its_bound_holds_the_s
                 published,
                 bounds,
                 end,
-            } = published_at_its_reserved_end(write, 15, stamped.then_some(stamp));
+            } = published_at_its_reserved_end(write, (15, true), stamped.then_some(stamp));
             let bound = attached.with_suffix(|log| log.bound());
             assert_eq!(
                 (bound, end),
@@ -8380,6 +8380,91 @@ fn a_stamped_tenure_s_opening_with_no_clock_sample_is_refused_manifest_over_an_o
                 log_state(&attached),
                 (false, suffix(0, 0, 0, 0)),
                 "{case}: the log stays unopened"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_continuation_whose_stamp_waits_for_a_clock_sample_or_for_queue_room_stays_closed_to_records_until_a_step_seals_it()
+ {
+    use crate::storage::SuffixRefusal;
+    let stamp = crate::storage::portable::BootStamp::of(
+        &crate::storage::portable::boot_tests::here(),
+        SESSION,
+    );
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (what, step, drained) in [("no clock sample", 4, true), ("a full queue", 8, false)] {
+            let case = format!("{write:?}, {what}");
+            let AtItsEnd {
+                attached,
+                store,
+                mut possible,
+                published,
+                bounds,
+                end,
+            } = published_at_its_reserved_end(write, (step, drained), Some(stamp));
+            let state = |attached: &Attached| {
+                attached
+                    .with_suffix(|log| (log.head(), log.next_seq(), log.queued().0))
+                    .expect("a free mutex")
+            };
+            let waiting = state(&attached);
+            let queue = if drained { 0 } else { 8 };
+            assert_eq!((waiting.0, waiting.2), (end, queue), "premise: {case}");
+            if drained {
+                attached.platform.ticks(&[None]);
+            }
+            let mut host = client(&store);
+            let (stepped, _) = suffix_step(
+                &mut host,
+                &mut possible,
+                (published, own()),
+                &attached,
+                bounds,
+            );
+            let recorded = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+            let continued = match recorded.as_deref() {
+                Ok([continued]) => *continued,
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(
+                (continued.start, continued.certified),
+                (end, end),
+                "{case}: the continuation is recorded at the cut"
+            );
+            assert_eq!(
+                appended(&attached, 90),
+                Err(SuffixRefusal::Reserved),
+                "{case}: the range stays closed"
+            );
+            assert_eq!(state(&attached), waiting, "{case}: no stamp is sealed");
+            if drained {
+                attached.platform.ticks(&[Some(2)]);
+            } else {
+                let written = attached.with_suffix(|log| {
+                    let mut unit = Box::new([0; UNIT_LEN]);
+                    let mut count = 0;
+                    while let Some(lsn) = log.take(&mut unit) {
+                        log.written(lsn);
+                        count += 1;
+                    }
+                    count
+                });
+                assert_eq!(written, Ok(8), "premise: {case}");
+            }
+            let current = (read(&mut host), own());
+            let (stepped, _) = suffix_step(&mut host, &mut possible, current, &attached, bounds);
+            assert!(stepped.is_ok(), "{case}: {stepped:?}");
+            assert_eq!(
+                taken_stamp(&attached, write, end),
+                Some(stamp),
+                "{case}: the continuation's first block"
+            );
+            assert_eq!(
+                appended(&attached, 91),
+                Ok(end + 1),
+                "{case}: the next record's block"
             );
         }
     }

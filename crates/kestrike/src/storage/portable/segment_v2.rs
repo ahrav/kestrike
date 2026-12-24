@@ -564,6 +564,11 @@ impl SegmentV2 {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn marker_device(&self) -> bool {
+        self.0.host.marker_device()
+    }
+
     /// What the two files give beside the reader's last reading: whether both opened at construction, whether a snapshot stands, and whether the marker device gives the snapshot's marker. A reading names only the first check that fails, and the marker's check stands behind the status, age and support checks; this call answers for the two inputs whatever that verdict was. It reads the marker device once, writes nothing and leaves every later reading as the reader takes it without the call.
     pub fn inputs(&mut self) -> SegmentV2Inputs {
         let opened = self.0.host.segment.is_some() && self.0.host.marker.is_some();

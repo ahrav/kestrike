@@ -6730,16 +6730,18 @@ fn a_handoff_from_a_writer_of_the_dated_forms_to_a_build_that_reads_none_of_them
     for (at, id) in [(3, 0x31), (4, 0x41)] {
         let record = world.records[&shard(at)];
         let standby = record.standby.expect("the shard names a standby");
-        for (what, build, refused) in [
-            ("their reader", NEW, false),
-            ("the landed build", OLD, true),
+        for (what, from, to, refused) in [
+            ("the writer to their reader", WRITER, NEW, false),
+            ("the writer to the landed build", WRITER, OLD, true),
+            ("their reader to the writer", NEW, WRITER, false),
+            ("the landed build to the writer", OLD, WRITER, true),
         ] {
             let (mut world, mut gate) = (world.clone(), gate.clone());
-            world.hosts.get_mut(&record.owner).unwrap().digest = Some(WRITER);
-            world.hosts.get_mut(&standby).unwrap().digest = Some(build);
+            world.hosts.get_mut(&record.owner).unwrap().digest = Some(from);
+            world.hosts.get_mut(&standby).unwrap().digest = Some(to);
             let command = handoff(&world, at, id);
             let outcome = tick(&mut gate, &mut world, vec![command]);
-            let case = format!("shard {at}: its owner on the writer, its standby on {what}");
+            let case = format!("shard {at}: from {what}");
             match refused {
                 true => assert_eq!(outcome.decisions, [incompatible], "{case}"),
                 false => assert!(

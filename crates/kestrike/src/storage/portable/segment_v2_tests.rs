@@ -1772,6 +1772,20 @@ pub(crate) fn marker_file(marker: u64) -> std::fs::File {
 }
 
 #[test]
+fn the_production_reader_reads_its_marker_as_a_device_from_a_character_device_alone() {
+    use super::segment_v2::SegmentV2;
+    let classified = |marker: Option<std::fs::File>| {
+        SegmentV2::from_files(None, marker, ClockScale::UtcSmeared, 3, 100_000_000)
+            .expect("a reader on an admitted target")
+            .marker_device()
+    };
+    let device = std::fs::File::open("/dev/null").expect("the null device opens for reading");
+    assert!(classified(Some(device)), "a character device");
+    assert!(!classified(Some(marker_file(MARKER))), "a regular file");
+    assert!(!classified(None), "no marker");
+}
+
+#[test]
 fn the_production_reader_gives_a_witness_in_the_initial_time_namespace_alone() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
