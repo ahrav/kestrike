@@ -425,6 +425,8 @@ struct Seen {
     gap_us: Option<u64>,
     // The loop time of the last answered read of the host's report source.
     read_us: Option<u64>,
+    // The loop time of the last read of the host's report source that returned bytes the reader refused.
+    refused_us: Option<u64>,
     // The value of `read_us` ahead of the last stamped advance.
     preceded_us: Option<u64>,
 }
@@ -437,6 +439,12 @@ struct Boot {
     /// The boot sent a higher sequence since the last stamp while another boot was current. Its next higher
     /// sequence makes it current and stamps.
     rose: bool,
+}
+
+impl Seen {
+    fn aged_us(&self) -> Option<u64> {
+        self.read_us.max(self.refused_us)
+    }
 }
 
 impl ReportMemory {
@@ -458,6 +466,7 @@ impl ReportMemory {
                 unanswered_us: None,
                 gap_us: None,
                 read_us: None,
+                refused_us: None,
                 preceded_us: None,
             };
             (entry.host, kept.unwrap_or_else(untracked))
@@ -495,7 +504,7 @@ impl ReportMemory {
         let within = |from: u64, to: u64| to.saturating_sub(from) <= fresh_us;
         let seen = self.hosts.get(&host)?;
         if let Some(held) = &seen.latest {
-            let (held_us, read_us) = seen.held_us.zip(seen.read_us)?;
+            let (held_us, read_us) = seen.held_us.zip(seen.aged_us())?;
             return held.host.instance.filter(|_| within(held_us, read_us));
         }
         let carried = self.carried.get(&host)?;
@@ -558,6 +567,14 @@ impl ReportMemory {
         }
     }
 
+    /// Records a read of `host`'s report source at `now_us` that returned bytes the reader refused. The read
+    /// ages the statement of the held report as an answered read does ([`ReportMemory::stated`]).
+    pub fn refused(&mut self, host: Host, now_us: u64) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.refused_us = Some(now_us);
+        }
+    }
+
     pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.preceded_us
     }
@@ -565,7 +582,7 @@ impl ReportMemory {
     pub fn forget(&mut self, host: Host) {
         let carried = self.hosts.remove(&host).and_then(|seen| {
             let instance = seen.latest.as_ref()?.host.instance?;
-            let (held_us, read_us) = seen.held_us.zip(seen.read_us)?;
+            let (held_us, read_us) = seen.held_us.zip(seen.aged_us())?;
             Some(Carried {
                 instance,
                 held_us,

@@ -331,3 +331,79 @@ fn no_capacity_end_serves_a_first_record_that_a_statement_refuses() {
     let seen = run(&mut cell, 100, |cell| cell.volume(1).live(third).is_none());
     assert_eq!(kinds(&reclaims_of(&seen, third))[0], Reclaim::Ended);
 }
+
+#[derive(Debug, Clone, Copy)]
+enum Refusal {
+    Tag,
+    Schema,
+    Sequence,
+}
+
+/// The host's held report states an instance other than its row's, and from one tick on its report source
+/// answers with bytes the reader refuses: reports sealed under another key, a report of an older schema, and an
+/// earlier report of the boot. Each refused read ages the statement as an answered read does, so the row is
+/// refused for one fresh window and judged by the listing alone behind it. An implementation that counts the
+/// accepted and repeated reads alone keeps the statement, and the refusal, for as long as the refused bytes stand.
+#[test]
+fn a_statement_ages_while_the_reader_refuses_the_host_s_newer_reports() {
+    let aged = |refused: Refusal| {
+        let (mut cell, candidate, entry, sighted_us) =
+            unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+        let stuck_us = cell.bounds.config().attach_stuck_us;
+        assert_eq!(cell.bounds.fresh_us(), 30 * S);
+        let earlier = run_stray(&mut cell);
+        cell.fixture.stated.insert(candidate.get(), earlier);
+        let end = Step::End {
+            shard: shard(1),
+            host: candidate,
+        };
+        cell.tick();
+        let replayed = cell.fixture.world.reports[&candidate].clone();
+        while cell.now_us - sighted_us < stuck_us {
+            cell.tick();
+        }
+        let sealed_us = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        assert_eq!(stated_by(&survey, candidate), Some(earlier), "{refused:?}");
+        let sealed = named(&seen_at(sealed_us, outcomes), sealed_us, end);
+        assert_eq!(sealed, MISMATCHED, "{refused:?}");
+        match refused {
+            Refusal::Tag => cell.fixture.rekey(candidate.get(), &[0x5a; 32]),
+            Refusal::Schema => {
+                cell.silent.push(candidate.get());
+                let mut older = cell.fixture.sealed(candidate.get(), &[]);
+                let schema = crate::failover::report::SCHEMA - 1;
+                older[4..6].copy_from_slice(&schema.to_be_bytes());
+                cell.fixture.world.reports.insert(candidate, older);
+            }
+            Refusal::Sequence => {
+                cell.silent.push(candidate.get());
+                cell.fixture.world.reports.insert(candidate, replayed);
+            }
+        }
+        let (mut stated, mut ended) = (Vec::new(), None);
+        for _ in 0..8 {
+            let at = cell.now_us;
+            let (survey, outcomes) = cell.tick();
+            assert!(survey.observation().dropped >= 1, "{refused:?} {at}");
+            stated.push(stated_by(&survey, candidate) == Some(earlier));
+            let read = named(&seen_at(at, outcomes), at, end);
+            if read != MISMATCHED {
+                ended = Some(((at - sealed_us) / S, read));
+                break;
+            }
+        }
+        let event = *cell.volume(1).event(entry.1).unwrap();
+        let bound = event.instance == Some(instance(candidate.get()));
+        (stated, ended, event.kind, bound)
+    };
+    let advanced = (Verdict::Advance, Some(Reclaim::Ended));
+    let window = (
+        vec![true, true, true, false],
+        Some((40, Some(advanced))),
+        EventKind::Ended,
+        true,
+    );
+    let read = [Refusal::Tag, Refusal::Schema, Refusal::Sequence].map(aged);
+    assert_eq!(read, [window.clone(), window.clone(), window]);
+}

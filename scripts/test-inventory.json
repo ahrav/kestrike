@@ -2160,6 +2160,7 @@
             "failover::zone_loop::tests::reclaim::stated::a_host_s_first_report_refuses_the_end_that_is_due_on_the_tick_that_reads_it",
             "failover::zone_loop::tests::reclaim::stated::a_candidate_whose_own_row_a_statement_contradicts_takes_no_reservation",
             "failover::zone_loop::tests::reclaim::stated::no_capacity_end_serves_a_first_record_that_a_statement_refuses",
+            "failover::zone_loop::tests::reclaim::stated::a_statement_ages_while_the_reader_refuses_the_host_s_newer_reports",
             "failover::zone_loop::tests::evidence::a_rekeyed_host_s_statement_is_carried_for_one_fresh_window_or_until_its_next_report",
             "failover::reconcile_tests::stated::a_contradicted_row_of_an_older_ended_entry_accounts_for_no_listed_instance_at_a_first_record",
             "failover::zone_loop::tests::takeover_fence::the_fence_ends_no_unbound_owner_entry_by_a_row_that_the_owner_s_statement_contradicts",

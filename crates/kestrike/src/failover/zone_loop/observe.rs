@@ -685,6 +685,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(ReportError::Duplicate) => {
                     dropped += 1;
+                    self.reports.refused(host, now_us);
                     if tag.is_none() || standing != tag {
                         unanswered.insert(host);
                     }
@@ -694,6 +695,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(error) => {
                     self.telemetry.refused(host, &bytes, error);
+                    self.reports.refused(host, now_us);
                     dropped += 1;
                 }
             }
