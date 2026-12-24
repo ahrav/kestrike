@@ -12,7 +12,7 @@ use crate::failover::report::{ExitOperation, ExitStatus, Restart, Resume};
 use crate::host::{Exit, Rerun};
 use crate::storage::next_start_fixture::Composition;
 use crate::storage::volume_fixture::{BUFFER, specs_with};
-use crate::storage::{AttachError, NextStart, StartRefusal};
+use crate::storage::{AttachError, NextStart, PlanMember, PlanShort, StartRefusal};
 
 struct Next {
     all: Vec<Composition>,
@@ -231,6 +231,70 @@ fn a_transfer_runs_no_admission_of_the_source_s_next_composition() {
     assert_eq!(left.exit, Exit::Stopped);
     assert_eq!(left.status, Some(ExitStatus::Exited));
     assert_eq!(Some(left.record.owner), record_of(&warm().0).standby);
+}
+
+type Change = fn(&mut Composition);
+
+fn sized(composition: &mut Composition, payload: u64, slots: usize) {
+    let prefix = crate::storage::warm_sim::PREFIX;
+    let units = usize::try_from(payload + prefix).expect("the plan's units");
+    composition.storage.volume.raw_bytes = units * crate::storage::IO_UNIT;
+    composition.storage.volume.slot_count = slots;
+    composition.storage.volume.alloc_search_words = crate::storage::work_bound(payload, slots, 1);
+}
+
+#[test]
+fn a_requested_restart_under_a_plan_below_the_serving_plan_is_refused_before_any_drain() {
+    let control = unrequested();
+    let below: [(Change, PlanShort); 3] = [
+        (
+            |composition| {
+                sized(composition, 65, 63);
+                composition.shards = vec![32, 31];
+            },
+            PlanShort {
+                member: PlanMember::Slots,
+                serving: 64,
+                next: 63,
+            },
+        ),
+        (
+            |composition| sized(composition, 64, 64),
+            PlanShort {
+                member: PlanMember::PayloadUnits,
+                serving: 65,
+                next: 64,
+            },
+        ),
+        (
+            |composition| composition.storage.volume.reserve_units = 2,
+            PlanShort {
+                member: PlanMember::Reserve,
+                serving: 1,
+                next: 2,
+            },
+        ),
+    ];
+    for (change, short) in below {
+        let next = vec![hosted().changed(change)];
+        let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
+            composed(restart_request, next, &Rc::default(), |_| {})
+        });
+        assert_eq!(bindings(), [Binding::Accept], "{short:?}");
+        assert_eq!(kept.refused.get(), Some(StartRefusal::Plan(short)));
+        assert_eq!(StartRefusal::Plan(short).stage(), "plan");
+        assert_eq!(left.resumed, Some(Resume::Store), "{short:?}");
+        assert!(
+            !left.drained && !kept.drained.get(),
+            "{short:?}: a drain stage"
+        );
+        assert!(left.admission_open && left.session_kept, "{short:?}");
+        assert_eq!(left.filled, Some(true), "{short:?}");
+        assert_eq!(left.exit, Exit::Stopped, "{short:?}");
+        assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+        assert_eq!(left.record.checkpoint, control.record.checkpoint);
+        assert_eq!(left.record.cut, control.record.cut, "{short:?}");
+    }
 }
 
 #[test]

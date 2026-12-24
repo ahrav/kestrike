@@ -310,6 +310,12 @@ pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     1 << room.ilog2()
 }
 
+/// [`convert`] calls `payload_of` only when `units <= job.max_units`.
+#[inline]
+pub(super) fn fits_largest(units: u32, max_units: u64) -> bool {
+    u64::from(units) <= max_units
+}
+
 /// The warm bootstrap's read: the reader over the named slot and the suffix blocks, the window charge each read
 /// holds, and the source, whose coverage the stage takes.
 pub(super) struct Read {
@@ -569,7 +575,7 @@ pub(super) fn convert(job: Convert) -> Converted {
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
             let len = record_len(units, entry.tail);
-            let payload = (u64::from(units) <= job.max_units)
+            let payload = fits_largest(units, job.max_units)
                 .then(|| job.record.payload_of(len))
                 .flatten();
             let admitted = reads(&named, &named, job.writer);

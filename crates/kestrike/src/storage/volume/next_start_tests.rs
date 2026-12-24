@@ -22,9 +22,12 @@ use super::super::{ConfigError, Storage};
 use super::composed::{Composed, Pooled};
 use super::warm::Sourced;
 use super::warm_sim::{
-    FILLS, PREFIX, SHARDS, config_changed, index_over, layout, storage, tenure_a_with,
+    FILLS, PREFIX, SHARDS, config_changed, index_over, layout, storage, storage_changed,
+    tenure_a_with,
 };
-use super::{AttachError, NextStart, PlanMember, PlanShort, StartRefusal, TickConfig, Volume};
+use super::{
+    AttachError, NextStart, PlanMember, PlanShort, RecordShort, StartRefusal, TickConfig, Volume,
+};
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord};
 use crate::instrument;
 use crate::storage::ServingAuthority;
@@ -452,4 +455,65 @@ fn an_entry_cap_one_below_the_bound_layout_s_is_refused_and_the_bound_cap_is_adm
     assert_eq!(refused, short(PlanMember::Entries, entries.0, entries.1));
     let admitted = volume.admit_start(&fixture.start(), Some(sourced(&written, &bound)));
     assert_eq!(admitted, Ok(()));
+}
+
+fn capped(config: &mut StorageConfig, metadata: usize, body: usize) {
+    (config.metadata_cap, config.body_cap) = (Some(metadata), body);
+    config.volume.alloc_search_words = super::super::work_bound(65, 64, 64);
+}
+
+fn largest_units(metadata: usize, body: usize) -> u64 {
+    let config = config_changed(|config| capped(config, metadata, body));
+    let config = config.validate().expect("a valid storage configuration");
+    config.largest_geometry().units(0)
+}
+
+/// Each pair is the metadata cap and the body cap.
+fn lowered(serving: (usize, usize), next: (usize, usize)) -> Result<(), StartRefusal> {
+    let written = written();
+    let storage = storage_changed(|config| capped(config, serving.0, serving.1));
+    let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+    let (volume, _control) = self::serving(&storage, &arena, &written);
+    let composition = Composition::fixture(POOLS, BUDGET)
+        .changed(|composition| capped(&mut composition.storage, next.0, next.1));
+    let layout = layout();
+    volume.admit_start(&composition.start(), Some(sourced(&written, &layout)))
+}
+
+#[test]
+fn a_cap_that_lowers_the_largest_record_by_one_unit_is_refused_with_both_figures() {
+    let (metadata, body) = (16, 3 * super::super::IO_UNIT);
+    let units = largest_units(metadata, body);
+    let edge = (1..=body)
+        .rev()
+        .find(|&lower| largest_units(metadata, lower - 1) < units)
+        .expect("a body cap of one unit fewer");
+    assert_eq!(lowered((metadata, body), (metadata, edge)), Ok(()));
+    let refused = StartRefusal::Record(RecordShort {
+        serving_units: units,
+        next_units: units - 1,
+        serving_bytes: (metadata + body) as u64,
+        next_bytes: (metadata + edge - 1) as u64,
+    });
+    assert_eq!(
+        lowered((metadata, body), (metadata, edge - 1)),
+        Err(refused)
+    );
+    assert_eq!(refused.stage(), "record");
+
+    let (metadata, body) = (2 * super::super::IO_UNIT, 200);
+    let units = largest_units(metadata, body);
+    let edge = (1..=metadata)
+        .rev()
+        .find(|&lower| largest_units(lower - 1, body) < units)
+        .expect("a metadata cap of one unit fewer");
+    assert_eq!(lowered((metadata, body), (edge, body)), Ok(()));
+    let refused = StartRefusal::Record(RecordShort {
+        serving_units: units,
+        next_units: units - 1,
+        serving_bytes: (metadata + body) as u64,
+        next_bytes: (edge - 1 + body) as u64,
+    });
+    assert_eq!(lowered((metadata, body), (edge - 1, body)), Err(refused));
+    assert_eq!(lowered((16, 200), (metadata, body)), Ok(()), "raised caps");
 }

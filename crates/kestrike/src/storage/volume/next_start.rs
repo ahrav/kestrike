@@ -109,6 +109,18 @@ impl PlanShort {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordShort {
+    /// The units of the largest record the serving volume's caps admit.
+    pub serving_units: u64,
+    /// The units of the largest record the start's caps admit.
+    pub next_units: u64,
+    /// The serving volume's payload cap in bytes.
+    pub serving_bytes: u64,
+    /// The start's payload cap in bytes.
+    pub next_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartRefusal {
     Config(ConfigError),
     Index(GeometryError),
@@ -117,8 +129,11 @@ pub enum StartRefusal {
     Buffers(BufferConfigError),
     Attach(AttachError),
     Plan(PlanShort),
+    Record(RecordShort),
     /// Warm-read admission requires a coverage size.
     Unsized,
+    /// The start admission ends at the attach stage when the volume's command table reaches its proven stop.
+    Stopped,
     /// The driver's or the clock's code unwound inside a check.
     Unwound,
 }
@@ -127,8 +142,9 @@ impl StartRefusal {
     pub fn stage(&self) -> &'static str {
         match self {
             Self::Config(_) | Self::Index(_) | Self::Fills | Self::Buffers(_) => "validate",
-            Self::Attach(_) | Self::Unsized | Self::Unwound => "attach",
+            Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => "attach",
             Self::Plan(_) => "plan",
+            Self::Record(_) => "record",
         }
     }
 }
@@ -177,6 +193,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map_err(StartRefusal::Index)?;
         let composed = Composed::planned(&config, index.as_ref()).ok_or(StartRefusal::Fills)?;
         let buffers = next.buffers.validate().map_err(StartRefusal::Buffers)?;
+        let disk = self.table.reached().ok_or(StartRefusal::Stopped)?;
         let authority = &self.authority;
         let lent = Lent {
             warm: source,
@@ -190,7 +207,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Self::plan(
                 &composed,
                 &Pooled::planned(&buffers),
-                self.table.disk(),
+                disk,
                 next.clock,
                 &lent,
                 next.depth,
@@ -206,9 +223,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let bound = authority.bound_layout().map_or(0, |layout| layout.entries);
         let entries = source.map_or(bound, |source| source.layout.entries);
         let serving = Composed::of(self.storage).load_limits(bound);
-        match PlanShort::between(&serving, &composed.load_limits(entries)) {
-            Some(short) => Err(StartRefusal::Plan(short)),
-            None => Ok(()),
+        if let Some(short) = PlanShort::between(&serving, &composed.load_limits(entries)) {
+            return Err(StartRefusal::Plan(short));
+        }
+        // `max_units` bounds the largest record the next start must accommodate.
+        let next_units = composed.largest.units(0);
+        match super::warm::fits_largest(self.max_units, next_units) {
+            true => Ok(()),
+            false => Err(StartRefusal::Record(RecordShort {
+                serving_units: u64::from(self.max_units),
+                next_units,
+                serving_bytes: self.storage.payload_cap() as u64,
+                next_bytes: (config.metadata_cap() as u64).saturating_add(config.body_cap() as u64),
+            })),
         }
     }
 }

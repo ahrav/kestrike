@@ -1285,9 +1285,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.attach_facts()
     }
 
-    /// The table provides shared access to the driver in every admission state.
-    pub(crate) fn disk(&self) -> &D {
-        &self.disk
+    pub(crate) fn reached(&self) -> Option<&D> {
+        custody::reaches_driver(self.admission).then_some(&self.disk)
     }
 
     /// `reported_loss` queries [`Disk::lost`] inside an unwind boundary after the driver accepts a submit and before quiesce requests a stop.

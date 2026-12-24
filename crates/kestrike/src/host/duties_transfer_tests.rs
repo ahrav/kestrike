@@ -15,6 +15,9 @@ use crate::failover::report::ExitOperation;
 #[path = "duties_transfer_target_tests.rs"]
 mod target_tests;
 
+#[path = "duties_finding_controls_tests.rs"]
+mod finding_tests;
+
 #[path = "duties_restart_admission_tests.rs"]
 mod admission_tests;
 
