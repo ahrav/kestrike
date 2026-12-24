@@ -1758,6 +1758,21 @@ fn a_fresh_acquisition_over_a_cut_past_the_last_lsn_refuses_before_the_listing_a
         "the refusal counts ahead of the device commands and requests no flip"
     );
 
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let seeded = restart::tests::writes(&store);
+    let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip),
+        (Check::Deposed, None),
+        "a cut past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    assert_eq!(restart::tests::writes(&store), seeded);
+
     plant_chain(&store, &ending_at(shard_record(0), LSN_LIMIT + 1));
     let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
     assert_eq!(
@@ -2859,8 +2874,8 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
             &mut Refusals::default(),
         )
         .unwrap();
-    let (.., (recorded, ended), _) = activated.into_parts();
-    assert_eq!((recorded, ended), (vec![own()], Vec::new()));
+    let parts = activated.into_parts();
+    assert_eq!((parts.recorded, parts.ended), (vec![own()], Vec::new()));
     assert_eq!(log.borrow()[..4], ["record", "volume", "shard", "host"]);
     assert_eq!(
         log.borrow()

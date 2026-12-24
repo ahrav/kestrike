@@ -1,6 +1,7 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
 //! its descendants. Crate tests can call `HostGate::qualified`, whose gate admits every attach shape, and
-//! `HostGate::serving`, whose gate requires admission by [`AttachShape::EBS`].
+//! `HostGate::serving`, whose gate requires admission by the shape the device's grant selects
+//! ([`AttachShape::admit_granted`]).
 //! A build under the lab cfg can call `HostGate::lab`
 //! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
 //! `failover::assignment::verify` accepted under the key its caller passed. No
@@ -104,7 +105,7 @@ pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);
 
 #[cfg(test)]
 enum Held {
-    Ebs,
+    Serving,
     Fixture,
 }
 
@@ -118,13 +119,13 @@ impl HostGate {
 
     #[cfg(test)]
     pub fn serving() -> Self {
-        Self(Held::Ebs)
+        Self(Held::Serving)
     }
 
     /// # Errors
     ///
     /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
-    /// from [`AttachShape::EBS`].
+    /// from [`AttachShape::admit_granted`].
     pub(super) fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
@@ -136,7 +137,7 @@ impl HostGate {
         if matches!(self.0, Held::Fixture) {
             return Ok(());
         }
-        AttachShape::EBS.admit(storage, arena, disk, depth)
+        AttachShape::admit_granted(storage, arena, disk, depth).map(|_| ())
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
@@ -145,14 +146,15 @@ impl HostGate {
     /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one
     /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has
     /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of
-    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to `AttachShape::EBS`.
+    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to the shape the device's grant
+    /// selects.
     #[cfg(kestrike_lab)]
     pub fn lab(_qualification: &LabQualification) -> Self {
         Self(
             #[cfg(not(test))]
             (),
             #[cfg(test)]
-            Held::Ebs,
+            Held::Serving,
         )
     }
 }
