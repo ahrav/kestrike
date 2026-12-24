@@ -590,7 +590,7 @@ paragraph above and the paragraph on the status schema in
 ## Failed reads
 
 A tick names on standard error each source whose reads failed in it, one
-line a source, behind the tick's reads and ahead of its status line:
+line a source, behind the tick's publish and ahead of its status line:
 
 ```text
 kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 reads of this source failed in the tick

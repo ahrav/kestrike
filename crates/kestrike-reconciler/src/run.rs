@@ -10,11 +10,13 @@
 //! SURVEY-WRITES-NOTHING: each tick calls `ZoneLoop::tick`, whose survey makes store reads and source reads only.
 //! The survey accesses its sources through the three read traits.
 //!
-//! READ-FAULT: behind each tick's reads the loop names on standard error each source whose reads failed in the
-//! tick, one line a source: the store with the key and the fault of its first failed read, a zone listing with
-//! the first failure it names, and the count where more than one read of the source failed
-//! ([`sources::Failures`](crate::sources::Failures)). Where every failed store read of the tick returned one
-//! fault, the tick's `status.json` names it in each row that reads `Unavailable` ([`status::Context::fault`]).
+//! READ-FAULT: behind each tick's publish, and ahead of its status line, the loop names on standard error each
+//! source whose reads failed in the tick, one line a source, so the tick's files are in place before a line waits
+//! on that stream; a tick that ends at a failed clock read names them ahead of its return. A line holds the store
+//! with the key and the fault of its first failed read, or a zone listing with the first failure it names, and the
+//! count where more than one read of the source failed ([`sources::Failures`](crate::sources::Failures)). Where
+//! every failed store read of the tick returned one fault, the tick's `status.json` names it in each row that
+//! reads `Unavailable` ([`status::Context::fault`]).
 //!
 //! WATERMARK: a tick after which the store client reads withdrawn ends the run with [`Exit::Withdrawn`], after the
 //! tick's status names the client `ClientWithdrawn`; a publish failure on that tick, or a failed read of the
@@ -189,8 +191,8 @@ where
 /// `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, or the loop refused its directory by
 /// succession. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
-/// store reads. Behind each tick's reads the loop takes `sources.failures` and reports one line for each source
-/// in it (READ-FAULT).
+/// store reads. Behind each tick's reads the loop takes `sources.failures`, and behind the tick's publish it
+/// reports one line for each source in it (READ-FAULT).
 fn run<X, I, V>(
     service: &Service,
     state: &File,
@@ -245,9 +247,11 @@ where
         let wall_us = wall_us();
         let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
         let failed = sources.failures.take();
-        for failed in &failed {
-            cli::report(format_args!("tick {}: {failed}", tick.survey.status().tick));
-        }
+        let report_failed = || {
+            for failed in &failed {
+                cli::report(format_args!("tick {}: {failed}", tick.survey.status().tick));
+            }
+        };
         let fault = (failed.iter().find(|failed| failed.source == STORE))
             .and_then(|failed| failed.fault.as_deref());
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
@@ -256,8 +260,12 @@ where
         }
         let ended_us = match loop_us(&mut clock, origin) {
             Ok(ended_us) => ended_us,
-            Err(exit) if tick.part.store.alarm == StoreAlarm::Clear => return exit,
+            Err(exit) if tick.part.store.alarm == StoreAlarm::Clear => {
+                report_failed();
+                return exit;
+            }
             Err(exit) => {
+                report_failed();
                 cli::report(format_args!("the tick's status did not publish: {exit}"));
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
@@ -269,7 +277,9 @@ where
         let status = tick.survey.status();
         let document = status::document(status, &context);
         let alarm = context.alarm;
-        match status::publish(state, &document, sealed.as_deref().ok()) {
+        let published = status::publish(state, &document, sealed.as_deref().ok());
+        report_failed();
+        match published {
             Ok(()) => {
                 if sealed.is_ok() && !std::mem::replace(&mut announced, true) {
                     let _ = writeln!(std::io::stdout(), "{}", status::schema_line());

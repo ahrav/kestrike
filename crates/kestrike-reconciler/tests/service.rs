@@ -301,8 +301,13 @@ fn spawn(scratch: &Scratch, scenario: &str) -> ServiceChild {
 }
 
 fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
-    let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
     let stderr = fs::File::create(scratch.path().join("stderr")).unwrap();
+    start_with(scratch, scenario, Stdio::from(stderr))
+}
+
+/// Starts the child of `scenario` with `stderr` as its standard error.
+fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild {
+    let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
             "runs::child",
@@ -314,7 +319,7 @@ fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
         .env(CHILD, scratch.path())
         .env(SCENARIO, scenario)
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
+        .stderr(stderr)
         .spawn()
         .unwrap();
     ServiceChild(child)
@@ -789,8 +794,16 @@ mod runs {
                         .map(move |line| format!("kestrike-reconciler: tick {tick}: {line}"))
                 })
                 .collect();
+            // A failure line reads `tick <n>: <source>: ...`; the lines on a tick's length or late start hold
+            // no `: ` behind the prefix, so a slow host adds none of them here.
+            let numbered = |rest: &str| {
+                (rest.split_once(": "))
+                    .is_some_and(|(tick, _)| tick.bytes().all(|b| b.is_ascii_digit()))
+            };
             let printed: Vec<&str> = (log.lines())
-                .filter(|line| line.starts_with("kestrike-reconciler: tick "))
+                .filter(|line| {
+                    (line.strip_prefix("kestrike-reconciler: tick ")).is_some_and(numbered)
+                })
                 .collect();
             assert_eq!(printed, expected, "{scenario}");
             let document = read_json(&scratch.path().join("state").join("status.json"));
@@ -801,6 +814,42 @@ mod runs {
             unavailable.dedup();
             assert_eq!(unavailable, errors, "{scenario}: {document}");
         }
+    }
+
+    /// READ-FAULT writes its lines behind the tick's publish. Standard error is a pipe filled to its last byte
+    /// that nothing drains, so the first line a tick writes there waits. Under listings that fail, the first tick
+    /// still publishes `status.json` and `status.sealed`, and it prints no status line, which stands behind the
+    /// failure lines.
+    #[test]
+    fn a_tick_publishes_its_status_ahead_of_failure_lines_that_wait_on_standard_error() {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd;
+        let scratch = Scratch::new("stderr-full");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let (_held, mut full) = std::io::pipe().unwrap();
+        let descriptor = full.as_raw_fd();
+        let flags = |flags: libc::c_int| {
+            // SAFETY: `descriptor` is this case's own open pipe end.
+            assert_eq!(unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags) }, 0);
+        };
+        flags(libc::O_NONBLOCK);
+        for chunk in [4096, 1] {
+            while full.write(&vec![0; chunk]).is_ok() {}
+        }
+        flags(0);
+        let mut child = start_with(&scratch, "unlisted", Stdio::from(full));
+        let state = scratch.path().join("state");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !(state.join("status.json").exists() && state.join("status.sealed").exists()) {
+            assert!(
+                Instant::now() < until && child.running(),
+                "the first tick published nothing while its lines waited on standard error"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(read_json(&state.join("status.json"))["tick"], json!(1));
+        assert_eq!(status_lines(&scratch), Vec::<String>::new());
     }
 
     /// SURVEY-WRITES-NOTHING over a fixed run: three ticks over a table holding one shard record read the census
