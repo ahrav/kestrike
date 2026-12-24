@@ -1444,15 +1444,8 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
     }
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     let _unlocked = Unlocked(&locked);
-    // SAFETY: `geteuid` is valid to call from any thread and returns the process's effective user ID by value.
-    let refused = unsafe { libc::geteuid() } != 0;
-    if refused {
-        assert_eq!(
-            fs::metadata(locked.join("tlc.jar")).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied,
-            "a directory of mode 0 refuses the lookup to this user"
-        );
-    }
+    let refused = fs::metadata(locked.join("tlc.jar"))
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
     let usage = |line: &str| (2, format!("{USAGE}\ntla-check: error: {line}\n"));
     let absent = usage("provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar");
     let os = |path: &Path, error: &str| (1, format!("tla-check: {}: {error}\n", path.display()));
@@ -1618,19 +1611,15 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
         "TLA_TOOLS_JAR".into(),
         OsStr::from_bytes(b"made\0.jar").into(),
     ));
-    cases.push((
+    let nul_case = (
         "a TLA_TOOLS_JAR that holds a NUL byte reads as absent",
         given(&["--workers".as_ref(), "0".as_ref()]),
         absent.clone(),
-    ));
+    );
     let available = available();
     let (top_names, tla_names) = (names_in(top), names_in(&top.join("tla")));
-    for (label, args, (exit, stderr)) in cases {
-        let environ = if label.starts_with("a TLA_TOOLS_JAR") {
-            &nul
-        } else {
-            &env
-        };
+    let rows = cases.into_iter().map(|case| (case, &env));
+    for ((label, args, (exit, stderr)), environ) in rows.chain([(nul_case, &nul)]) {
         let facts = made_facts(&available, environ);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = command(top, &args, &facts, &mut out, &mut err);
