@@ -231,12 +231,17 @@ pub(super) fn judge(out: &Path, stops: &Stops) -> Result<(), Fault> {
         if !trace.ends_with("+++ exited with 0 +++\n") {
             return Err(format!("{path:?}: trace lacks a successful end").into());
         }
+        let mut census_taken = false;
         for line in trace.lines() {
             if line.starts_with("socket(") || line.starts_with("socketpair(") {
                 writeln!(calls, "{pid}: {line}")?;
                 opened = true;
             }
             if let Some(name) = verb(line) {
+                // Tool execs in the same process share one census.
+                if std::mem::replace(&mut census_taken, true) {
+                    return Err(format!("{path:?}: two tool execs share one census").into());
+                }
                 if !tools.insert(name) {
                     return Err(format!("duplicate exec of {name}").into());
                 }
