@@ -55,6 +55,9 @@ function launch {
   [[ $1 != no-clean-shell ]] || \exit 126
   [[ $1 != failed ]] || \exit 127
   if [[ $1 == /*/target/tools/*/debug/kestrike-tools && $1 != *$'\n'* && :$SHELLOPTS: == *:posix:* ]]; then
+    # Bash exports a function defined over an exported one, and each function defined under `allexport`.
+    # Removing `refuse` and `launch` keeps both out of the binary's environment.
+    \unset -f refuse launch
     if [[ ${2-} == --fresh-build ]]; then
       \exec "$3/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
     else

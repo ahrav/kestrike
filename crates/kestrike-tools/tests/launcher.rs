@@ -3603,6 +3603,52 @@ fn a_successful_call_passes_the_caller_through() {
     assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 8));
 }
 
+#[test]
+fn the_launcher_s_functions_stay_out_of_the_binary_s_environment() {
+    let kept = ("BASH_FUNC_kept%%", "() {  echo kept\n}");
+    let rows: [(&str, Vec<(&str, &str)>); 2] = [
+        ("allexport", vec![("SHELLOPTS", "allexport"), kept]),
+        (
+            "exported functions named refuse and launch",
+            vec![
+                ("BASH_FUNC_refuse%%", "() {  echo refuse\n}"),
+                ("BASH_FUNC_launch%%", "() {  echo launch\n}"),
+                kept,
+            ],
+        ),
+    ];
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let mut held = Vec::new();
+    for ((row, caller), build) in rows.into_iter().zip(1..) {
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &caller,
+            &["x"],
+        );
+        ran(row, &output, build);
+        assert_eq!(
+            tree.take_log(),
+            tree.resolved(PIN, ("unset", "unset"), build),
+            "{row}"
+        );
+        let functions: Vec<String> = records(&tree, row, "binary.start")
+            .into_iter()
+            .filter(|field| field.starts_with("BASH_FUNC_"))
+            .collect();
+        held.push((row, functions));
+    }
+    let kept = vec![format!("{}={}", kept.0, kept.1)];
+    assert_eq!(
+        held,
+        [
+            ("allexport", kept.clone()),
+            ("exported functions named refuse and launch", kept),
+        ]
+    );
+}
+
 /// The launcher's text holds no here-string and no here-document, which a bash before 5.1 keeps in a
 /// file it makes under `TMPDIR`.
 #[test]
@@ -4229,7 +4275,7 @@ fn a_caller_s_function_or_alias_of_a_start_word_changes_no_start() {
 /// `START` lists the exact-match commands for runs that start the binary or return `failed`. Bash 4.4 and
 /// 5.2 give these texts in `BASH_COMMAND`; the two releases differ on the `\launch` command, which
 /// [`ran_the_start_s_commands_alone`] matches by its two ends.
-const START: [&str; 30] = [
+const START: [&str; 31] = [
     "[[ ${1-} == --build ]]",
     "((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4)))",
     "[[ -f /usr/bin/env && -x /usr/bin/env ]]",
@@ -4261,6 +4307,7 @@ const START: [&str; 30] = [
     "\\exit 127",
     "[[ $1 == /*/target/tools/*/debug/kestrike-tools && $1 != *'\n'* && :$SHELLOPTS: == *:posix:* ]]",
     "[[ ${2-} == --fresh-build ]]",
+    "\\unset -f refuse launch",
     "\\exec \"$1\" \"${1%/target/tools/*/debug/kestrike-tools}\" \"${@:2}\"",
     "\\exec \"$3/${1##*/target/tools/}\" \"${1%/target/tools/*/debug/kestrike-tools}\" \"${@:4}\"",
 ];
