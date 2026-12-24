@@ -19,6 +19,7 @@ use super::world::DetachFault;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wait {
     ListingUnread,
+    ListingLate,
     InstancesUnread,
     StandbyUnlisted,
     NoRoom,
@@ -34,8 +35,9 @@ enum Wait {
     PointListingUnreadable,
 }
 
-const LIVE: [Wait; 11] = [
+const LIVE: [Wait; 12] = [
     Wait::ListingUnread,
+    Wait::ListingLate,
     Wait::InstancesUnread,
     Wait::StandbyUnlisted,
     Wait::NoRoom,
@@ -48,8 +50,9 @@ const LIVE: [Wait; 11] = [
     Wait::AnotherHostTakesNoMark,
 ];
 
-const ENDED: [Wait; 9] = [
+const ENDED: [Wait; 10] = [
     Wait::ListingUnread,
+    Wait::ListingLate,
     Wait::SharedInstance,
     Wait::Stray,
     Wait::BudgetSpent,
@@ -120,6 +123,7 @@ impl Case {
         let world = &mut self.cell.fixture.world;
         match wait {
             Wait::ListingUnread => world.faults.volumes = held,
+            Wait::ListingLate => world.faults.late.1 = held,
             Wait::InstancesUnread => world.faults.instances = held,
             Wait::StandbyUnlisted => list(&mut self.cell, row(standby), !held),
             Wait::NoRoom => plant_volume(&self.cell, 1, |record| {
@@ -218,7 +222,8 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                     .all(|(at, outcomes)| rows(outcomes) == usize::from(*at >= alarm)),
                 "{row}: one Fence row a survey from the alarm on"
             );
-            let sends = matches!(wait, Wait::DetachLingers | Wait::WriteUnanswered);
+            let sends = [Wait::DetachLingers, Wait::WriteUnanswered, Wait::ListingLate];
+            let sends = sends.contains(&wait);
             assert_eq!(
                 detach_calls(&case.cell, host) > 0,
                 ended && sends,

@@ -442,7 +442,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if foreign(held, &peers, sighted.clone().chain(surveyed)) {
                 return (Verdict::Alarm(Reason::Foreign), None);
             }
-            if sighted.clone().any(|id| InstanceId::new(id).is_none()) {
+            let unreadable = sighted.clone().any(|id| InstanceId::new(id).is_none());
+            if unreadable || self.unread_now.contains(&volume) {
                 return (Verdict::Wait(Reason::Unlisted), None);
             }
             let ended = (self.deposed(gate, &record, host, &peers)).and_then(|witness| {

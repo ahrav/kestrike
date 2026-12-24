@@ -219,16 +219,15 @@ fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts
     for unread in ["omitted", "elsewhere", "late"] {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby;
+        let third = free_host(&cell, &[]);
+        super::takeover_set::attach(&mut cell, third);
+        cell.drops = false;
+        let displaced = [owner, third];
         let config = cell.bounds.config();
         let (settle, tick) = (config.detach_settle_us, config.tick_us);
         cell.lose(owner.get());
-        run(&mut cell, standby, TICKS, |cell| {
-            !cell.zone.clean.is_empty()
-        });
-        assert!(
-            !cell.zone.clean.is_empty(),
-            "no kept listing within {TICKS} ticks"
-        );
+        run(&mut cell, standby, TICKS, |cell| cell.zone.clean.len() == 2);
+        assert_eq!(cell.zone.clean.len(), 2, "one kept listing a host");
         let active = cell.shard(1).active;
         let world = &mut cell.fixture.world;
         match unread {
@@ -245,16 +244,22 @@ fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts
         let answered = cell.now_us;
         run(&mut cell, standby, 1, |_| false);
         cell.fixture.world.faults.late = (false, false);
-        assert!(!marked(&cell.volume(1), owner), "{unread}");
-        let seen = run(&mut cell, standby, TICKS, |cell| {
-            marked(&cell.volume(1), owner)
-        });
-        assert!(marked(&cell.volume(1), owner), "{unread}: no mark");
-        let mark = seen.last().unwrap().0;
-        assert!(
-            mark >= answered + tick + settle,
-            "{unread}: the mark at {mark}, the unread answer at {answered}"
-        );
+        assert!(cell.zone.clean.is_empty(), "{unread}: a kept listing");
+        let marks = |cell: &Cell| displaced.map(|host| marked(&cell.volume(1), host));
+        assert_eq!(marks(&cell), [false; 2], "{unread}");
+        let seen = run(&mut cell, standby, TICKS, |cell| marks(cell) == [true; 2]);
+        assert_eq!(marks(&cell), [true; 2], "{unread}: the marks");
+        for of in displaced {
+            let released = |outcome: &Outcome| {
+                let step = matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == of);
+                step && outcome.verdict == Verdict::Advance
+            };
+            let mark = first_at(&seen, released).expect("the mark's step");
+            assert!(
+                mark >= answered + tick + settle,
+                "{unread}: the mark of {of:?} at {mark}, the unread answer at {answered}"
+            );
+        }
         cell.clean();
     }
 }
