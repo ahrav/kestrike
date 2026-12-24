@@ -360,7 +360,9 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// and `judge_sha256` as the caller passes them, `owning_judges_sha256`, `pins`, `revision`, `date`
 /// (the inputs' own), `evidence`, `items`, `domains`, `classes`, `gates`, `contradicted`,
 /// `exceptions`, `exception_register_sha256`, `recommended_verdict`, `reasons`, `ready`,
-/// `valid_until` and `authorization`.
+/// `valid_until` and `authorization`. `gates` maps each gate of the report's `gates` to
+/// `{owner, lifts_when, reasons}`: the two members the record holds for the gate, null for one it
+/// lacks, and the reasons the report's `open` holds for it, or an empty list.
 ///
 /// Precondition: `record`, `inputs` and the values of `ctx` nest within [`json::MAX_DEPTH`]
 /// levels, the acceptance record within [`json::MAX_DEPTH`] less one, and each judge's result
@@ -561,17 +563,26 @@ fn receipt(
     };
     let exceptions = register(exceptions, record, &items, today)?;
     let (recommended, reasons) = verdict(record, &items, &exceptions)?;
+    let stated = object(member(record, "gates", "the record")?, "the record's gates")?;
     let mut gates = Object::new();
     for name in list(
         member(judged.report, "gates", "the report")?,
         "the report's gates",
     )? {
         let name = word(name, "a gate's name")?;
+        let held = |key: &str| match stated.get_text(name) {
+            Some(Value::Object(gate)) => gate.get(key).cloned().unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
         let reasons = judged.open.get_text(name).cloned();
-        gates.insert(
-            name.clone(),
+        let mut gate = Object::new();
+        gate.insert("owner", held("owner"));
+        gate.insert("lifts_when", held("lifts_when"));
+        gate.insert(
+            "reasons",
             reasons.unwrap_or_else(|| Value::Array(Vec::new())),
         );
+        gates.insert(name.clone(), Value::Object(gate));
     }
     let contradicted = lift_contradictions(record, &items, ev, revision)?;
     let packages = packages(record, ev)?;

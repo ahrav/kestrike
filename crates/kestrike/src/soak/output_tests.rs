@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -427,6 +427,83 @@ fn the_wait_for_a_result_ends_at_the_deadline_the_thread_was_given() {
         waiting.elapsed() < SETTLED / 2,
         "the wait spent a patience of its own behind the deadline: {:?}",
         waiting.elapsed()
+    );
+}
+
+struct Gated {
+    gate: std::sync::mpsc::Receiver<()>,
+    classifying: Arc<Mutex<Option<String>>>,
+    writer: Shared,
+    closed: Arc<AtomicBool>,
+}
+
+impl Write for Gated {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.writer.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Output for Gated {
+    fn classify(&mut self) {
+        let thread = std::thread::current();
+        *self.classifying.lock().unwrap() = Some(thread.name().unwrap_or("unnamed").to_owned());
+        let _ = self.gate.recv_timeout(SETTLED);
+    }
+
+    fn ready(&self, until: Instant) -> std::io::Result<bool> {
+        self.writer.ready(until)
+    }
+}
+
+impl Drop for Gated {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_classification_held_past_the_bound_ends_the_print_as_timed_out_and_its_record_reaches_no_write()
+ {
+    let (release, gate) = std::sync::mpsc::channel();
+    let classifying = Arc::new(Mutex::new(None));
+    let writer = Shared::default();
+    let closed = Arc::new(AtomicBool::new(false));
+    let gated = Gated {
+        gate,
+        classifying: Arc::clone(&classifying),
+        writer: writer.clone(),
+        closed: Arc::clone(&closed),
+    };
+    let mut out = Threaded::new(gated, BOUND).unwrap();
+    let printing = Instant::now();
+    timed_out(out.print("record\n".to_owned()));
+    assert!(
+        printing.elapsed() >= BOUND && printing.elapsed() < SETTLED / 2,
+        "{:?}",
+        printing.elapsed()
+    );
+    assert_eq!(
+        classifying.lock().unwrap().as_deref(),
+        Some("soak-output"),
+        "the output thread runs the classification"
+    );
+    assert!(
+        !closed.load(Ordering::SeqCst),
+        "the premise: the classification is held at its gate behind the print's error"
+    );
+    drop(release);
+    until("the output thread never dropped its writer", || {
+        closed.load(Ordering::SeqCst)
+    });
+    let script = writer.0.lock().unwrap();
+    assert!(
+        script.parts.is_empty() && script.taken.is_empty(),
+        "the record reached a write behind its deadline: {:?}",
+        script.parts
     );
 }
 
