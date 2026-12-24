@@ -104,7 +104,9 @@ fn errno() -> Option<libc::c_int> {
 }
 
 fn failure(code: libc::c_long) -> io::Error {
-    if let (-1, Some(errno)) = (code, errno()) {
+    if code == -1
+        && let Some(errno) = errno()
+    {
         return io::Error::from_raw_os_error(errno);
     }
     io::Error::new(
@@ -114,9 +116,9 @@ fn failure(code: libc::c_long) -> io::Error {
 }
 
 fn result(made: impl FnOnce() -> libc::c_int) -> io::Result<()> {
-    match (fresh(made), errno()) {
-        (0, _) => Ok(()),
-        (-1, Some(errno)) => Err(io::Error::from_raw_os_error(errno)),
+    match fresh(made) {
+        0 => Ok(()),
+        -1 => Err(io::Error::from_raw_os_error(errno().unwrap_or(libc::EIO))),
         _ => Err(io::Error::from_raw_os_error(libc::EIO)),
     }
 }
@@ -399,7 +401,7 @@ pub(crate) fn open_parent(dir: &File) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
     let vacant = zero_closed()?;
     // SAFETY: the name is a NUL-terminated literal.
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), c"..".as_ptr(), flags) };
+    let fd = fresh(|| unsafe { libc::openat(dir.as_raw_fd(), c"..".as_ptr(), flags) });
     // SAFETY: a nonnegative return is the new descriptor of this open.
     unsafe { owned(fd.into(), vacant) }
 }
@@ -1299,7 +1301,7 @@ impl Signals {
         let previous = unsafe { previous.assume_init() };
         // SAFETY: set outlives signalfd, which returns a new descriptor.
         let descriptor =
-            unsafe { libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
+            fresh(|| unsafe { libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) });
         // SAFETY: a successful signalfd returns a fresh descriptor.
         let file = match unsafe { owned(descriptor.into(), vacant) } {
             Ok(file) => file,
@@ -3839,6 +3841,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_parent_open_answered_with_a_value_an_int_holds_as_minus_one_reads_no_earlier_errno() {
+        const ID: &str = "sys::tests::a_parent_open_answered_with_a_value_an_int_holds_as_minus_one_reads_no_earlier_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        answered(libc::SYS_openat, |_| Some(0xFFFF_FFFF));
+        let told = |error: io::Error| (error.kind(), error.raw_os_error());
+        stale(libc::EINTR);
+        let held = super::open_parent(&root).map(drop).map_err(told);
+        // SAFETY: The isolated test child has finished using standard
+        // input.
+        let shut = unsafe { libc::close(0) };
+        assert!(shut == 0 && zero_closed(), "premise: descriptor 0 closes");
+        let vacant = super::open_parent(&root).map(drop).map_err(told);
+        let refused = Err((io::ErrorKind::InvalidData, None));
+        assert_eq!(
+            (held, vacant),
+            (refused, refused),
+            "`open_parent` answered with 4294967295: while descriptor 0 is open and errno \
+             holds EINTR, and while descriptor 0 is closed, whose probe leaves EBADF"
+        );
+    }
+
+    #[test]
     fn a_status_code_reads_as_an_os_error_only_beside_an_errno_its_call_wrote() {
         let code = |code, written: libc::c_int| {
             stale(libc::ENOENT);
@@ -3854,7 +3883,10 @@ pub(crate) mod tests {
         assert_eq!(
             [
                 code(0, 0),
+                code(0, libc::ESRCH),
                 code(-1, libc::ESRCH),
+                code(-1, 1),
+                code(-1, 4095),
                 code(-1, 0),
                 code(-1, 4096),
                 code(5, libc::ESRCH),
@@ -3862,15 +3894,18 @@ pub(crate) mod tests {
             ],
             [
                 Ok(()),
+                Ok(()),
                 Err(Some(libc::ESRCH)),
+                Err(Some(1)),
+                Err(Some(4095)),
                 unread,
                 unread,
                 unread,
                 unread
             ],
             "by the rows (code, the errno its call wrote, or 0 for none), each made while \
-             errno holds ENOENT: (0, 0), (-1, ESRCH), (-1, 0), (-1, 4096), (5, ESRCH) and \
-             (-2, ESRCH)"
+             errno holds ENOENT: (0, 0), (0, ESRCH), (-1, ESRCH), (-1, 1), (-1, 4095), \
+             (-1, 0), (-1, 4096), (5, ESRCH) and (-2, ESRCH)"
         );
     }
 
