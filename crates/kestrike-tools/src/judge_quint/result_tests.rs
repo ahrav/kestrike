@@ -932,6 +932,7 @@ impl RunnerView for Kind<'_> {
     }
 
     fn replay_actions(&self) -> Result<Vec<String>, Error> {
+        self.fault("replay_actions")?;
         Ok(strings(self.runner("REPLAY_ACTIONS")))
     }
 
@@ -940,6 +941,7 @@ impl RunnerView for Kind<'_> {
     }
 
     fn witnesses(&self) -> Result<Vec<String>, Error> {
+        self.fault("witnesses")?;
         Ok(strings(self.runner("WITNESSES")))
     }
 }
@@ -1101,6 +1103,26 @@ fn a_tlc_case_is_held_to_its_pin_then_its_counterexample_then_its_loop() {
 #[test]
 fn a_typecheck_reports_the_opening_bounds_alone() {
     judged_at("typecheck");
+}
+
+#[test]
+fn a_view_error_for_the_replay_actions_or_for_the_witnesses_ends_the_judgment_with_that_error() {
+    for (step, method) in [("replay", "replay_actions"), ("simulate", "witnesses")] {
+        let passing = kind_rows()
+            .find(|row| string(get(row, "step")) == step && string(get(row, "change")) == "none")
+            .unwrap_or_else(|| panic!("{step}: no passing row"));
+        let planted = members(vec![
+            ("class", text_value("OSError")),
+            ("sentence", text_value(format!("{method}: out of memory"))),
+        ]);
+        let mut faults = Object::new();
+        faults.insert(method, planted.clone());
+        let mut row = passing.clone();
+        assert!(row.remove("bounds").is_some(), "{step}: the row passes");
+        row.insert("faults", Value::Object(faults));
+        row.insert("raised", planted);
+        judged(&row);
+    }
 }
 
 const KIND_LINES: [&str; 18] = [

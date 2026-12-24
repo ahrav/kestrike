@@ -458,7 +458,7 @@ fn unloaded(top: &Path, error: Error) -> Refusal {
 /// `report_of` uses `Unloaded` where `NativeView::load` fails. [`Runner::unloaded`] ends each
 /// turn before the turn queries the view; the fallible methods return the stored refusal and the
 /// others zero or empty values.
-struct Unloaded<'a>(&'a Refusal);
+pub(super) struct Unloaded<'a>(pub(super) &'a Refusal);
 
 impl Unloaded<'_> {
     fn refused<T>(&self) -> Result<T, Error> {
@@ -492,7 +492,7 @@ impl RunnerView for Unloaded<'_> {
     }
 
     fn replay_actions(&self) -> Result<Vec<String>, Error> {
-        Ok(Vec::new())
+        self.refused()
     }
 
     fn samples(&self) -> String {
@@ -500,7 +500,7 @@ impl RunnerView for Unloaded<'_> {
     }
 
     fn witnesses(&self) -> Result<Vec<String>, Error> {
-        Ok(Vec::new())
+        self.refused()
     }
 }
 
