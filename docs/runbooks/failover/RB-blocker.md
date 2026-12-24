@@ -35,21 +35,25 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   the shard record names a standby on another host, the host's health bit reads false, so the standby's detector
   reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
-  rereading its role; it leaves when its role changes, when a role read fails on a withdrawn store client
-  (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`). A park
-  that published a parked status for another shard's name on its volume's record leaves in one more way: at
-  its first role read whose volume record names this shard or none, whatever role that read returns
+  rereading its role; it leaves when a role read returns a role other than the one it waits in and other than
+  the retired role (`Rerun::RoleChanged`), when a role read fails on a withdrawn store client
+  (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`); a role
+  read that fails on a usable store client keeps it. A park
+  that took a parked status for another shard's name on its volume's record leaves in one more way: at
+  its first role read that returns both records with a volume record that names this shard or none, whatever
+  role that read returns
   (`Rerun::RoleChanged`). Whether a park turns the health bit false follows what it publishes (ONE-EXIT in
-  `host/incarnation.rs`, HOST-HEALTH in `host/agent.rs`). A park that publishes a parked status does not turn
-  the bit false, since the agent sets a status of phase `Parked` aside from its silence rule: a park behind a served
+  `host/incarnation.rs`, HOST-HEALTH in `host/agent.rs`). The agent sets a status of phase `Parked` aside
+  from its silence rule, so a park whose parked status the agent took does not turn the bit false by its
+  silence. These parks publish one: a park behind a served
   tenure, a park on a request to retire of a fresh acquisition or of a bring-up short of `Live`, and a park
   whose role read, the incarnation's or the park's own first, returned a volume record that names another
   shard while the shard record names this host owner and that volume active
   ([RB-handoff](RB-handoff.md#an-active-volume-whose-record-names-another-shard) gives that case's reads and
   its act). Every other park publishes nothing behind the `Starting` status of its incarnation, as a refused
-  restart's and a retired role's do: the agent reads the process silent once that status is older than
-  `RESTART_GRACE_US`, and the bit then reads false where the shard record names this host owner and a standby
-  on another host.
+  restart's and a retired role's do: the agent reads the process silent once its receipt of that status is
+  older than `RESTART_GRACE_US`, and the bit then reads false where the agent's last synced shard record names
+  this host owner, the process's volume active and a standby on another host.
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
   host-local refusals but `Retained`.
 
@@ -365,8 +369,8 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   (`entries.store.unavailable` rises), a registrant outside them is the unread case of the invariant and no
   deviation until a poll reads the record. While the entry reads as in the Precondition,
   it shows on the device read of this step's Action alone; a later judgment of each path can read it. A parked
-  restart issues only role reads, and its park has these ends, beside the two further ones that
-  [What the code does](#what-the-code-does) lists: a stop request, a changed role, and a role read
+  restart issues only role reads, and its park ends as the item on a park under
+  [What the code does](#what-the-code-does) lists. One of those ends is a role read
   that fails on a store client that has withdrawn, which ends the process as a rerun (`wait` and `wait_with` in
   `host/serve.rs`). That rerun runs the restart again, its Report #1 judges the holder, and the entry then
   reads that rerun's check, which step 3 routes. A tenure withdrawn `unheld` keeps its poll's cadence, with a

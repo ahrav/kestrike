@@ -785,51 +785,67 @@
 
 The owner's volume check of the target and the transfer write are two requests, so a transfer can commit naming
 a target whose attach of the active volume just ended (ENDED-GRANTS-NOTHING in `host/lane.rs`). The named owner's
-restart then refuses `Local::Ended` and parks, and publishes no status (an owner's ruling for this feature; no
+restart then refuses `Local::Ended` and parks, and the park publishes nothing behind the `Starting` status of its
+incarnation (an owner's ruling for this feature; no
 shipped binary runs `incarnate` of `host/incarnation.rs` on this tree to show it). One case differs, an active
 volume whose record names another shard:
 [its branch below](#an-active-volume-whose-record-names-another-shard) states it.
 The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
-whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
-unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
+whole host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
+once its receipt of that `Starting` status is older than `RESTART_GRACE_US` (where the agent holds no status
+of the volume, the same grace counts from the first sync in the role's current run of mentions), and the bit
+turns false for every shard that host owns
 whose record names a standby on another host (HOST-HEALTH in `host/agent.rs`). The guides of the recovery and
 standby-capacity routes read the two rows.
 
 ### An active volume whose record names another shard
 
-The paragraph above holds while the record of the shard's active volume names this shard or none. Where that
-record names another shard while the shard record still names the target owner and that volume active, the two
-records contradict each other (`VolumeMismatch::ForeignShard` of `volume_state` in `failover/flip.rs`), and
-three things differ:
+This branch holds where the record of the shard's active volume names another shard while the shard record
+names the parked process's host owner and that volume active: the two records contradict each other
+(`VolumeMismatch::ForeignShard` of `volume_state` in `failover/flip.rs`). Its reads and its act hold for every
+owner's process over such a pair of records, and its consequences are stated for a transfer's target. These
+differ from the paragraph above:
 
-- The target's park publishes a parked status with no entry (ONE-EXIT in `host/incarnation.rs`): from its
-  start where the incarnation's role read returned the two records so, and from its own first role read where
-  that read returns them so. Where neither read does, as for a name that lands behind the park's first role
-  read, the park publishes nothing and the paragraph above holds for the health bit.
+- A target whose role read returned the two records so reads the retired role: it runs no restart and refuses
+  no `Local::Ended`, and its park takes a parked status with no entry from its start. A park that began with
+  no status takes one at its own first role read, where that read returns the two records so (ONE-EXIT in
+  `host/incarnation.rs`). Where neither read does, as for a name that lands behind the park's first role
+  read, the park takes none and publishes nothing, and the health bit follows
+  [the rule of a park that publishes nothing](RB-blocker.md#what-the-code-does).
 - The agent sets a status of phase `Parked` aside from its silence rule (HOST-HEALTH in `host/agent.rs`). So
-  the parked process does not turn the host's health bit false, and no other host's detector reads a declared
-  failure from it, for as long as the park publishes: while its role reads return a volume record that names
-  another shard or fail on a usable store client.
-- Over a survey that shows the name the zone loop plans no attach step and no step of the shard's enrollment,
-  and step 1 of a takeover refuses the two records (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`). So no
-  third host is attached fresh, and no takeover recovers the shard while the name stands.
+  a parked process whose parked status the agent took does not turn the host's health bit false by its
+  silence. The park publishes that status while its role reads return a volume record that names another
+  shard or fail on a usable store client.
+- A survey of the zone loop that shows the name plans no attach step and no step of the shard's enrollment,
+  and a takeover whose step 1 reads the two records so refuses (HOLD-UNDER-NAMED-SHARD in
+  `failover/flip.rs`). The rule holds at a read: work that passed its last read of the volume's record ahead
+  of the name can still land.
 
-The reads that show the state ([reading a store record](README.md#reading-a-store-record)):
-`kestrike-record 'shard#<shard>'` prints the shard record's `owner:` and `active:` lines, and
-`kestrike-record 'volume#<volume id>'`, for the volume that `active:` names, prints that record's `shard:`
-line. The state stands where `owner:` names the target's host and `shard:` names a shard other than the one
-read. A `shard:` line that reads `none`, or that names the shard read, is the paragraph above.
+The reads that show the state: read the shard record, `shard#<shard>`, and the record of the volume that its
+`active:` line names, `volume#<volume id>`, each as
+[reading a store record](README.md#reading-a-store-record) states. The state stands where the shard record's
+`owner:` line names the parked process's host and the volume record's `shard:` line names a shard other than
+the one read. A volume record whose `shard:` line reads `none`, or names the shard read, is outside this
+branch. The two are separate reads of two items. They show the records as each was read, and neither what the
+park took at its own reads nor what the agent holds. This branch needs no further read: the host report that
+would show the agent's row reads `TBD - BLOCKS EXECUTION`
+([reading a host report](README.md#reading-a-host-report)).
 
 The act: escalate to `{escalation_owner}` with both readings, each with its `ver:` line, and write neither
 record by hand. The reads show that the two records disagree, and not which of them a write would correct.
+The escalation rests on the two reads alone, whatever the park took.
 
-Once the volume's record names this shard or none, a park that published for the name ends with no operator's
-act; a park that published nothing stays, as the paragraph above states. A park reads its role once a view
-period, and the first of those reads that returns both records with the name gone clears the parked status
-and ends the park `Rerun::RoleChanged`, whatever role it returns. The restart of the process is
-its supervisor's act or an operator's (no owner process or supervisor ships on this tree). The agent keeps the
-park's last status until the first status of the next incarnation replaces it (`receive` in `host/agent.rs`),
-and the health bit follows that incarnation's statuses from then on. The end of the park recovers nothing by
-itself: the next incarnation reads its role anew, a target whose attach is still ended refuses `Local::Ended`
-again, and the paragraph above holds from there.
+What ends the park follows what it took. A park that took a parked status for the name ends with no
+operator's act: its first role read that returns both records with a volume record that names this shard or
+none clears the parked status and ends the park `Rerun::RoleChanged`, whatever role that read returns. A park
+reads its role once a view period, and a read that fails on a usable store client keeps it. A park that took
+no status for the name does not end on the name's leaving: it ends as
+[RB-blocker](RB-blocker.md#what-the-code-does) lists for every park. The end of a park starts no process and
+recovers nothing. The start of a next incarnation is its supervisor's act, and no supervisor ships on this
+tree; an operator's stop and start of an owner process reads `TBD - BLOCKS EXECUTION`. The agent keeps the
+last status it took of the volume until a later status of the volume replaces it or a sync drops the row
+(`receive` and `sync` in `host/agent.rs`). So a `Parked` row can outlast its park, and a park that ended ahead
+of the agent's first take of a parked status leaves the `Starting` row under the silence rule. A next
+incarnation reads its role anew and runs the sequence that role selects, and this branch predicts no outcome
+of it.

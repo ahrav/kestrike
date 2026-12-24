@@ -72,10 +72,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 ## Reading `need-fresh` beside `owner-attach-ended`
 
 When the named owner's attach of the active volume has ended, whichever write named it owner, the owner parks
-and publishes no status; no row names it. One case differs: where the incarnation's role read or the park's
-first role read returns a record of that volume that names another shard while the shard record still names
-this host owner and the volume active, the park publishes a parked status, the parked process does not turn
-the host's health bit false, and no takeover follows while the name stands
+and publishes nothing behind its `Starting` status; no row names it. One case differs. Where the record of the
+active volume names another shard while the shard record names this host owner and the volume active, the
+recovery by a fresh host that this section states does not hold: a survey that shows the name plans no attach
+step and no step of the shard's enrollment, and a takeover whose step 1 reads the name refuses. The park
+takes a parked status where its incarnation's role read or its own first role read returned the two records
+so, and the agent's silence rule sets aside a process whose parked status the agent took
 ([RB-handoff](RB-handoff.md#an-active-volume-whose-record-names-another-shard) gives the reads and the act).
 `need-fresh` fires for its shard, beside `owner-attach-ended` from the
 recovery route, while `E` is above 0 and the record names no standby, one the loop reads lost (its host's verdict
