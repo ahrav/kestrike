@@ -27,13 +27,13 @@ pub(crate) const CPU_HARD_MAX: u64 = u64::MAX / 1_000_000_000;
 /// open on the first call.
 pub(crate) fn sync_filesystem(file: &File) -> io::Result<()> {
     // SAFETY: file owns its open descriptor for the call's duration.
-    result(unsafe { libc::syncfs(file.as_raw_fd()) })
+    result(|| unsafe { libc::syncfs(file.as_raw_fd()) })
 }
 
 pub(crate) fn free_space(file: &File) -> io::Result<(u64, u64, std::num::NonZeroU64)> {
     let mut value = MaybeUninit::<libc::statvfs>::zeroed();
     // SAFETY: value holds writable statvfs storage and file owns its descriptor.
-    result(unsafe { libc::fstatvfs(file.as_raw_fd(), value.as_mut_ptr()) })?;
+    result(|| unsafe { libc::fstatvfs(file.as_raw_fd(), value.as_mut_ptr()) })?;
     // SAFETY: fstatvfs initialized value on success.
     let value = unsafe { value.assume_init() };
     available_space(value.f_bavail, value.f_favail, value.f_frsize)
@@ -87,9 +87,25 @@ const CONFINED: u64 = libc::RESOLVE_BENEATH
     | libc::RESOLVE_NO_MAGICLINKS
     | libc::RESOLVE_NO_XDEV;
 
+/// Clearing `errno` prevents `result` from attributing a stale error to `made`.
+fn fresh<T>(made: impl FnOnce() -> T) -> T {
+    // SAFETY: `__errno_location` returns the address of the calling
+    // thread's `errno`, which lives as long as the thread.
+    unsafe { *libc::__errno_location() = 0 };
+    made()
+}
+
+/// `errno()` returns `Some` only for values in the kernel error-number
+/// range (1 through 4095).
+fn errno() -> Option<libc::c_int> {
+    io::Error::last_os_error()
+        .raw_os_error()
+        .filter(|errno| (1..=4095).contains(errno))
+}
+
 fn failure(code: libc::c_long) -> io::Error {
-    if code == -1 {
-        return io::Error::last_os_error();
+    if let (-1, Some(errno)) = (code, errno()) {
+        return io::Error::from_raw_os_error(errno);
     }
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -97,10 +113,10 @@ fn failure(code: libc::c_long) -> io::Error {
     )
 }
 
-fn result(code: libc::c_int) -> io::Result<()> {
-    match code {
-        0 => Ok(()),
-        -1 => Err(io::Error::last_os_error()),
+fn result(made: impl FnOnce() -> libc::c_int) -> io::Result<()> {
+    match (fresh(made), errno()) {
+        (0, _) => Ok(()),
+        (-1, Some(errno)) => Err(io::Error::from_raw_os_error(errno)),
         _ => Err(io::Error::from_raw_os_error(libc::EIO)),
     }
 }
@@ -227,7 +243,7 @@ pub(crate) fn open_beneath(
 pub(crate) fn xattr(file: &File, name: &CStr, value: Option<&[u8]>) -> io::Result<Option<Vec<u8>>> {
     if let Some(value) = value {
         // SAFETY: `name` and `value` outlive the call, which reads `value.len()` bytes.
-        result(unsafe {
+        result(|| unsafe {
             libc::fsetxattr(
                 file.as_raw_fd(),
                 name.as_ptr(),
@@ -367,7 +383,7 @@ pub(crate) fn has_default_acl(dir: &File) -> io::Result<bool> {
 /// without extended attributes, is left as it is.
 pub(crate) fn clear_default_acl(dir: &File) -> io::Result<()> {
     // SAFETY: the directory descriptor and static attribute name outlive the call.
-    let removed = result(unsafe {
+    let removed = result(|| unsafe {
         libc::fremovexattr(dir.as_raw_fd(), c"system.posix_acl_default".as_ptr())
     });
     match removed {
@@ -391,18 +407,18 @@ pub(crate) fn open_parent(dir: &File) -> io::Result<File> {
 /// Creates directory `name` in `dir` with `mode`.
 pub(crate) fn mkdir(dir: &File, name: &CStr, mode: libc::mode_t) -> io::Result<()> {
     // SAFETY: `name` outlives the call.
-    result(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), mode) })
+    result(|| unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), mode) })
 }
 
 /// Unlinks the non-directory entry `name` of `dir`.
 pub(crate) fn unlink(dir: &File, name: &CStr) -> io::Result<()> {
     // SAFETY: `name` outlives the call.
-    result(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) })
+    result(|| unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) })
 }
 
 pub(crate) fn rmdir(dir: &File, name: &CStr) -> io::Result<()> {
     // SAFETY: `name` outlives the call.
-    result(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) })
+    result(|| unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) })
 }
 
 /// `identity` returns the device and inode for `name` in `dir`. If `name`
@@ -437,18 +453,18 @@ fn status(entry: &File) -> io::Result<libc::stat> {
     // SAFETY: `stat` is plain integers, for which all zeros is valid.
     let mut status: libc::stat = unsafe { MaybeUninit::zeroed().assume_init() };
     // SAFETY: `status` provides writable storage for one `libc::stat`.
-    result(unsafe { libc::fstat(entry.as_raw_fd(), &raw mut status) })?;
+    result(|| unsafe { libc::fstat(entry.as_raw_fd(), &raw mut status) })?;
     Ok(status)
 }
 
 pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     // SAFETY: the descriptor reference remains borrowed throughout both calls.
-    let flags = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL) };
+    let flags = fresh(|| unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL) });
     if flags < 0 {
         return Err(failure(flags.into()));
     }
     // SAFETY: F_SETFL takes integer flags and touches no memory.
-    result(unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })
+    result(|| unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })
 }
 
 /// `file` as a descriptor above standard error: `file` itself when its
@@ -493,7 +509,7 @@ pub(crate) fn pass(command: &mut Command, file: std::sync::Arc<File>) {
             if libc::getpid().cast_unsigned() == caller {
                 return Err(io::Error::from_raw_os_error(libc::EINVAL));
             }
-            result(libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0))
+            result(|| libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0))
         });
     }
 }
@@ -509,7 +525,7 @@ pub(crate) fn rename(
 ) -> io::Result<()> {
     let flags = if noreplace { libc::RENAME_NOREPLACE } else { 0 };
     // SAFETY: both names outlive the call.
-    result(unsafe {
+    result(|| unsafe {
         libc::renameat2(
             from_dir.as_raw_fd(),
             from.as_ptr(),
@@ -523,7 +539,7 @@ pub(crate) fn rename(
 /// `first` and `second` swap places atomically within `dir`.
 pub(crate) fn exchange(dir: &File, first: &CStr, second: &CStr) -> io::Result<()> {
     // SAFETY: both names outlive the call.
-    result(unsafe {
+    result(|| unsafe {
         libc::renameat2(
             dir.as_raw_fd(),
             first.as_ptr(),
@@ -537,7 +553,7 @@ pub(crate) fn exchange(dir: &File, first: &CStr, second: &CStr) -> io::Result<()
 /// Closes `file`, reporting the error that `close` returns.
 pub(crate) fn close(file: File) -> io::Result<()> {
     // SAFETY: `into_raw_fd` gives up ownership, so this is the one close.
-    result(unsafe { libc::close(file.into_raw_fd()) })
+    result(|| unsafe { libc::close(file.into_raw_fd()) })
 }
 
 /// The process's effective user ID.
@@ -550,7 +566,7 @@ pub(crate) fn euid() -> u32 {
 pub(crate) fn machine() -> io::Result<String> {
     let mut name = MaybeUninit::<libc::utsname>::zeroed();
     // SAFETY: `name` is a writable `utsname` that outlives the call.
-    result(unsafe { libc::uname(name.as_mut_ptr()) })?;
+    result(|| unsafe { libc::uname(name.as_mut_ptr()) })?;
     // SAFETY: a zeroed `utsname` is a valid value, and `uname` filled it.
     let name = unsafe { name.assume_init() };
     let machine = name.machine.map(|byte| byte.to_ne_bytes()[0]);
@@ -564,7 +580,7 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
     let mut status = MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: the empty name with `AT_EMPTY_PATH` queries `file` itself, and
     // `status` is a writable `statx` that outlives the call.
-    result(unsafe {
+    result(|| unsafe {
         libc::statx(
             file.as_raw_fd(),
             c"".as_ptr(),
@@ -688,9 +704,9 @@ fn interruptions() -> io::Result<libc::sigset_t> {
     // SAFETY: `set` is a writable `sigset_t` that outlives each call, and
     // `sigemptyset` initializes it before `sigaddset` reads it.
     unsafe {
-        result(libc::sigemptyset(set.as_mut_ptr()))?;
-        result(libc::sigaddset(set.as_mut_ptr(), libc::SIGINT))?;
-        result(libc::sigaddset(set.as_mut_ptr(), libc::SIGTERM))?;
+        result(|| libc::sigemptyset(set.as_mut_ptr()))?;
+        result(|| libc::sigaddset(set.as_mut_ptr(), libc::SIGINT))?;
+        result(|| libc::sigaddset(set.as_mut_ptr(), libc::SIGTERM))?;
         Ok(set.assume_init())
     }
 }
@@ -713,13 +729,9 @@ pub(crate) fn child_exits() -> io::Result<()> {
     // SAFETY: the writable action outlives both calls; SIG_DFL uses zero
     // flags and an empty mask. SIGCHLD's default preserves waitable exits.
     unsafe {
-        result(libc::sigemptyset(&raw mut (*action.as_mut_ptr()).sa_mask))?;
+        result(|| libc::sigemptyset(&raw mut (*action.as_mut_ptr()).sa_mask))?;
         (*action.as_mut_ptr()).sa_sigaction = libc::SIG_DFL;
-        result(libc::sigaction(
-            libc::SIGCHLD,
-            action.as_ptr(),
-            std::ptr::null_mut(),
-        ))?;
+        result(|| libc::sigaction(libc::SIGCHLD, action.as_ptr(), std::ptr::null_mut()))?;
     }
     Ok(())
 }
@@ -746,8 +758,9 @@ pub(crate) fn interruption(timeout: Duration) -> io::Result<Option<i32>> {
     };
     // SAFETY: `set` and `timeout` outlive the call, and no signal
     // information is requested.
-    let taken =
-        unsafe { libc::sigtimedwait(&raw const set, std::ptr::null_mut(), &raw const timeout) };
+    let taken = fresh(|| unsafe {
+        libc::sigtimedwait(&raw const set, std::ptr::null_mut(), &raw const timeout)
+    });
     if taken >= 0 {
         return Ok(Some(taken));
     }
@@ -764,7 +777,7 @@ pub(crate) fn interruption(timeout: Duration) -> io::Result<Option<i32>> {
 pub(crate) fn child_subreaper() -> io::Result<()> {
     let (on, none): (libc::c_ulong, libc::c_ulong) = (1, 0);
     // SAFETY: `prctl` with this option takes integers and touches no memory.
-    result(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on, none, none, none) })
+    result(|| unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on, none, none, none) })
 }
 
 /// Sets up `command` to start in a new process group of its own, the
@@ -818,7 +831,7 @@ fn enter(directory: &CStr) -> io::Result<()> {
     let mut entered = Ok(());
     for _ in 0..ENTER_ATTEMPTS {
         // SAFETY: `directory` is NUL-terminated and outlives the call.
-        entered = result(unsafe { libc::chdir(directory.as_ptr()) });
+        entered = result(|| unsafe { libc::chdir(directory.as_ptr()) });
         if !matches!(&entered, Err(error) if error.raw_os_error() == Some(libc::EINTR)) {
             break;
         }
@@ -917,7 +930,7 @@ fn enter_held(directory: &File) -> io::Result<()> {
     for _ in 0..ENTER_ATTEMPTS {
         // SAFETY: `directory` keeps the descriptor open while `fchdir`
         // uses its number.
-        entered = result(unsafe { libc::fchdir(directory.as_raw_fd()) });
+        entered = result(|| unsafe { libc::fchdir(directory.as_raw_fd()) });
         if !matches!(&entered, Err(error) if error.raw_os_error() == Some(libc::EINTR)) {
             break;
         }
@@ -986,7 +999,7 @@ fn parent_death_kill() -> io::Result<()> {
     let none: libc::c_ulong = 0;
     // SAFETY: `PR_GET_PDEATHSIG` writes one `c_int` through the pointer to
     // `signal`, which outlives the call.
-    result(unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut signal, none, none, none) })?;
+    result(|| unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut signal, none, none, none) })?;
     if signal == libc::SIGKILL {
         return Ok(());
     }
@@ -1044,7 +1057,7 @@ fn start_contained(
     let mut unblocked = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: the writable set outlives the call and is initialized by it.
     let unblocked = unsafe {
-        result(libc::sigemptyset(unblocked.as_mut_ptr()))?;
+        result(|| libc::sigemptyset(unblocked.as_mut_ptr()))?;
         unblocked.assume_init()
     };
     command.command.process_group(0);
@@ -1089,7 +1102,7 @@ pub(crate) fn exited(pid: u32) -> io::Result<bool> {
     let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
     let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     // SAFETY: `info` is a writable `siginfo_t` that outlives the call.
-    result(unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), flags) })?;
+    result(|| unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), flags) })?;
     // SAFETY: a zeroed `siginfo_t` is a valid value, `waitid` filled it, and
     // with `WNOHANG` a child that has not changed state leaves `si_pid` 0.
     Ok(unsafe { info.assume_init().si_pid() } != 0)
@@ -1109,7 +1122,7 @@ pub(crate) fn group_alive(group: u32) -> io::Result<bool> {
 fn signal_group(group: u32, signal: i32) -> io::Result<bool> {
     let group = group_id(group)?;
     // SAFETY: `kill` takes integers and touches no memory.
-    match result(unsafe { libc::kill(-group, signal) }) {
+    match result(|| unsafe { libc::kill(-group, signal) }) {
         Ok(()) => Ok(true),
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
         Err(error) => Err(error),
@@ -1131,7 +1144,7 @@ pub(crate) fn reap_group(group: u32) -> io::Result<bool> {
     let group = group_id(group)?;
     let mut status = 0;
     // SAFETY: `status` is a writable integer that outlives the call.
-    let reaped = unsafe { libc::waitpid(-group, &raw mut status, libc::WNOHANG) };
+    let reaped = fresh(|| unsafe { libc::waitpid(-group, &raw mut status, libc::WNOHANG) });
     if reaped >= 0 {
         return Ok(reaped > 0);
     }
@@ -1223,7 +1236,7 @@ impl Process {
     pub(crate) fn reap(&self) -> io::Result<Option<std::process::ExitStatus>> {
         let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
         // SAFETY: the writable siginfo and borrowed descriptor outlive waitid.
-        result(unsafe {
+        result(|| unsafe {
             libc::waitid(
                 libc::P_PIDFD,
                 self.0.as_raw_fd().cast_unsigned(),
@@ -1364,13 +1377,13 @@ impl<'a> PollSet<'a> {
     pub(crate) fn poll(&mut self, timeout: Duration) -> io::Result<()> {
         let millis = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
         // SAFETY: the vector stays writable and its descriptors stay borrowed during poll.
-        let ready = unsafe {
+        let ready = fresh(|| unsafe {
             libc::poll(
                 self.descriptors.as_mut_ptr(),
                 self.descriptors.len() as libc::nfds_t,
                 millis,
             )
-        };
+        });
         if ready < 0 {
             Err(failure(ready.into()))
         } else {
@@ -1409,10 +1422,10 @@ pub(crate) fn restrict_descriptor_limit(soft: u64) -> io::Result<()> {
         rlim_max: 0,
     };
     // SAFETY: limit is writable storage for one rlimit that outlives the call.
-    result(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) })?;
+    result(|| unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) })?;
     limit.rlim_cur = soft;
     // SAFETY: limit is initialized storage for one rlimit that outlives the call.
-    result(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) })
+    result(|| unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) })
 }
 
 #[cfg(test)]
@@ -1435,7 +1448,7 @@ fn restrict_limit(resource: u64, soft: u64, hard: u64) -> io::Result<()> {
         rlim_max: hard,
     };
     // SAFETY: limit is initialized storage for one rlimit that outlives the call.
-    result(unsafe { libc::setrlimit(resource, &limit) })
+    result(|| unsafe { libc::setrlimit(resource, &limit) })
 }
 
 pub(crate) fn controller_file_limit() -> io::Result<u64> {
@@ -1447,7 +1460,7 @@ pub(crate) fn controller_file_limit() -> io::Result<u64> {
         limit.rlim_cur = limit.rlim_max;
         crate::step::call(crate::step::Step::Limits, || {
             // SAFETY: limit is initialized storage for one rlimit that outlives the call.
-            result(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) })
+            result(|| unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) })
         })?;
     }
     Ok(limit.rlim_max)
@@ -1474,7 +1487,7 @@ fn limits(resource: u64) -> io::Result<libc::rlimit> {
     crate::step::call(crate::step::Step::Limits, || {
         let mut limit = UNWRITTEN;
         // SAFETY: limit is writable storage for one rlimit that outlives the call.
-        result(unsafe { libc::getrlimit(queried, &mut limit) })?;
+        result(|| unsafe { libc::getrlimit(queried, &mut limit) })?;
         (limit.rlim_cur, limit.rlim_max) =
             crate::step::limit(resource, (limit.rlim_cur, limit.rlim_max));
         overwritten(limit)
@@ -1492,7 +1505,9 @@ pub(crate) fn searchable(path: &std::path::Path) -> io::Result<()> {
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     // SAFETY: the NUL-terminated path outlives the effective-credential access query.
-    result(unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) })
+    result(|| unsafe {
+        libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS)
+    })
 }
 
 /// Sets up `command` to start in `directory` with a file size limit of
@@ -1555,14 +1570,14 @@ fn spawn_gate_armed_by(
         };
         // SAFETY: `setrlimit` reads `limit`, which lives on this stack
         // through the call.
-        result(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) })?;
+        result(|| unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) })?;
         let cpu = libc::rlimit {
             rlim_cur: cpu_seconds,
             rlim_max: cpu_hard,
         };
         // SAFETY: `setrlimit` reads `cpu`, which lives on this stack
         // through the call.
-        result(unsafe { libc::setrlimit(libc::RLIMIT_CPU, &cpu) })
+        result(|| unsafe { libc::setrlimit(libc::RLIMIT_CPU, &cpu) })
     };
     // SAFETY: in the forked child `setup` calls `chdir` on a string the
     // closure owns and `setrlimit` twice on a limit of its own stack.
@@ -1584,7 +1599,7 @@ fn spawn_gate_armed_by(
 pub(crate) fn clear_parent_death() -> io::Result<()> {
     let none: libc::c_ulong = 0;
     // SAFETY: this prctl option takes integer arguments and clears kernel process state.
-    result(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, none, none, none, none) })
+    result(|| unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, none, none, none, none) })
 }
 
 pub(crate) fn terminate_child(child: &mut std::process::Child) -> io::Result<bool> {
@@ -1593,7 +1608,7 @@ pub(crate) fn terminate_child(child: &mut std::process::Child) -> io::Result<boo
     }
     let pid = libc::pid_t::try_from(child.id()).map_err(|_| io::ErrorKind::InvalidInput)?;
     // SAFETY: kill takes integer arguments.
-    match result(unsafe { libc::kill(pid, libc::SIGTERM) }) {
+    match result(|| unsafe { libc::kill(pid, libc::SIGTERM) }) {
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
         result => result.map(|()| true),
     }
@@ -1623,7 +1638,7 @@ fn status_pipe() -> io::Result<(File, File)> {
     let mut ends: [libc::c_int; 2] = [-1; 2];
     // SAFETY: `pipe2` writes two descriptor numbers to `ends`, which
     // outlives the call.
-    result(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) })?;
+    result(|| unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) })?;
     let [reader, writer] = ends.map(|end| {
         if end < 0 {
             return Err(io::Error::new(
@@ -1747,7 +1762,7 @@ unsafe fn spawn_armed(
             // SAFETY: F_SETFD takes integers and touches no memory. The
             // closure owns `file`, so its descriptor is open in the
             // forked child.
-            result(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) })?;
+            result(|| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) })?;
         }
         setup()
     };
@@ -2093,7 +2108,7 @@ fn parent_read(observed: libc::pid_t, armed_by: u32) -> Parent {
 fn arm(setup: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let none: libc::c_ulong = 0;
     // SAFETY: this prctl option takes integer arguments and touches kernel process state.
-    result(unsafe {
+    result(|| unsafe {
         libc::prctl(
             libc::PR_SET_PDEATHSIG,
             libc::SIGKILL as libc::c_ulong,
@@ -2188,7 +2203,7 @@ unsafe fn before_exec_forked(
 pub(crate) fn cgroup_v2(file: &File) -> io::Result<bool> {
     let mut status = MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: status is writable and the descriptor stays borrowed during fstatfs.
-    result(unsafe { libc::fstatfs(file.as_raw_fd(), status.as_mut_ptr()) })?;
+    result(|| unsafe { libc::fstatfs(file.as_raw_fd(), status.as_mut_ptr()) })?;
     // SAFETY: fstatfs filled status.
     Ok(unsafe { status.assume_init() }.f_type == libc::CGROUP2_SUPER_MAGIC)
 }
@@ -2199,7 +2214,7 @@ pub(crate) fn cgroup_v2(file: &File) -> io::Result<bool> {
 #[cfg(test)]
 pub(crate) fn mkfifo(dir: &File, name: &CStr) -> io::Result<()> {
     // SAFETY: `name` outlives the call.
-    result(unsafe { libc::mkfifoat(dir.as_raw_fd(), name.as_ptr(), 0o600) })
+    result(|| unsafe { libc::mkfifoat(dir.as_raw_fd(), name.as_ptr(), 0o600) })
 }
 
 /// Gives the calling thread its own working directory and umask, and sets
@@ -2207,7 +2222,7 @@ pub(crate) fn mkfifo(dir: &File, name: &CStr) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) fn private_fs(mask: libc::mode_t) -> io::Result<()> {
     // SAFETY: `unshare` takes a flag and touches no memory of ours.
-    result(unsafe { libc::unshare(libc::CLONE_FS) })?;
+    result(|| unsafe { libc::unshare(libc::CLONE_FS) })?;
     // SAFETY: `umask` takes a mode and cannot fail.
     unsafe { libc::umask(mask) };
     Ok(())
@@ -2216,7 +2231,7 @@ pub(crate) fn private_fs(mask: libc::mode_t) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) fn interrupt(signal: i32) -> io::Result<()> {
     // SAFETY: raise sends the integer signal to the calling thread.
-    result(unsafe { libc::raise(signal) })
+    result(|| unsafe { libc::raise(signal) })
 }
 
 /// The calling thread's kernel thread ID, for [`interrupt_thread`].
@@ -2233,11 +2248,11 @@ pub(crate) fn this_thread() -> libc::pid_t {
 #[cfg(test)]
 pub(crate) fn interrupt_thread(thread: libc::pid_t, signal: i32) -> io::Result<()> {
     // SAFETY: `tgkill` takes integers and touches no memory of ours.
-    let sent = unsafe {
+    result(|| unsafe {
         let words = [libc::getpid(), thread, signal].map(Word::from);
-        raw(libc::SYS_tgkill, [words[0], words[1], words[2], 0, 0, 0])
-    };
-    result(i32::try_from(sent).unwrap_or(-1))
+        let sent = raw(libc::SYS_tgkill, [words[0], words[1], words[2], 0, 0, 0]);
+        i32::try_from(sent).unwrap_or(-1)
+    })
 }
 
 pub(crate) const CRASH_SIGNALS: &[u64] = &[
@@ -3764,20 +3779,98 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_status_code_reads_errno_for_minus_one_alone() {
-        let code = |code| {
-            stale(libc::ENOENT);
-            super::result(code).map_err(|error| error.raw_os_error())
-        };
+    fn a_wrapper_answered_with_a_value_an_int_holds_as_minus_one_reads_no_earlier_errno() {
+        const ID: &str = "sys::tests::a_wrapper_answered_with_a_value_an_int_holds_as_minus_one_reads_no_earlier_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let signals = super::Signals::open().expect("premise: the signal descriptor opens");
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        #[cfg(target_arch = "x86_64")]
+        let polls = [libc::SYS_ppoll, libc::SYS_poll];
+        #[cfg(not(target_arch = "x86_64"))]
+        let polls = [libc::SYS_ppoll];
+        let calls = [
+            libc::SYS_fcntl,
+            libc::SYS_rt_sigtimedwait,
+            libc::SYS_wait4,
+            libc::SYS_kill,
+            libc::SYS_waitid,
+        ];
+        let calls = [calls.as_slice(), polls.as_slice()].concat();
+        let flags = u64::try_from(libc::F_GETFL).unwrap();
+        answered_each(&calls, move |data| {
+            let other = i64::from(data.nr) == libc::SYS_fcntl && data.args[1] != flags;
+            (!other).then_some(0xFFFF_FFFF)
+        });
+        let told = |error: io::Error| (error.kind(), error.raw_os_error());
+        let own = std::process::id();
+        stale(libc::EBADF);
+        let status = super::nonblocking(&root).map_err(told);
+        stale(libc::EAGAIN);
+        let signal = super::interruption(Duration::ZERO).map_err(told);
+        stale(libc::ECHILD);
+        let reaped = super::reap_group(own).map_err(told);
+        stale(libc::EINTR);
+        let polled = super::PollSet::new(&signals)
+            .poll(Duration::ZERO)
+            .map_err(told);
+        stale(libc::ESRCH);
+        let alive = super::group_alive(own).map_err(told);
+        stale(libc::ECHILD);
+        let exited = super::exited(own).map_err(told);
+        let refused = (io::ErrorKind::InvalidData, None);
+        let unread = told(io::Error::from_raw_os_error(libc::EIO));
         assert_eq!(
-            (code(0), code(-1), code(5), code(-2)),
+            (status, signal, reaped, polled, alive, exited),
             (
-                Ok(()),
-                Err(Some(libc::ENOENT)),
-                Err(Some(libc::EIO)),
-                Err(Some(libc::EIO))
+                Err(refused),
+                Err(refused),
+                Err(refused),
+                Err(refused),
+                Err(unread),
+                Err(unread)
             ),
-            "the codes 0, -1, 5 and -2 while errno holds ENOENT"
+            "`nonblocking`, `interruption`, `reap_group`, `PollSet::poll`, `group_alive` and \
+             `exited`, each answered with 4294967295 while errno holds an error its caller \
+             reads as an answer"
+        );
+    }
+
+    #[test]
+    fn a_status_code_reads_as_an_os_error_only_beside_an_errno_its_call_wrote() {
+        let code = |code, written: libc::c_int| {
+            stale(libc::ENOENT);
+            let made = || {
+                if written != 0 {
+                    stale(written);
+                }
+                code
+            };
+            super::result(made).map_err(|error| error.raw_os_error())
+        };
+        let unread = Err(Some(libc::EIO));
+        assert_eq!(
+            [
+                code(0, 0),
+                code(-1, libc::ESRCH),
+                code(-1, 0),
+                code(-1, 4096),
+                code(5, libc::ESRCH),
+                code(-2, libc::ESRCH)
+            ],
+            [
+                Ok(()),
+                Err(Some(libc::ESRCH)),
+                unread,
+                unread,
+                unread,
+                unread
+            ],
+            "by the rows (code, the errno its call wrote, or 0 for none), each made while \
+             errno holds ENOENT: (0, 0), (-1, ESRCH), (-1, 0), (-1, 4096), (5, ESRCH) and \
+             (-2, ESRCH)"
         );
     }
 
