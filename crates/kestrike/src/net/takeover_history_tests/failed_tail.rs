@@ -1,6 +1,7 @@
 //! C's suffix blocks above its certified end contain a fill, the REMOVE for an acknowledged INVALIDATE, and a
 //! REPLACE. Those blocks fail validation when D loads.
 
+use super::held_write::durable;
 use super::readmitted::{
     Hits, Tenured, fill_as, firsts, hold_to, loaded, read_sweep, relabelled, restart_of, rule_of,
     told,
@@ -66,11 +67,6 @@ struct Shown {
     opens: Vec<Result<bool, String>>,
     unrecorded: bool,
     judged: Result<usize, String>,
-}
-
-fn durable(serving: &Serving<'_>) -> u64 {
-    let durable = serving.storage.with_suffix(|log| log.durable());
-    durable.expect("premise: the capture mutex is free")
 }
 
 fn late_fill(world: &mut World, serving: &mut Serving<'_>, plan: Plan) -> bool {
