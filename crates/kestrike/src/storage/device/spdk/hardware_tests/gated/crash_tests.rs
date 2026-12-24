@@ -10236,6 +10236,27 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
         unanswered.contains("stated no record for ask 2"),
         "a record that answers an earlier ask does not answer this one: {unanswered}"
     );
+    // The same wait beside a pass instant's hold that states the fill's own ask's number under the fill's
+    // session and counts each act as owed, so a fill that took it for its answer would end settled. The case
+    // writes that record by its own hand, behind the ask, since no command here asks an owner that a pass
+    // instant arms. It states a later turn than the answer's: the wait goes on and ends at its limit.
+    let mut hold = held_record(Instant::WalkDone.word(), (0, 0), &[]);
+    (hold.ask, hold.owed) = (Some(3), 4);
+    let (mut now, mut planted) = (0, false);
+    let mut clock = || {
+        now += 50_000_000;
+        Some(now)
+    };
+    let mut pause = |_: Duration| {
+        if !std::mem::replace(&mut planted, true) {
+            state::publish(cycle.dir(), &name, line(&hold).as_bytes()).unwrap();
+        }
+    };
+    let unanswered = settled(at, (4, SESSION), (&mut clock, &mut pause)).unwrap_err();
+    assert!(
+        planted && unanswered.contains("stated no record for ask 3"),
+        "a pass instant's hold that states the ask's number does not answer it: {unanswered}"
+    );
 }
 
 #[test]
@@ -11678,6 +11699,97 @@ fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_
             "the owner answers the fill's ask 4, and that answer is the record relayed: {out}"
         );
     }
+}
+
+/// Beside `streaming` the fill relays no record of a pass instant's hold, whatever number it states. As in the
+/// stale arm of the case above, the owner here has answered three asks of an earlier command, the record that
+/// stands answers the first of them and that command's ask is gone, so the fill's ask takes number 2, which the
+/// owner has passed and does not answer. Behind the fill's ask the case writes the record anew under the word
+/// of a pass instant, with the fill's own number and under the open's session: such a record states a later
+/// turn of its owner than an answer's, and the fill relays nothing for it.
+#[test]
+fn a_streaming_fill_relays_no_pass_instant_s_hold_that_states_its_ask_s_number() {
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 1,
+        pace_ms: 1,
+    };
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, (exit, out, asked, planted), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            let answered = |number: u64| {
+                let begun = Reading::now();
+                loop {
+                    match Record::read(dir, &exercise.base, 1).unwrap() {
+                        Some(record) if record.ask == Some(number) => return record,
+                        _ => assert!(begun.elapsed() < SPAN, "ask {number} has no answer"),
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            let mut first = None;
+            for number in 1..=3 {
+                assert_eq!(super::instants::ask(dir, &exercise.base, 1), Ok(number));
+                let record = answered(number);
+                first.get_or_insert(record);
+            }
+            let first = first.expect("the answer to the first ask");
+            assert_eq!(first.session, connected(exercise));
+            let name = record_name("instant", 1);
+            state::publish(dir, &name, line(&first).as_bytes()).unwrap();
+            std::fs::remove_file(dir.join(record_name("ask", 1))).unwrap();
+            // The case writes this record by its own hand, since the owner of a start that `streaming` armed
+            // holds no pass: the first answer under the word of `walk-done`, with the number of the fill's
+            // ask. It writes it in the stream's first pause, which falls behind the fill's ask.
+            let mut hold = first;
+            (hold.instant, hold.ask) = (Instant::WalkDone.word().to_owned(), Some(2));
+            let planted = Cell::new(false);
+            let mut pause = |pace: Duration| {
+                if !planted.replace(true) {
+                    state::publish(dir, &name, line(&hold).as_bytes()).unwrap();
+                }
+                std::thread::sleep(pace);
+            };
+            let mut now = 0;
+            let mut stepped = || {
+                now += 200_000_000;
+                Some(now)
+            };
+            let mut out = Vec::new();
+            let timing: Timing<'_> = (&mut stepped, &mut pause);
+            let exit = filling(
+                exercise,
+                own_euid(),
+                &given,
+                commands::remote,
+                timing,
+                &mut out,
+            );
+            let asked = state::read(dir, &record_name("ask", 1)).unwrap();
+            kill.store(true, Ordering::Release);
+            (exit, String::from_utf8(out).unwrap(), asked, planted.get())
+        });
+    let sent = cycle.acts.steps().count() as u64 + refilled(&cycle.acts);
+    assert_eq!(
+        cycle.ledger().lines.len() as u64,
+        sent,
+        "the fill published its ask and sent its pattern and its stream whole"
+    );
+    let asked = asked.expect("the fill's ask");
+    assert!(
+        planted && asked.contains("\"ask\":2"),
+        "the hold's record stood under the number of the fill's own ask: {asked}"
+    );
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "a pass instant's hold that states the fill's ask's number answers no ask: nothing is relayed, and \
+         the fill that sent every act with no record of its instant exits 1"
+    );
 }
 
 /// A connection that passes each call through and notes, ahead of each call, whether the ask's entry stands.

@@ -225,15 +225,19 @@ fn answer(
     loop {
         let record = Record::read(dir, base, ordinal)?;
         let ahead = inside(clock(), limit_us);
+        // The answer states the word of an answer beside the ask's number. A pass instant's hold states that
+        // number too and a later turn of its owner: it is no answer.
+        let answers =
+            |record: &Record| record.instant == instants::ASKED && record.ask == Some(number);
         match record {
-            Some(record) if record.ask == Some(number) && record.session != session => {
+            Some(record) if answers(&record) && record.session != session => {
                 return Err(format!(
                     "the record of start {ordinal} answers ask {number} under session {}, and the open record \
                      names session {session}",
                     record.session
                 ));
             }
-            Some(record) if ahead && record.ask == Some(number) => return Ok(record),
+            Some(record) if ahead && answers(&record) => return Ok(record),
             _ if !ahead => {
                 return Err(format!(
                     "the owner of start {ordinal} stated no record for ask {number} inside the limit"
@@ -374,7 +378,9 @@ fn watched(
             let number = asked.load(Ordering::Acquire);
             let named = match instant.held() {
                 true => record.instant == instant.word(),
-                false => number != 0 && record.ask == Some(number),
+                false => {
+                    number != 0 && record.instant == instants::ASKED && record.ask == Some(number)
+                }
             };
             named && Some(record.session) == session
         };
