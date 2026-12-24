@@ -353,21 +353,27 @@ const FINISHED: &str = "native::log_tests::a_finish_s_native_line_reaches_a_drai
 
 /// A stop ends in the environment's finish, and a process that exits
 /// right behind it has a reader that still drains its error stream. The
-/// child has DPDK log one more line behind its start, finishes a detached
-/// environment under a watchdog that does not expire, and ends itself at
-/// once. The reader gets all three refusal lines.
+/// child finishes a detached environment under a watchdog that does not
+/// expire. Its environment finalizer has DPDK log one more line, as the
+/// native cleanup logs its own there, so the disarm alone stands between
+/// that line and the finish's return, and the child ends itself at once
+/// behind the return. The reader gets all three refusal lines.
 #[test]
 fn a_finish_s_native_line_reaches_a_draining_error_stream_ahead_of_the_process_s_exit() {
     use std::sync::Arc;
 
+    use super::env::Finalizer;
     use crate::exact_child::{ExactChild, Outcome, is_child};
     use crate::native::registration_tests::Recorder;
     use crate::native::watchdog_tests::scripted;
     if is_child(FINISHED) {
         refused_start();
-        assert!(mempool::register().is_err(), "premise: DPDK logs a line");
         let (watchdog, _deadline) = scripted(Arc::new(Recorder::new()));
-        let finished = Environment::detached().finish_with(&watchdog, |_| ());
+        let finished = Environment::detached().finish_with(&watchdog, |finalizer| {
+            if finalizer == Finalizer::Environment {
+                assert!(mempool::register().is_err(), "premise: DPDK logs a line");
+            }
+        });
         assert!(finished.is_ok(), "premise: the finish ran to its end");
         // SAFETY: ends the process at once; no exit handler runs.
         unsafe { libc::_exit(0) };
