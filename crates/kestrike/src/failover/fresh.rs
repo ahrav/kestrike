@@ -82,7 +82,8 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, Reach, ShardRecord, VolumeId, VolumeRecord,
+    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
@@ -139,7 +140,9 @@ pub trait LocalRecords {
     /// Durably removes the exclusion [`LocalRecords::retain_refusal`] recorded for `record`; an absent exclusion
     /// counts as removed. A failed removal returns its error with the exclusion recorded, or with the local record
     /// removed when the exclusion can be neither kept nor recorded again; when that removal also fails, it returns
-    /// with the exclusion gone and the local record in place.
+    /// with the exclusion gone.
+    /// A failed unlink leaves the local record in place.
+    /// If opening or syncing the record's directory fails after the unlink, a crash may restore the record.
     fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
 }
 
@@ -153,6 +156,7 @@ pub enum Check {
     /// The step-1 shard record names this reach, which the single-reach fresh sequence serves; the refusal requests no
     /// flip and comes before any write.
     Reach(Reach),
+    PastLimit(PastLimit),
     Volume(Trigger),
     Origin,
     Exhausted(SessionRefusal),
@@ -245,6 +249,7 @@ impl Check {
             | Check::Deposed
             | Check::Restart
             | Check::Reach(_)
+            | Check::PastLimit(_)
             | Check::Volume(_)
             | Check::Origin
             | Check::Exhausted(_)
@@ -611,6 +616,9 @@ impl Fresh {
         }
         if record.active != self.holder.volume || record.owner != self.holder.host {
             return Err(quiet(Check::Deposed));
+        }
+        if let Err(past) = record.within_limit() {
+            return Err(quiet(Check::PastLimit(past)));
         }
         let listed = plane.attachments(&self.holder.volume).ok();
         let reads = Reads {

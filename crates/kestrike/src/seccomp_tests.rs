@@ -868,7 +868,7 @@ const OPENS: &[libc::c_long] = &[
 
 /// A filter that reports each call whose number is in `calls` to its
 /// listener.
-fn reporting(calls: &[libc::c_long]) -> Vec<libc::sock_filter> {
+pub(crate) fn reporting(calls: &[libc::c_long]) -> Vec<libc::sock_filter> {
     answering_each(calls, libc::SECCOMP_RET_USER_NOTIF)
 }
 

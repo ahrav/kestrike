@@ -1091,6 +1091,23 @@ impl From<StoreError> for ReconcileError {
     }
 }
 
+impl From<Unsettled> for ReconcileError {
+    fn from(unsettled: Unsettled) -> Self {
+        unsettled.error
+    }
+}
+
+impl ReconcileError {
+    /// Whether the store's answer leaves a write's commit open: the write may have committed, or can still commit
+    /// after the call returns.
+    pub(crate) fn may_commit(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(StoreError::Unknown | StoreError::Log | StoreError::Regression(_))
+        )
+    }
+}
+
 /// Why [`Reconciler::witness`] gave no witness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unwitnessed {
@@ -3550,21 +3567,20 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             record,
             plan,
         } = judged;
-        let record = match plan {
+        let (record, writes) = match plan {
             SparePlan::Remove(receipt) => {
                 let fenced = self.fence(receipt.as_ref(), request.volume);
                 fenced.map_err(Unsettled::ahead)?;
                 let removed = self.client.retire(&record, request);
                 let removed = removed.map_err(|error| Unsettled::ahead(error.into()))?;
-                self.write_retired(&read).map_err(Unsettled::at)?;
-                removed
+                (removed, true)
             }
-            SparePlan::Retire => {
-                self.write_retired(&read).map_err(Unsettled::at)?;
-                record
-            }
-            SparePlan::Settle => record,
+            SparePlan::Retire => (record, true),
+            SparePlan::Settle => (record, false),
         };
+        if writes {
+            self.write_retired(&read).map_err(Unsettled::at)?;
+        }
         let settled = self.settle_on(&record, request.volume);
         settled.map_err(Unsettled::behind)
     }
@@ -3664,15 +3680,9 @@ impl Unsettled {
         Self { error, retires }
     }
 
-    /// `Unsettled::at` treats `StoreError::Unknown`, `StoreError::Log`, and `StoreError::Regression(_)` as
-    /// possible commits of the retired-state write.
+    /// The retired-state write failed. Its commit stays possible where [`ReconcileError::may_commit`] reads true.
     fn at(error: ReconcileError) -> Self {
-        let retires = matches!(
-            error,
-            ReconcileError::Store(
-                StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
-            )
-        );
+        let retires = error.may_commit();
         Self { error, retires }
     }
 
@@ -3680,12 +3690,6 @@ impl Unsettled {
     fn behind(error: ReconcileError) -> Self {
         let retires = true;
         Self { error, retires }
-    }
-}
-
-impl From<Unsettled> for ReconcileError {
-    fn from(unsettled: Unsettled) -> Self {
-        unsettled.error
     }
 }
 

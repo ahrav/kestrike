@@ -37,6 +37,7 @@ pub(super) const STORE_ALARM: &str = "zones.store.alarm";
 pub(super) const JOURNAL_LINE: &str = "`ClientWithdrawn`";
 pub(super) const WARM_UP_FLAG: &str = "zones.flags.warm-up";
 pub(super) const SEALED_WORDS: &str = "`status.sealed`";
+pub(super) const PART_WORDS: &str = "`part.";
 const PRINTED_LABELS: &str = "zones.gate.";
 
 static NAMED_ID: LazyLock<Regex> = LazyLock::new(|| compiled(r"`([a-z0-9][a-z0-9-]*)`"));
@@ -397,7 +398,7 @@ pub(super) fn still_counts(
     Ok(found)
 }
 
-pub(super) fn sealed_unmarked(
+pub(super) fn part_unnamed(
     rows: &[Value],
     entries: &[Value],
     read: &Read,
@@ -409,11 +410,17 @@ pub(super) fn sealed_unmarked(
             continue;
         };
         let first = first_read(&read_or_refuse(read, path)?, word(row, "id")?);
-        let sealed = SEALED_LABEL
+        let unnamed = SEALED_LABEL
             .captures_iter(&first)
             .filter_map(|label| label.get(1))
-            .any(|label| !label.as_str().starts_with(PRINTED_LABELS));
-        if sealed && !(first.contains(SEALED_WORDS) && first.contains(TBD)) {
+            .map(|label| label.as_str())
+            .filter(|label| !label.starts_with(PRINTED_LABELS))
+            .any(|label| {
+                let path = label.strip_prefix("zones.").unwrap_or(label);
+                !first.contains(&format!("{PART_WORDS}{path}`"))
+            });
+        let blocked = first.contains(SEALED_WORDS) && first.contains(TBD);
+        if unnamed || blocked {
             found.push((word(row, "id")?.to_owned(), path.to_owned()));
         }
     }

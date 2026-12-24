@@ -225,6 +225,12 @@ pub(crate) fn wide_storage() -> Storage<TestPlatform> {
     )
 }
 
+thread_local! {
+    /// [`storage_shaped`] copies this thread's `WRITE_JOIN` value into `volume.write_join` at construction.
+    pub(crate) static WRITE_JOIN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static MARKS: std::cell::Cell<Option<(u64, usize, u64)>> = const { std::cell::Cell::new(None) };
+}
+
 /// [`storage_with`] over `payload_units` payload units and two index shards that hold `shards` keys, under the
 /// recovery I/O share `io`, or the test volume's own share when `None`, its configuration changed by `shape`.
 fn storage_shaped(
@@ -256,6 +262,14 @@ fn storage_built(
     volume.metadata_commands = commands;
     (volume.read_ops, volume.read_commands) = (4, 4);
     volume.maintenance = maintenance;
+    volume.write_join = WRITE_JOIN.with(std::cell::Cell::get);
+    if let Some((low_units, min_free_slots, retired_units)) = MARKS.with(std::cell::Cell::get) {
+        volume.maintenance = Some(super::super::config::VolumeWatermarks {
+            low_units,
+            min_free_slots,
+            retired_units,
+        });
+    }
     let jobs = (super::super::super::checkpoint::WINDOWS + 2) as u32;
     (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
     if let Some(io) = io {
@@ -326,7 +340,16 @@ pub(crate) fn tenure_a_untrusted(
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
     let session = predecessor_session();
-    tenure_on(shard(), session, count, content, None, Some(untrusted)).0
+    tenure_on(
+        media(MEDIA),
+        shard(),
+        session,
+        count,
+        content,
+        None,
+        Some(untrusted),
+    )
+    .0
 }
 
 /// [`tenure_a_with`] for `shard`: the checkpoint and its unit identities name `shard`.
@@ -336,7 +359,20 @@ pub(crate) fn tenure_a_on(
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
     let session = crate::storage::session_on(shard, 3, 3);
-    tenure_on(shard, session, count, content, None, None).0
+    tenure_on(media(MEDIA), shard, session, count, content, None, None).0
+}
+
+pub(crate) fn tenure_a_over(store: Media, count: u8, content: impl Fn(u8) -> Vec<u8>) -> TenureA {
+    tenure_on(
+        store,
+        shard(),
+        predecessor_session(),
+        count,
+        content,
+        None,
+        None,
+    )
+    .0
 }
 
 /// Publishes `payload`, four metadata bytes then the body, as object `n` through `dev` and services both shards'
@@ -376,13 +412,22 @@ pub(crate) fn tenure_replacing(
     TenureA,
     Option<super::super::super::recovery::delta::Record>,
 ) {
-    tenure_on(shard(), session, count, content, replaced, None)
+    tenure_on(
+        media(MEDIA),
+        shard(),
+        session,
+        count,
+        content,
+        replaced,
+        None,
+    )
 }
 
 /// The tenure reads a scripted provider whose reading is the fixture's trusted one. With `untrusted`, that object
 /// is published behind the others, a millisecond of the monotonic clock later and under one queued untrusted
 /// reading, which the tenure's later publications share.
 fn tenure_on(
+    store: Media,
     shard: crate::net::ownership::Shard,
     session: crate::storage::Session,
     count: u8,
@@ -393,7 +438,6 @@ fn tenure_on(
     TenureA,
     Option<super::super::super::recovery::delta::Record>,
 ) {
-    let store = media(super::super::super::volume_fixture::MEDIA);
     let storage = storage(1);
     let buffers = super::super::super::volume_fixture::arena_with(4, 9);
     let wrote = session.get();

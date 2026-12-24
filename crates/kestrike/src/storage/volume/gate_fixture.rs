@@ -443,6 +443,8 @@ pub(crate) struct Registry {
     pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
     /// When `gone_at_reach` is set, the first `single_reach()` call that takes the registry's mutable borrow consumes the latch and calls `control.set_gone()` before querying the inner device.
     pub(crate) gone_at_reach: Option<super::super::device::sim::SimControl>,
+    /// When `reach_ends_behind_read` is set, the first `single_reach()` call that takes the registry's mutable borrow consumes the latch and calls `control.end_single_reach()` after querying the inner device.
+    pub(crate) reach_ends_behind_read: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
     pub(crate) refusals: usize,
@@ -542,6 +544,7 @@ impl Default for Registry {
             gone_at_submit: None,
             gone_at_pick: None,
             gone_at_reach: None,
+            reach_ends_behind_read: None,
             gone_at_service: None,
             gone_at_refusal: None,
             refusals: 0,
@@ -784,7 +787,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands. I12 a pick runs the simulated device's pick first and then takes each reservation command out of `pending` right before its one push, so a pick of that device that unwinds leaves every pending reservation command for a later pick; with `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -842,7 +845,14 @@ unsafe impl Disk for Reserving {
         if let Some(control) = latch {
             control.set_gone();
         }
-        self.inner.single_reach()
+        let stated = self.inner.single_reach();
+        let latch = (self.registry.try_borrow_mut())
+            .ok()
+            .and_then(|mut registry| registry.reach_ends_behind_read.take());
+        if let Some(control) = latch {
+            control.end_single_reach();
+        }
+        stated
     }
 
     fn lost(&self) -> bool {

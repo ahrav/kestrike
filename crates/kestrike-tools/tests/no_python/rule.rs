@@ -1,7 +1,7 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, LEFT, LEFT_PATH, faults, faults_within, launches, listed, scanned, starts,
+    self, Finding, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, listed, scanned, starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -709,6 +709,62 @@ fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
         let first = line.lines().next().expect("a first line").to_owned();
         assert_eq!(launched(&format!("fn plant() {{\n{line}\n}}\n")), [first]);
     }
+    // The label of a case arm may be the word `exec`, and the arm's own `exec` stands behind
+    // it: a reader that takes the word behind the first `exec` for its path and reads on behind
+    // it passes the arm. A path in quote marks may hold white space: a reader that cuts the
+    // word at the white space takes `/opt/test` for the path and passes it. Each line is
+    // written by hand.
+    let arm = "fn plant() {\n    script(&path, \"#!/bin/sh\\ncase \\\"$1\\\" in\\nexec) exec /usr/bin/python3 \
+               \\\"$@\\\" ;;\\nesac\\n\");\n}\n";
+    assert_eq!(
+        launched(arm),
+        [
+            "    script(&path, \"#!/bin/sh\\ncase \\\"$1\\\" in\\nexec) exec /usr/bin/python3 \\\"$@\\\" \
+             ;;\\nesac\\n\");"
+        ]
+    );
+    let spaced = "fn plant() {\n    script(&path, \"#!/bin/sh\\nexec '/opt/test venv/bin/python3'\\n\");\n}\n";
+    assert_eq!(
+        launched(spaced),
+        ["    script(&path, \"#!/bin/sh\\nexec '/opt/test venv/bin/python3'\\n\");"]
+    );
+    // Two controls: an arm of that label that starts another program, and a quoted program
+    // with the interpreter's path as its argument. A reader that takes any word behind an
+    // `exec` of the line for its path refuses both.
+    for text in [
+        "#!/bin/sh\\ncase $1 in\\nexec) echo /usr/bin/python3 ;;\\nesac\\n",
+        "#!/bin/sh\\nexec '/opt/test venv/bin/tool' /usr/bin/python3\\n",
+    ] {
+        let source = format!("fn plant() {{\n    script(&path, \"{text}\");\n}}\n");
+        assert_eq!(launched(&source), [] as [&str; 0], "{source}");
+    }
+    // In double quotes a backslash takes the byte behind it, so an escaped mark closes no
+    // word: the path here runs past it and past the white space to the mark that closes it.
+    // The script stands in a raw literal, and the line is written by hand. A reader that ends
+    // the word at the first mark takes `/opt/a\` for the path and passes it.
+    let escaped = "fn plant() {\n    script(&path, r#\"#!/bin/sh\nexec \"/opt/a\\\" \
+                   b/bin/python3\"\n\"#);\n}\n";
+    assert_eq!(launched(escaped), ["    script(&path, r#\"#!/bin/sh"]);
+    // Two controls: a program of another name whose word holds an escaped mark, with the
+    // interpreter's path as its quoted argument, and a word in single quotes, where a
+    // backslash takes nothing. A reader that runs a word to the last mark of its line refuses
+    // the first, and one that lets a backslash take a single quote refuses the second.
+    for line in [
+        "exec \"/opt/a\\\" b/bin/tool\" \"/usr/bin/python3\"",
+        "exec '/opt/a\\' /usr/bin/python3",
+    ] {
+        let source = format!("fn plant() {{\n    script(&path, r#\"#!/bin/sh\n{line}\n\"#);\n}}\n");
+        assert_eq!(launched(&source), [] as [&str; 0], "{source}");
+    }
+    // A word may go on behind the mark that closes its quoted part: the pair of marks here
+    // adds nothing, so the word is the interpreter's path. The line is written by hand. A
+    // reader that takes a quoted path only where the word ends behind the closing mark passes
+    // it.
+    let joined = "fn plant() {\n    script(&path, \"#!/bin/sh\\nexec '/opt/test venv/bin/python3'''\\n\");\n}\n";
+    assert_eq!(
+        launched(joined),
+        ["    script(&path, \"#!/bin/sh\\nexec '/opt/test venv/bin/python3'''\\n\");"]
+    );
 }
 
 /// A reader that took a comment or a literal for code, or lost its place behind a char literal,
@@ -830,19 +886,26 @@ fn the_reader_keeps_its_place_at_a_lifetime_a_bracketed_type_a_continuation_and_
     assert_eq!(lost, [] as [&str; 0]);
 }
 
-/// A start by a constant draws its line where a constant of the source under that name holds
-/// the interpreter's name, unless a path of module words places the constant at a module that
-/// tells the name another program's. Each source holds a constant that names the interpreter
-/// beside one of the same name that names another program, and the expected lines are written
-/// by hand: a reader that takes a constant by the last word of its path alone refuses the
-/// starts of `git` by `vcs::PROGRAM` and `vcs::names::P` as well, and a reader that lets a
-/// name's spelling place a constant passes the starts of the interpreter below.
+/// A start by a constant draws its line where any constant or static of the source under that
+/// name holds the interpreter's name, whatever path names it: module paths do not tell two
+/// constants apart. Each source holds a constant that names the interpreter beside one of the
+/// same name that names another program, and the expected lines are written by hand. `modules`
+/// and `deeper` hold a start of `git` by a path to another module's constant of the same name,
+/// `vcs::PROGRAM` and `vcs::names::P`, which is refused though it starts nothing: a reader that
+/// places a constant by its path passes those two lines, and one that lets a name's spelling
+/// place a constant passes a start of the interpreter below.
 #[test]
-fn a_start_names_the_constant_of_the_scope_its_path_names() {
+fn module_paths_tell_no_two_constants_of_one_name_apart() {
     let modules = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
                    const PROGRAM: &str = \"git\";\n}\n\nfn run() {\n    Command::new(vcs::PROGRAM);\n    \
                    Command::new(fixture::PROGRAM);\n}\n";
-    assert_eq!(launched(modules), ["    Command::new(fixture::PROGRAM);"]);
+    assert_eq!(
+        launched(modules),
+        [
+            "    Command::new(vcs::PROGRAM);",
+            "    Command::new(fixture::PROGRAM);"
+        ]
+    );
     let impls = "impl Git {\n    const NAME: &'static str = \"git\";\n\n    fn run() {\n        \
                  Command::new(Self::NAME);\n    }\n}\n\nimpl Fixture {\n    const NAME: &'static str = \
                  \"python3\";\n\n    fn run() {\n        Command::new(Self::NAME).arg(\"-V\");\n    }\n}\n";
@@ -888,23 +951,29 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
     let default = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
                    {\n    fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
     assert_eq!(launched(default), ["        Command::new(Self::NAME);"]);
-    // A path of several words is placed by each of them. Two modules hold a module `names`: the
-    // path through `vcs` reaches the constant of `git` and the one through `fixture` the
-    // interpreter's. A reader that takes the last word ahead of the constant refuses both.
+    // A path of several words counts by its last word as well. Two modules hold a module
+    // `names`: the path through `vcs` reaches the constant of `git` and the one through
+    // `fixture` the interpreter's, and both are refused, since each ends in `P`.
     let deeper = "mod fixture {\n    pub mod names {\n        pub const P: &str = \"python3\";\n    \
                   }\n}\n\nmod vcs {\n    pub mod names {\n        pub const P: &str = \"git\";\n    \
                   }\n}\n\nfn run() {\n    Command::new(vcs::names::P);\n    \
                   Command::new(fixture::names::P);\n}\n";
-    assert_eq!(launched(deeper), ["    Command::new(fixture::names::P);"]);
-    // A path whose first word names no scope of the source is no path to the module that its
-    // last word names: the constant has no place, and another `P` holds the interpreter's name.
+    assert_eq!(
+        launched(deeper),
+        [
+            "    Command::new(vcs::names::P);",
+            "    Command::new(fixture::names::P);"
+        ]
+    );
+    // A path whose first word names no scope of the source is refused as well: another `P`
+    // holds the interpreter's name.
     let partial = "mod names {\n    pub const P: &str = \"git\";\n}\n\nmod other {\n    pub const P: \
                    &str = \"python3\";\n}\n\nfn run() {\n    Command::new(elsewhere::names::P);\n}\n";
     assert_eq!(
         launched(partial),
         ["    Command::new(elsewhere::names::P);"]
     );
-    // A module that brings the constant by a `use` declares none, and places none.
+    // A module that brings the constant by a `use` declares none.
     let brought_in = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod tool {\n    \
                       pub use super::fixture::PROGRAM;\n}\n\nfn run() {\n    \
                       Command::new(tool::PROGRAM);\n}\n";
@@ -919,7 +988,7 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                  \"python3\";\n    }\n}\n\nimpl Tool for Runner {\n    const NAME: &'static str = \
                  \"git\";\n\n    fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
     assert_eq!(launched(apart), ["        Command::new(Self::NAME);"]);
-    // A `use` brings a name past the declaration that the reader would place it at: the bare
+    // A `use` brings a name past the declaration that a placing reader takes it for: the bare
     // name is the constant of `fixture` and not the block's own, and the first word of the path
     // is `fixture` under another name and not the module `tool`.
     let shadowed = "use fixture::NAME;\n\nmod fixture {\n    pub const NAME: &str = \
@@ -932,8 +1001,7 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
     assert_eq!(launched(renamed), ["    Command::new(tool::PROGRAM);"]);
     // A constant of a function's body is none of the block's own, so a path to the block may
     // name another: `Self::NAME`, and `Runner::NAME` in a free function, is the trait's
-    // constant here, the interpreter, and the constant of `other` leaves the path without a
-    // place.
+    // constant here, the interpreter, beside the constant of `other`.
     let local = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nimpl Tool for Runner \
                  {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n\n    \
                  fn run() {\n        Command::new(Self::NAME);\n    }\n}\n";
@@ -942,10 +1010,9 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                  {}\n\nimpl Runner {\n    fn other() {\n        const NAME: &str = \"git\";\n    }\n}\n\nfn \
                  run() {\n    Command::new(Runner::NAME);\n}\n";
     assert_eq!(launched(named), ["    Command::new(Runner::NAME);"]);
-    // Only a member that the reader has established takes a finding away. A block of another
-    // type of the same name, a value that is another constant's, and a module that a `self`
-    // in a `use` brings under the name of a module of the source: each start is the
-    // interpreter's.
+    // No member takes a finding away. A block of another type of the same name, a value that
+    // is another constant's, and a module that a `self` in a `use` brings under the name of a
+    // module of the source: each start is the interpreter's.
     let spelled = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n\nmod other {\n    impl \
                    Runner {\n        const NAME: &str = \"git\";\n    }\n}\n\nimpl Tool for Runner {\n    fn \
                    run() {\n        Command::new(Self::NAME);\n    }\n}\n";
@@ -960,7 +1027,7 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
     assert_eq!(launched(grouped), ["    Command::new(tool::PROGRAM);"]);
     // A bare name means a constant of a block around the start. The constant of another
     // function's body and the constant of the `impl` block itself are none, so the argument of
-    // `second` and of `run` has no place.
+    // `second` and of `run` counts by the constant of `fixture`.
     let another = "mod fixture {\n    pub const NAME: &str = \"python3\";\n}\n\nfn first() {\n    const \
                    NAME: &str = \"git\";\n}\n\nfn second(NAME: &str) {\n    Command::new(NAME);\n}\n";
     assert_eq!(launched(another), ["    Command::new(NAME);"]);
@@ -968,12 +1035,11 @@ fn a_start_names_the_constant_of_the_scope_its_path_names() {
                       const NAME: &'static str = \"git\";\n\n    fn run(NAME: &str) {\n        \
                       Command::new(NAME);\n    }\n}\n";
     assert_eq!(launched(associated), ["        Command::new(NAME);"]);
-    // Nine more starts of the interpreter that a place by a name's spelling passed. Only a path
-    // of module words places a constant: a bare name beside a trait's member, `Self` in a trait
-    // inside a method, `Self` behind an alias of the type, a type parameter of a module's name,
-    // a module in a function's body beside one with no block, `crate` in a file that is no
-    // crate's root, a group of a `use` with no word of its own, a literal with an escape, and a
-    // `static` that the function assigns.
+    // Nine more starts of the interpreter that a place by a name's spelling passed: a bare
+    // name beside a trait's member, `Self` in a trait inside a method, `Self` behind an alias
+    // of the type, a type parameter of a module's name, a module in a function's body beside
+    // one with no block, `crate` in a file that is no crate's root, a group of a `use` with no
+    // word of its own, a literal with an escape, and a `static` that the function assigns.
     let member = r#"mod fixture {
     pub const NAME: &str = "python3";
 }
@@ -1115,7 +1181,7 @@ fn run() {
     assert_eq!(launched(assigned), ["        Command::new(P);"]);
     // A bound that opens with `::` puts three colons behind the type parameter it declares, so
     // the parameter `T` is no word of a path, and `T::NAME` is not the module's constant. A
-    // `static` tells nothing of what it holds at a start, so a path to one places nothing.
+    // `static` may be assigned, so its declared value tells nothing of what it holds at a start.
     let bound = r#"mod T {
     pub const NAME: &str = "git";
 }
@@ -1239,6 +1305,176 @@ mod m {
     );
 }
 
+/// The remedy for a refused path to another module's constant of the same name: the harmless
+/// constant and its uses take a distinct name. The source is `modules` of the case above with
+/// the constant of `vcs` renamed to `GIT`, and the expected line is written by hand: the rename
+/// clears the line of the `git` start and no other. A reader that refuses each start by a
+/// constant in a source that holds the interpreter's name under any name keeps the cleared line.
+#[test]
+fn a_rename_of_the_harmless_constant_clears_its_line_and_no_other() {
+    let renamed = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nmod vcs {\n    pub \
+                   const GIT: &str = \"git\";\n}\n\nfn run() {\n    Command::new(vcs::GIT);\n    \
+                   Command::new(fixture::PROGRAM);\n}\n";
+    assert_eq!(launched(renamed), ["    Command::new(fixture::PROGRAM);"]);
+}
+
+/// A `use` with `as` brings a constant under another name, and the new name counts as the name
+/// it was brought from: a start by it draws its line where a constant of the source under the
+/// old name holds the interpreter's name. The expected lines are written by hand. A reader
+/// that takes a start's word by its own spelling alone passes the first three sources, the
+/// third of which renames a name twice; one that takes the new name for the interpreter's
+/// whatever it was brought from refuses the fourth; and one that takes every `as` of a source
+/// for a rename refuses the last, where the `as` stands in a macro's text and `TOOL` is `git`.
+#[test]
+fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
+    let renamed = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n}\n\nuse fixture::PROGRAM as \
+                   TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(renamed), ["    Command::new(TOOL);"]);
+    let grouped = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n    pub const FLAG: &str = \
+                   \"-V\";\n}\n\nmod tool {\n    pub use super::fixture::{FLAG, PROGRAM as NAME};\n}\n\nfn \
+                   run() {\n    Command::new(tool::NAME).arg(tool::FLAG);\n}\n";
+    assert_eq!(
+        launched(grouped),
+        ["    Command::new(tool::NAME).arg(tool::FLAG);"]
+    );
+    let twice = "fn run() {\n    use tool::NAME as LAST;\n    Command::new(LAST);\n}\n\nmod tool {\n    pub \
+                 use super::fixture::PROGRAM as NAME;\n}\n\nmod fixture {\n    pub const PROGRAM: &str = \
+                 \"python3\";\n}\n";
+    assert_eq!(launched(twice), ["    Command::new(LAST);"]);
+    let harmless = "mod fixture {\n    pub const PROGRAM: &str = \"python3\";\n    pub const GIT: &str = \
+                    \"git\";\n}\n\nuse fixture::GIT as TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(harmless), [] as [&str; 0]);
+    let quoted = "const PROGRAM: &str = \"python3\";\nconst TOOL: &str = \"git\";\n\nfn run() {\n    let \
+                  cast = stringify!(PROGRAM as TOOL);\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(quoted), [] as [&str; 0]);
+    // In a macro's text the path of a `use` may open with `$crate`. The first start is the
+    // interpreter's and its line is written by hand; the second is the control, a name
+    // brought from the constant of `git`. A reader that ends a `use` at the `$` passes the
+    // first, and one that refuses each start behind such a `use` refuses the second.
+    let rooted = "pub const PROGRAM: &str = \"python3\";\npub const GIT: &str = \"git\";\n\nmacro_rules! \
+                  go {\n    () => {{\n        use $crate::PROGRAM as TOOL;\n        use $crate::GIT as \
+                  VCS;\n        Command::new(TOOL);\n        Command::new(VCS)\n    }};\n}\n";
+    assert_eq!(launched(rooted), ["        Command::new(TOOL);"]);
+}
+
+/// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
+/// of it may hold an arrow, parentheses or braces: the last word of the whole qualified path
+/// names the constant. The first six sources start the interpreter, and each line is written
+/// by hand. A reader that asks a word for the argument's first piece passes the first four and
+/// the sixth, and one that takes the `>` of an arrow for the end of a list passes the fifth.
+/// The last two are controls: the path's last word is another constant's, whatever word its
+/// angle brackets hold, and a reader that takes any word of the path refuses them.
+#[test]
+fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
+    let held = "impl Tool for Runner {\n    const PROGRAM: &'static str = \"python3\";\n}\n";
+    let default = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n";
+    let cases: [(&str, &str, &[&str]); 8] = [
+        (
+            held,
+            "    Command::new(<Runner as Tool>::PROGRAM);",
+            &["    Command::new(<Runner as Tool>::PROGRAM);"],
+        ),
+        (
+            default,
+            "    Command::new(<Runner>::NAME);",
+            &["    Command::new(<Runner>::NAME);"],
+        ),
+        (
+            default,
+            "    Command::new(&<Runner as Tool>::NAME, );",
+            &["    Command::new(&<Runner as Tool>::NAME, );"],
+        ),
+        (
+            "extern crate self as tools;\n\npub const NAME: &str = \"python3\";\n",
+            "    Command::new(::tools::NAME);",
+            &["    Command::new(::tools::NAME);"],
+        ),
+        (
+            "impl<T> Runner<T> {\n    const PROGRAM: &'static str = \"python3\";\n}\n",
+            "    Command::new(Runner::<fn() -> u8>::PROGRAM);",
+            &["    Command::new(Runner::<fn() -> u8>::PROGRAM);"],
+        ),
+        (
+            held,
+            "    Command::new(<Runner<{ N > 1 }> as Tool<(u8, fn(u8) -> u8)>>::PROGRAM);",
+            &["    Command::new(<Runner<{ N > 1 }> as Tool<(u8, fn(u8) -> u8)>>::PROGRAM);"],
+        ),
+        (held, "    Command::new(<Runner as Tool>::GIT);", &[]),
+        (held, "    Command::new(<PROGRAM as Tool>::GIT);", &[]),
+    ];
+    // The case names every start whose source reads otherwise.
+    let reads = |(declared, start, lines): &(&str, &str, &[&str])| {
+        launched(&format!("{declared}\nfn run() {{\n{start}\n}}\n")) == *lines
+    };
+    let lost: Vec<&str> = cases
+        .iter()
+        .filter(|case| !reads(case))
+        .map(|case| case.1)
+        .collect();
+    assert_eq!(lost, [] as [&str; 0]);
+    // In a macro's text `$crate` opens a path as `crate` does. The first two starts are the
+    // interpreter's, the second behind a `&` and through a module, and each line is written
+    // by hand; the third is the control, a path to the constant of `git`. A reader that asks
+    // a word or a `<` for the path's first piece passes the first two, and one that refuses
+    // each path behind `$crate` refuses the third.
+    let rooted = "pub const PROGRAM: &str = \"python3\";\npub const GIT: &str = \"git\";\n\nmacro_rules! \
+                  go {\n    () => {\n        Command::new($crate::PROGRAM);\n        \
+                  Command::new(&$crate::tools::PROGRAM);\n        Command::new($crate::GIT);\n    \
+                  };\n}\n";
+    assert_eq!(
+        launched(rooted),
+        [
+            "        Command::new($crate::PROGRAM);",
+            "        Command::new(&$crate::tools::PROGRAM);"
+        ]
+    );
+}
+
+/// The compiler compares two identifiers in their composed form, so a name that ends in U+00C9
+/// and one that ends in U+0045 U+0301 are one name, and the reader holds no table of composed
+/// forms: a name spelled with a byte above 127 leaves open which name it is, and the finding is
+/// kept. The first three sources start the interpreter, by a constant spelled in the other form
+/// than its declaration, the other way round, and through a `use` that spells the name it
+/// renames in the other form; each line is written by hand. A reader that compares names by
+/// their bytes passes all three. The last source is the control: no constant of it holds the
+/// interpreter's name, and a reader that refuses each start by such a name refuses it.
+#[test]
+fn a_name_spelled_above_byte_127_keeps_the_finding_where_its_identity_is_open() {
+    let composed =
+        "const CAF\u{c9}: &str = \"python3\";\n\nfn run() {\n    Command::new(CAFE\u{301});\n}\n";
+    assert_eq!(launched(composed), ["    Command::new(CAFE\u{301});"]);
+    let apart =
+        "const CAFE\u{301}: &str = \"python3\";\n\nfn run() {\n    Command::new(CAF\u{c9});\n}\n";
+    assert_eq!(launched(apart), ["    Command::new(CAF\u{c9});"]);
+    let renamed = "mod fixture {\n    pub const CAF\u{c9}: &str = \"python3\";\n}\n\nuse \
+                   fixture::CAFE\u{301} as TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(renamed), ["    Command::new(TOOL);"]);
+    let harmless = "const CAF\u{c9}: &str = \"git\";\nconst NAME: &str = \"python3 -V\";\n\nfn run() {\n    \
+                    Command::new(CAFE\u{301});\n}\n";
+    assert_eq!(launched(harmless), [] as [&str; 0]);
+    // Each of the reader's three tests of a byte above 127 decides one source alone. U+212A,
+    // the Kelvin sign, composes to the letter `K`, so each start here is the interpreter's,
+    // and each line is written by hand: a start spelled so beside a constant `K`, a start by
+    // `K` beside a constant spelled so, and a `use` that spells the name it renames so. A
+    // reader that holds a name spelled so open only at the start passes the second, one that
+    // holds it open only at the constant passes the first, and one that reads the name ahead
+    // of an `as` by its bytes passes the third.
+    let wide_start = "const K: &str = \"python3\";\n\nfn run() {\n    Command::new(\u{212a});\n}\n";
+    assert_eq!(launched(wide_start), ["    Command::new(\u{212a});"]);
+    let wide_constant =
+        "const \u{212a}: &str = \"python3\";\n\nfn run() {\n    Command::new(K);\n}\n";
+    assert_eq!(launched(wide_constant), ["    Command::new(K);"]);
+    let wide_rename = "mod fixture {\n    pub const K: &str = \"python3\";\n}\n\nuse fixture::\u{212a} as \
+                       TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(wide_rename), ["    Command::new(TOOL);"]);
+    // The control of the third: the same `use` in a source where no constant holds the
+    // interpreter's name. A reader that takes a name renamed from one spelled so for the
+    // interpreter's, whatever the source's constants hold, refuses it.
+    let wide_harmless = "mod fixture {\n    pub const K: &str = \"git\";\n}\nconst NAME: &str = \"python3 \
+                         -V\";\n\nuse fixture::\u{212a} as TOOL;\n\nfn run() {\n    Command::new(TOOL);\n}\n";
+    assert_eq!(launched(wide_harmless), [] as [&str; 0]);
+}
+
 /// A fault shows a line within a bound and counts the bytes it leaves out. The line holds 31
 /// bytes of code and 20 tabs, 51 bytes in all, which is within the bound of 64; written out,
 /// each tab is two bytes, so the line would take 71. Sixteen tabs fit behind the code, and four
@@ -1254,29 +1490,130 @@ fn a_fault_shows_a_line_within_its_bound_and_counts_the_bytes_it_leaves_out() {
          start: {code}{} [4 more bytes]",
         "\\t".repeat(16)
     );
-    assert_eq!(faults_within(&held, &[], 64), [fault]);
+    let mut room = u64::MAX;
+    assert_eq!(faults_within(&held, &[], 64, &mut room), Ok(vec![fault]));
     // A line within the bound is shown whole, as `faults` shows it.
     let short = [launching("crates/a/src/b.rs", code)];
-    assert_eq!(faults_within(&short, &[], 64), faults(&short, &[]));
+    assert_eq!(
+        faults_within(&short, &[], 64, &mut room),
+        Ok(faults(&short, &[]))
+    );
 }
 
-/// The pieces of a source are held to a limit in bytes, which counts the room the reader asks
-/// for them: 32 slots at the first request, each of four words, one for the piece's offset, two
-/// for its bytes and one for its kind. The source here has 14 pieces, so the first request is
-/// its only one. A source that the search ahead of the reader selects gives its line where the
-/// limit holds that request, to the byte, and no list where it does not; a reader that charges
-/// its pieces to nothing gives the line under any limit. A source that the search does not
-/// select needs no piece.
+/// A fault shows its path within the bound as it shows its line: the path here is 4,999 letters
+/// and `.py`, 5,002 bytes, of which the fault shows the first 4,096 and counts 906 left out. A
+/// writer that escapes the path whole shows all of it.
+#[test]
+fn a_fault_shows_a_path_within_its_bound_and_counts_the_bytes_it_leaves_out() {
+    let path = format!("{}.py", "b".repeat(4_999));
+    let fault = format!(
+        "{} [906 more bytes]: the file's name is a Python file's",
+        "b".repeat(4_096)
+    );
+    assert_eq!(faults(&[Finding::Named(path.into_bytes())], &[]), [fault]);
+}
+
+/// A gained row shows its path within the bound as a fault of the tree does: the path here is
+/// 5,000 letters, of which the row shows the first 4,096 and counts 904 left out. The line is
+/// written by hand. A writer that escapes a gained row's path whole shows all of it.
+#[test]
+fn a_gained_row_shows_its_path_within_the_bound_and_counts_the_bytes_it_leaves_out() {
+    let list = [("b".repeat(5_000), "python3 x".to_owned())];
+    let fault = format!(
+        "{} [904 more bytes]: the port list holds a row that the first parent's list lacks: \
+         python3 x",
+        "b".repeat(4_096)
+    );
+    let mut room = u64::MAX;
+    assert_eq!(no_python::gained(&list, &[], &mut room), Ok(vec![fault]));
+}
+
+/// The fault lines of a run are charged to one room as they are written: a line takes its
+/// bytes, the three words of its `String` and 32 bytes for the allocator's record. The two
+/// lines here are written by hand, and a room of their charges holds both, to the byte; with
+/// one byte less the lines pass it. A writer that charges its lines to nothing gives both
+/// under any room.
+#[test]
+fn the_fault_lines_of_a_run_are_charged_to_its_room() {
+    let found = [
+        Finding::Named(b"a.py".to_vec()),
+        Finding::Interpreter(b"bin/run".to_vec()),
+    ];
+    let lines = [
+        "a.py: the file's name is a Python file's",
+        "bin/run: the file's first line names a Python interpreter",
+    ];
+    let charge = |line: &str| (line.len() + 3 * size_of::<usize>() + 32) as u64;
+    let mut room = charge(lines[0]) + charge(lines[1]);
+    assert_eq!(
+        faults_within(&found, &[], 64, &mut room),
+        Ok(lines.map(str::to_owned).to_vec())
+    );
+    assert_eq!(room, 0);
+    let mut room = charge(lines[0]) + charge(lines[1]) - 1;
+    assert_eq!(faults_within(&found, &[], 64, &mut room), Err(Spent::Room));
+}
+
+/// The pieces of a source and the lists the reader makes of them are held to one limit in
+/// bytes, which counts the room the reader asks for them: for the pieces 32 slots at the first
+/// request, each of four words, one for the piece's offset, two for its bytes and one for its
+/// kind. The source here has 14 pieces, so that request is its only one for pieces. Its one
+/// finding asks for two lists more, 32 offsets of one word each and 32 lines of two words
+/// each. A source that the search ahead of the reader selects gives its line where the limit
+/// holds the three requests, to the byte, and no list where it does not: a reader that charges
+/// its lists to nothing gives the line at the pieces' own request, and one that charges its
+/// pieces to nothing gives it under any limit. A source that the search does not select needs
+/// no piece and no list. A second source asks for the lists of constants, of renamed names
+/// and of names as well.
 #[test]
 fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
     let source = b"fn run() {\n    Command::new(\"python3\");\n}\n";
     let line: &[u8] = b"    Command::new(\"python3\");";
     let first = 32 * 4 * size_of::<usize>();
+    let lists = 32 * size_of::<usize>() + 32 * 2 * size_of::<usize>();
     assert_eq!(launches(source, 1 << 16), Some(vec![line]));
-    assert_eq!(launches(source, first), Some(vec![line]));
+    assert_eq!(launches(source, first + lists), Some(vec![line]));
+    assert_eq!(launches(source, first + lists - 1), None);
+    assert_eq!(launches(source, first), None);
     assert_eq!(launches(source, first - 1), None);
     assert_eq!(launches(source, 8), None);
     assert_eq!(launches(b"fn run() {}\n", 8), Some(Vec::new()));
+    // A source that asks for each list once: a constant that holds the interpreter's name, a
+    // `use` that renames it and a start by the new name. Its 30 pieces fit the first request,
+    // and beside the offsets and the lines it asks for 32 constants of three words each, 32
+    // renamed pairs of four and 32 names of two. The limit holds the six requests to the byte:
+    // a reader that charges one of its lists to nothing gives the line with one byte less.
+    let renamed =
+        b"const P: &str = \"python3\";\nuse m::P as T;\nfn run() {\n    Command::new(T);\n}\n";
+    let start: &[u8] = b"    Command::new(T);";
+    let all = first + lists + 32 * (3 + 4 + 2) * size_of::<usize>();
+    assert_eq!(launches(renamed, all), Some(vec![start]));
+    assert_eq!(launches(renamed, all - 1), None);
+}
+
+/// A dense source: one `use` that renames a name 300,000 times, 2,300,000 semicolons and one
+/// start of the interpreter, 2,900,016 pieces in all. On a 64-bit host a piece's slot is 32
+/// bytes. The reader asks for 32 slots, then for 63, and from there for twice the last less
+/// two, so its last request within the 134,217,728 bytes of one source stands at 3,997,698
+/// slots, which holds these pieces and leaves 6,291,392 bytes. A renamed pair is 32 bytes and
+/// the list of them doubles from 32, so its request for 262,144 pairs, which the 131,073rd
+/// rename makes, comes to 8,388,608 bytes and passes what is left.
+#[cfg(target_pointer_width = "64")]
+pub(super) fn dense() -> String {
+    let renames = " as a".repeat(300_000);
+    let marks = ";".repeat(2_300_000);
+    format!("use a{renames}{marks}\nfn run() {{\n    Command::new(\"python3\");\n}}\n")
+}
+
+/// The lists that the reader makes of a source's pieces are charged to the limit on the
+/// pieces, so `findings` gives the cause for the dense source and no list: its pieces fit the
+/// limit and its renamed names pass what the pieces leave. A reader that charges its lists to
+/// nothing gives the one line of the start.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_dense_source_whose_lists_pass_the_limit_has_no_list_of_findings() {
+    let spent = no_python::findings(b"src/dense.rs", Some(dense().as_bytes()));
+    assert_eq!(spent, Err(Spent::Scratch));
 }
 
 #[test]
