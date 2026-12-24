@@ -777,19 +777,32 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
         args.display()
     );
     let case = listed("progress");
-    let ran = std::thread::scope(|scope| {
-        scope.spawn(|| {
+    let (ran, marked) = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
             // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
-            // install and start beside other cases, so it runs far past either; a mark that never
-            // comes fails the read of it below.
+            // install and start beside other cases, so it runs far past either. A wait that ends
+            // with no mark records the signal as well, so that the case ends, and returns that it
+            // saw none.
             let limit = std::time::Instant::now() + Duration::from_secs(600);
-            while !args.exists() && std::time::Instant::now() < limit {
+            let marked = loop {
+                if args.exists() {
+                    break true;
+                }
+                if std::time::Instant::now() >= limit {
+                    break false;
+                }
                 std::thread::sleep(Duration::from_millis(10));
-            }
+            };
             interrupt.record(libc::SIGTERM);
+            marked
         });
-        own(&case, &quint, 600, &interrupt)
+        let ran = own(&case, &quint, 600, &interrupt);
+        (ran, waiter.join().expect("the waiter ends"))
     });
+    assert!(
+        marked,
+        "the signal was recorded ahead of the stand-in's mark"
+    );
     assert_eq!(ran.end, End::Stopped(143));
     assert_eq!(ran.lines, "RUN  progress\n");
     let directory = ran.output.0.join("progress");
