@@ -376,10 +376,21 @@ fn acknowledged(restart: &Phase, span_end: u128, population: u64) -> HashMap<u64
 }
 
 fn wrote(row: &Row, span_end: u128, population: u64) -> bool {
-    matches!(row.op(), Op::Fill | Op::Replace)
+    row.op() == Op::Fill
         && row.outcome() == Outcome::Acked
         && u128::from(row.end_us()) <= span_end
         && row.key() < population
+}
+
+/// `keys` returns two counts over the acknowledged fills of `phase` whose key is less than
+/// `population`: the distinct keys, and the keys with more than one such fill.
+fn keys(phase: &Phase, population: u64) -> (u64, usize) {
+    let of_population = acked(phase).filter(|fill| fill.key() < population);
+    let mut keys: Vec<u64> = of_population.map(|fill| fill.key()).collect();
+    keys.sort_unstable();
+    let by_key = || keys.chunk_by(|one, next| one == next);
+    let repeated = by_key().filter(|fills| fills.len() > 1).count();
+    (by_key().count() as u64, repeated)
 }
 
 fn gets(phase: &Phase) -> impl Iterator<Item = &Row> {
@@ -517,15 +528,22 @@ impl Tally {
             .filter(|row| row.op() == Op::Fill && within(row))
             .count();
         self.counted("origin-load", fetched)?;
-        let loaded = acked(load).filter(|fill| fill.key() < population).count() as u64;
-        if workload.composition().is_some() && loaded > population {
+        let repeated = match workload.composition() {
+            Some(_) => keys(load, population).1,
+            None => 0,
+        };
+        if repeated > 0 {
             self.notes.push(format!(
-                "first-recovered-hit: phase load holds {loaded} acknowledged fills of the {population} \
-                 keys below population_objects, so the file holds the rows of more than one unit; a \
-                 row states no unit, and under a composition a replace on one unit would take away \
-                 a recovered hit of another unit's key, so the line is left out"
+                "first-recovered-hit: phase load holds more than one acknowledged fill for {repeated} \
+                 of the {population} keys below population_objects, so the file holds the rows of \
+                 more than one unit; a row states no unit, and under a composition an acknowledged \
+                 replace of one unit would read as a cold open of every unit, so the line is left \
+                 out"
             ));
         } else {
+            let cold = restart.rows().iter().any(|row| {
+                row.op() == Op::Replace && row.outcome() == Outcome::Acked && within(row)
+            });
             let written = restart
                 .rows()
                 .iter()
@@ -542,12 +560,22 @@ impl Tally {
                     })
             };
             self.counted("first-recovered-hit", recovered().count())?;
-            let value = match recovered().map(|hit| hit.end_us()).min() {
+            let first = match cold {
+                true => None,
+                false => recovered().map(|hit| hit.end_us()).min(),
+            };
+            let value = match first {
                 Some(end) => u128::from(end - command),
                 None => {
+                    let found = match cold {
+                        true => "an acknowledged replace inside the span, which a warm tenure \
+                                 refuses, so the open was cold and recovered no object"
+                            .to_owned(),
+                        false => format!("no recovered hit within {span_s} s of command_us"),
+                    };
                     self.notes.push(format!(
-                        "first-recovered-hit: phase restart holds no recovered hit within {span_s} s of \
-                         command_us; the line reads restart_span_s"
+                        "first-recovered-hit: phase restart holds {found}; the line reads \
+                         restart_span_s"
                     ));
                     span_s * MICROS
                 }
@@ -607,10 +635,7 @@ impl Tally {
         self.counted("refill-time", acked(refill).count())?;
         let population = workload.population_objects();
         let of_population = || acked(refill).filter(|fill| fill.key() < population);
-        let mut keys: Vec<u64> = of_population().map(|fill| fill.key()).collect();
-        keys.sort_unstable();
-        let by_key = || keys.chunk_by(|one, next| one == next);
-        let held = by_key().count() as u64;
+        let (held, repeated) = keys(refill, population);
         if held < population {
             self.notes.push(format!(
                 "refill-time: the acknowledged fills hold {held} of {population} keys below \
@@ -618,12 +643,21 @@ impl Tally {
             ));
             return Ok(());
         }
-        let repeated = by_key().filter(|fills| fills.len() > 1).count();
         if repeated > 0 {
             self.notes.push(format!(
                 "refill-time: phase refill holds more than one acknowledged fill for {repeated} of \
                  {population} keys below population_objects; a refill time is one unit's, and one \
                  unit's refill acknowledges no key twice"
+            ));
+            return Ok(());
+        }
+        let refused = |row: &&Row| row.op() == Op::Fill && row.outcome() == Outcome::Refused;
+        let refused = refill.rows().iter().filter(refused).count();
+        if workload.composition().is_some() && refused > 0 {
+            self.notes.push(format!(
+                "refill-time: {refused} of the fills of phase refill ended refused; under a \
+                 composition a refill starts the fill of each key once, so a refill that holds a \
+                 refused fill is no whole refill of one unit"
             ));
             return Ok(());
         }

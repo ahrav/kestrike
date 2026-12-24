@@ -1692,7 +1692,8 @@ fn a_targets_file_keeps_the_five_gets_lines_and_a_verdict_of_measure_lines_alone
 }
 
 #[test]
-fn a_hit_behind_an_acknowledged_replace_of_its_key_in_the_restart_is_no_recovered_hit() {
+fn an_acknowledged_replace_inside_the_restart_s_span_shows_a_cold_open_and_the_line_reads_restart_span_s()
+ {
     let expect = |seconds: &str| {
         format!(
             r#"MEASURE {{"target": "made.first-recovered-hit", "value": {seconds}, "low": {seconds}, "high": {seconds}}}"#
@@ -1734,16 +1735,95 @@ fn a_hit_behind_an_acknowledged_replace_of_its_key_in_the_restart_is_no_recovere
     made.rows(3)
         .push(row(7_000_100, 7_299_999, "invalidate", 3, LARGE, "acked"));
     assert_eq!(line(&made, "first-recovered-hit"), expect("0.299950"));
+    let cold = |made: &Made| {
+        let verdict = judged(&workload, made).expect("judged");
+        noted(&verdict, "so the open was cold and recovered no object")
+    };
     made.rows(3)
-        .push(row(7_000_100, 7_300_000, "replace", 3, LARGE, "acked"));
-    assert_eq!(line(&made, "first-recovered-hit"), expect("0.299950"));
+        .push(row(7_000_100, 10_000_051, "replace", 7, LARGE, "acked"));
+    assert_eq!(
+        (line(&made, "first-recovered-hit"), cold(&made)),
+        (expect("0.299950"), false),
+        "a replace acknowledged one microsecond behind the span"
+    );
     made.rows(3)
-        .push(row(7_000_100, 7_299_999, "replace", 3, LARGE, "acked"));
-    assert_eq!(line(&made, "first-recovered-hit"), expect("0.399950"));
+        .push(row(7_000_100, 10_000_050, "replace", 7, LARGE, "acked"));
+    assert_eq!(
+        (line(&made, "first-recovered-hit"), cold(&made)),
+        (expect("3.000000"), true),
+        "a replace of key 7 acknowledged at the span's end, beside hits of the keys 2, 3 and 5"
+    );
     assert_eq!(
         line(&made, "origin-load"),
         before,
         "a replace answers no miss"
+    );
+}
+
+#[test]
+fn a_composed_load_that_acknowledges_one_key_twice_gives_no_first_recovered_hit_line_at_any_count()
+{
+    let first_recovered = |workload: &Workload, made: &Made| {
+        let verdict = judged(workload, made).expect("judged");
+        let lines = verdict.lines().iter();
+        let stands = lines
+            .filter(|line| line.name() == "first-recovered-hit")
+            .count();
+        let said = "first-recovered-hit: phase load holds more than one acknowledged fill for 1 \
+                    of the 8 keys below population_objects, so the file holds the rows of more \
+                    than one unit";
+        (stands, noted(&verdict, said))
+    };
+    let twice = |made: &mut Made| {
+        let load = made.rows(0);
+        assert_eq!(
+            load.len(),
+            8,
+            "the made load holds the population's 8 keys once each"
+        );
+        load[7] = load[0].clone();
+    };
+    let (workload, mut made) = composed();
+    assert_eq!(first_recovered(&workload, &made), (1, false));
+    twice(&mut made);
+    assert_eq!(
+        first_recovered(&workload, &made),
+        (0, true),
+        "8 acknowledged fills of 8 keys, key 0 twice and key 7 never"
+    );
+    let mut plain = super::tests::made();
+    twice(&mut plain);
+    assert_eq!(
+        first_recovered(&super::tests::workload(), &plain),
+        (1, false),
+        "a file of a workload with no composition keeps its line"
+    );
+}
+
+#[test]
+fn under_a_composition_a_refill_that_holds_a_refused_fill_prints_no_refill_line_and_says_why() {
+    let refused = row(12_000_100, 12_000_200, "fill", 3, LARGE, "refused");
+    let said = "refill-time: 1 of the fills of phase refill ended refused; under a composition a \
+                refill starts the fill of each key once, so a refill that holds a refused fill is \
+                no whole refill of one unit";
+    let (workload, mut made) = composed();
+    assert_eq!(
+        made.rows(4).iter().filter(|row| **row == refused).count(),
+        1
+    );
+    let verdict = judged(&workload, &made).expect("judged");
+    assert_eq!(refill_time(&verdict), (vec![], vec![said.to_owned()]));
+    made.rows(4).retain(|row| *row != refused);
+    let verdict = judged(&workload, &made).expect("judged");
+    assert_eq!(
+        refill_time(&verdict),
+        (vec![refill_line("0.106960")], vec![])
+    );
+    let plain = super::tests::made().verdict().expect("judged");
+    assert_eq!(
+        refill_time(&plain),
+        (vec![refill_line("0.106960")], vec![]),
+        "a file of a workload with no composition keeps its line beside the refused fill"
     );
 }
 
