@@ -7,6 +7,12 @@
 //! - COLD-START: a cold attach writes RESET roots carrying the clock contract; a warm attach writes no root and converts the checkpoint's pairs under the shard's configured contract (the `volume` module's warm ONE-CONTRACT).
 //! - A provider's `read` does constant work, never blocks, allocates or calls into storage, and runs outside every storage gate.
 
+mod boot;
+#[cfg(test)]
+pub(crate) mod boot_tests;
+mod carried;
+#[cfg(test)]
+mod carried_tests;
 mod clock;
 mod contract;
 #[cfg(test)]
@@ -37,6 +43,9 @@ mod segment_v2_barrier_tests;
 #[cfg(test)]
 mod segment_v2_tests;
 
+pub use boot::{BootIdentity, BootWitness};
+pub(crate) use boot::{BootRule, BootStamp, STAMP_LEN, Writers};
+pub(crate) use carried::Carried;
 #[cfg(test)]
 pub(crate) use clock::sealed as clock_seal;
 pub use clock::{ClockScale, PhysicalClock, Reading, Trust, Untrusted};

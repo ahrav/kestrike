@@ -101,6 +101,8 @@ mod confirm_rule_tests;
 mod corruption_tests;
 #[cfg(test)]
 mod damaged_slot_tests;
+#[cfg(test)]
+pub(crate) mod dated_tests;
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
 #[cfg(test)]

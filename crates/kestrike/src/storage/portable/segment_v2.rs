@@ -17,6 +17,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::super::os::order_loads;
+use super::boot::{BootIdentity, BootWitness};
 use super::clock::{ClockScale, PhysicalClock, Reading, Trust, Untrusted};
 use super::expiry::NANOS_PER_SECOND;
 
@@ -53,6 +54,8 @@ pub(crate) trait Host {
     /// Reads the marker device's first bytes into `bytes`; the byte count, or `None` when the device is absent or the read fails.
     fn marker(&mut self, bytes: &mut [u8]) -> Option<usize>;
     fn clock(&mut self, clock: ClockId) -> Option<u64>;
+    /// Reports whether this process reads its clocks in the initial time namespace.
+    fn host_time(&mut self) -> bool;
     /// Reports whether every CPU observes the segment writer's odd generation store before every body store and every body store before its even generation store.
     fn writer_stores_ordered(&self) -> bool;
 }
@@ -206,6 +209,7 @@ pub(crate) struct Reader<H> {
     bracket_limit_ns: u64,
     snapshot: Option<(u16, Body)>,
     chain: Option<Chain>,
+    identity: Option<BootIdentity>,
 }
 
 impl<H: Host> Reader<H> {
@@ -232,9 +236,41 @@ impl<H: Host> Reader<H> {
             bracket_limit_ns,
             snapshot: None,
             chain: None,
+            identity: None,
         };
         let _ = reader.clocks();
         Ok(reader)
+    }
+
+    pub(crate) fn identified(mut self, identity: BootIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    pub(crate) fn witness(&mut self) -> Option<BootWitness> {
+        let identity = self.identity?;
+        if !self.host.host_time() {
+            return None;
+        }
+        let marker = self.device_marker()?;
+        let before = self.host.clock(ClockId::Monotonic)?;
+        let boot = self.host.clock(ClockId::Boottime)?;
+        let after = self.host.clock(ClockId::Monotonic)?;
+        if after.checked_sub(before)? > self.bracket_limit_ns {
+            return None;
+        }
+        if self.device_marker()? != marker {
+            return None;
+        }
+        let offset = (boot.saturating_sub(after), boot.checked_sub(before)?);
+        BootWitness::new(identity, marker, offset)
+    }
+
+    fn device_marker(&mut self) -> Option<u64> {
+        let mut device = [0; MARKER_LEN];
+        let whole = self.host.marker(&mut device) == Some(MARKER_LEN)
+            && u32::from_le_bytes(field(&device, 0)) == MARKER_MAGIC;
+        whole.then(|| u64::from_le_bytes(field(&device, 16)))
     }
 
     #[cfg(test)]
@@ -435,6 +471,10 @@ impl Host for LinuxHost {
         })
     }
 
+    fn host_time(&mut self) -> bool {
+        super::super::os::in_host_time(Path::new("/proc")).unwrap_or(false)
+    }
+
     fn writer_stores_ordered(&self) -> bool {
         cfg!(target_arch = "x86_64")
     }
@@ -484,6 +524,10 @@ impl SegmentV2 {
         Reader::new(host, scale, read_attempts, bracket_limit_ns).map(Self)
     }
 
+    pub fn identified(self, identity: BootIdentity) -> Self {
+        Self(self.0.identified(identity))
+    }
+
     /// What the two files give beside the reader's last reading: whether both opened at construction, whether a snapshot stands, and whether the marker device gives the snapshot's marker. A reading names only the first check that fails, and the marker's check stands behind the status, age and support checks; this call answers for the two inputs whatever that verdict was. It reads the marker device once, writes nothing and leaves every later reading as the reader takes it without the call.
     pub fn inputs(&mut self) -> SegmentV2Inputs {
         let opened = self.0.host.segment.is_some() && self.0.host.marker.is_some();
@@ -505,5 +549,9 @@ impl PhysicalClock for SegmentV2 {
 
     fn read(&mut self) -> Reading {
         self.0.read()
+    }
+
+    fn boot_witness(&mut self) -> Option<BootWitness> {
+        self.0.witness()
     }
 }

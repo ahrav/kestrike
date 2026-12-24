@@ -243,7 +243,7 @@ fn a_slot_unit_that_fails_its_check_and_opens_on_its_second_read_is_unread() {
     let entries = entries(100);
     let later: Vec<CaptureEntry> = (entries.iter())
         .map(|entry| CaptureEntry {
-            lifetime_ms: entry.lifetime_ms + 1,
+            deadline_ns: entry.deadline_ns + 1,
             ..entry.clone()
         })
         .collect();
