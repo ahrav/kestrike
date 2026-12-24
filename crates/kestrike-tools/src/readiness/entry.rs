@@ -30,10 +30,9 @@ use crate::text::{Text, text};
 /// digit, as `1`, `G2`, `P-2` and the `4` of `4 (exit A)` are.
 static STEP: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A {0,3}###[ \t]+Step[ \t]+[A-Za-z-]*[0-9]"));
-/// A line that looks like a step heading, wherever it stands on a page: a run of three or more
-/// `#` and then the word `step` in any case, with no letter and no digit between them.
-static STEPLIKE: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r"#{3,}[^\p{L}\p{N}]*(?i:step)(?:\P{L}|\z)"));
+static STEPLIKE: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(r"(?:#{3,}[^\p{L}\p{N}]*|#[^\p{L}\p{N}]+)(?i:step)(?:\P{L}|\z)")
+});
 static GUIDE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md)\z"));
 
@@ -538,8 +537,8 @@ pub fn check_entry(
 /// step heading of `content`, the text of its runbook at `path`, as [`steps`] reads them. The
 /// refusal lists the anchors left out in the page's order. An entry of another status passes, so
 /// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
-/// [`check_entry`] runs the rule on an entry with no stale reason, whose recorded digests cover the
-/// page it reads: a step added to the page after the rehearsal reads the entry `STALE`.
+/// [`check_entry`] checks step coverage when the recorded digests match the corresponding file
+/// digests, and marks the entry `STALE` if the page gained a step after the digest was recorded.
 ///
 /// Ahead of that count, `unexercised` refuses a `VERIFIED` entry over a page that holds a line
 /// which looks like a step heading and is none the rule counts, with a sentence that names the
@@ -603,17 +602,19 @@ fn unexercised(
 fn steps(content: &str) -> Result<Vec<String>, (usize, &str)> {
     let page = lines(content);
     let mut counted = BTreeSet::new();
+    let mut named = BTreeSet::new();
     let mut anchors = Vec::new();
     for (line, anchor, level) in marks(content) {
         if level == 3 && STEP.is_match(page[line]) {
             counted.insert(line);
             anchors.push(anchor);
+        } else if level > 0 && anchor.starts_with("step-") {
+            named.insert(line);
         }
     }
-    let stray = page
-        .iter()
-        .enumerate()
-        .find(|(at, line)| STEPLIKE.is_match(line) && !counted.contains(at));
+    let stray = page.iter().enumerate().find(|(at, line)| {
+        !counted.contains(at) && (STEPLIKE.is_match(line) || named.contains(at))
+    });
     match stray {
         Some((at, line)) => Err((at + 1, line)),
         None => Ok(anchors),

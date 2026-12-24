@@ -882,6 +882,11 @@ fn inherited(record: &ShardRecord, session: u64) -> bool {
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
 }
 
+fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
+    let last = record.ancestry.as_slice().last().copied();
+    last.filter(|last| last.session == session)
+}
+
 /// The floor the store names once `committed`, an own write's result, settled `possible` to its checkpoint alone:
 /// no write that may still commit names a lower cut. `None` while another slot stays possibly named.
 pub fn settled_floor(possible: &PossiblyNamed, committed: &ShardRecord) -> Option<u64> {
@@ -1056,16 +1061,15 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
     // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
     // lies within those blocks.
-    let own_last = read.value().ancestry.as_slice().last();
-    let own_last = own_last.filter(|last| last.session == session);
-    if own_last.is_some_and(|own| own.end > region_end(own, possible.layout())) {
+    let recorded = own_last(read.value(), session);
+    if recorded.is_some_and(|suffix| suffix.end > region_end(&suffix, possible.layout())) {
         return (Err(WriteRefused::Manifest), false);
     }
     // A new suffix starts at `suffix_start`, and the journal's LSNs end at `LSN_LIMIT`, so past it the open refuses
     // before placement and reservation. The decision reads the record ahead of the certification write. That write
     // raises certified ends alone and leaves every suffix's session and reserved end, so the decision stands behind
     // it, whatever the write returns.
-    let spent = own_last.is_none() && suffix_start(read.value()) > super::LSN_LIMIT;
+    let spent = recorded.is_none() && suffix_start(read.value()) > super::LSN_LIMIT;
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
     let opened = open_checked(
@@ -1089,17 +1093,13 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
     (bounds, spent): (SuffixBounds, bool),
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
     let (shard, session) = possible.tenure;
-    let own_last = |read: &Read<ShardRecord>| {
-        let last = read.value().ancestry.as_slice().last().copied();
-        last.filter(|last| last.session == session)
-    };
     // Certify predecessor ends before returning `WriteRefused::Spent` because replay treats a hole below a certified
     // end as damage.
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     if spent {
         return Err(WriteRefused::Spent);
     }
-    if own_last(&read).is_none() {
+    if own_last(read.value(), session).is_none() {
         let start = suffix_start(read.value());
         // `PlacedBeforeReserved`: the reservation starts where this call placed the log.
         if storage.with_suffix(|log| log.place(start)) != Ok(true) {
@@ -1113,7 +1113,7 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
         };
         read = reserve_suffix(client, possible, (&read, own), suffix)?;
     }
-    let last = own_last(&read);
+    let last = own_last(read.value(), session);
     let opened = match (settled_floor(possible, read.value()), last) {
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
