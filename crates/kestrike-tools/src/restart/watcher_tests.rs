@@ -68,6 +68,8 @@ const ALL: Arranged = Arranged {
     handled: true,
     watched: true,
     grouped: true,
+    #[cfg(target_env = "gnu")]
+    fixed: true,
 };
 
 fn ran(bench: &Path, name: &str) -> bool {
@@ -2578,13 +2580,15 @@ fn resident(id: u32) -> Option<usize> {
 ///
 /// The readings reject a start that makes no `mallopt` call: under glibc's own setting the free
 /// of the block raises the trim threshold to twice the block's size, and the freed chunks stay
-/// resident.
+/// resident. The record of [`arranged`], which the case and the role each read, rejects a start
+/// whose call did not take.
 #[cfg(target_env = "gnu")]
 #[test]
 fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block() {
     const NAME: &str =
         "a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block";
     const PHASES: [&str; 3] = ["ahead of the run", "with the run", "behind the run's free"];
+    assert!(arranged().fixed, "`mallopt` took the trim threshold");
     if started_again(START).is_some() {
         let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
         // A mark is one byte written to a file the role opens ahead of its first block, and a
