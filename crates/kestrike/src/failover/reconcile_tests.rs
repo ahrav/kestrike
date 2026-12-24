@@ -11494,8 +11494,10 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
         }
     }
     let unnamed = [peer(third, third_instance)];
+    let tentative = ids(&[third_instance.as_str()]);
     for (listing, refusal) in [
         (ids(&[OWNER_INSTANCE]), ReconcileError::RowUnlisted),
+        (tentative, ReconcileError::RowUnlisted),
         (ids(&[]), ReconcileError::Conflict),
     ] {
         let store = activated();
@@ -11519,6 +11521,58 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
             .map(drop);
         assert_eq!(recorded, Err(refusal), "{listing:?}");
         assert_eq!(stored_volume(&store, active), before, "{listing:?}");
+    }
+}
+
+#[test]
+fn a_standby_attach_reads_no_listed_instance_for_a_host_whose_newest_entry_is_gone() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    let older = SPARE + 5;
+    let older_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let wrong = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let other = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let peer = |h: u64, instance| Peer {
+        host: host(h),
+        instance,
+    };
+    let rows = [peer(OWNER, wrong), peer(older, older_instance)];
+    let listing = [older_instance.as_str().to_owned()];
+    let cases = [
+        (None, Ok(())),
+        (Some(Some(other)), Err(ReconcileError::RowUnlisted)),
+        (Some(None), Err(ReconcileError::RowUnlisted)),
+    ];
+    for (gone, expected) in cases {
+        let mut seed = stored_volume(&activated(), record().active);
+        seed.push(EventKind::Attach, host(older), ERA);
+        seed.events.last_mut().unwrap().kind = EventKind::Ended;
+        if let Some(bound) = gone {
+            seed.push(EventKind::Attach, host(older), ERA);
+            let newest = seed.events.last_mut().unwrap();
+            (newest.kind, newest.instance) = (EventKind::Gone, bound);
+        }
+        assert_eq!(VolumeRecord::decode(&seed.encode()), Ok(seed.clone()));
+        let store = seeded_with(seed);
+        let before = stored_volume(&store, record().active);
+        let binding = binding_of(SPARE, &rows, Some(&listing));
+        let gate = StandbyGate::qualified();
+        let recorded = reconciler(&store)
+            .record_standby(
+                &gate,
+                sid(),
+                before.volume,
+                host(SPARE),
+                ERA,
+                &wide(),
+                &binding,
+            )
+            .map(drop);
+        assert_eq!(recorded, expected, "{gone:?}");
+        let held = stored_volume(&store, before.volume);
+        match expected {
+            Ok(()) => assert!(held.live(host(SPARE)).is_some()),
+            Err(_) => assert_eq!(held, before, "{gone:?}"),
+        }
     }
 }
 
