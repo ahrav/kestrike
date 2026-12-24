@@ -2422,7 +2422,10 @@ The cuts, each a JSON object:
   with `- **`, or the step's end, joined the same way. The item ends sooner at a separator line, one
   that is empty or holds blanks and tabs alone, where the next line with text is indented by neither
   a tab nor two blanks; a line indented by a tab or by two blanks behind a separator line stays in
-  the item. The activation-record checker
+  the item. With no separator line ahead of it, the item ends at a line indented by neither that
+  opens a block of its own on a page: a heading, a thematic break, a quote, a fenced block, or a
+  bullet item or an item of number 1 with content. The cut reads that line's lead where it holds, so
+  such a lead inside a literal of a `.rs` document ends no item. The activation-record checker
   (`crates/kestrike-tools/src/tools/activation_records/runbook.rs`) still cuts a field at the next
   line that opens with `- **`.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the

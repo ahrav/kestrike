@@ -287,6 +287,11 @@ fn begins(line: &str) -> Option<Begins> {
         .then_some(Begins::Block)
 }
 
+/// `interrupts` returns `true` when `line` ends the preceding paragraph and starts a new block.
+pub(super) fn interrupts(line: &str) -> bool {
+    begins(line).is_some() || matches!(opens(line), Ok(Some(_)))
+}
+
 /// `marks_alone` returns `true` where a page reads `line` as a blank line of a quote: quote
 /// marks, each behind at most three spaces and ahead of at most one space of its own, then
 /// blanks and tabs alone.

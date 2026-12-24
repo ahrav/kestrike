@@ -368,7 +368,7 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
             let step = reading.slice(step_at(reading, step)?);
             one_label(&step.mask, field)?;
             let span = field_span(&step.mask, field).map_err(|opened| opened.to_string())?;
-            let end = item_end(&step.text()[span.clone()]);
+            let end = item_end(&step.text()[span.clone()], &step.mask[span.clone()]);
             step.slice(span.start..span.start + end).joined()
         }
         Cut::Section(heading) => {
@@ -484,7 +484,9 @@ fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
 /// `item_end` returns the exclusive byte offset where the field's list-item text ends.
 /// After a run of blank lines, indentation containing a tab or at least two spaces keeps the
 /// next text line in the item. Any other indentation ends the item at the start of the run.
-fn item_end(item: &str) -> usize {
+/// Immediately after a text line, a line indented by zero or one space ends the item if
+/// [`markdown::interrupts`] identifies the line's position in `mask` as a block start.
+fn item_end(item: &str, mask: &str) -> usize {
     let mut separator = None;
     for start in line_starts(item).skip(1) {
         let line = line_at(item, start);
@@ -497,6 +499,7 @@ fn item_end(item: &str) -> usize {
         let continues = lead.contains('\t') || lead.len() >= 2;
         match separator.take() {
             Some(at) if !continues => return at,
+            None if !continues && markdown::interrupts(line_at(mask, start)) => return start,
             _ => {}
         }
     }

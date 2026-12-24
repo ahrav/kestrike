@@ -362,6 +362,49 @@ fn a_field_ends_at_a_separator_line_ahead_of_text_that_stands_outside_its_item()
 }
 
 #[test]
+fn a_field_ends_at_a_line_left_of_its_item_that_opens_a_block_of_its_own() {
+    let page = |line: &str| {
+        format!(
+            "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n{line}\nThe order stands \
+             here.\n- **Evidence:** the tick.\n"
+        )
+    };
+    let action = |page: &str| text(cut_all(page, &[field("3", "Action")]));
+    for line in [
+        "> The order",
+        " > The order",
+        "- The order",
+        "---",
+        "```",
+        " ~~~text",
+    ] {
+        assert_eq!(
+            action(&page(line)),
+            "read the gate each tick.",
+            "the line {line:?} opens a block outside the item, with no separator line ahead of it"
+        );
+    }
+    for line in [
+        "  > The order",
+        "  - The order",
+        "\t```",
+        "The order",
+        "-The order",
+        "1.5 s",
+    ] {
+        let kept = format!(
+            "read the gate each tick. {} The order stands here.",
+            line.trim()
+        );
+        assert_eq!(
+            action(&page(line)),
+            kept,
+            "the line {line:?} continues the item"
+        );
+    }
+}
+
+#[test]
 fn a_section_runs_from_its_heading_line_to_the_next_line_that_opens_with_two_hashes() {
     let section = |heading: &str| Cut::Section(heading.to_owned());
     let text_of = "## A b\nq\n## A\nx  y\n### c\n## B\nz\n## C\n## D\n";
