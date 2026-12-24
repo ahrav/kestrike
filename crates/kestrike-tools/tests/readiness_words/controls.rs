@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 
 use kestrike_tools::json::{self, Value};
@@ -19,15 +19,18 @@ use super::walking::{Kind, tbd_holds, walk};
 use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top};
 use crate::scratch_support::scratch_root;
 
-/// A directory of mode 0700 that the case made under a fresh name in the scratch root; drop removes it.
-pub(super) struct Tree(PathBuf);
+/// A directory of mode 0700 that the case made under a fresh name in the scratch root, with the
+/// device and inode numbers it had when it was made; drop removes it while its name holds that
+/// directory.
+pub(super) struct Tree(PathBuf, (u64, u64));
 
 impl Tree {
     pub(super) fn new() -> Self {
-        Self(
-            make_temp_dir("readiness-words-", scratch_root())
-                .expect("the scratch directory is made"),
-        )
+        let made = make_temp_dir("readiness-words-", scratch_root())
+            .expect("the scratch directory is made");
+        let status =
+            std::fs::symlink_metadata(&made).expect("the scratch directory's status reads");
+        Self(made, (status.dev(), status.ino()))
     }
 
     pub(super) fn write(&self, path: &str, bytes: &[u8]) -> PathBuf {
@@ -77,11 +80,42 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = std::fs::remove_dir_all(&self.0);
+        let removed = removed_if_made(&self.0, self.1);
         if !std::thread::panicking() {
             removed.expect("the case's directory is removed");
         }
     }
+}
+
+/// `removed_if_made` removes the directory at `at` where the entry at that name has the device and
+/// inode numbers `made`, and returns an error with the entry left as it stands otherwise.
+fn removed_if_made(at: &Path, made: (u64, u64)) -> io::Result<()> {
+    let status = std::fs::symlink_metadata(at)?;
+    if (status.dev(), status.ino()) != made {
+        return Err(io::Error::other(
+            "another entry stands at the directory's name",
+        ));
+    }
+    std::fs::remove_dir_all(at)
+}
+
+#[test]
+fn a_tree_leaves_an_entry_that_took_its_directory_s_name_as_it_stands() {
+    let (tree, holder) = (Tree::new(), Tree::new());
+    let (at, aside) = (tree.0.clone(), holder.0.join("aside"));
+    std::fs::rename(&at, &aside).expect("the case's directory moves aside");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&at)
+        .expect("another directory takes the name");
+    tree.write("kept", b"kept");
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(tree)));
+    let refused = dropped.expect_err("the drop refuses the entry that took the name");
+    let refused = refused.downcast_ref::<String>().map(String::as_str);
+    let named = |text: &str| text.contains("another entry stands at the directory's name");
+    assert!(refused.is_some_and(named), "{refused:?}");
+    assert_eq!(std::fs::read(at.join("kept")).ok(), Some(b"kept".to_vec()));
+    std::fs::remove_dir_all(&at).expect("the other directory is removed");
 }
 
 /// `os` is the text the standard library writes for the system error `code`.
@@ -196,6 +230,45 @@ fn a_step_runs_from_its_heading_to_the_next_line_that_opens_with_a_hash_joined()
 }
 
 #[test]
+fn a_step_ends_at_a_section_or_a_step_and_its_items_open_with_a_hyphen_and_one_blank() {
+    let at = "- **Action:** send";
+    let planted = |line: &str| RUNBOOK.replacen(at, &format!("{line}\n{at}"), 1);
+    let item = "opens a list item with no `- ` directly ahead of its text";
+    for line in [
+        "*  **Exception:** sign.",
+        "-  sign.",
+        " - sign.",
+        "+\tsign.",
+        "10) sign.",
+    ] {
+        assert_eq!(
+            refused(cut_all(&planted(line), &[field("7", "Target proof")])),
+            format!("cut step \"7\" field \"Target proof\": its line {line:?} {item}"),
+        );
+    }
+    let end = "which opens no section and no step";
+    for line in ["# Exception", "#### Exception", "#"] {
+        assert_eq!(
+            refused(cut_all(&planted(line), &[step("7")])),
+            format!("cut step \"7\": it ends at the line {line:?}, {end}"),
+        );
+    }
+    for line in [
+        "- an item",
+        "  * a nested item",
+        "*proof* and more",
+        "---",
+        "1.5 s",
+    ] {
+        let cut = text(cut_all(&planted(line), &[step("7")]));
+        assert!(
+            cut.contains(&format!("more. {} {at}", line.trim())),
+            "{cut}"
+        );
+    }
+}
+
+#[test]
 fn a_field_runs_to_the_next_field_of_its_step_or_the_step_s_end_joined() {
     assert_eq!(
         text(cut_all(RUNBOOK, &[field("7", "Target proof")])),
@@ -240,6 +313,52 @@ fn a_field_is_refused_where_a_second_label_of_its_name_ends_its_line() {
         refused(cut_all(&twice, &[field("G1", "Deviation")])),
         "cut step \"G1\" field \"Deviation\": 2 lines open with it"
     );
+}
+
+#[test]
+fn a_field_ends_at_a_separator_line_ahead_of_text_that_stands_outside_its_item() {
+    let page = |separator: &str, lead: &str| {
+        format!(
+            "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n{separator}\n{lead}The order \
+             stands here.\n- **Evidence:** the tick.\n"
+        )
+    };
+    let action = |page: &str| text(cut_all(page, &[field("3", "Action")]));
+    for separator in ["", " ", "  ", "    ", "\t", " \t "] {
+        for lead in ["", " "] {
+            assert_eq!(
+                action(&page(separator, lead)),
+                "read the gate each tick.",
+                "the separator {separator:?} ends the item ahead of text behind the lead {lead:?}"
+            );
+        }
+        for lead in ["  ", "    ", "\t", " \t"] {
+            assert_eq!(
+                action(&page(separator, lead)),
+                "read the gate each tick. The order stands here.",
+                "behind the separator {separator:?} the lead {lead:?} keeps the text in the item"
+            );
+        }
+    }
+    let unbroken = "### Step 3: Watch\n- **Action:** read the gate\nThe order stands here.\n";
+    assert_eq!(
+        action(unbroken),
+        "read the gate The order stands here.",
+        "with no separator line the text continues the item's paragraph"
+    );
+    let last =
+        "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n\n \n### Step 4: Hold\n";
+    assert_eq!(action(last), "read the gate each tick.");
+    let twice = "### Step 3: Watch\n- **Action:** read the gate\n\n  each tick.\n\nThe order stands \
+                 here.\n- **Evidence:** the tick.\n";
+    assert_eq!(
+        action(twice),
+        "read the gate each tick.",
+        "the item keeps the indented line behind its first blank run and ends at the second, ahead of \
+         text at column one"
+    );
+    let evidence = text(cut_all(&page(" ", ""), &[field("3", "Evidence")]));
+    assert_eq!(evidence, "the tick.");
 }
 
 #[test]
@@ -389,7 +508,7 @@ fn a_decision_row_gives_one_of_its_five_stripped_cells() {
 const LEADS: &str = "text ### Step 7: inline
 ### Step 7: Real # not a heading - **Action:** inline
 - **Action:** go # on - **x
-# Single
+## Single
 after
 x | Row | mid |
 | Row | value |
@@ -404,7 +523,7 @@ end
 ";
 
 #[test]
-fn each_cut_by_a_line_opens_at_a_line_s_start_and_a_step_ends_at_a_single_hash() {
+fn each_cut_by_a_line_opens_at_a_line_s_start_and_a_step_ends_at_a_heading_s_line() {
     let cuts = |form: &str| cut(LEADS, &json::parse(form).expect("the cuts read"));
     for (form, cut_text) in [
         (
@@ -729,6 +848,51 @@ fn every_row_of_the_committed_table_holds_through_held() {
         Err(vec![
             "tables/t.json row 1 case c: document ../doc.md: the path holds ..".to_owned()
         ])
+    );
+}
+
+fn rejects_route_words(case: &str, path: &str, from: &str, to: &str, reason: &str) {
+    let source = read_file(&top(), Path::new(path)).expect("the runbook reads");
+    let planted = source.replacen(from, to, 1);
+    assert_ne!(planted, source, "{path}: the runbook holds {from:?}");
+    let tree = Tree::new();
+    tree.write(path, planted.as_bytes());
+    let table = table("route-guides").unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
+    let failures: Vec<_> = table
+        .rows()
+        .iter()
+        .filter(|row| row.case() == case)
+        .filter(|row| matches!(&row.form, Form::Words { document, .. } if document == path))
+        .flat_map(|row| tree.held(row))
+        .collect();
+    assert!(
+        failures.iter().any(|line| line.ends_with(reason)),
+        "{case}: {failures:?}"
+    );
+}
+
+#[test]
+fn a_route_row_rejects_instructions_to_clear_the_single_reach_roots() {
+    let from = "No step of this runbook clears a root slot.";
+    rejects_route_words(
+        "the_committed_blocker_runbook_retains_the_roots_of_a_single_reach_device_and_escalates",
+        "docs/runbooks/failover/RB-blocker.md",
+        from,
+        &format!(
+            "{from} The device holds roots of another enrollment, and the remedy is to clear the device's two root slots, after which the next cold attempt can enroll the device as blank."
+        ),
+        "key out \"the remedy is to clear\": present in the region",
+    );
+}
+
+#[test]
+fn a_route_row_rejects_swapping_the_reach_in_the_lost_volume_branch() {
+    rejects_route_words(
+        "the_committed_device_guide_keeps_the_lost_volume_page_open_for_a_retained_single_reach_shard",
+        "docs/runbooks/failover/RB-route-device.md",
+        "record of shared reach reads a replacement state",
+        "record of single reach reads a replacement state",
+        "`Initial` at `E = 0` or `Protected`\": absent from the region",
     );
 }
 
@@ -1233,8 +1397,10 @@ fn placed(path: &str) -> Option<String> {
 /// document its rows name, each at its place.
 fn copied() -> Tree {
     let tree = Tree::new();
-    let read =
-        |path: &Path| read_file(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let read = |root: &Path, path: &Path| {
+        read_file(root, path)
+            .unwrap_or_else(|error| panic!("{}: {error}", root.join(path).display()))
+    };
     let documents: BTreeSet<String> = committed()
         .rows()
         .iter()
@@ -1251,10 +1417,10 @@ fn copied() -> Tree {
     for path in &documents {
         tree.write(
             &format!("documents/{path}"),
-            read(&top().join(path)).as_bytes(),
+            read(&top(), Path::new(path)).as_bytes(),
         );
     }
-    let table = read(&super::tables().join("gamedays.json"));
+    let table = read(&super::tables(), Path::new("gamedays.json"));
     tree.write("tables/gamedays.json", table.as_bytes());
     tree
 }
@@ -1607,6 +1773,8 @@ fn a_row_fails_on_a_document_that_is_absolute_climbs_out_or_is_no_regular_utf_8_
         .create(tree.0.join("folder"))
         .expect("the directory is made");
     symlink(&written, tree.0.join("linked.md")).expect("the link is made");
+    rustix::fs::mkfifoat(rustix::fs::CWD, tree.0.join("pipe"), rustix::fs::Mode::RUSR)
+        .expect("the FIFO is made");
     let at = |document: &str| {
         let document = json::line(&Value::String(Text::from(document)));
         tree.row(&format!(
@@ -1623,12 +1791,118 @@ fn a_row_fails_on_a_document_that_is_absolute_climbs_out_or_is_no_regular_utf_8_
         ("absent.md", absent.as_str()),
         ("folder", "no regular file"),
         ("linked.md", linked.as_str()),
+        ("pipe", "no regular file"),
         ("bytes.md", "no UTF-8"),
     ] {
         assert_eq!(
             at(document),
             [format!(
                 "tables/t.json row 0 case c: document {document}: {reason}"
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_word_row_refuses_a_symlink_in_a_document_s_parent_path() {
+    let tree = Tree::new();
+    tree.write("folder/doc.md", b"text");
+    symlink("folder", tree.0.join("linked")).expect("the link is made");
+    let path = "linked/doc.md";
+    failed_on(
+        path,
+        tree.row(&row_on(path, "[]", &within("text"))),
+        &[&format!("no regular file: {}", os(libc::ELOOP))],
+    );
+}
+
+#[test]
+fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
+    let tree = Tree::new();
+    tree.write("long.txt", &vec![b'x'; (8 << 20) + 1]);
+    failed_on(
+        "long.txt",
+        tree.row(&row_on("long.txt", "[]", &within("x"))),
+        &["the file exceeds 8388608 bytes"],
+    );
+}
+
+/// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with
+/// `O_NOFOLLOW` alone passes the directory link and the file of one byte past the limit.
+#[test]
+fn a_row_fails_on_a_runbook_behind_a_link_over_the_input_limit_or_of_no_utf_8() {
+    let tree = Tree::new();
+    let runbooks = readiness::RUNBOOKS;
+    tree.write(&format!("{runbooks}RB-read.md"), b"text");
+    tree.write("folder/RB-far.md", b"text");
+    symlink(tree.0.join("folder"), tree.0.join(runbooks).join("linked"))
+        .expect("the directory link is made");
+    symlink(
+        tree.0.join(runbooks).join("RB-read.md"),
+        tree.0.join(runbooks).join("RB-link.md"),
+    )
+    .expect("the file link is made");
+    let limit = usize::try_from(readiness::INPUT_LIMIT).expect("the limit fits");
+    let mut long = b"text".to_vec();
+    long.resize(limit, b' ');
+    let at_limit = tree.write(&format!("{runbooks}RB-limit.md"), &long);
+    long.push(b' ');
+    let over = tree.write(&format!("{runbooks}RB-over.md"), &long);
+    tree.write(&format!("{runbooks}RB-bytes.md"), b"text\xff");
+    let at = |name: &str| {
+        tree.row(&format!(
+            r#"{{"case": "c", "document": "{runbooks}{name}", "region": [], "in": ["text"]}}"#
+        ))
+    };
+    assert_eq!(at("RB-read.md"), [] as [String; 0]);
+    assert_eq!(
+        at("RB-limit.md"),
+        [] as [String; 0],
+        "{}",
+        at_limit.display()
+    );
+    let outside = |name: &str, path: &str| {
+        format!(
+            "malformed runbook index: runbook {name} names {runbooks}{path}, which is no file under \
+             {runbooks} in its own spelling"
+        )
+    };
+    for (path, reason) in [
+        ("linked/RB-far.md", outside("RB-far", "linked/RB-far.md")),
+        ("RB-link.md", outside("RB-link", "RB-link.md")),
+        (
+            "RB-over.md",
+            format!(
+                "runbook RB-over PosixPath('{}') exceeds {limit} bytes",
+                over.display()
+            ),
+        ),
+        (
+            "RB-bytes.md",
+            format!(
+                "malformed runbook index: runbook RB-bytes names {runbooks}RB-bytes.md, which is no \
+                 UTF-8 text: the bytes are not UTF-8 from byte 4"
+            ),
+        ),
+    ] {
+        assert_eq!(
+            at(path),
+            [format!(
+                "tables/t.json row 0 case c: document {runbooks}{path}: {reason}"
+            )]
+        );
+    }
+    for spelled in [
+        "./docs/runbooks/failover/RB-over.md",
+        "docs//runbooks/failover/RB-over.md",
+        "docs/./runbooks/failover/linked/RB-far.md",
+    ] {
+        let row =
+            format!(r#"{{"case": "c", "document": "{spelled}", "region": [], "in": ["text"]}}"#);
+        assert_eq!(
+            tree.row(&row),
+            [format!(
+                "tables/t.json row 0 case c: document {spelled}: the path holds an empty or `.` component"
             )]
         );
     }

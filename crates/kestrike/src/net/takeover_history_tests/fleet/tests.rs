@@ -1650,9 +1650,30 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
         without_the_boot_sweep(report);
         report.evidence.retention[0].activations = 1;
     };
+    let fenced_out: Edit<'_> = &|report| {
+        counted_out(report);
+        report.shards[0].fenced_rising.push(boot);
+    };
+    let booted = hosted.shards[0].recoveries[0].host;
+    let taker = hosted.shards[0].recoveries[1].tenure;
     misread(
         &hosted,
         &[
+            (
+                "a boot recovery and its sweep left out of a row that counts one activation fewer, beside a shard row that lists the boot tenure as fenced ahead of its sweep",
+                fenced_out,
+                (Verdict::Pass, Verdict::Pass),
+            ),
+            (
+                "the taker's recovery refiled under the tenure its shard row lists as fenced ahead of its sweep, with the taker's recovery line taken out",
+                &|report| {
+                    fenced_out(report);
+                    report.duties.lines.retain(|line| *line != (1, taker));
+                    let refiled = &mut report.shards[0].recoveries[0];
+                    (refiled.tenure, refiled.host) = (boot, booted);
+                },
+                unbacked(1),
+            ),
             (
                 "a host loss's retention row with its two sweeps in the other order",
                 &|report| report.evidence.retention[0].sweeps.reverse(),
@@ -2805,9 +2826,9 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     let config = Config::six(1);
     let mut fleet = seeded(&config);
     fleet.window = true;
-    fleet.settle(0, (Purpose::Neighbour, None), (true, false));
+    fleet.settle(0, (Purpose::Neighbour, None), (true, false, true));
     fleet.window = false;
-    fleet.settle(1, (Purpose::Neighbour, None), (true, false));
+    fleet.settle(1, (Purpose::Neighbour, None), (true, false, true));
     let inside: Vec<bool> = fleet.neighbours.iter().map(|s| s.inside).collect();
     assert_eq!(inside, [true, false]);
 }

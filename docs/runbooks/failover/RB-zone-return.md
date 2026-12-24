@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further batch starts. On a completed return, every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -145,7 +145,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   and
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`,
-  join the two listings by volume id, and find in the joined listing the active volume of each record of
+  join them by volume id with the form of
+  [joining the zone's two volume listings](README.md#joining-the-zones-two-volume-listings), and find in the joined listing the active volume of each record of
   `Shared` or `Attached` reach, the volume the record names now, and the device of a record of `Instance` reach
   where the listing holds a row for it. Read each as the loop does (`volume_health` in
   `failover/zone_loop/evidence.rs`): state `in-use` or `available` with a status check of `ok` reads available,
@@ -223,7 +224,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and no `VolumeImpaired`: for a start or a step in flight over the volume the plan makes the work idle, keeps
   the enrollment's state and supplies `ControlPlaneUnavailable` where the enrollment gave no blocker, and work
   that is already idle gets no such mark (`assess` in `failover/zone_loop/plan.rs`). The lost count leaves the
-  volume out and `zones.volumes.unknown` of the sealed status alone counts it. The row gives the way on: a row in another state than the six by the list
+  volume out and `zones.volumes.unknown` alone counts it, which `status.json` prints as `part.volumes.unknown`. The row gives the way on: a row in another state than the six by the list
   below, as `VolumeImpaired` to [an impaired volume](RB-hold-device.md#an-impaired-volume) and
   `RetirementRequested` to [RB-retirement](RB-retirement.md); every other row, as `Protected`, `Initial`,
   `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown` or `OwnerUnknown`, to

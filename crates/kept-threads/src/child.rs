@@ -54,8 +54,9 @@
 //! that owns the descriptor of a child that
 //! executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
-//! unreaped children where the kernel refuses the kill or where no exit
-//! record comes inside [`GRACE`] behind the kill. If the launch
+//! unreaped children where the kernel refuses the kill or where the
+//! post-kill polling loop checks its [`GRACE`] deadline between waits and
+//! finds it expired before an exit record arrives. If the launch
 //! fails, `start` returns its error. If the first wait for the child
 //! fails, `start` waits for it once more at the handoff to that list,
 //! keeps the child there where that wait returns `Ok(None)` or an error
@@ -104,6 +105,7 @@
 //! dropped before its end, is kept in a list of this module, which joins
 //! it at a later such handle's keeping once its thread has finished.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -390,7 +392,8 @@ pub struct ExactChild {
 
 impl ExactChild {
     /// Starts the current test executable on test `id` alone, with the
-    /// marker naming it and `env` added to the child's command.
+    /// marker naming it and `env` added to the child's command. The selected
+    /// ID takes precedence over a marker entry in `env`.
     ///
     /// # Errors
     ///
@@ -400,7 +403,7 @@ impl ExactChild {
     ///   more at the handoff, and [`UNREAPED`] keeps the child where that
     ///   wait returns `Ok(None)` or an error other than `ECHILD`; a later
     ///   start reaps a kept child once a wait returns its exit record.
-    pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
+    pub fn spawn(id: &str, env: &[(&str, &OsStr)]) -> io::Result<Self> {
         Self::spawn_through(Launch::spawn, id, env)
     }
 
@@ -411,7 +414,7 @@ impl ExactChild {
     ///
     /// As [`Self::spawn`], with `start`'s error for a child that fails to
     /// spawn.
-    pub fn spawn_through(start: Start, id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
+    pub fn spawn_through(start: Start, id: &str, env: &[(&str, &OsStr)]) -> io::Result<Self> {
         let mut launch = Launch::of(std::env::current_exe()?);
         launch.args(["--exact", id, "--test-threads=1", "--nocapture"]);
         Self::start(start, launch, id, env)
@@ -430,7 +433,7 @@ impl ExactChild {
         program: &str,
         leading: &[&str],
         id: &str,
-        env: &[(&str, &str)],
+        env: &[(&str, &OsStr)],
     ) -> io::Result<Self> {
         let mut launch = Launch::of(program);
         launch.args(leading);
@@ -445,11 +448,16 @@ impl ExactChild {
         Self::start(start, launch, id, env)
     }
 
-    fn start(start: Start, mut launch: Launch, id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
-        launch.env(MARKER, id);
+    fn start(
+        start: Start,
+        mut launch: Launch,
+        id: &str,
+        env: &[(&str, &OsStr)],
+    ) -> io::Result<Self> {
         for (key, value) in env {
             launch.env(key, value);
         }
+        launch.env(MARKER, id);
         reap_unreaped(None);
         let mut launched = start(&mut launch)?;
         let pid = launched.id();
@@ -527,7 +535,7 @@ impl ExactChild {
     /// The supervisor attempts to kill and reap a child still running at the
     /// deadline. Where its waits behind the `SIGKILL`, accepted or refused,
     /// end at [`GRACE`] or fail with the child unreaped, `finish`
-    /// returns [`Outcome::Unreaped`] after draining both pipes. If `paused`
+    /// returns [`Outcome::Unreaped`]. If `paused`
     /// fails before `deadline`, the supervisor immediately attempts
     /// `SIGKILL`.
     /// If the clock read for [`GRACE`] fails after the `SIGKILL` attempt, `reaped_within` returns the result of one `released` call.
