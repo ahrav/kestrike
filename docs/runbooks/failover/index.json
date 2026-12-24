@@ -245,6 +245,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/storage/portable/expiry.rs",
      "symbol": "pub fn portable",
      "sha256": null
