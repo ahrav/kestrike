@@ -1442,3 +1442,41 @@ fn a_source_holds_a_listed_harness_for_each_proof_it_names_counted_with_repeats(
     let folded = r#"{"standard-harnesses": {"./a.rs": ["m::x"], "b.rs": ["m::z"]}}"#;
     assert!(held(folded, &["x"]).is_ok());
 }
+
+fn judged(evidence: &crate::kani::evidence::Evidence) -> Option<String> {
+    match check_config(evidence) {
+        Ok(()) => None,
+        refusal => Some(refused(refusal)),
+    }
+}
+
+#[test]
+fn a_receipt_binds_the_configuration_bytes_the_check_judged_whether_it_took_or_refused_them() {
+    use crate::kani::evidence::Evidence;
+    let name = "cargo-config.json";
+    let taken: &[u8] = br#"{"env": {"A": "1"}}"#;
+    let shaping: &[u8] = br#"{"build": {"rustflags": ["-g"]}}"#;
+    let refusal = Some("the cargo configuration sets build.rustflags".to_owned());
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bound = |evidence: &Evidence| {
+        let inputs = crate::kani::judge::inputs(&top, evidence, false).expect("the inputs bind");
+        inputs.get(name).cloned()
+    };
+    let digest = |bytes: &[u8]| Some(Value::String(Text::from(crate::python::hexdigest(bytes))));
+    for (first, second, verdicts) in [
+        (taken, shaping, [None, refusal.clone()]),
+        (shaping, taken, [refusal, None]),
+    ] {
+        let directory = scratch();
+        put(&directory, name, first);
+        let evidence = Evidence::new(&directory);
+        assert_eq!(judged(&evidence), verdicts[0]);
+        std::fs::remove_file(directory.join(name)).expect("the file is removed");
+        put(&directory, name, second);
+        assert_eq!(judged(&evidence), verdicts[0], "the first read stands");
+        assert_eq!(bound(&evidence), digest(first), "the receipt binds the bytes judged");
+        let fresh = Evidence::new(&directory);
+        assert_eq!(judged(&fresh), verdicts[1]);
+        assert_eq!(bound(&fresh), digest(second));
+    }
+}
