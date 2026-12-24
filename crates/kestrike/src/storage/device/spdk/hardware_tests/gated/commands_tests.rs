@@ -1520,38 +1520,48 @@ fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
     writer.withdraw();
     let (sent, result) = std::sync::mpsc::channel();
     let owner = std::thread::spawn(move || {
-        let reported = writer.reported();
+        let (reported, unanswered) = writer.reported();
         assert!(reported.is_err(), "the ready writer is held");
         let exit = end_published(&base, 2, Ended::Failed);
         let status = end_status(&base.state, 2, &base);
         sent.send((exit, status)).unwrap();
+        unanswered
     });
     let observed = result.recv_timeout(Duration::from_secs(10));
     drop(release);
-    owner.join().unwrap();
+    let unanswered = owner.join().unwrap();
     assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
+    let held =
+        unanswered.expect("a writer inside its publication comes back as its thread's handle");
+    held.join().expect("the released writer ends");
 }
 
-#[test]
-fn finished_returns_once_the_writer_s_thread_has_ended() {
-    struct Slow(Arc<AtomicBool>);
-    impl Drop for Slow {
-        fn drop(&mut self) {
-            std::thread::sleep(Duration::from_millis(300));
-            self.0.store(true, Ordering::Release);
-        }
+struct Slow(Arc<AtomicBool>);
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        std::thread::sleep(Duration::from_millis(300));
+        self.0.store(true, Ordering::Release);
     }
-    let setup = owner_setup();
-    let base = based(&setup.state);
-    let digest = "ab".repeat(32);
-    let ended = Arc::new(AtomicBool::new(false));
-    let slow = Slow(Arc::clone(&ended));
-    let publish = Box::new(
+}
+
+fn slow_put(ended: &Arc<AtomicBool>) -> super::commands::Publishing {
+    let slow = Slow(Arc::clone(ended));
+    Box::new(
         move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
             let _ = &slow;
             put(dir, name, bytes, form)
         },
-    );
+    )
+}
+
+#[test]
+fn finished_returns_once_the_writer_s_thread_has_ended() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let ended = Arc::new(AtomicBool::new(false));
+    let publish = slow_put(&ended);
     let held = std::fs::File::open(&setup.state);
     let stop = Arc::new(AtomicBool::new(false));
     let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
@@ -1559,6 +1569,31 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
     assert!(
         ended.load(Ordering::Acquire),
         "the writer's captures dropped ahead of finished's return"
+    );
+}
+
+/// `Slow::drop` delays writer teardown to expose a race between answer delivery and teardown.
+#[test]
+fn reported_returns_an_answered_writer_s_answer_once_its_thread_has_ended() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let ended = Arc::new(AtomicBool::new(false));
+    let publish = slow_put(&ended);
+    let held = std::fs::File::open(&setup.state);
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+    let begun = std::time::Instant::now();
+    while !started.confirmed() {
+        assert!(begun.elapsed() < SPAN, "the writer confirms its record");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (answer, unanswered) = started.reported();
+    assert_eq!(answer, Ok(Vec::new()));
+    assert!(unanswered.is_none(), "an answered writer is joined");
+    assert!(
+        ended.load(Ordering::Acquire),
+        "the writer's captures dropped ahead of reported's return"
     );
 }
 
@@ -2568,7 +2603,7 @@ const CAPTURED: usize = 1 << 20;
 /// `Cut` is the reason `read_serving` returns a serving thread unjoined.
 #[derive(Debug)]
 enum Cut {
-    /// `read_serving` observes `owner` unfinished, then measures elapsed time at or above `limit`.
+    /// `read_serving` reads elapsed time at or above `limit`, then observes `owner` unfinished.
     Limit,
     /// Appending the bytes returned by `packet` would grow the capture past `CAPTURED` bytes.
     Bytes,
@@ -2580,8 +2615,17 @@ fn read_serving(
     owner: Served,
     reader: &std::fs::File,
     reached: impl Fn() -> bool,
-    (stall, limit): (Duration, Duration),
+    limits: (Duration, Duration),
 ) -> Result<(HeldServing, Vec<u8>, custody::Cycle), (Cut, Served)> {
+    read_serving_by(owner, || packet(reader), reached, limits)
+}
+
+fn read_serving_by<T>(
+    owner: std::thread::JoinHandle<(String, T)>,
+    mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
+    reached: impl Fn() -> bool,
+    (stall, limit): (Duration, Duration),
+) -> Result<(HeldServing, Vec<u8>, T), (Cut, std::thread::JoinHandle<(String, T)>)> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
@@ -2594,7 +2638,7 @@ fn read_serving(
     let began = Instant::now();
     loop {
         let finished = owner.is_finished();
-        let taken = match packet(reader) {
+        let taken = match take() {
             Ok(taken) => taken,
             Err(failed) => return Err((Cut::Stream(failed), owner)),
         };
@@ -2612,7 +2656,9 @@ fn read_serving(
         if finished && drained {
             break;
         }
-        if !finished && began.elapsed() >= limit {
+        // At the limit, the second `is_finished()` check lets the loop keep reading if `owner` finished
+        // during `take`.
+        if began.elapsed() >= limit && !owner.is_finished() {
             return Err((Cut::Limit, owner));
         }
     }
@@ -2627,6 +2673,33 @@ fn read_serving(
         released: Serving::try_installed().is_ok(),
     };
     Ok((held, text, cycle))
+}
+
+/// `HeldEnd` is the result of `exercise::ending` for start 1: the status and the clean-stop claim, `None`
+/// when no entry stands, or the error of a failed read or parse.
+type HeldEnd = Result<Option<(i64, bool)>, String>;
+
+fn held_end(state: &std::path::Path, base: &super::super::cell::inputs::Base) -> HeldEnd {
+    super::super::cell::exercise::ending(state, 1, base)
+}
+
+#[test]
+fn the_held_owner_s_end_is_an_error_where_the_record_does_not_read_and_none_where_it_is_absent() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    assert_eq!(held_end(&setup.state, &base), Ok(None), "no entry stands");
+    let name = super::super::cell::exercise::record_name("end", 1);
+    let entry = setup.state.join(name);
+    std::fs::write(&entry, [0xff]).unwrap();
+    let unread = held_end(&setup.state, &base);
+    assert!(unread.is_err(), "bytes that are no text: {unread:?}");
+    std::fs::remove_file(&entry).unwrap();
+    std::fs::create_dir(&entry).unwrap();
+    let unread = held_end(&setup.state, &base);
+    assert!(
+        unread.is_err(),
+        "a directory at the record's name: {unread:?}"
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -2646,11 +2719,11 @@ impl Row {
     }
 }
 
-fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
+fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
     use std::os::fd::AsFd;
 
     use super::super::cell::binding::Binder;
-    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::exercise::Exercise;
     use super::super::cell::owner::Refused;
     const STALL: Duration = Duration::from_secs(20);
     let Row {
@@ -2666,7 +2739,8 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
     let state = cycle.state.clone();
-    let ended = move || state::read(&state, &record_name("end", 1)).ok().flatten();
+    let base = exercise.base.clone();
+    let ended = move || held_end(&state, &base);
     let logged = Arc::new(AtomicBool::new(false));
     let admitted = Arc::clone(&logged);
     let owner = move || {
@@ -2703,7 +2777,10 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     // The hook suppresses the row's panic report during stderr capture.
     std::panic::set_hook(Box::new(|_| {}));
     let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
-        let reached = || logged.load(Ordering::Acquire) && (unwinds || ended().is_some());
+        let reached = || {
+            let stands = || ended().is_ok_and(|end| end.is_some());
+            logged.load(Ordering::Acquire) && (unwinds || stands())
+        };
         read_serving(std::thread::spawn(owner), &reader, reached, (STALL, limit))
     });
     std::panic::set_hook(hook);
@@ -2747,12 +2824,12 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
             [&whole("1"), &whole("unwound")],
             "the refused tenure, then the unwound one"
         );
-        let end = refused.2.as_deref().unwrap_or_default();
-        assert!(
-            end.contains("\"status\":1"),
-            "the refused tenure's end: {end}"
+        assert_eq!(
+            refused.2,
+            Ok(Some((1, false))),
+            "the refused tenure's end states status 1 and no clean stop"
         );
-        assert_eq!(unwound.2, None, "the unwound tenure publishes no end");
+        assert_eq!(unwound.2, Ok(None), "the unwound tenure publishes no end");
         let banner = "\0owner serving until 18446744073709551615.999999999s or SIGTERM\n";
         let release = "cell: the watched binder answers its release with no node to read\n";
         let parse = [
@@ -2801,6 +2878,50 @@ fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
     assert!(
         matches!(cut, Cut::Limit),
         "the limit ends the read: {cut:?}"
+    );
+}
+
+/// The worker stores its result before thread-local teardown drops `Ended`. The first poll waits for the drop
+/// signal, and the limit of zero has passed when that poll returns.
+#[test]
+fn the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit() {
+    use std::sync::mpsc::{Sender, channel};
+    struct Ended(Sender<()>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    thread_local! {
+        static ENDED: RefCell<Option<Ended>> = const { RefCell::new(None) };
+    }
+    const HELD: Duration = Duration::from_secs(60);
+    let (release, held) = channel::<()>();
+    let (end, ended) = channel::<()>();
+    let owner = std::thread::spawn(move || {
+        ENDED.set(Some(Ended(end)));
+        let _ = held.recv_timeout(HELD);
+        ("ended".to_owned(), ())
+    });
+    let polls = Cell::new(0);
+    let take = || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 1 {
+            release.send(()).unwrap();
+            ended.recv_timeout(HELD).unwrap();
+        }
+        Ok(None)
+    };
+    let limits = (Duration::ZERO, Duration::ZERO);
+    let read = read_serving_by(owner, take, || true, limits);
+    let (held, text, ()) = read.unwrap_or_else(|(cut, owner)| {
+        let joined = owner.join();
+        panic!("the reader cut a thread that ended inside its poll: {cut:?}, {joined:?}")
+    });
+    assert_eq!(
+        (held.exit.as_str(), text.len(), polls.get()),
+        ("ended", 0, 2),
+        "the reader drains once more behind the thread's end and joins it"
     );
 }
 
@@ -2900,7 +3021,7 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         };
         for (row, served) in [lingering, Row::prompt(true)].into_iter().enumerate() {
             report(&format!("row {row} starts"));
-            held_owner(served);
+            let _ended = held_owner(served);
         }
         return;
     }

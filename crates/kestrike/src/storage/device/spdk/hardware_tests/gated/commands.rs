@@ -1084,7 +1084,7 @@ fn tenure(
     let clean = stopped == Stopped::Clean;
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
-    let readied = (readying.into_inner()).map(Readying::reported);
+    let (readied, unanswered) = (readying.into_inner()).map(Readying::reported).unzip();
     let served = tenure_served(&tenured, clean, readied.as_ref());
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
@@ -1101,6 +1101,8 @@ fn tenure(
              submitted again over a write whose submit unwound"
         ));
     }
+    // Dropping the handle detaches a writer that `Readying::reported` returned unjoined.
+    drop(unanswered);
     parted && served && !latched
 }
 
@@ -1124,6 +1126,11 @@ pub(crate) fn tenure_stopped_by(
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
 
+pub(crate) type Reported = (
+    Result<Vec<String>, Vec<String>>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
 #[cfg(test)]
 thread_local! {
     /// `ADMITTED` runs once on the ready record's writer, between a granted admission and the confirmed
@@ -1138,7 +1145,6 @@ thread_local! {
 
 pub(crate) struct Readying {
     done: mpsc::Receiver<Result<Vec<String>, Vec<String>>>,
-    #[cfg(test)]
     writer: Option<std::thread::JoinHandle<()>>,
     unstarted: Option<Vec<String>>,
     confirmed: Arc<AtomicBool>,
@@ -1231,11 +1237,8 @@ impl Readying {
                 (None, Some(vec![why]))
             }
         };
-        #[cfg(not(test))]
-        drop(writer);
         Self {
             done,
-            #[cfg(test)]
             writer,
             unstarted,
             confirmed,
@@ -1252,15 +1255,26 @@ impl Readying {
         self.cancelled.store(true, Ordering::Release);
     }
 
-    pub(crate) fn reported(self) -> Result<Vec<String>, Vec<String>> {
+    pub(crate) fn reported(self) -> Reported {
         if let Some(notes) = self.unstarted {
-            return Err(notes);
+            return (Err(notes), None);
         }
-        self.done.try_recv().unwrap_or_else(|error| {
+        let unanswered = |error: mpsc::TryRecvError| {
             Err(vec![format!(
                 "the ready record's writer has no answer: {error}"
             )])
-        })
+        };
+        let mut answer = match self.done.try_recv() {
+            Ok(answer) => answer,
+            Err(error @ mpsc::TryRecvError::Empty) => return (unanswered(error), self.writer),
+            Err(error @ mpsc::TryRecvError::Disconnected) => unanswered(error),
+        };
+        let joined = self.writer.map(std::thread::JoinHandle::join);
+        if let Some(Err(_)) = joined {
+            let (Ok(notes) | Err(notes)) = &mut answer;
+            notes.push("the ready record's writer panicked behind its answer".to_owned());
+        }
+        (answer, None)
     }
 
     /// `finished` returns `unstarted` notes immediately as an error. Otherwise, it waits until the writer
