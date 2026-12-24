@@ -1044,4 +1044,5 @@ fn a_start_longer_than_the_grace_at_30_hosts_under_the_rule_as_it_stands() {
     assert!(seen[1].0 >= 8 && seen[1].2 >= 1, "70 s: {:?}", seen[1]);
 }
 
+mod agent_gone;
 mod bump_loop;

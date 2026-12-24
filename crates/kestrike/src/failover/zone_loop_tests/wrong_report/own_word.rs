@@ -92,6 +92,10 @@ struct Seen {
     nominations: Vec<(u64, u64, u32)>,
     out_refusals: usize,
     unwell: Vec<(u64, u32)>,
+    ticks: Vec<Vec<(u32, String)>>,
+    acts: Vec<Vec<String>>,
+    kinds: BTreeMap<String, usize>,
+    sealed: Vec<(u64, u64, usize, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -125,6 +129,7 @@ struct Mesh {
     procs: BTreeMap<(u64, u32), health_forms::Proc>,
     out: Option<(u64, u64)>,
     rising_us: Option<u64>,
+    agenda: agent_restart::Agenda,
     seen: Seen,
 }
 
@@ -161,6 +166,7 @@ impl Mesh {
             procs: BTreeMap::new(),
             out: None,
             rising_us: None,
+            agenda: agent_restart::Agenda::default(),
             seen: Seen::default(),
         }
     }
@@ -207,10 +213,17 @@ impl Mesh {
         let alive = self.alive();
         for &number in &alive {
             let Mail { beats, probes } = self.mail.remove(&number).unwrap_or_default();
+            let Some(entered) = self.present(number, now) else {
+                continue;
+            };
             let mut statuses = self.statuses[&number].clone();
             statuses.extend(self.held_statuses(number, now));
             statuses.extend(self.unopened_statuses(number, now));
             statuses.extend(scripted.get(&number).into_iter().flatten().copied());
+            if entered == agent_restart::Entered::Bare {
+                statuses.clear();
+            }
+            let synced = self.sync || entered != agent_restart::Entered::Ran;
             let (beats, probes) = (slices(&beats), slices(&probes));
             let headroom = Headroom {
                 ram: known,
@@ -228,7 +241,7 @@ impl Mesh {
                 statuses: &statuses,
                 heartbeats: &beats,
                 probes: &probes,
-                sync: (self.sync && !outage).then_some(sync),
+                sync: (synced && !outage).then_some(sync),
                 clock: clock(now),
                 wall_us: now,
                 host: HostSample {
@@ -289,6 +302,7 @@ impl Mesh {
             .into_iter()
             .filter(|refusal| !stray.contains(refusal))
         {
+            *self.seen.kinds.entry(format!("{refusal:?}")).or_default() += 1;
             if self.seen.refused.len() < 20 {
                 let line = format!("{now} host {number}: {refusal:?}");
                 self.seen.refused.push(line);
@@ -303,6 +317,11 @@ impl Mesh {
         };
         let key = |_| Some(ReportKey::derive(&host_key(number)));
         let read = Reader::default().accept(&report, key).unwrap();
+        if self.agenda.booted(number) {
+            let missing = format!("{:?}", read.host.producer_missing);
+            let sealed = (now, number, read.entries.len(), missing);
+            self.seen.sealed.push(sealed);
+        }
         let streak = self.streak.entry(number).or_default();
         *streak = match read.host.health {
             Some(Health::Unhealthy) => *streak + 1,
@@ -372,8 +391,11 @@ impl Mesh {
             .outage(self.lab.cell.now_us)
             .then_some(Key::Standbys(ZONE_KEY));
         self.lab.cell.faults.borrow_mut().unread = unread;
-        let (survey, _) = self.lab.close();
+        let (survey, outcomes) = self.lab.close();
         self.lab.cell.faults.borrow_mut().unread = None;
+        self.seen.ticks.push(self.lab.rows.clone());
+        let acts = outcomes.iter().map(|outcome| format!("{outcome:?}"));
+        self.seen.acts.push(acts.collect());
         for row in &survey.status().shards {
             let number = row.shard.get();
             if !self.watched.contains(&number) {
@@ -407,6 +429,7 @@ impl Mesh {
         println!("   bring-up of {size:?} settled at tick {ticks}");
         mesh.lab.restart_counts();
         mesh.seen = Seen::default();
+        mesh.plan_restarts();
         mesh
     }
 }
@@ -1189,6 +1212,7 @@ fn a_threshold_of_eleven_moves_the_shards_of_lost_hosts_and_a_cut_off_side_still
     assert!(moves.len() == 24 && all_at(&moves, 40));
 }
 
+mod agent_restart;
 mod device_side;
 mod health_forms;
 mod shared_bit;
