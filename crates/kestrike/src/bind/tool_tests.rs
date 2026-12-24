@@ -384,11 +384,12 @@ fn a_released_tool_past_its_output_bound_stops_unreaped_with_no_signal_by_pid() 
 /// `Running` holds its confirmed descriptor. Signaling through that
 /// descriptor during drop or stop fails with `ESRCH`.
 #[test]
-fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no_wait() {
+fn a_confirmed_tool_released_before_its_signal_settles_on_the_wait_behind_that_signal() {
     exact_child::run(
-        "bind::tool_tests::a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no_wait",
+        "bind::tool_tests::a_confirmed_tool_released_before_its_signal_settles_on_the_wait_behind_that_signal",
         CHILD_DEADLINE,
         || {
+            let released = [BY_DESCRIPTOR, polled(By::Descriptor, ECHILD)];
             let child = spawn_released_at_exit("read line");
             let dropped_pid = child.id();
             let mut dropped = Running::new(child);
@@ -401,12 +402,12 @@ fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no
             stopping.feed("go\n");
             await_release(dropped_pid);
             await_release(pid);
-            for call in [libc::SYS_kill, libc::SYS_waitid, libc::SYS_wait4] {
+            for call in [libc::SYS_kill, libc::SYS_wait4] {
                 forbid(call);
             }
 
             drop(dropped);
-            assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the drop");
+            assert_eq!(tool::acts(), released, "the drop");
 
             let error = stopping.run().expect_err("the run past its bound");
             assert_eq!(
@@ -418,7 +419,7 @@ fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no
                 }),
                 "{error}"
             );
-            assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the stop");
+            assert_eq!(tool::acts(), released, "the stop");
             drop(stopping);
             assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
         },
@@ -2623,9 +2624,9 @@ fn a_blocking_wait_repeats_only_behind_an_eintr_of_its_own() {
 }
 
 #[test]
-fn a_tool_settles_as_released_only_on_an_esrch_of_its_own_signal() {
+fn a_failed_descriptor_signal_settles_no_tool_and_the_wait_behind_it_does() {
     exact_child::run(
-        "bind::tool_tests::a_tool_settles_as_released_only_on_an_esrch_of_its_own_signal",
+        "bind::tool_tests::a_failed_descriptor_signal_settles_no_tool_and_the_wait_behind_it_does",
         CHILD_DEADLINE,
         || {
             let killed = [
@@ -2634,15 +2635,11 @@ fn a_tool_settles_as_released_only_on_an_esrch_of_its_own_signal() {
                 BY_PID,
                 blocked(By::Descriptor, Found::Exited),
             ];
-            let rows: [(Reply, Vec<Act>, bool); 3] = [
-                (Ok(-4096), killed.to_vec(), false),
-                (Ok(5), killed.to_vec(), false),
-                (Err(libc::ESRCH), vec![BY_DESCRIPTOR], true),
-            ];
+            let rows: [Reply; 3] = [Ok(-4096), Ok(5), Err(libc::ESRCH)];
             let tools = rows.map(|row| (spawn_sh("exec sleep 20"), row));
             let replies = Mutex::new(Replies::default());
             scripted(&replies, &[libc::SYS_pidfd_send_signal], || {
-                for (tool, (answer, acts, unreaped)) in tools {
+                for (tool, answer) in tools {
                     let pid = tool.id();
                     let running = Running::new(tool);
                     assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
@@ -2651,7 +2648,7 @@ fn a_tool_settles_as_released_only_on_an_esrch_of_its_own_signal() {
                     drop(running);
                     assert_eq!(
                         (tool::acts(), is_child(pid)),
-                        (acts, unreaped),
+                        (killed.to_vec(), false),
                         "the drop of a live tool whose signal was answered {answer:?} beside a \
                          stale `ESRCH`"
                     );

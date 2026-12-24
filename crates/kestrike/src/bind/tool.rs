@@ -45,7 +45,7 @@
 //! earlier kernel, and where `/proc` numbers another PID namespace than
 //! the runner's, every open reads as refused. A
 //! wait that returns the tool's status settles the tool as reaped. A wait
-//! that fails with `ECHILD`, or an open or a signal that fails with
+//! that fails with `ECHILD`, or an open or a signal by PID that fails with
 //! `ESRCH`, settles it as released, as the kernel releases every exited
 //! child of a process that ignores `SIGCHLD`. The runner's signals and
 //! waits for a tool end once it is settled. The runner sends an unsettled
@@ -275,8 +275,8 @@ enum Process {
     Unwaited(io::Error),
     /// The status a wait returned.
     Reaped(ExitStatus),
-    /// The `ECHILD` of a wait, or the `ESRCH` of an open or a signal. The
-    /// runner's signals and waits for the tool end here.
+    /// The `ECHILD` of a wait, or the `ESRCH` of an open or of a signal by
+    /// PID. The runner's signals and waits for the tool end here.
     Released(io::Error),
 }
 
@@ -654,7 +654,7 @@ impl Tool {
             Process::Unwaited(error) => return Err(again(error)),
             Process::Reaped(_) | Process::Released(_) => return Ok(()),
         };
-        if matches!(self.process, Process::Confirmed(_)) && refused(&sent) {
+        if matches!(self.process, Process::Confirmed(_)) && sent.is_err() {
             self.settle_if_exited();
             sent = match &self.process {
                 Process::Confirmed(_) => kill_by_pid(&self.child),
@@ -1059,10 +1059,6 @@ fn settled_by(waited: io::Result<Option<ExitStatus>>) -> io::Result<Option<Proce
         }
         Err(error) => Err(error),
     }
-}
-
-fn refused(sent: &io::Result<()>) -> bool {
-    matches!(sent, Err(error) if error.raw_os_error() != Some(libc::ESRCH))
 }
 
 /// One argument slot of a raw system call: the machine word Linux reads
