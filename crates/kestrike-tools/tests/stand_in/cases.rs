@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -79,7 +80,9 @@ fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_nam
 /// no path. The leaf is named through this thread's entry of `/proc/self/task`, which stands in
 /// this process alone: the writer's process has no task of that id. The case rejects a writer
 /// started with the staging directory's path as its working directory, which finds no directory
-/// at that path in its own process and fails its start.
+/// at that path in its own process and fails its start. The case needs Linux's procfs for that
+/// entry, so it stands on Linux alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_writer_enters_a_staging_directory_whose_path_its_own_process_cannot_resolve() {
     let scratch = Scratch::new("stand-in-case");

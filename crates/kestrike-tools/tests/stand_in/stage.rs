@@ -3,9 +3,12 @@
 use std::ffi::OsStr;
 use std::fs::{File, Permissions};
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::fs::{self, AtFlags, Mode, OFlags};
@@ -74,8 +77,16 @@ impl Stage {
     /// that path: the kernel follows the entry to the directory the descriptor holds and looks
     /// up no name of it. The path names the descriptor by its number, so it stands for the
     /// directory only while this stage lives.
+    #[cfg(target_os = "linux")]
     pub(super) fn anchor(&self) -> PathBuf {
         PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd()))
+    }
+
+    /// `directory` returns the open staging directory. On a target other than Linux the writer's
+    /// start enters the directory through a copy of this descriptor.
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn directory(&self) -> &File {
+        &self.directory
     }
 
     pub(super) fn create(&self, name: &str) -> io::Result<File> {

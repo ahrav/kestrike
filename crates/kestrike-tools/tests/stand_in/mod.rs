@@ -1,6 +1,8 @@
 //! Only the writer process holds a writable descriptor for the staged executable.
 
 use std::io::{self, Read, Write};
+#[cfg(not(target_os = "linux"))]
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -62,16 +64,22 @@ pub(crate) fn install(
 
 /// `install_with` stages `bytes` in a new directory of mode 0700 beside `path` and starts
 /// `/bin/sh -c script` there with an empty environment and the staged bytes as its standard input.
-/// The writer's working directory is [`Stage::anchor`], the entry of the staging directory's
-/// descriptor under `/proc/self/fd`, so the writer works in the directory this process holds open,
-/// whatever stands at the directory's name by then. The start needs a procfs at `/proc`: without
-/// one it fails with the error of that lookup, `NotFound` where `/proc` holds no such entry. The
-/// start registers no `pre_exec` hook, so the standard library can start the writer through
-/// `posix_spawn`, which copies no page table of this process; a hook would make it `fork`, whose
-/// cost grows with the memory this process holds. A writer started without `fork` runs no fork
-/// handler: in the library's test executable it stands outside the arrangement of
-/// `restart::watcher`, so an end of this process that runs no destructor leaves the writer to its
-/// script.
+/// On each target the writer works in the directory this process holds open, whatever stands at
+/// the directory's name by then.
+///
+/// - On Linux the writer's working directory is `Stage::anchor`, the entry of the staging
+///   directory's descriptor under `/proc/self/fd`. The start needs a procfs at `/proc`: without
+///   one it fails with the error of that lookup, `NotFound` where `/proc` holds no such entry.
+///   The start registers no `pre_exec` hook, so the standard library can start the writer
+///   through `posix_spawn`, which copies no page table of this process; a hook would make it
+///   `fork`, whose cost grows with the memory this process holds. A writer started without
+///   `fork` runs no fork handler: in the library's test executable it stands outside the
+///   arrangement of `restart::watcher`, so an end of this process that runs no destructor
+///   leaves the writer to its script.
+/// - On every other target, where no procfs need stand at `/proc`, a `pre_exec` hook calls
+///   `fchdir` on a copy of the staging directory's descriptor (`Stage::directory`), so the
+///   standard library starts the writer through `fork`.
+///
 /// It calls `started` with the running writer and waits up to `limit` for the writer's exit; the
 /// script writes the file `executable` in its working directory. Behind an exit of 0 it sets
 /// `mode` on that file and renames it to `path`, which replaces an entry other than a directory
@@ -123,10 +131,19 @@ pub(crate) fn install_with(
     command
         .args(["-c", script])
         .env_clear()
-        .current_dir(stage.anchor())
         .stdin(input)
         .stdout(Stdio::null())
         .stderr(log.try_clone()?);
+    #[cfg(target_os = "linux")]
+    command.current_dir(stage.anchor());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let dir = stage.directory().try_clone()?;
+        // SAFETY: the child inherits the directory fd and fchdir is async-signal-safe.
+        unsafe {
+            command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
+        }
+    }
     let mut child = Writer(Some(command.spawn()?));
     drop(command);
     started(child.running())?;
