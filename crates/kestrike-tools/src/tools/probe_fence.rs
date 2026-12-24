@@ -20,11 +20,15 @@
 //! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
 //! that order. Each string is split into words by `split` of the crate's module `shell`, whose
 //! text states its rules for blanks, quotations and backslashes, with nothing in a word
-//! expanded. The tool splits both strings and encodes each word ahead of the removal: a string
-//! that ends inside a quotation or behind a backslash, and a word that holds a surrogate no
-//! byte encodes or a NUL, can never start, so either ends the tool there. A string's words are
-//! started by `execve` alone, with no shell, in the checkout's top, with the tool's own
-//! environment and standard input. A command's output is its standard output with
+//! expanded. The tool splits both strings, encodes each word and prepares each start's search
+//! for its program ahead of the removal: a string that ends inside a quotation or behind a
+//! backslash, a word that holds a surrogate no byte encodes or a NUL, a first word that is
+//! empty and a bare first word of more bytes than the system's limit of a name can never
+//! start, so each ends the tool there. So does, for a bare first word, a search path that the
+//! start's search refuses: one that holds an entry as long as the system's limit of a path
+//! ahead of its last. An empty word behind the first is an argument like another. A string's
+//! words are started by `execve` alone, with no shell, in the checkout's top, with the tool's
+//! own environment and standard input. A command's output is its standard output with
 //! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
 //! sequence and cut to its first 4,000 code points. A command that the tool does not see end
 //! within 120 seconds of its start ends the tool, which stops the command it started and no
@@ -184,14 +188,14 @@ mod recorder {
         unrecorded(format!("cannot run {}: {why}", line.repr()))
     }
 
-    /// The program and the arguments that a string of the row starts.
-    type Words = (OsString, Vec<OsString>);
-
-    /// `words` splits `line`, a string of the row, by `split` of the module `shell` and encodes
-    /// each word as a start takes it, the program first. It refuses a string that ends inside a
-    /// quotation or behind a backslash, a word that holds a surrogate no byte encodes or a NUL,
-    /// and a string of no word: none of them can start.
-    fn words(line: &Text) -> Result<Words, Stop> {
+    /// `prepared` is the command that starts `line`, a string of the row, in `top`. It splits
+    /// the string by `split` of the module `shell`, encodes each word as a start takes it, the
+    /// program first, and prepares the start's own search for that program. It refuses what can
+    /// never start: a string that ends inside a quotation or behind a backslash, a word that
+    /// holds a surrogate no byte encodes or a NUL, a string of no word, a first word that is
+    /// empty, and what the search refuses ahead of a start, a bare first word of more bytes
+    /// than the system's limit of a name among it.
+    fn prepared(line: &Text, top: &Path) -> Result<Command, Stop> {
         let cannot = |why: String| unrun(line, &why);
         let split = shell::split(line)
             .map_err(|_| cannot("it ends inside a quotation or behind a backslash".to_owned()))?;
@@ -208,21 +212,12 @@ mod recorder {
         let program = words
             .next()
             .ok_or_else(|| cannot("its words name no program".to_owned()))?;
-        Ok((program, words.collect()))
-    }
-
-    /// `ran` starts the words of `line` in `top` and returns the command's exit status and its
-    /// output as a receipt keeps it. A recorded signal ends the tool ahead of the start and
-    /// while the command runs, and a command whose end gives no exit status ends it behind the
-    /// run.
-    fn ran(line: &Text, (program, arguments): &Words, top: &Path) -> Result<(i32, Text), Stop> {
-        let cannot = |why: String| unrun(line, &why);
-        INTERRUPT
-            .check()
-            .map_err(|stop| signalled(stop, &format!("ahead of its start of {}", line.repr())))?;
+        if program.is_empty() {
+            return Err(cannot("its first word is empty".to_owned()));
+        }
         let mut command = Command::new(program);
         command
-            .args(arguments)
+            .args(words)
             .current_dir(top)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -230,6 +225,18 @@ mod recorder {
         // executable is an error of the start under every C library, and no shell runs it.
         exec_last(&mut command, Environment::Inherited)
             .map_err(|error| cannot(error.to_string()))?;
+        Ok(command)
+    }
+
+    /// `ran` starts `command`, which [`prepared`] made of `line`, and returns the command's
+    /// exit status and its output as a receipt keeps it. A recorded signal ends the tool ahead
+    /// of the start and while the command runs, and a command whose end gives no exit status
+    /// ends it behind the run.
+    fn ran(line: &Text, command: &mut Command) -> Result<(i32, Text), Stop> {
+        let cannot = |why: String| unrun(line, &why);
+        INTERRUPT
+            .check()
+            .map_err(|stop| signalled(stop, &format!("ahead of its start of {}", line.repr())))?;
         let begun = Instant::now();
         let child = command.spawn().map_err(|error| cannot(error.to_string()))?;
         let output = captured_within(child, LIMIT, &INTERRUPT)
@@ -336,9 +343,9 @@ mod recorder {
         };
         let (identity, command, expect) =
             (stated("identity")?, stated("command")?, stated("expect")?);
-        // Both strings are split and encoded ahead of the removal, so a string that can never
-        // start leaves an earlier receipt as it stands.
-        let (asks, probes) = (words(identity)?, words(command)?);
+        // Both strings are split and encoded, and the search of each start prepared, ahead of
+        // the removal, so a string that can never start leaves an earlier receipt as it stands.
+        let (mut asks, mut probes) = (prepared(identity, top)?, prepared(command, top)?);
         let receipt = top
             .join("chaos/receipts/fences")
             .join(format!("{fence}.json"));
@@ -369,7 +376,7 @@ mod recorder {
         folder
             .sync_all()
             .map_err(|error| unrecorded(format!("cannot sync the removal of {shown}: {error}")))?;
-        let (known, printed) = ran(identity, &asks, top)?;
+        let (known, printed) = ran(identity, &mut asks)?;
         let who = printed.strip();
         if known != 0 || who.is_empty() {
             return Err(unrecorded(format!(
@@ -379,7 +386,7 @@ mod recorder {
                 printed.repr()
             )));
         }
-        let (status, output) = ran(command, &probes, top)?;
+        let (status, output) = ran(command, &mut probes)?;
         if status == 0 || !output.contains(expect) {
             return Err(Stop::refused(format!(
                 "the probe of {fence} was not refused: it exited {status} and printed {}, where a \

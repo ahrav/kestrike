@@ -1171,14 +1171,19 @@ fn ahead(ran: &Output, top: &Path, row: &str) {
 
 /// A string of the row that can never start ends the tool ahead of its removal and of both
 /// commands. A string that ends inside a quotation, one with a word that holds a lone
-/// surrogate, which no byte encodes, and one with a word that holds a NUL stand once as the
-/// identity's string and once as the probe's. Each ends the tool with status 2 and one line
-/// that names the cause: the quotation, the encoding, the NUL. The earlier receipt holds its
-/// bytes, and neither stand-in made its file. A tool that splits and encodes a string where it
-/// starts it has removed the earlier receipt by then, and has started the identity ahead of a
-/// probe's string.
+/// surrogate, which no byte encodes, one with a word that holds a NUL, one whose first word is
+/// empty and one whose first word is a bare name of one byte more than the system's limit of a
+/// name stand once as the identity's string and once as the probe's. Each ends the tool with
+/// status 2 and one line that names the cause: the quotation, the encoding, the NUL, the empty
+/// word, the system's words for a name too long. The earlier receipt holds its bytes, and
+/// neither stand-in made its file. A tool that splits and encodes a string where it starts it
+/// has removed the earlier receipt by then, and has started the identity ahead of a probe's
+/// string; so has one that finds an empty program or prepares the start's search only at the
+/// start. An empty word behind the first is an argument: the identity that takes one is
+/// started, and its probe recorded.
 #[test]
 fn a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal() {
+    let long = "a".repeat(libc::NAME_MAX as usize + 1);
     let strings = [
         (
             "a string that ends inside a quotation",
@@ -1191,6 +1196,12 @@ fn a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal() {
             "encoded",
         ),
         ("a word with a NUL", r"/bin/sh  a\u0000b", "NUL"),
+        ("a first word that is empty", "''  identity.sh", "empty"),
+        (
+            "a bare first word longer than a name",
+            long.as_str(),
+            "File name too long",
+        ),
     ];
     for (what, string, named) in strings {
         let places = [
@@ -1207,6 +1218,11 @@ fn a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal() {
             assert!(cause.contains(named), "{row}: {cause}");
         }
     }
+    let tree = tree("/bin/sh  identity.sh  ''", REFUSED, EXPECT);
+    let ran = probed(&tree.0, FENCE);
+    let cause = text(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(0), "an empty argument: {cause}");
+    assert_eq!(made(&tree.0), [ASKED, STARTED], "an empty argument");
 }
 
 /// A write that fails is an ending of its own. A directory stands at the name of the write's
