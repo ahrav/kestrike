@@ -413,25 +413,33 @@ fn read_by_both(
 /// in the encoder's text of a client's and of an owner's record, and the read by the file's path and the read
 /// under the owner lock answer alike over the same bytes. `0.0.0.0` lies in `0.0.0.0/24` and is unspecified,
 /// `233.252.0.1` lies in `233.252.0.0/24` and is multicast, and `198.51.100.5` is neither and lies outside
-/// `192.0.2.0/24`: each is refused naming the field. `192.0.2.5` in `192.0.2.0/24` is read as written. A decode
-/// that holds the address to its subnet alone admits the first two rows, and one that holds it to the two
-/// classes alone admits the third.
+/// `192.0.2.0/24`: each is refused naming the field. `192.0.2.5` in `192.0.2.0/24` is read as written, and so
+/// are that subnet's network address `192.0.2.0` and its broadcast address `192.0.2.255`, which the rule does
+/// not refuse for being one of the two. A decode that holds the address to its subnet alone admits the first
+/// two rows, one that holds it to the two classes alone admits the third, and one that also refused a subnet's
+/// network or broadcast address refuses one of the last two.
 #[test]
 fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_is_refused_by_both_reads()
  {
     let rows = [
-        ("0.0.0.0", "0.0.0.0/24", "eni.ipv4"),
-        ("233.252.0.1", "233.252.0.0/24", "eni.ipv4"),
-        ("198.51.100.5", "192.0.2.0/24", "eni.ipv4"),
-        ("192.0.2.5", "192.0.2.0/24", "as written"),
+        ("0.0.0.0", "0.0.0.0/24", None),
+        ("233.252.0.1", "233.252.0.0/24", None),
+        ("198.51.100.5", "192.0.2.0/24", None),
+        ("192.0.2.5", "192.0.2.0/24", Some([192, 0, 2, 5])),
+        ("192.0.2.0", "192.0.2.0/24", Some([192, 0, 2, 0])),
+        ("192.0.2.255", "192.0.2.0/24", Some([192, 0, 2, 255])),
     ];
     let mut wrong = Vec::new();
     for (layout, record) in layouts() {
-        let mut written = record.clone();
-        let admitted = &mut written.eni.as_mut().unwrap().eni;
-        admitted.ipv4 = [192, 0, 2, 5].into();
-        admitted.cidr = ([192, 0, 2, 0].into(), 24);
-        for (ipv4, cidr, expected) in rows {
+        for (ipv4, cidr, admitted) in rows {
+            let mut written = record.clone();
+            let eni = &mut written.eni.as_mut().unwrap().eni;
+            eni.ipv4 = admitted.unwrap_or([192, 0, 2, 5]).into();
+            eni.cidr = ([192, 0, 2, 0].into(), 24);
+            let expected = match admitted {
+                Some(_) => "as written",
+                None => "eni.ipv4",
+            };
             let edits = [
                 ("eni.ipv4=10.0.1.5\n", format!("eni.ipv4={ipv4}\n")),
                 ("eni.cidr=10.0.1.0/24\n", format!("eni.cidr={cidr}\n")),
@@ -1167,9 +1175,10 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
 
 /// A write of a record that holds a next hop the read refuses returns `InvalidInput` and leaves the record
 /// that stood at the path byte for byte: the encoder reads each record back through the read ahead of its
-/// install. Each refused record is the valid one with its second next hop changed: to the all-zero MAC, to its
-/// MAC with the group bit set, and to a second entry of its address under the first peer's MAC; and the valid
-/// one with both peers moved behind the router, each under the MAC it had.
+/// install. Each refused record is the valid one changed in its next hops: the second hop under the all-zero
+/// MAC; that hop under its MAC with the group bit set; a third entry added, of the second hop's address under
+/// the first peer's MAC, with both entries left as they were; and both peers moved behind the router, each
+/// under the MAC it had.
 #[test]
 fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_record_stays() {
     let mut owner = sample(None);

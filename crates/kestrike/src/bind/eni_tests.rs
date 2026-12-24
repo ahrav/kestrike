@@ -2436,20 +2436,33 @@ fn ib_cidr_admission_malformed_text_refuses() {
 /// that is neither the unspecified address nor a multicast one. `0.0.0.0` lies in `0.0.0.0/24` and
 /// `233.252.0.1` in `233.252.0.0/24`, so a resolution that holds the address to its subnet alone admits both;
 /// `198.51.100.5` is of neither class and lies outside `192.0.2.0/24`. Each refuses the resolution at the
-/// address field. `192.0.2.5` in `192.0.2.0/24` resolves with that address and subnet.
+/// address field. `192.0.2.5` in `192.0.2.0/24` resolves with that address and subnet, and so do that subnet's
+/// network address `192.0.2.0` and its broadcast address `192.0.2.255`: the rule does not refuse an address for
+/// being one of the two.
 #[test]
 fn a_metadata_address_that_is_unspecified_multicast_or_outside_its_subnet_refuses_the_resolution() {
     let fixture = Fixture::new(512);
     let field = |name: &str| format!("network/interfaces/macs/{}/{name}", super::fixture::ENI_MAC);
-    let admitted = (
-        Ipv4Addr::new(192, 0, 2, 5),
-        (Ipv4Addr::new(192, 0, 2, 0), 24),
-    );
+    let subnet = (Ipv4Addr::new(192, 0, 2, 0), 24);
     let rows = [
         ("0.0.0.0", "0.0.0.0/24", None),
         ("233.252.0.1", "233.252.0.0/24", None),
         ("198.51.100.5", "192.0.2.0/24", None),
-        ("192.0.2.5", "192.0.2.0/24", Some(admitted)),
+        (
+            "192.0.2.5",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 5)),
+        ),
+        (
+            "192.0.2.0",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 0)),
+        ),
+        (
+            "192.0.2.255",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 255)),
+        ),
     ];
     let mut wrong = Vec::new();
     for (address, cidr, admitted) in rows {
@@ -2462,7 +2475,10 @@ fn a_metadata_address_that_is_unspecified_multicast_or_outside_its_subnet_refuse
             .host
             .resolve_eni(&metadata, ENI)
             .map(|eni| (eni.ipv4, eni.cidr));
-        if resolved != admitted.ok_or(EniError::Attribute("local-ipv4s")) {
+        let expected = admitted
+            .map(|address| (address, subnet))
+            .ok_or(EniError::Attribute("local-ipv4s"));
+        if resolved != expected {
             wrong.push(format!("{address} in {cidr}: {resolved:?}"));
         }
     }
