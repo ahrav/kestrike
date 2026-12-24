@@ -186,7 +186,9 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// under the root whose `path` takes its children from outside it, where a
 /// macro beside its plain child can declare a file that no key names; a
 /// file outside the root that one declaration loads by a `path` and
-/// another, under the other side of a `cfg`, by its name; a
+/// another, under the other side of a `cfg`, by its name; a path out of
+/// the root that writes a `..` behind a name, past a directory that no
+/// key names; a
 /// link at a file or at a
 /// directory on the way, and at the package's directory, which a key that
 /// leaves the package does not name; and a file that is no text. A reader that passed
@@ -215,13 +217,17 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let held =
         "#[path = \"../../benches\"]\nmod held {\n    mod kept;\n    declare! { mod hidden; }\n}\n";
     let kept_below = raises("kept");
+    let behind = format!(
+        "{}#[path = \"nested/../sibling.rs\"]\nmod sibling;\n",
+        raises("entry")
+    );
     let both = format!(
         "{}#[cfg(unix)]\n#[path = \"child.rs\"]\nmod child;\n#[cfg(not(unix))]\nmod child;\n",
         raises("entry")
     );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 11] = [
+    let rows: [(&[(&str, &str)], &str); 12] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -267,6 +273,10 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         (
             &[(ENTRY, &both)],
             "../benches/tool/child.rs: a file outside the source root is loaded both by a `path` and by its name",
+        ),
+        (
+            &[(ENTRY, &behind)],
+            "../benches/tool/entry.rs:3:5: a module path out of the source root holds a `..` behind a name",
         ),
     ];
     let ended = rows.map(|(files, _)| {

@@ -18,13 +18,10 @@
 //! module map reports the declaration as it reports any path with no
 //! scanned source.
 //!
-//! Two bounds of the read. A module's path with a `..` behind a name is
-//! resolved by its text, as the module map resolves it under `src`, so a
-//! link at the directory that the `..` leaves is not seen; the reader holds
-//! the directories of the key alone. And the reader examines each
-//! directory of a key once and then opens the file by its path, so a
-//! directory replaced by a link between the two is followed, where the
-//! shared walk compares a directory's identity around its listing.
+//! A bound of the read. The reader examines each directory of a key once
+//! and then opens the file by its path, so a directory replaced by a link
+//! between the two is followed, where the shared walk compares a
+//! directory's identity around its listing.
 //!
 //! Where the reader cannot hold the corpus to what the build compiles, it
 //! ends the read: at a link among the directories from the workspace's
@@ -40,7 +37,13 @@
 //! that no declaration names; at a file outside `src` that one declaration
 //! loads by a `path` and another by its name, since the module map merges
 //! the two lookups of such a file's children and takes the one file it
-//! finds where a child's path names a file under one lookup alone; and at
+//! finds where a child's path names a file under one lookup alone; at a
+//! declaration whose key stands outside `src` and that writes a `..`
+//! behind a name, in its own `path` or behind the name or `path` of an
+//! inline module around it: the module map resolves such a path by its
+//! text, and the directory that the `..` leaves can be a link that the
+//! reader, which holds the directories of the key alone, never examines,
+//! while under `src` that resolution stands as it is; and at
 //! a declaration of a file under `src`
 //! whose keys outside it differ with how that file is loaded, which the
 //! reader does not know.
@@ -208,7 +211,8 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
 /// takes its children from outside `src`, since the reader would follow the
 /// plain declarations below it and not a module that a macro there
 /// declares; and where a declaration's keys outside `src` differ between
-/// the two lookup modes.
+/// the two lookup modes. For either, where a declaration whose keys stand
+/// outside `src` writes a `..` behind a name.
 fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
     let parsed = index::parse(source, text);
     if by_path.is_some() {
@@ -235,6 +239,20 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
         assert!(
             by_path.is_some() || keys == outside(source, declaration, false),
             "{site}: a module path out of the source root depends on how its file is loaded"
+        );
+        // What the declaration writes on the way to its file: the path or the
+        // name of each inline module around it, then its own path.
+        let written = declaration
+            .inline
+            .iter()
+            .map(|part| part.path.as_deref().unwrap_or(&part.name))
+            .chain(declaration.external.path.as_deref());
+        let mut behind = written
+            .flat_map(|path| path.split('/'))
+            .skip_while(|part| matches!(*part, "" | "." | ".."));
+        assert!(
+            keys.is_empty() || !behind.any(|part| part == ".."),
+            "{site}: a module path out of the source root holds a `..` behind a name"
         );
         (!keys.is_empty()).then(|| Named {
             site,
