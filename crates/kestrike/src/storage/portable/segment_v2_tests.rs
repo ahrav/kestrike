@@ -1628,9 +1628,15 @@ fn a_witness_is_withheld_when_the_marker_changes_at_any_clock_sample_between_its
 fn a_witness_is_withheld_when_boot_time_passes_the_bracket_limit_between_its_two_boot_time_samples()
 {
     const SUSPENDED: u64 = NANOS_PER_SECOND;
+    let exact = BootWitness::new(identity(), MARKER, (BOOT_OFFSET, BOOT_OFFSET));
     let behind = (BOOT_OFFSET + SUSPENDED, BOOT_OFFSET + SUSPENDED);
     for (attempts, witness) in [(1, None), (2, BootWitness::new(identity(), MARKER, behind))] {
         let mut reader = reader_of(SYNCED, attempts).identified(identity());
+        assert_eq!(
+            reader.witness(),
+            exact,
+            "premise: the bracket the fixture queued"
+        );
         let host = reader.host_mut();
         host.clock_queue(ClockId::Monotonic, &[MONO, MONO + 5_000]);
         let boot = MONO + BOOT_OFFSET;
@@ -1642,15 +1648,20 @@ fn a_witness_is_withheld_when_boot_time_passes_the_bracket_limit_between_its_two
         );
     }
     let mut reader = reader_of(SYNCED, 1).identified(identity());
+    assert_eq!(
+        reader.witness(),
+        exact,
+        "premise: the bracket the fixture queued"
+    );
     let host = reader.host_mut();
     host.clock_queue(ClockId::Monotonic, &[MONO, MONO]);
     let boot = MONO + BOOT_OFFSET;
     host.clock_queue(ClockId::Boottime, &[boot, boot + LIMIT]);
-    assert_eq!(
-        reader.witness(),
-        BootWitness::new(identity(), MARKER, (BOOT_OFFSET, BOOT_OFFSET)),
-        "boot time at the limit"
-    );
+    assert_eq!(reader.witness(), exact, "boot time at the limit");
+    let host = reader.host_mut();
+    host.clock_queue(ClockId::Monotonic, &[MONO, MONO]);
+    host.clock_queue(ClockId::Boottime, &[boot, boot + LIMIT + 1]);
+    assert_eq!(reader.witness(), None, "boot time one past the limit");
     let host = reader.host_mut();
     host.clock_queue(ClockId::Monotonic, &[MONO, MONO]);
     host.clock_queue(ClockId::Boottime, &[boot, boot - 1]);
