@@ -272,7 +272,6 @@ fn the_patch_set_s_two_digests_are_the_binding_crate_s_constants_the_install_s_f
     );
 }
 
-/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`, in a directory of the test user's own under the crate's checked scratch base.
 pub(super) const MOUNTS: &str =
     "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n";
 
@@ -287,6 +286,7 @@ pub(super) const COVERS: [(&str, &str); 2] = [
     ),
 ];
 
+/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`, in a directory of the test user's own under the crate's checked scratch base.
 pub(super) fn host() -> (Host, std::path::PathBuf) {
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "dataplane-host", 0o700);

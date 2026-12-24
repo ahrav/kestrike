@@ -50,6 +50,18 @@ thread_local! {
     /// After the walk, [`private`] passes `directory` to the calling thread's registered hook, even if the walk refused the path.
     pub(crate) static WALKED: std::cell::RefCell<Option<Walked>> =
         const { std::cell::RefCell::new(None) };
+    /// The next [`followed`] call on this thread returns this errno.
+    pub(crate) static UNFOLLOWED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// `followed` has the kernel resolve `directory` as spelled. The walk reads each link's text itself, so a link
+/// the kernel declines to follow, as on a `nosymfollow` mount, fails here with the lookup's error.
+fn followed(directory: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if let Some(errno) = UNFOLLOWED.take() {
+        return Err(std::io::Error::from_raw_os_error(errno));
+    }
+    std::fs::metadata(directory).map(drop)
 }
 
 /// Refuses `directory` unless only owners `trusted` admits own and can
@@ -61,12 +73,12 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
     let admitted = trusted.judged_outside_proc(directory, &mounts);
-    #[cfg(test)]
-    WALKED.with_borrow_mut(|walked| walked.iter_mut().for_each(|walked| walked(directory)));
     let admitted = admitted.map(|(path, judged)| Admitted {
         path,
-        held: HeldDirectory::duplicate(judged.as_fd()),
+        held: followed(directory).and_then(|()| HeldDirectory::duplicate(judged.as_fd())),
     });
+    #[cfg(test)]
+    WALKED.with_borrow_mut(|walked| walked.iter_mut().for_each(|walked| walked(directory)));
     admitted.map_err(|refused| {
         let entry = refused.path;
         match refused.fault {

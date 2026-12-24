@@ -1062,6 +1062,10 @@ impl Process {
         self.memory.as_ref().expect("a start ran").live()
     }
 
+    pub(super) fn host_root(&self) -> &std::path::Path {
+        &self.stages.host.1
+    }
+
     /// Whether the process's one environment is reserved or spent.
     fn latched(&self) -> bool {
         self.stages.latch.load(Ordering::Acquire)

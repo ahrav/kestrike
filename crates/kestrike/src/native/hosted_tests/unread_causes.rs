@@ -49,9 +49,12 @@ fn a_read_that_fails_behind_the_open_is_no_absent_record() {
     let absent = check(Ok((&directory, rule)), &mut || free(10));
     std::fs::write(state.join("end"), "format=1\n").unwrap();
     let mut failed = Vec::new();
-    for operation in ["fstat", "read"] {
+    for (operation, passed) in [("fstat", 0), ("fstat", 1), ("read", 0)] {
+        let mut asks = 0;
         STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
-            (asked == operation && opened.to_string() == "end").then_some(libc::ENOENT)
+            let ours = asked == operation && opened.to_string() == "end";
+            asks += usize::from(ours);
+            (ours && asks > passed).then_some(libc::ENOENT)
         })));
         let read = check(Ok((&directory, rule)), &mut || free(10));
         STAND_IN_READ.set(None);
@@ -66,5 +69,5 @@ fn a_read_that_fails_behind_the_open_is_no_absent_record() {
             "check:record: the end record could not be read: {operation} of end behind its open: No such file or directory (os error 2)"
         ))
     };
-    assert_eq!(failed, [behind("fstat"), behind("read")]);
+    assert_eq!(failed, [behind("fstat"), behind("fstat"), behind("read")]);
 }

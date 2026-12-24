@@ -317,7 +317,7 @@ pub use runtime::{
 };
 use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
-pub(crate) use trust::WALKED;
+pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{client_inventory, elsewhere, held_by, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
@@ -1087,7 +1087,7 @@ impl Record {
     ) -> Unread {
         let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
         match (error.kind(), ruled) {
-            (std::io::ErrorKind::NotFound, _) => Unread::Absent,
+            (std::io::ErrorKind::NotFound, None) => Unread::Absent,
             (std::io::ErrorKind::InvalidData, None) => match Misplaced::of(error) {
                 Some(cause) => unmade(format!("could not be read: {cause}")),
                 None => unmade("is no regular file".to_owned()),
@@ -1760,7 +1760,7 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
         }
         MappingsError::Instance => "the file was written on another instance".to_owned(),
         MappingsError::Boot => {
-            "the boot identity the file names differs from the one this host reads now".to_owned()
+            "the boot identity the record names differs from the one this host reads now".to_owned()
         }
     }
 }
@@ -1778,9 +1778,15 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
             "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
         ));
     }
-    told("boot").then(|| {
+    if told("boot") {
+        let differs = file_fault(&MappingsError::Boot);
+        return Some(format!(
+            "the mappings: {file:?}: {differs}; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
+        ));
+    }
+    told("host").then(|| {
         format!(
-            "the mappings: {file:?}: the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
+            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings {file:?} were held against no identity: "
         )
     })
 }
@@ -2758,7 +2764,8 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
 /// program's directories, and returns the rule of owner it was admitted
 /// by, which the word holds the socket to: the socket a word connects to
 /// is an entry of a directory no other user can change, and itself one of
-/// root's or of this user's.
+/// root's or of this user's. `admitted_state` returns an open handle to
+/// the same directory it checked.
 fn admitted_state(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let admitted =
         trust().and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)));

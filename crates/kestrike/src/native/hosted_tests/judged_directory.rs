@@ -2,16 +2,23 @@ use std::cell::RefCell;
 use std::os::unix::fs::symlink;
 
 use super::super::hosted::runtime::{Rig, public};
-use super::super::hosted::{Config, ConfigError, HEARD, WALKED, checked};
+use super::super::hosted::{Config, ConfigError, HEARD, UNFOLLOWED, WALKED, checked};
 use super::super::watchdog::Supervisor;
 use super::*;
+
+const TRIES: Duration = Duration::from_millis(50);
 
 const STOPPED: &str = "native::hosted_tests::judged_directory::a_stop_reads_the_records_of_the_directory_its_walk_judged";
 
 fn behind_the_walk_of(path: &Path, act: impl FnOnce() + 'static) {
-    let (path, mut act) = (path.to_owned(), Some(act));
+    behind_walk(path, 1, act);
+}
+
+fn behind_walk(path: &Path, nth: usize, act: impl FnOnce() + 'static) {
+    let (path, mut act, mut walks) = (path.to_owned(), Some(act), 0);
     WALKED.set(Some(Box::new(move |walked: &Path| {
-        if walked == path
+        walks += usize::from(walked == path);
+        if walks == nth
             && let Some(act) = act.take()
         {
             act();
@@ -70,11 +77,6 @@ fn plant_in(directory: &Path, tag: &str) {
     }
 }
 
-fn records(directory: &Path) -> Vec<(String, Vec<u8>)> {
-    let lock = |(name, _): &(String, Vec<u8>)| name != "bind.lock";
-    files(directory).into_iter().filter(lock).collect()
-}
-
 fn free_lock(directory: &Path) -> bool {
     OwnerLock::acquire(directory).map(drop).is_ok()
 }
@@ -82,15 +84,18 @@ fn free_lock(directory: &Path) -> bool {
 #[test]
 fn a_start_refuses_a_directory_replaced_between_its_walk_and_its_lock() {
     let _live = Live::enter();
-    for (step, one, bound) in [
-        ("serve", false, false),
-        ("serve", false, true),
-        ("serve", true, false),
-        ("start-fail", false, false),
-        ("start-fail", false, true),
-        ("start-fail", true, false),
+    for (step, one, bound, nth) in [
+        ("serve", false, false, 1),
+        ("serve", false, true, 1),
+        ("serve", true, false, 1),
+        ("serve", true, false, 2),
+        ("start-fail", false, false, 1),
+        ("start-fail", false, true, 1),
+        ("start-fail", true, false, 1),
+        ("start-fail", true, false, 2),
     ] {
-        let what = format!("{step}, one directory: {one}, the mappings' directory: {bound}");
+        let what =
+            format!("{step}, one directory: {one}, the mappings' directory: {bound}, walk {nth}");
         let client = Client::new(step, one);
         client.went_on(&client.admit(DEADLINE), &what);
         client.plant();
@@ -101,7 +106,7 @@ fn a_start_refuses_a_directory_replaced_between_its_walk_and_its_lock() {
         };
         let aside = Rc::new(RefCell::new(None));
         let (walked, noted) = (path.clone(), Rc::clone(&aside));
-        behind_the_walk_of(&path, move || {
+        behind_walk(&path, nth, move || {
             let aside = replaced(&walked);
             plant_in(&walked, "later");
             *noted.borrow_mut() = Some(aside);
@@ -109,7 +114,7 @@ fn a_start_refuses_a_directory_replaced_between_its_walk_and_its_lock() {
         let (status, heard, out) = client.admit(DEADLINE);
         WALKED.set(None);
         let judged = aside.borrow().clone().expect("the start walked the path");
-        let named = match bound {
+        let named = match bound || nth == 2 {
             true => "the mappings' directory",
             false => "the state directory",
         };
@@ -118,15 +123,17 @@ fn a_start_refuses_a_directory_replaced_between_its_walk_and_its_lock() {
         assert_eq!(heard, [line], "{what}");
         assert!(out.is_empty(), "{what}");
         assert_eq!(
-            records(&path),
+            kept_files(&path),
             planted("later"),
             "{what}: the path's records"
         );
+        let locked = names(&path).contains(&"bind.lock".to_owned());
+        assert_eq!(locked, one && nth == 1, "{what}: a lock file at the path");
         match bound {
             true => {
                 let stood = names(&client.state);
                 assert_eq!(stood, ["end", "ready"], "{what}: the state directory");
-                assert_eq!(records(&client.state), planted("earlier"), "{what}");
+                assert_eq!(kept_files(&client.state), planted("earlier"), "{what}");
                 assert_eq!(
                     names(&judged),
                     ["bind.lock"],
@@ -140,7 +147,7 @@ fn a_start_refuses_a_directory_replaced_between_its_walk_and_its_lock() {
                     ["bind.lock", "end", "ready"],
                     "{what}: the judged directory"
                 );
-                assert_eq!(records(&judged), planted("earlier"), "{what}");
+                assert_eq!(kept_files(&judged), planted("earlier"), "{what}");
             }
         }
         assert!(free_lock(&judged), "{what}: the judged directory's lock");
@@ -167,12 +174,12 @@ fn a_start_refuses_a_link_whose_target_changed_between_its_walk_and_its_lock() {
         assert_eq!(heard, [format!("the state directory: {line}")], "{what}");
         assert!(out.is_empty(), "{what}");
         assert_eq!(
-            records(&first),
+            kept_files(&first),
             planted("earlier"),
             "{what}: the judged directory"
         );
         assert_eq!(
-            records(&second),
+            kept_files(&second),
             planted("later"),
             "{what}: the link's new target"
         );
@@ -207,12 +214,12 @@ fn a_start_holds_its_state_path_to_the_one_directory_its_two_paths_share() {
         assert_eq!(heard, [format!("the state directory: {line}")], "{step}");
         assert!(out.is_empty(), "{step}");
         assert_eq!(
-            records(&client.state),
+            kept_files(&client.state),
             planted("earlier"),
             "{step}: the one directory"
         );
         assert_eq!(
-            records(&other),
+            kept_files(&other),
             planted("later"),
             "{step}: the link's new target"
         );
@@ -235,9 +242,24 @@ fn a_start_that_waits_for_its_lock_refuses_a_directory_replaced_between_two_trie
         let client = Client::new(step, one);
         let targets = link.then(|| linked(&client.root, &client.state));
         let holder = OwnerLock::acquire(&client.state).unwrap();
+        let (walked, walks) = mpsc::channel();
         let ((status, heard, out), judged, named) = std::thread::scope(|scope| {
-            let waiting = scope.spawn(|| client.admit(DEADLINE));
-            std::thread::sleep(Duration::from_millis(150));
+            let started = &client;
+            let waiting = scope.spawn(move || {
+                WALKED.set(Some(Box::new(move |path: &Path| {
+                    let _ = walked.send(path.to_owned());
+                })));
+                let ended = started.admit(DEADLINE);
+                WALKED.set(None);
+                ended
+            });
+            let mut left = if one { 2 } else { 1 };
+            while left > 0 {
+                let path = walks.recv_timeout(DEADLINE);
+                let path = path.expect("the start walks its mappings' directory");
+                left -= usize::from(path == client.bound);
+            }
+            std::thread::sleep(TRIES);
             assert!(!waiting.is_finished(), "{what}: the start waits");
             let (judged, named) = match &targets {
                 Some((first, second)) => {
@@ -259,12 +281,12 @@ fn a_start_that_waits_for_its_lock_refuses_a_directory_replaced_between_two_trie
         assert_eq!(heard, [format!("{held}: {line}")], "{what}");
         assert!(out.is_empty(), "{what}");
         assert_eq!(
-            records(&judged),
+            kept_files(&judged),
             planted("earlier"),
             "{what}: the judged directory"
         );
         assert_eq!(
-            records(&named),
+            kept_files(&named),
             planted("later"),
             "{what}: the path's records"
         );
@@ -385,8 +407,72 @@ fn a_stop_reads_the_records_of_the_directory_its_walk_judged() {
             "retargeted behind the walk"
         );
         assert_eq!(stop_of(&link), answer(stood), "the link's own answer");
+
+        let file = root.join("file");
+        std::fs::write(&file, "").unwrap();
+        let unheld = "--state: Not a directory (os error 20)";
+        assert_eq!(stop_of(&file), answer(unheld), "a regular file");
+        UNFOLLOWED.set(Some(libc::ELOOP));
+        let unfollowed = "--state: Too many levels of symbolic links (os error 40)";
+        assert_eq!(stop_of(&link), answer(unfollowed), "a declined lookup");
+        assert_eq!(UNFOLLOWED.take(), None, "the stop made its lookup");
         let _ = std::fs::remove_dir_all(&root);
     });
+}
+
+#[test]
+fn a_request_word_asks_through_the_directory_its_walk_judged() {
+    let root = private_scratch("word-judged");
+    let ask = |state: &Path| {
+        let words = ["status", "--state", state.to_str().unwrap()];
+        heard_by(|| run_client(words.map(OsString::from), None))
+    };
+    let unbound = |state: &Path| {
+        let socket = state.join("requests");
+        (
+            1,
+            vec![format!(
+                "{socket:?}: No such file or directory (os error 2)"
+            )],
+        )
+    };
+    let unowned = |state: &Path| {
+        let socket = state.join("requests");
+        let refusal = "the entry is no socket of root's or of this user's alone";
+        (1, vec![format!("{socket:?}: {refusal}")])
+    };
+    let filed = |directory: &Path| {
+        private_dir(directory);
+        std::fs::write(directory.join("requests"), "").unwrap();
+    };
+
+    let (state, other) = (root.join("state"), root.join("other"));
+    private_dir(&state);
+    filed(&other);
+    assert_eq!(ask(&state), unbound(&state), "the ordinary word");
+    assert_eq!(ask(&other), unowned(&other), "the other directory's answer");
+    let (from, to, aside) = (other.clone(), state.clone(), root.join("aside"));
+    behind_the_walk_of(&state, move || {
+        std::fs::rename(&to, &aside).unwrap();
+        std::fs::rename(&from, &to).unwrap();
+    });
+    assert_eq!(ask(&state), unbound(&state), "replaced behind the walk");
+    assert_eq!(ask(&state), unowned(&state), "the path's own answer");
+
+    let (link, first, second) = (root.join("link"), root.join("first"), root.join("second"));
+    private_dir(&first);
+    filed(&second);
+    symlink(&first, &link).unwrap();
+    assert_eq!(
+        ask(&link),
+        unbound(&link),
+        "the ordinary word through a link"
+    );
+    let (named, target) = (link.clone(), second.clone());
+    behind_the_walk_of(&link, move || retargeted(&named, &target));
+    assert_eq!(ask(&link), unbound(&link), "retargeted behind the walk");
+    assert_eq!(ask(&link), unowned(&link), "the link's own answer");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn check_of(state: &Path) -> (u8, Vec<String>, String) {
@@ -446,6 +532,72 @@ fn a_check_refuses_a_directory_replaced_between_its_walk_and_its_lock() {
     assert!(names(&second).is_empty(), "the link's new target");
     assert!(free_lock(&first), "the judged directory's lock");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_path_that_names_a_regular_file_keeps_each_step_s_refusal() {
+    let _live = Live::enter();
+    let client = Client::new("serve", false);
+    std::fs::remove_dir(&client.bound).unwrap();
+    std::fs::write(&client.bound, "").unwrap();
+    let file = &client.bound;
+    let unheld = "Not a directory (os error 20)";
+
+    let (status, heard, out) = client.admit(DEADLINE);
+    assert_eq!(status, 1);
+    assert_eq!(heard, [format!("the mappings' directory: {unheld}")]);
+    assert!(out.is_empty());
+    assert_eq!(kept_files(&client.state), planted("earlier"));
+
+    let line =
+        format!("check:state: --state: taking the lock `bind.lock`: {unheld}; no record was read");
+    assert_eq!(check_of(file), (0, vec![line], result_of("check:state")));
+
+    let words = ["status", "--state", file.to_str().unwrap()];
+    let asked = heard_by(|| run_client(words.map(OsString::from), None));
+    assert_eq!(asked, (1, vec![format!("{file:?}: {unheld}")]));
+
+    let config = client.start.hosted(&credential());
+    let refused = linked_start(&config).map(drop);
+    assert_eq!(refused, Err(format!("the lock of {file:?}: {unheld}")));
+}
+
+#[test]
+fn a_path_the_kernel_declines_to_follow_keeps_each_step_s_refusal() {
+    let _live = Live::enter();
+    let client = Client::new("serve", false);
+    let unfollowed = "Too many levels of symbolic links (os error 40)";
+    let decline = || UNFOLLOWED.set(Some(libc::ELOOP));
+
+    behind_the_walk_of(&client.state, decline);
+    let (status, heard, out) = client.admit(DEADLINE);
+    WALKED.set(None);
+    assert_eq!(status, 1);
+    assert_eq!(heard, [format!("the mappings' directory: {unfollowed}")]);
+    assert!(out.is_empty());
+    assert_eq!(names(&client.state), ["end", "ready"], "no lock was tried");
+    assert_eq!(kept_files(&client.state), planted("earlier"));
+
+    let state = &client.state;
+    decline();
+    let line = format!(
+        "check:state: --state: taking the lock `bind.lock`: {unfollowed}; no record was read"
+    );
+    assert_eq!(check_of(state), (0, vec![line], result_of("check:state")));
+    assert_eq!(names(state), ["end", "ready"], "no lock was tried");
+
+    decline();
+    let words = ["status", "--state", state.to_str().unwrap()];
+    let asked = heard_by(|| run_client(words.map(OsString::from), None));
+    assert_eq!(asked, (1, vec![format!("{state:?}: {unfollowed}")]));
+
+    let config = client.start.hosted(&credential());
+    decline();
+    let refused = linked_start(&config).map(drop);
+    let bound = &client.bound;
+    assert_eq!(refused, Err(format!("the lock of {bound:?}: {unfollowed}")));
+    assert!(!bound.join("bind.lock").exists(), "no lock was tried");
+    assert_eq!(UNFOLLOWED.take(), None, "each step made its lookup");
 }
 
 struct Unasked;
