@@ -723,6 +723,16 @@ The first standby record is refused in two cases (`bind_listed`):
    attach or ended entry that names no instance, or a gone entry of another
    host binds it and the listing shows it. An empty listing refuses nothing.
 
+A gone entry's claim is the one refusal that a report lifts (BIND-STATED,
+below). Where the fresh report of the entry's own host states the row's
+instance, the instance is that host's and the gone entry is history: an
+instance that carried another host's name before, or an older wrong
+binding. The first record, the end and the fenced end then bind it
+(`of_another`). The statement lifts that clause alone. An instance that the
+listing shows and nothing accounts for, and a row that gives the instance
+to a second host whose newest entry names none, refuse as before, and the
+statement confers no ownership: the row binds, checked by the listing.
+
 The end of an unbound entry is refused in two cases (`end_refused`):
 
 1. The listing shows an instance that no attach or ended entry binds and
@@ -734,7 +744,15 @@ The end of an unbound entry is refused in two cases (`end_refused`):
    host, or the host of an older ended or format-2 entry. One of the two
    rows is then wrong. The same holds where a gone entry of another host
    binds the instance and the listing shows it: the listed attachment is
-   then that host's, which the loop detaches again.
+   then that host's, which the loop detaches again. The detach of a
+   relisted instance waits while a live or paired host whose newest entry
+   names no instance holds it through its row (`relist_ready`). That host's
+   own fresh report decides between the two refusals. Where it states the
+   row's instance, the gone entry's claim falls, as above. Where it states
+   another instance, its row holds nothing and the relisted instance is
+   detached as the gone entry's. Where it states nothing, both refusals
+   stand, and the outcomes name the parked first record on every tick, as
+   below.
 
 The takeover fence's end of an owner's unbound entry
 (`Reconciler::end_deposed`) asks case 2 alone, of the instance its caller's
@@ -788,7 +806,9 @@ that text, or reads a text that is no instance ID, states none. The loop
 gives an unbound entry the instance of the directory's row only where no
 fresh report of that host states another instance. A report refuses a row
 and admits none: the check against the listing (BIND-LISTED) applies whether
-a report agrees or not. A host with no fresh report that states an instance
+a report agrees or not. It lifts one refusal of that check and no other,
+the claim of another host's gone entry on an instance that the entry's own
+host states, as above. A host with no fresh report that states an instance
 is judged by the listing alone. A fresh report of another host that states
 the row's instance refuses the row as well, since one instance runs one
 host and one of the two is then misnamed.
@@ -828,7 +848,11 @@ refusal of an instance that another entry binds. The first standby record
 asks it of the candidate's own row
 and of each row that fills an unbound live entry, and refuses
 `RowMismatch` with no store write. The plan parks the slot as it does for
-`RowUnlisted`, and a record step that meets the state over a record that
+`RowUnlisted`. A parked first record takes no step, and on every tick
+outside warm-up the outcomes name it on a `RecordAttach` of the slot's
+host: `Alarm(Binding)` where the listing refuses the record or an entry
+binds the host's instance (`Plan::parked`), and `Alarm(RowMismatch)` where
+a statement refuses it (`Plan::mismatched`). A record step that meets the state over a record that
 moved behind its survey waits `RowMismatch` and returns its write. A host
 whose own row a statement contradicts takes no new reservation
 (`Zone::opens`): the plan passes over it for another host, a slot already

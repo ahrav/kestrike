@@ -291,7 +291,25 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       (`fence_misstated` in `failover/reconcile.rs`). The fence then writes
       neither its end nor its mark, and from the fence's bound on the owner's `End`, or the waits of
       its `ReleaseAttach`, read `Alarm(Fence)` as well;
-      the reads and the escalation are those of the fourth cause. No loop step
+      the reads and the escalation are those of the fourth cause. A `RecordAttach` of a slot's host
+      that reads `Alarm(Binding)` or `Alarm(RowMismatch)` on every tick outside warm-up is a first
+      standby record that the plan parks (`Plan::parked`, `Plan::mismatched` in
+      `failover/zone_loop/plan.rs`): the shard row reads `Enrolling` in phase `Reserved` with no
+      blocker, and the shard gets no standby while the alarm stands. `Alarm(RowMismatch)` has the
+      fourth cause, for the slot host's row or for the row of a live entry that binds no instance.
+      `Alarm(Binding)` is the listing's refusal of the rows, or an entry that binds the slot host's
+      instance. One state behind it ends by no loop step: a live entry of the record binds no
+      instance, the directory's row for its host names an instance that a gone entry of another host
+      binds, and the listing shows that instance. The first record refuses the row as another
+      host's, and the row holds the detach of the listed instance. Read the `instance` of that
+      host's report under `{report_viewer}`. Where it states the row's instance, the loop binds the
+      entry on its next survey and the alarm ends. Where it states another instance, the loop
+      detaches the listed instance as the gone entry's, and the alarm reads `RowMismatch` until the
+      row is corrected. Where the report states no instance or the host does not report, both
+      refusals stand: read on the control plane under `{ec2_read_role}` which machine is the host.
+      The acts that end that state, a restart of the host's agent on a build whose report states
+      its instance, and the row's correction with its restart: `TBD - BLOCKS EXECUTION`; escalate
+      to `{escalation_owner}` with the record, the row, the listing and the report. No loop step
       ends an attach whose end is refused for the first or the second cause, or an attach whose pair
       carries another key that is not spent, while the record stands so, and no operator act frees it on
       this tree; escalate to `{escalation_owner}` with the record, the directory rows of the record's
