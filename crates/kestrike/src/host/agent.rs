@@ -661,10 +661,17 @@ impl Agent {
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
+                let mut own = Self::own_entry(status)?;
+                if own.waiting_takeover() {
+                    let received = self.statuses.iter().find(|kept| kept.status == *status);
+                    let waited = received.map(|kept| now.saturating_sub(kept.published_after));
+                    let age = own.recovery.age_us.zip(waited);
+                    own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
+                }
                 let entry = VolumeEntry {
                     phase: Some(status.phase),
                     ended: status.ended,
-                    ..Self::own_entry(status)?
+                    ..own
                 };
                 entry.encode().is_ok().then_some(entry)
             })
