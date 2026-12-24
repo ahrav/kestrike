@@ -2883,6 +2883,8 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
         .map(|name| format!("{}  {name}\n", digest[name]))
         .collect();
     assert_eq!(lane.read("native-archives.txt"), listing);
+    let rows: String = expected.iter().map(|row| format!("{row}\n")).collect();
+    assert_eq!(lane.read("native-archive-rows.txt"), rows);
     let configured = "#define SPDK_CONFIG_ARCH stub\n#define RTE_MACHINE stub\n";
     assert_eq!(lane.read("native-configure.txt"), configured);
     let configure = hexdigest(configured.as_bytes());
@@ -2892,6 +2894,71 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
     let lines = step.stdout.lines();
     let configures = lines.filter(|line| line.starts_with("Configure: ")).count();
     assert_eq!(configures, 1, "{}", step.stdout);
+}
+
+#[test]
+fn measure_replaces_a_link_at_the_rows_name_and_keeps_the_bytes_of_its_target() {
+    use std::os::unix::fs::MetadataExt;
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &[ARCHIVES[0], ARCHIVES[1], "libisal.a"]);
+    let script = top().join(INSTALL);
+    let (rows, kept) = (lane.path("native-archive-rows.txt"), lane.path("kept.txt"));
+    for hard in [false, true] {
+        written(&kept, "kept\n");
+        if hard {
+            fs::hard_link(&kept, &rows).unwrap_or_else(|error| panic!("{error}"));
+        } else {
+            linked(&kept, &rows);
+        }
+        let printed = lineage_of(&lane, &install, &script);
+        assert_eq!(read(&kept), "kept\n", "hard link: {hard}");
+        let status = fs::symlink_metadata(&rows).unwrap_or_else(|error| panic!("{error}"));
+        assert!(status.file_type().is_file(), "hard link: {hard}");
+        assert_eq!(status.nlink(), 1, "hard link: {hard}");
+        let recorded = read(&rows);
+        assert!(recorded.starts_with("Archive: "), "{recorded}");
+        assert!(printed.ends_with(&recorded), "{printed}");
+        let mut names: Vec<_> = entries(lane.dir())
+            .into_iter()
+            .filter(|name| name.to_string_lossy().starts_with("native-archive-rows."))
+            .collect();
+        names.sort();
+        assert_eq!(names, [OsString::from("native-archive-rows.txt")]);
+        fs::remove_file(&rows).unwrap_or_else(|error| panic!("{error}"));
+        fs::remove_file(&kept).unwrap_or_else(|error| panic!("{error}"));
+    }
+}
+
+/// `measure` writes each `Archive` row it prints to `native-archive-rows.txt`, in the printed order.
+/// Each row ends with a line feed. A rebuilt `libisal.a` changes the file's SHA-256, and
+/// `native-archives.txt`, which lists the `libspdk_` and `librte_` archives, keeps its bytes.
+#[test]
+fn a_rebuilt_isa_l_archive_changes_the_digest_of_the_archive_rows_measure_records() {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &[ARCHIVES[0], ARCHIVES[1], "libisal.a"]);
+    let script = top().join(INSTALL);
+    let lib = install.join("lib");
+    let recorded = |row: &str| {
+        let printed = lineage_of(&lane, &install, &script);
+        let rows: String = ["libisal.a", ARCHIVES[1], ARCHIVES[0]]
+            .iter()
+            .map(|name| {
+                let sum = hexdigest(&bytes(&lib.join(name)));
+                format!("Archive: {sum}  {name}\n")
+            })
+            .collect();
+        assert_eq!(lane.read("native-archive-rows.txt"), rows, "{row}");
+        assert!(printed.ends_with(&rows), "{row}: {printed}");
+        let listing = hexdigest(&bytes(&lane.path("native-archives.txt")));
+        (hexdigest(rows.as_bytes()), listing)
+    };
+    let (rows, listing) = recorded("as built");
+    rebuilt(&lane, &lib.join("libisal.a"));
+    let (changed, kept) = recorded("a rebuilt libisal.a");
+    assert_ne!(changed, rows, "the rebuilt libisal.a hashes as the first");
+    assert_eq!(kept, listing, "native-archives.txt lists libisal.a");
 }
 
 /// `measure` prints `Build inputs:` with the SHA-256 of the file's bytes where each configure

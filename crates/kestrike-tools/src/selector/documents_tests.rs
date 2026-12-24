@@ -420,12 +420,12 @@ fn a_catalog_operand_spelled_with_a_trailing_separator_is_refused_as_no_director
 
 #[test]
 fn a_catalog_operand_that_is_a_fifo_is_refused_as_no_regular_file_inside_ten_seconds() {
-    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    use crate::control_text::roots_tests::fifo;
 
     let scratch = Scratch::new("selector-documents");
     let made = copied(&scratch);
     let pipe = scratch.0.join("pipe.json");
-    mknodat(CWD, &pipe, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
+    fifo(&pipe);
     let operand = pipe.to_str().expect("UTF-8").to_owned();
     let words = format!("select-tests: unreadable input {operand}: not a regular file\n");
     let (sender, receiver) = std::sync::mpsc::channel();

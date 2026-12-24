@@ -927,10 +927,19 @@ fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_lose
             outstanding.is_some(),
             "unwinds at {unwinds_at:?}: the accepted preempt's token is recorded"
         );
+        assert!(
+            !dev.table.recorded_loss(),
+            "premise: unwinds at {unwinds_at:?}: the table recorded no loss"
+        );
+        let readiness = dev.readiness();
         assert_eq!(
-            (dev.is_lost(), dev.readiness() == ready),
-            (unwinds_at.is_some(), unwinds_at.is_none()),
-            "unwinds at {unwinds_at:?}: the query that unwound leaves the volume lost and its readiness withdrawn"
+            (readiness, dev.is_lost()),
+            if unwinds_at.is_some() {
+                (crate::storage::readiness::State::Withheld, true)
+            } else {
+                (ready, false)
+            },
+            "unwinds at {unwinds_at:?}: the query that unwound withdraws the readiness ahead of any later read, and leaves the volume lost"
         );
         time.set(1_100);
         let again = catch_unwind(AssertUnwindSafe(|| poll_and_reclaim(&mut dev, &record)));
