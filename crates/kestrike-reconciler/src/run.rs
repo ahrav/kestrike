@@ -253,6 +253,7 @@ where
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
     cli::report(format_args!("{}", service.times()));
+    let mut unread = status::Unread::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -289,9 +290,11 @@ where
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
         };
-        let context = status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us);
         let status = tick.survey.status();
-        let document = status::document(status, &context);
+        let runs = unread.count(status);
+        let context =
+            status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us, runs);
+        let document = status::document(status, &tick.part, &context);
         let alarm = context.alarm;
         match status::publish(state, &document, sealed.as_deref().ok()) {
             Ok(()) => {

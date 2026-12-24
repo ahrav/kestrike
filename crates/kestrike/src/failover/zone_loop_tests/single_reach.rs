@@ -109,15 +109,10 @@ fn records(survey: &Survey, number: u32) -> &ShardRecords {
     view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
 }
 
-const AHEAD_OF_NEIGHBOR: usize = 5;
-
 fn tick_with_neighbor_unread(cell: &mut Cell) -> Survey {
-    for _ in 0..AHEAD_OF_NEIGHBOR {
-        cell.store().schedule(Arm::Pass);
-    }
-    cell.store().schedule(Arm::Unavailable);
+    cell.faults.borrow_mut().unread = Some(Key::Shard(id(2)));
     let survey = cell.tick().0;
-    cell.store().0.borrow_mut().unschedule();
+    cell.faults.borrow_mut().unread = None;
     let zone = survey.observation().zone.as_ref().unwrap();
     let read: Vec<bool> = (zone.shards.iter())
         .map(|view| view.records.is_ok())
@@ -1746,12 +1741,9 @@ fn the_start_order_counts_an_owners_shared_shards_alone_in_a_zone_of_mixed_reach
 }
 
 fn tick_with_shard_2_unread(cell: &mut Cell) -> Tick {
-    use crate::storage::store::sim::Arm;
-    for _ in 0..4 {
-        cell.fixture.store.schedule(Arm::Pass);
-    }
-    cell.fixture.store.schedule(Arm::Unavailable);
+    cell.faults.borrow_mut().unread = Some(Key::Shard(id(2)));
     let tick = super::slot_host::part_tick(cell);
+    cell.faults.borrow_mut().unread = None;
     let neighbor = super::survey::state_of(tick.survey.plan(), 2).0;
     assert!(
         matches!(neighbor, ShardState::Unobserved(_)),

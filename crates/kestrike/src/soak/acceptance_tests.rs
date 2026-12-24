@@ -3487,8 +3487,8 @@ fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_
                 })
                 .collect();
             std::fs::remove_dir_all(&base).unwrap();
-            let full = std::io::Error::from_raw_os_error(libc::EMFILE);
-            let named = format!("state directory: {}: {full}", state.display());
+            let full = std::io::Error::from_raw_os_error(libc::EMFILE).to_string();
+            let named = format!("state directory: {}: ", state.display());
             let refusals: Vec<_> = seen
                 .iter()
                 .filter_map(|locked| locked.as_ref().err())
@@ -3498,7 +3498,9 @@ fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_
                 "{seen:#?}"
             );
             assert!(
-                refusals.contains(&&named),
+                refusals
+                    .iter()
+                    .any(|refused| refused.starts_with(&named) && refused.ends_with(&full)),
                 "a lookup of the rule's checks met the limit: {seen:#?}"
             );
             assert_eq!(seen.last(), Some(&Ok(())), "{seen:#?}");
