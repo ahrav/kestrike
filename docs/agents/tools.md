@@ -1545,15 +1545,22 @@ The runner reads `--output` and the jar that `--jar` or `TLA_TOOLS_JAR` names in
 form, with empty and `.` components dropped, so a trailing slash or a `.` component names what the
 other components name. It creates the `--output` directory with
 mode 0700 and, where its parent is missing, makes each missing parent in turn and creates it
-again; each failure names the path whose step failed. With no `--output`, it makes the evidence
+again; each failure names the path whose step failed. A parent whose name stands as another entry
+than a directory ends the run with `File exists`, a parent whose status read fails ends it with
+that read's error, and a missing parent that ends in `..` ends it with `No such file or
+directory` and nothing made. With no `--output`, it makes the evidence
 directory under the first parent that takes one, of `TMPDIR`, `TEMP` and `TMP` where set to one
 byte or more, then `/tmp`, `/var/tmp`, `/usr/tmp` and the working directory. It keeps a parent
 spelled `.` as written and reads every other parent by its text: a relative parent is joined to
 the working directory where that directory can be read, empty and `.` components are dropped, and
-each `..` is removed with the component before it, so `absent/../made` names `made`. A parent
+each `..` is removed with the component before it, so `absent/../made` names `made`. A `..` with
+no component before it is dropped behind the root and stays in a relative parent that the runner
+could not join to the working directory. A parent
 that refuses the directory's creation passes
 the search to the next; a failed draw of random bytes for the name, and a parent where each of
-10,000 drawn names is taken, end the run at that parent. `quint-check` makes its `--output`
+10,000 drawn names is taken, end the run at that parent. Where every parent refuses, the run
+ends with `No usable temporary directory found in [<parents>]`, the parents in the order asked.
+`quint-check` makes its `--output`
 directory, with the default mode, and its evidence directory under these parents through the same
 functions of `crates/kestrike-tools/src/tla_check/command.rs`. A jar whose lookup fails with `ENOENT`,
 `ENOTDIR`, `EBADF` or `ELOOP`, a jar path that holds a NUL byte, and a jar path that names no
@@ -1594,8 +1601,10 @@ writes the error of each variant other than `Interrupted` and `Stream` behind `t
 standard error and exits 1. Its variants:
 
 - `Io`: a system error whose text names its subject, written as the error's own text; class `OSError`.
-- `IoAt`: a system error of an open, read, write, close or start at a path, written `<path>: <error>`;
-  class `OSError`.
+  The search that every scratch parent refused ends as `Io`.
+- `IoAt`: a system error of an open, read, write, close, start or directory creation at a path,
+  written `<path>: <error>`; class `OSError`. A scratch parent whose drawn names are all taken is
+  `IoAt` at that parent.
 - `Step`: a system error of a step on a Java child (`the pipe of <output>`, `the reader of <output>`,
   `the read of <output>`, `the wait for <output>`, `the wait for java`, `the end of java`), or of
   the draw of random bytes for a temporary evidence name (`the draw of a temporary name`), written
@@ -1618,7 +1627,9 @@ standard error and exits 1. Its variants:
 
 `run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
 and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
-`stream::catch_file_size_signal` state. It blocks the three signals in the calling thread alone
+`stream::catch_file_size_signal` state. A signal of the three that the process inherited as
+ignored stays ignored, and its record stays empty. A signal keeps one recording action however
+often `run` is called in the process. `run` blocks the three signals in the calling thread alone
 while the handlers register, so its caller calls it before it starts another thread. The record
 keeps the first signal after `run` returns, and a later `run` in the same process ends at that
 signal.
