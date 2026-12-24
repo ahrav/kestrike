@@ -29,7 +29,7 @@ The workload file's member `composition` chooses the full-volume plan. Each of i
 
 - `retired_units`, T: the retired allowance of the volume's watermarks, in units of 4,096 bytes. Fills are refused with pressure while the retired objects not yet returned hold T units or more, and maintenance takes a victim only where its whole charge fits within T. The figure is 531: (`concurrency` + 1) × Cmax, with Cmax the 59 units of the largest class. The plan keeps one free slot and sets the low mark to the reserve plus `concurrency` × Cmax plus T: 1 + 472 + 531 = 1,004 units.
 - `invalidate_share` and `replace_share`: of the open tape's rows that are no miss, the share that invalidates a loaded key and the share that replaces one. A replace is a fill of the key at a version above every earlier version of that key on the tape. Both figures are 0.01. No record of the service states a rate of invalidations or of replaces, so both are working values that the seal's pilots fix.
-- `attach_budget_bytes`: the budget each attach of a tenure is charged against, 536,870,912 bytes (2^29). The figure comes from the clean stop, which charges the warm envelope of the full checkpoint ahead of the restart: 396,728,094 bytes at this population, 978,469 rows in 23,867 checkpoint units, over the cell's dry driver. The 2^28 bytes of a workload file without the member refuse that charge, and they refuse the input check's dry charge of 281,265,187 bytes as well.
+- `attach_budget_bytes`: the budget each attach of a tenure is charged against, 536,870,912 bytes (2^29). The figure comes from the clean stop, which charges the warm envelope of the full checkpoint ahead of the restart: 396,732,238 bytes at this population, 978,469 rows in 23,867 checkpoint units, over the cell's dry driver. The 2^28 bytes of a workload file without the member refuse that charge, and they refuse the input check's dry charge of 281,267,299 bytes as well.
 
 ## Rows
 
@@ -39,7 +39,7 @@ The workload file's member `composition` chooses the full-volume plan. Each of i
 - Load: a fill that ends refused is written as a row and started again behind the next maintenance call, until it ends otherwise or the run's limit or the limit of the samples file cuts the run. `fill-throughput` is the acknowledged fill bytes a second over the phase, so it counts a load whose refused fills are retried.
 - Steady: a get of a loaded key that was evicted or invalidated ahead of it misses and is answered by a fill, like a get of a key outside the population. The hit-latency rows are quantiles over the hits, and `fill-latency-p99` over the acknowledged fills. Invalidate and replace rows count for no row.
 - Saturation: the closed loop mixes in the fills that answer gets of evicted and invalidated keys. `hit-throughput` is the verified hit bytes a second of that phase.
-- Restart: `first-recovered-hit` as `value-rules.md` states it. The judge takes the span's acknowledged fills as the restart's own writes, and no acknowledged replace. A warm tenure refuses every replace, so a replace is acknowledged in the span only behind a cold open, and a later hit of its key then reads as a recovered hit.
+- Restart: `first-recovered-hit` as `value-rules.md` states it. The judge takes each acknowledged fill and each acknowledged replace that ends inside the span as the restart's own write, so a hit that ends later than such a write of its key is no recovered hit. A warm tenure refuses every replace, so a replace is acknowledged in the span only behind a cold open.
 - Refill: a fill that ends refused stays a sample and is not started again. The judge prints `refill-time` only where the phase holds one acknowledged fill of every key of the population, so a refill in which a fill stays refused prints no line, and that run gives the row no value.
 
 Under its member `composition` the run record holds, for each phase: `refused`, the refusals by the refusing call and its error; `history`, one count of the fills, replaces and invalidations that a warm tenure refuses for its history, which `refused` leaves out; `outcomes`, the rows ended by word and outcome; `evicted`, the evictions; and the maintenance calls with their summed time. A replace starts as a fill, so in steady and restart a cause under `refused` counts the fills and the replaces that met it together.
@@ -64,9 +64,11 @@ A candidate run of `workload-ebs-full.json` is judged with `targets-ebs-full.jso
 
 ## The seal
 
-- Pilots: runs of `workload-ebs-full.json` at the start commit, of the class `noise`, which carry no seal. They read the maintenance share of the owner thread's time: for each phase, the maintenance microseconds over the phase's elapsed microseconds, `maintain_us` over `elapsed_us` of the run record's `composition`.
+- Pilots: runs of `workload-ebs-full.json` at the start commit, of the class `noise`, which carry no seal. They read the maintenance share of the owner thread's time: for each phase, the maintenance microseconds over the phase's elapsed microseconds, `maintain_us` over `elapsed_us` of the run record's `composition`. They also count the runs whose refill holds a fill that ended refused, each a run that gives `refill-time` no value.
 - The pilots fix T and the two shares once, ahead of the first `baseline` run. A maintenance share above a quarter reopens them: T and the shares are chosen again and the pilots run again, ahead of the seal.
-- The seal is made of `workload-ebs-full.json` at its post-pilot bytes, which hold the fixed T and shares and, under `inputs`, the digest of this file as it then stands.
+- `refill-time` stays among the nine rows until the seal, which decides on the row from the pilots' count of such runs.
+- One change lands the workload file's post-pilot bytes, which hold the fixed T and shares and, under `inputs`, the digest of this file as it then stands, together with `targets-ebs-full.json` holding no row: `{"kind": "ebs", "targets": []}`. Until that change lands, this directory holds no `targets-ebs-full.json`.
+- The seal is made of the workload file at those bytes with that targets file of no row, as the first seal of the kind `nvme` was made.
 - Under the seal, 5 `baseline` runs and 10 `noise` runs follow, as `value-rules.md` orders them.
-- One change lands the workload file's post-pilot bytes together with `targets-ebs-full.json`. Until it lands, this directory holds no `targets-ebs-full.json`.
-- No candidate run of this workload starts or counts before that change lands.
+- The rows enter the seal by one append behind those runs. Until the append `targets-ebs-full.json` holds no row.
+- No candidate run of this workload starts ahead of the append, and none counts toward a row ahead of it.
