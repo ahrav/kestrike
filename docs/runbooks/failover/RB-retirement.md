@@ -199,7 +199,7 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   - A restart or fresh acquisition that parked with `entries.recovery.next` `flip` sets no withdrawal label: its
     cause is `entries.recovery.check`. For a restart (`fn disposition` in `failover/restart.rs`): `volume` (a
     volume-record trigger), `exhausted` (the session counters), `local` (a retained refusal, which asks again on
-    every restart), and `not-holding` or `not-sole` on an observed Report. The entry of a parked restart or fresh
+    every restart that reads its marker), and `not-holding` or `not-sole` on an observed Report. The entry of a parked restart or fresh
     acquisition carries the check and reads `entries.registrants` null: the serving authority alone sets that
     label, and a refused sequence builds none. So the entry does not say which reading of the Report refused, and
     does not tell `excess` after a failed takeover, the false sign above, from a foreign holder or registrant.
@@ -246,18 +246,20 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
       outage, an unknown outcome, a failed version condition or a write that was not sent) and `named` (the
       confirming reread found the shard record naming a checkpoint). Each reads `next` `flip`, which selects
       this branch: the same check with another `next` retained nothing. A `confirm` with store class `codec`
-      is a reread that did not decode: its marker stands as the others' do, and the next start's role read
-      refuses the shard record ahead of it (`role` in `host/recover.rs`), so no start reads the marker until
-      the record decodes.
+      comes from a reread that did not decode or from a confirming write of a record this build cannot encode,
+      and the entry does not say which. Its marker stands as the others' do. While the shard record does not
+      decode, each start's role read refuses it and selects no sequence; a record that decodes and that this
+      build cannot encode parks the restart as `PastLimit` ahead of its local-record step
+      ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). Neither start reads the
+      marker.
       `entries.recovery.store` names a store error's class. The run writes no marker ahead of such a refusal,
       and the marker stands from its rename: a process that ended inside its first acquisition ahead of that
       rename, at the fencing boundary or behind it, left none, and its next start is a restart that reads the
       local record. A process that ended behind the rename and ahead of the run's return left the marker and
-      published no refusal. Its next start reads the retained refusal where it finds the local record, as the
-      paragraph below states. Where the marker's first write failed behind its rename, its second write failed
-      too and the local record was removed ahead of the process's end, the next start is a restart that finds
-      no local record and refuses `local` with `next` `stop` (`Local::Absent`): nobody published a refusal,
-      and that entry requests nothing.
+      published no refusal. Its next start reads the retained refusal as the paragraph below states: a fresh
+      rerun at `E = 0` at its marker read, and a restart where it finds the local record. Where the retention
+      failed and unlinked the local record ahead of the process's end, a restart finds no local record and
+      refuses `Local::Absent` with no flip: nobody published a refusal, and that restart requests none.
     - `retention` with `next` `flip` wraps a refusal whose retention marker could not be written. With store
       class `unknown` it wraps `bump`: the bump's outcome is unknown. With another store class or none it
       wraps `write`, `confirm` or `named`, behind an acknowledged bump, and the record holds `E = 1`. Neither
@@ -268,7 +270,7 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
       behind the failed one, of the state directory and of the marker's read, finds the marker standing. A
       `retention` entry beside such a marker therefore shows a second write that failed as well, or that check
       failing with no second write made, and the marker stays in place, where
-      the next fresh start reads it as a retained refusal (`persist` with `next` `flip`). The entry does not say which, and reading the owner host's state
+      a fresh start that reads it refuses as a retained refusal (`persist` with `next` `flip`). The entry does not say which, and reading the owner host's state
       directory is `TBD - BLOCKS EXECUTION`. The failed write removes the host's local record, by an unlink
       and a sync of the directory: the record remains only where the unlink itself failed, and a failure at the
       directory's open or sync follows the unlink. A request that wraps `bump` names the tenure the bump read
@@ -280,9 +282,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 
     A retained refusal is a marker file `authority-refused-<hex>` in the owner host's own state directory
     (`REFUSAL_PREFIX` in `crates/kestrike/src/bind/authority.rs`), bound to the instance, the volume, the
-    attachment and the key incarnation. It stops every later start of that attachment: a fresh start at `E = 0`
-    reads `persist` with `next` `flip`, and a restart at `E > 0` reads `local` with `next` `flip`
-    (`Local::Retained`). A takeover by that host reads `local` with `next` `stop` and carries no retirement
+    attachment and the key incarnation. It stops every later start of that attachment that reads it: a fresh
+    start at `E = 0` reads the marker ahead of its local record and refuses `persist` with `next` `flip`, and a
+    restart at `E > 0` reads its local record first and, where that record stands, refuses `local` with `next`
+    `flip` (`Local::Retained`). A start whose role read is refused, and a restart that finds no local record,
+    read no marker. A takeover by that host reads `local` with `next` `stop` and carries no retirement
     request, and the standby goes on waiting ([RB-blocker](RB-blocker.md#a-stopped-takeover)). No run removes a marker, and the code reads every
     marker the same way, whichever run wrote it: a marker that an earlier build left at the fencing boundary,
     behind a process that ended with no refusal, reads as a retained refusal too. A `persist` entry is
@@ -457,8 +461,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   a request the first decision does not hold.
   For a fresh acquisition's request (step 2):
   - A retained refusal (`bump` with `unknown`, `write`, `confirm`, `named`, a `persist` shown retained,
-    and a restart's `local` with `next` `flip`) asks again on every start that reaches its local-record step
-    (a `confirm` whose reread did not decode stops each start ahead of it, at the role read: step 2), and no
+    and a restart's `local` with `next` `flip`) asks again on every start that reads its marker (step 2 states
+    which starts do), and no
     operator act clears its marker:
     never remove, rename or edit an `authority-refused-*` file. Exit A cannot end it. By default the request
     stands and the operator escalates to `{escalation_owner}`. Exit B is the one exit that serves it. Taken on a
@@ -521,19 +525,22 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     with `next` `flip`, a retained refusal, which the first case of this list rules. Once the bump commits the
     next start is a restart, and it comes with no operator act: the parked process reads the restart role at
     its next role read and ends as a rerun (`wait` in `host/serve.rs`). Where it wraps `write`, `confirm` or
-    `named`, the record holds `E = 1` and the next start is a restart as well. The refusal removes the local
+    `named`, the record holds `E = 1` and the next start is a restart as well, once a role read decodes the
+    shard record: while the record does not decode, as behind a `confirm` whose reread did not decode, each
+    start stops at its role read (step 2). The refusal removes the local
     record
     when its marker write fails (`retain_refusal` in `bind/authority.rs`); where that removal succeeded, the
     restart finds no local record, refuses `Local::Absent` and asks for nothing, so exit A's restart would end
     the request and recover nothing. A removal that fails at the
     directory's open or sync follows its unlink, and the restart refuses `Local::Absent` as well. Where it
     failed at the unlink, the local record remains: the restart loads it, refuses `local` with `next` `flip`
-    where the marker landed (`local` in `bind/authority.rs`), which the first case of this list rules, and
-    otherwise goes on. Where the shard record names a checkpoint the volume's layout cannot hold, as behind a
-    `retention` that wraps such a `named`, the restart parks as `named` with no flip ahead of its Report #1
-    and of its bump (`completable` in `failover/restart.rs`), and the request that names `E = 1` stands. In
-    every other case it judges the reservation at its Report #1. A request that names `E = 1` is stale only
-    once such a restart commits its bump. The
+    where it reads the marker that landed (`local` in `bind/authority.rs`), which the first case of this list
+    rules, and otherwise goes on. Where the shard record names a checkpoint the volume's layout cannot hold, as
+    behind a `retention` that wraps such a `named`, the restart parks as `named` ahead of its first device
+    command and of its bump (`completable` in `failover/restart.rs`): it requests nothing and leaves the
+    record at `E = 1`. Otherwise it goes on to its device steps and, where they pass, judges the reservation
+    at its Report #1. A request that names `E = 1` is admitted while the shard record holds that tenure, which
+    ends where such a restart's bump commits. The
     entry does not say which, and reading the owner host's state directory is `TBD - BLOCKS EXECUTION`. A
     `retention` that wraps `bump` is
     no ground for exit B either: it shows a store write of unknown outcome and a failed marker write, and

@@ -343,17 +343,19 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
 - **Effect:** READ-ONLY
 - **Precondition:** step 2's record.
 - **Target proof:** the record's shard is the shard of step 1.
-- **Action:** a coverage fence brings no unknown write to this step. The fencing loop settles a coverage-page
-  write of unknown outcome itself, by the read of its next round, and a page that stays unresolved reads `check`
-  `coverage` of a restart or a takeover, or `check` `unresolved-page` of a fresh acquisition, with no store
-  class, which
+- **Action:** a coverage fence brings no unknown write to this step. The fencing loop takes a coverage-page
+  write of unknown outcome into its next round, which reads the page and writes it again under that read, up
+  to its bound of rounds; only an acknowledged write fences a page. A page that stays unfenced behind the last
+  round reads `check` `coverage` of a restart, a takeover or a single-reach sequence, or `check`
+  `unresolved-page` of a shared-reach fresh acquisition, with no store class, which
   [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal) rules. An entry that reads `check` `coverage` or
   `fence` with a store class reads another class than `unknown`, and step 1's Deviation sends it to the store
   hold. For a fresh acquisition's confirm (`check` `confirm`), compare nothing with the write: the unknown
   request followed the sequence's acknowledged bump and leaves the shard record's `(g, owner, E)` as that bump
   left it. Read whom step 2's record names owner:
-  - the writer, at the attempt that bump acknowledged: record it and go to step 4's first branch. The rerun
-    bumps from the next `E` and fences the pages (NoEpochReuse;
+  - the writer, on the same generation and active volume, at the attempt that bump acknowledged or a later
+    one: record it and go to step 4's first branch. A later attempt is a restart's own bump and shows nothing
+    of the confirm. A rerun that reaches its bump takes the next `E` and fences the pages behind it (NoEpochReuse;
     [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal));
   - the writer's former standby, at a later `E`: a standby the record named on another host took the shard
     over. Go to step 4's branch for the former standby;
@@ -389,7 +391,8 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   (RetainedRefusal in `failover/fresh.rs`). A confirm that followed the acknowledged bump and
   returned unknown refuses under its own check, retains nothing, carries no retirement request and ends the
   incarnation `Rerun::Unactivated` (`host/exit.rs`), so do not open RB-retirement on it:
-  read the record's owner as the opening of this Action states, and where it names this host at the bumped `E` go to
+  read the record's owner as the opening of this Action states, and where it names this host at the bumped `E`
+  or a later one go to
   step 4's first branch. An unknown enrollment write
   (`check` `enroll-write`) leaves the shard record at `E = 0`; read the volume record (`volume#<volume id>`) for
   this host's enrollment, and the host runs its fresh acquisition again. Its confirm and fence follow the bump
