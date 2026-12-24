@@ -244,6 +244,36 @@ fn a_qemu_attempt_that_ends_at_its_inputs_holds_no_record_or_guest_output_of_an_
     }
 }
 
+fn unrun(reason: &str) {
+    assert!(
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+    );
+    eprintln!("not run: {reason}");
+}
+
+#[test]
+fn a_qemu_attempt_ends_at_an_old_guest_output_that_mountpoint_answers_for() {
+    let lane = Lane::new();
+    seeded(&lane, "evidence/guest/earlier");
+    executable(
+        &lane.bin().join("mountpoint"),
+        "#!/usr/bin/env bash\nexit 0\n",
+    );
+    let step = lane.run(qemu(&lane, "bash", &[SCRIPT, "qemu"]));
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let guest = lane.path("evidence/guest");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!(
+            "the old guest output is a mount point: {}\n",
+            guest.display()
+        ),
+        "{step:?}"
+    );
+    assert_eq!(lane.read("evidence/guest/earlier"), EARLIER, "{step:?}");
+}
+
 #[test]
 fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output() {
     let unshared = ["--user", "--map-root-user", "--mount"];
@@ -254,7 +284,9 @@ fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output(
         &[&unshared[..], &["true"]].concat(),
     ));
     if made.code != Some(0) {
-        eprintln!("not run: `unshare` makes no user and mount namespace here: {made:?}");
+        unrun(&format!(
+            "`unshare` makes no user and mount namespace here: {made:?}"
+        ));
         return;
     }
     let script = "mount -t tmpfs tmpfs \"$HELD\" || { echo 'no mount'; exit 0; }\n\
@@ -292,7 +324,7 @@ fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output(
         command.env("HELD", lane.path(held));
         let step = lane.run(command);
         if step.stdout == "no mount\n" {
-            eprintln!("not run: no tmpfs mounts in the namespace here: {step:?}");
+            unrun(&format!("no tmpfs mounts in the namespace here: {step:?}"));
             return;
         }
         assert_eq!(step.stdout, "kept 1\n", "{held} {answer:?}: {step:?}");
