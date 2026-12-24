@@ -4007,20 +4007,25 @@ fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_
 
 /// The files of the driver's tree in which a patch of `directory` adds a line that opens with
 /// `definition`, one entry for each such line: the path behind the last `+++ b/` header above it.
+/// A patch is an entry whose name ends in `.patch` and opens with no dot, the rule by which
+/// `commit_patches` of the build script and the tool `native-install` take the patch set; the
+/// install applies no other entry. The scan reads bytes, so a patch that holds bytes that are no
+/// UTF-8 is read as any other.
 fn defining(directory: &Path, definition: &str) -> Vec<String> {
     let mut defined = Vec::new();
     for entry in std::fs::read_dir(directory).unwrap() {
-        let file = entry.unwrap().path();
-        if file.extension() != Some(OsStr::new("patch")) {
+        let name = entry.unwrap().file_name();
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b".") || !bytes.ends_with(b".patch") {
             continue;
         }
-        let patch = std::fs::read_to_string(&file).unwrap();
-        let mut changed = "";
-        for line in patch.lines() {
-            if let Some(path) = line.strip_prefix("+++ b/") {
+        let patch = std::fs::read(directory.join(&name)).unwrap();
+        let mut changed: &[u8] = b"";
+        for line in patch.split(|byte| *byte == b'\n') {
+            if let Some(path) = line.strip_prefix(b"+++ b/") {
                 changed = path;
-            } else if line.starts_with(definition) {
-                defined.push(changed.to_string());
+            } else if line.starts_with(definition.as_bytes()) {
+                defined.push(String::from_utf8_lossy(changed).into_owned());
             }
         }
     }
