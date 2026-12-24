@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crate::exact_child::{self, ExactChild};
 
-use super::fixture::{BDF, Fixture, data_opened, make_fifo, not_run, release, run_body};
+use super::fixture::{BDF, Fixture, data_opened, make_fifo, release, run_body};
 use super::fixture_tests::readable_within;
 use super::held_directory::{CALLS, opened_path};
 use super::lock::{DeviceLock, OwnerLock, overflow_uid};
@@ -67,7 +67,7 @@ fn writer_came(fifo: &Path) -> bool {
 
 /// Whether a watch tells a pin from an open for data on this kernel: a pin of `fifo` that the case takes
 /// under a watch reads no open. A kernel older than the change that stopped a watch's events for `O_PATH`
-/// descriptors queues the event at a pin as well, and a case then ends through [`not_run`] with [`NO_WATCH`]
+/// descriptors queues the event at a pin as well, and a case then fails with [`NO_WATCH`]
 /// behind its other assertions.
 fn watch_tells_a_pin(fifo: &Path) -> bool {
     let pin = || opened_path(fifo, libc::O_PATH | libc::O_NOFOLLOW, 0).is_ok();
@@ -429,7 +429,7 @@ fn a_device_lock_file_reads_mode_0600_as_made() {
 /// FIFO stands while its acquisition runs and reads no open: the kernel queues the watch's event at an open
 /// for reading or for writing, and at no pin since the change that stopped a watch's events for `O_PATH`
 /// descriptors. The case reads that premise by a pin of its own under a watch; where the watch reads the pin,
-/// it holds the poll's reading alone and ends through [`not_run`]. The watch's control: it reads the open of
+/// it holds the poll's reading alone and fails with that premise's line. The watch's control: it reads the open of
 /// each writer the case opens.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
@@ -484,9 +484,7 @@ fn fifo_refused_with_no_open_for_data() {
         "([the device lock, the owner lock] refused, a watch read an open of each FIFO, \
          a writer came to and left each FIFO)"
     );
-    if tells != [true; 2] {
-        not_run(NO_WATCH);
-    }
+    assert_eq!(tells, [true; 2], "{NO_WATCH}");
 }
 
 /// What one lock's acquisitions did over entries that took its name between the pin and the create.
@@ -625,9 +623,7 @@ fn entry_made_ahead_of_the_create_judged() {
          is judged as one that stood; where `hung_up` reads true, \
          a writer came to and left the FIFO behind it"
     );
-    if !tells {
-        not_run(NO_WATCH);
-    }
+    assert!(tells, "{NO_WATCH}");
 }
 
 /// What one acquisition did where a FIFO took the lock's name between the type's read and the open.
@@ -657,7 +653,7 @@ struct Reopened {
 /// opens on the FIFO under a watch reads as an open and, once dropped, as a hang-up. The owner lock's last
 /// lookup pins the entry at its name, by then the FIFO, so the watch's reading rests on the premise the other
 /// FIFO cases read by a pin of their own: where the watch reads that pin, the case holds the hang-up and the
-/// locks' answers alone and ends through [`not_run`].
+/// locks' answers alone and fails with that premise's line.
 #[test]
 fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
     let fixture = Fixture::new(4096);
@@ -729,9 +725,7 @@ fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
         "for the device lock and for the owner lock: \
          an acquisition opened the FIFO that took the lock's name behind the type's read"
     );
-    if !tells {
-        not_run(NO_WATCH);
-    }
+    assert!(tells, "{NO_WATCH}");
 }
 
 #[test]
