@@ -1144,6 +1144,9 @@ impl<'p> FetchCore<'p> {
             return;
         };
         let status = Status::from_wire(header.status).unwrap_or(Status::InvalidRequest);
+        if status == Status::RequestPressure {
+            requests.mark_refused(session.peer, header.request);
+        }
         self.finish(requests, id, status, Decider::Owner);
     }
 
@@ -1454,6 +1457,7 @@ impl<'p> FetchCore<'p> {
                 self.finish(requests, id, status, Decider::Session);
             }
         }
+        requests.forget_refused();
     }
 
     /// Ends every undecided request with `Cancelled` and queues its CANCEL `Cancelled`; a decided request keeps its outcome and any CANCEL it queued.

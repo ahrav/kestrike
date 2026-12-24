@@ -2,8 +2,10 @@
 
 use crate::net::adapters::{FRAGMENT, upload};
 use crate::net::client::ClientConfig;
+use crate::net::datagram::PeerId;
 use crate::net::fetch::{Decider, Outcome};
 use crate::net::frame::Status;
+use crate::net::link::Faults;
 use crate::net::owner::{OwnerConfig, OwnerError};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use crate::net::parked::{PLANT, Plant};
@@ -815,6 +817,95 @@ fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() 
             ),
             (Some(Outcome::Complete), 1000, None, true),
             "under one pacing token in 200 ms the peer's ready GET completes while its stalled GET goes on drawing answers: {answered} counted beside the transfer"
+        );
+    });
+}
+
+/// A lost CANCEL leaves the owner serving a wire slot the reader has released. The reader's next GET reuses that slot and ends with `Pressure(RequestPressure)`; the next seven complete on other slots while the owner still serves the original GET.
+#[test]
+fn a_lost_cancel_costs_the_reader_one_refused_get() {
+    scene(&PRINCIPALS, |mut scene| {
+        let object = payload(1000, 1);
+        publish(&mut scene);
+        drive(&mut scene, 40);
+        drained(&mut scene);
+        let mut disk = Disk {
+            once: true,
+            ..Disk::stopping(&scene, 1)
+        };
+        let get = |scene: &mut Scene<'_, '_>, name: u8| {
+            let now = scene.turn * TURN_US;
+            (scene.clients[1].get(key(name), 0, 1 << 20, now, WAIT_US)).expect("the reader admits")
+        };
+        let slot_of = |scene: &Scene<'_, '_>, id: RequestId| {
+            RequestId::from_wire(scene.clients[1].get_wire(id).expect("a live GET")).slot()
+        };
+        let given_up = get(&mut scene, NAME);
+        let bound = slot_of(&scene, given_up);
+        let mut taken = false;
+        for _ in 0..4_000 {
+            turn(&mut scene, &mut disk);
+            taken |= scene.clients[1].take(given_up).is_some();
+            if taken && disk.resumed {
+                break;
+            }
+        }
+        assert!(
+            taken && !scene.control.held().is_empty(),
+            "premise: the reader took a fragment and the device holds the GET's next read"
+        );
+        let lost = Faults {
+            loss: 100,
+            ..Faults::default()
+        };
+        scene.nets[1].borrow_mut().set_faults(1, lost);
+        scene.clients[1].cancel(given_up);
+        for _ in 0..8 {
+            turn(&mut scene, &mut disk);
+        }
+        assert!(scene.clients[1].retire(given_up));
+        scene.nets[1].borrow_mut().set_faults(1, Faults::default());
+        let serving = |scene: &Scene<'_, '_>| {
+            let census = scene.owner.peer_census(PeerId(1));
+            (census.active, census.draining)
+        };
+        assert_eq!(
+            serving(&scene),
+            (1, 0),
+            "premise: the CANCEL was lost, so the owner still serves the GET"
+        );
+        let mut ends = Vec::new();
+        for _ in 0..8 {
+            let id = get(&mut scene, 1);
+            let slot = slot_of(&scene, id);
+            let mut bytes = Vec::new();
+            for _ in 0..4_000 {
+                turn(&mut scene, &mut disk);
+                while let Some(fragment) = scene.clients[1].take(id) {
+                    bytes.extend_from_slice(fragment.bytes());
+                }
+                if scene.clients[1].outcome(id).is_some() && serving(&scene) == (1, 0) {
+                    break;
+                }
+            }
+            ends.push((slot == bound, scene.clients[1].outcome(id), bytes == object));
+            assert!(scene.clients[1].retire(id));
+        }
+        assert_eq!(
+            serving(&scene),
+            (1, 0),
+            "premise: the owner served the given-up GET through every later one"
+        );
+        let refused = (
+            true,
+            Some(Outcome::Pressure(Status::RequestPressure)),
+            false,
+        );
+        let complete = (false, Some(Outcome::Complete), true);
+        assert_eq!(
+            ends,
+            [&[refused][..], &[complete; 7][..]].concat(),
+            "one GET meets the bound slot, and each later one completes on another slot"
         );
     });
 }
