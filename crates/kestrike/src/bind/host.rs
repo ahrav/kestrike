@@ -648,8 +648,15 @@ impl Host {
     /// piece of at most [`CHUNK`] bytes in file order and retrying a read the
     /// kernel interrupts; `None` when opening or a read fails, after `sink`
     /// has seen every earlier piece.
-    pub(crate) fn stream(path: &Path, mut sink: impl FnMut(&[u8])) -> Option<()> {
-        let mut file = File::open(path).ok()?;
+    pub(crate) fn stream(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(File::open(path).ok()?, sink)
+    }
+
+    pub(crate) fn stream_regular(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(Self::regular(path).ok()?, sink)
+    }
+
+    fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
         let mut buffer = [0u8; CHUNK];
         loop {
             match file.read(&mut buffer) {
@@ -782,6 +789,11 @@ impl Host {
     /// cannot be read.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
+    }
+
+    pub fn shown_instance(&self) -> Option<String> {
+        let entry = self.sys.join("devices/virtual/dmi/id/board_asset_tag");
+        Self::read_within(self.kernel(&entry).ok()?, ID_BYTES)
     }
 
     fn instance_and_boot_by(

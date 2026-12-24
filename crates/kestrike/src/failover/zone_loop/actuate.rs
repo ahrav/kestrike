@@ -238,7 +238,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, peers, pending, unissuable,
+    next_generation, peers, pending, stated, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -282,6 +282,7 @@ pub enum Reason {
     OwnerNotReady,
     /// `record_standby` propagates `RowUnlisted` from `standby_successor` before writing.
     RowUnlisted,
+    RowMismatch,
     /// [`Population::admit`] refused the reservation.
     Population(PopulationRefusal),
     /// The survey holds no accepted report of the host, no directory entry of it, or no records of the shard.
@@ -441,6 +442,7 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
         ReconcileError::Population(refusal) => Verdict::Wait(Reason::Population(refusal)),
         ReconcileError::Held => Verdict::Wait(Reason::Held),
         ReconcileError::RowUnlisted => Verdict::Wait(Reason::RowUnlisted),
+        ReconcileError::RowMismatch => Verdict::Wait(Reason::RowMismatch),
         other => Verdict::Alarm(Reason::Step(other)),
     }
 }
@@ -762,7 +764,7 @@ fn writes(step: &Step) -> bool {
 fn due(view: &ZoneView, (shard, volume): (Shard, VolumeId)) -> bool {
     let listed = view.shards.iter().any(|held| held.shard == shard);
     match records(view, shard) {
-        Some(held) => held.record.active != volume,
+        Some(held) => held.record.active != volume && held.record.storable(),
         None => !listed,
     }
 }
@@ -877,7 +879,8 @@ impl Plan {
         });
         let capped = (self.capped.iter()).map(|&step| (step, Some(Reason::EntryCap)));
         let relisted = (self.relisted.iter()).map(|&step| (step, Some(Reason::Fence)));
-        refused.chain(capped).chain(relisted)
+        let mismatched = (self.mismatched.iter()).map(|&step| (step, Some(Reason::RowMismatch)));
+        refused.chain(capped).chain(relisted).chain(mismatched)
     }
 }
 
@@ -885,7 +888,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped` and an `Alarm(Fence)` for each `Detach` in `Plan::relisted`.
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(Fence)` for each
+    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`), and an
+    /// `Alarm(Fence)` for each owner in `Plan::nominated` whose held `End` reaches or exceeds its fence deadline
+    /// (`ZoneLoop::held_ends`).
     ///
     /// # Errors
     ///
@@ -1051,6 +1057,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(reason) => Verdict::Alarm(reason),
                 None => self.failed(ReconcileError::Conflict),
             };
+            self.count(step, verdict, None, None);
+            lines.push(Outcome {
+                step,
+                verdict,
+                reply: None,
+                reclaim: None,
+                replaced: None,
+            });
+        }
+        let unlisted = survey.plan().unlisted.iter().copied();
+        let mut overdue: Vec<Step> = unlisted
+            .filter(|&step| self.unlisted(&tick, step))
+            .collect();
+        let ended = |step| {
+            let mut done = outcomes.iter().flatten();
+            done.any(|outcome| outcome.step == step && outcome.verdict == Verdict::Advance)
+        };
+        let held = self.held_ends(&tick, &survey.plan().nominated);
+        overdue.extend(held.into_iter().filter(|&step| !ended(step)));
+        for step in overdue {
+            let verdict = Verdict::Alarm(Reason::Fence);
             self.count(step, verdict, None, None);
             lines.push(Outcome {
                 step,
@@ -1802,10 +1829,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Step::End { shard, host } => {
                 budget.writes -= 1;
                 let (verdict, reclaim) = self.end(gate, tick, shard, host);
-                // `ZoneLoop::end` returns both verdicts ahead of its store write, so the tick keeps this write.
                 if matches!(
                     verdict,
-                    Verdict::Wait(Reason::Unlisted) | Verdict::Alarm(Reason::Binding)
+                    Verdict::Wait(Reason::Unlisted)
+                        | Verdict::Alarm(Reason::Binding | Reason::RowMismatch)
                 ) {
                     budget.return_write();
                 }
@@ -1909,10 +1936,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => return (self.failed(error.into()), false),
         }
         let unbound = peers(view.directory.hosts().iter());
+        let stated = stated(&view.hosts);
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,
             listing: Some(listed),
+            stated: &stated,
         };
         let bounds = self.bounds.bounds();
         *writes -= 1;
@@ -1929,6 +1958,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 // BIND-LISTED refuses ahead of every store write of the step, so the tick keeps this write.
                 *writes = writes.saturating_add(1);
                 (self.failed(ReconcileError::RowUnlisted), false)
+            }
+            Err(ReconcileError::RowMismatch) => {
+                *writes = writes.saturating_add(1);
+                (self.failed(ReconcileError::RowMismatch), false)
             }
             Err(error) => (self.failed(error), false),
         }
@@ -1950,7 +1983,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read.into_value(),
             Err(error) => return (self.failed(error.into()), None),
         };
-        let shared = tenure.reach == Reach::Shared;
+        let shared = tenure.reach == Reach::Shared && tenure.storable();
         if Target::of(&tenure) != target || tenure.active != volume || !shared {
             return (Verdict::Wait(Reason::Moved), None);
         }

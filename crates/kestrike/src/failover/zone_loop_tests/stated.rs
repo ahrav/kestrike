@@ -1,0 +1,333 @@
+use super::*;
+
+const MISMATCHED: Option<(Verdict, Option<Reclaim>)> =
+    Some((Verdict::Alarm(Reason::RowMismatch), None));
+
+fn seen_at(at: u64, outcomes: Vec<Outcome>) -> Vec<(u64, Outcome)> {
+    outcomes.into_iter().map(|outcome| (at, outcome)).collect()
+}
+
+#[test]
+fn one_survey_refuses_an_end_and_a_first_record_by_a_fresh_report_and_runs_both_under_none() {
+    let (mut cell, entry, end) = refused_end(Refused::Contradicted, 8);
+    let Step::End {
+        host: candidate, ..
+    } = end
+    else {
+        unreachable!()
+    };
+    let (own, stray) = (instance(candidate.get()), instance(99));
+    cell.tick();
+    let fresh = slot(&cell, 1).unwrap().host;
+    assert_ne!(fresh, candidate);
+    cell.fixture.world.detach(volume(1), own);
+    cell.fixture.stated.insert(candidate.get(), own);
+    let before = cell.volume(1);
+    for _ in 0..3 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        assert_eq!(survey.plan().refused, []);
+        assert_eq!(survey.plan().mismatched, [end]);
+        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(named(&seen_at(at, outcomes), at, end), MISMATCHED);
+    }
+    assert_eq!(cell.volume(1), before);
+    assert_eq!(detaches(&cell), []);
+
+    cell.fixture.stated.remove(&candidate.get());
+    let at = cell.now_us;
+    let (survey, outcomes) = cell.tick();
+    let steps = &survey.plan().steps;
+    let recording = |step: &Step| matches!(step, Step::RecordAttach { host, .. } if *host == fresh);
+    let record = steps.iter().position(recording);
+    let ending = steps.iter().position(|step| *step == end);
+    assert!(record.is_some() && record < ending, "{steps:?}");
+    assert_eq!(survey.plan().mismatched, []);
+    assert_eq!(recorded(&outcomes, 1), [Verdict::Advance]);
+    let ended = Some((Verdict::Advance, Some(Reclaim::Ended)));
+    assert_eq!(named(&seen_at(at, outcomes), at, end), ended);
+    let held = cell.volume(1);
+    let event = held.event(entry.1).unwrap();
+    assert_eq!(
+        (event.kind, event.instance),
+        (EventKind::Ended, Some(stray))
+    );
+}
+
+#[test]
+fn the_owner_s_fresh_report_refuses_the_two_wrong_facts_that_the_listing_cannot_contradict() {
+    for owner_bound in [false, true] {
+        let mut config = config_of(8);
+        config.attach_stuck_us = 120 * S;
+        let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+        let first = cell.shard(1).owner;
+        let peer = (1..=6).rev().map(host).find(|host| *host != first).unwrap();
+        let attached = instance(first.get());
+        plant_volume(&cell, 1, |held| {
+            held.push(EventKind::Attach, peer, ERA).unwrap();
+        });
+        cell.drain(peer);
+        let stray = run_stray(&mut cell);
+        name(&mut cell, first, stray);
+        name(&mut cell, peer, attached);
+        if owner_bound {
+            rebind(&cell, first, Some(stray));
+        }
+        cell.fixture.stated.insert(first.get(), attached);
+        let before = cell.volume(1);
+        let end = Step::End {
+            shard: shard(1),
+            host: peer,
+        };
+        let mut alarms = 0;
+        for _ in 0..40 {
+            let at = cell.now_us;
+            let (survey, outcomes) = cell.tick();
+            assert!(!survey.plan().steps.contains(&end), "{owner_bound} {at}");
+            assert_eq!(recorded(&outcomes, 1), [], "{owner_bound} {at}");
+            let refused = named(&seen_at(at, outcomes), at, end);
+            assert!(
+                refused.is_none() || refused == MISMATCHED,
+                "{owner_bound} {at} {refused:?}"
+            );
+            alarms += usize::from(refused.is_some());
+        }
+        assert!(alarms > 0, "{owner_bound}");
+        assert_eq!(cell.volume(1), before, "{owner_bound}");
+        assert_eq!(detaches(&cell), [], "{owner_bound}");
+        assert_eq!(cell.listed(1), [attached.as_str().to_owned()]);
+        assert_eq!(cell.shard(1).standby, None, "{owner_bound}");
+    }
+}
+
+#[test]
+fn a_mismatch_from_an_earlier_boot_refuses_a_true_row_until_the_host_s_next_report() {
+    let (mut cell, candidate, entry, sighted_us) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let own = instance(candidate.get());
+    let earlier = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), earlier);
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    let before = cell.volume(1);
+    let mut refusals = 0;
+    while cell.now_us - sighted_us < stuck_us + 30 * S {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        assert!(!survey.plan().steps.contains(&end), "{at}");
+        let due = at - sighted_us >= stuck_us;
+        let refused = named(&seen_at(at, outcomes), at, end);
+        assert_eq!(refused, MISMATCHED.filter(|_| due), "{at}");
+        refusals += usize::from(due);
+    }
+    assert_eq!(refusals, 3);
+    assert_eq!(cell.volume(1), before);
+
+    cell.fixture.reboot(candidate.get());
+    cell.fixture.stated.insert(candidate.get(), own);
+    let at = cell.now_us;
+    let (survey, outcomes) = cell.tick();
+    assert!(survey.plan().steps.contains(&end));
+    let ended = Some((Verdict::Advance, Some(Reclaim::Ended)));
+    assert_eq!(named(&seen_at(at, outcomes), at, end), ended);
+    let held = cell.volume(1);
+    let event = held.event(entry.1).unwrap();
+    assert_eq!((event.kind, event.instance), (EventKind::Ended, Some(own)));
+}
+
+#[test]
+fn a_host_whose_report_is_older_than_the_fresh_window_is_judged_by_the_listing_alone() {
+    let (mut cell, candidate, entry, sighted_us) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let fresh_us = cell.bounds.fresh_us();
+    assert_eq!(fresh_us, 30 * S);
+    let own = instance(candidate.get());
+    let earlier = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), earlier);
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    while cell.now_us - sighted_us < stuck_us {
+        cell.tick();
+    }
+    let sealed_us = cell.now_us;
+    let (_, outcomes) = cell.tick();
+    assert_eq!(
+        named(&seen_at(sealed_us, outcomes), sealed_us, end),
+        MISMATCHED
+    );
+    cell.silent.push(candidate.get());
+    let (mut refusals, mut ended) = (Vec::new(), None);
+    for _ in 0..8 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        match named(&seen_at(at, outcomes), at, end) {
+            refused if refused == MISMATCHED => refusals.push(at - sealed_us),
+            other => {
+                ended = Some((at - sealed_us, other));
+                break;
+            }
+        }
+    }
+    assert_eq!(refusals, [10 * S, 20 * S, 30 * S]);
+    let advanced = Some((Verdict::Advance, Some(Reclaim::Ended)));
+    assert_eq!(ended, Some((40 * S, advanced)));
+    let held = cell.volume(1);
+    let event = held.event(entry.1).unwrap();
+    assert_eq!((event.kind, event.instance), (EventKind::Ended, Some(own)));
+}
+
+fn stated_by(survey: &Survey, host: Host) -> Option<InstanceId> {
+    let view = survey.observation().zone.as_ref().unwrap();
+    let mut hosts = view.hosts.iter();
+    hosts.find(|view| view.entry.host == host).unwrap().stated
+}
+
+#[test]
+fn a_report_states_its_instance_from_its_receipt_for_one_fresh_window_of_answered_reads() {
+    let mut cell = Cell::new(6, 1);
+    let host = cell.shard(1).owner;
+    let own = instance(host.get());
+    cell.fixture.stated.insert(host.get(), own);
+    assert_eq!(cell.bounds.fresh_us(), 30 * S);
+    let next = |cell: &mut Cell| stated_by(&cell.tick().0, host);
+    assert_eq!(next(&mut cell), Some(own));
+    cell.silent.push(host.get());
+    let later: Vec<_> = (0..4).map(|_| next(&mut cell)).collect();
+    assert_eq!(later, [Some(own), Some(own), Some(own), None]);
+
+    cell.restart();
+    let stored: Vec<_> = (0..5).map(|_| next(&mut cell)).collect();
+    assert_eq!(stored, [Some(own), Some(own), Some(own), Some(own), None]);
+
+    cell.silent.clear();
+    assert_eq!(next(&mut cell), Some(own));
+    cell.fixture.world.faults.reports.insert(host);
+    let unread: Vec<_> = (0..6).map(|_| next(&mut cell)).collect();
+    assert_eq!(unread, [Some(own); 6]);
+    cell.fixture.world.faults.reports.clear();
+    cell.silent.push(host.get());
+    let behind: Vec<_> = (0..5).map(|_| next(&mut cell)).collect();
+    assert_eq!(behind, [Some(own), Some(own), Some(own), Some(own), None]);
+    cell.fixture.world.faults.reports.insert(host);
+    assert_eq!(next(&mut cell), None);
+}
+
+#[test]
+fn the_owner_s_statement_holds_the_two_wrong_facts_while_its_report_reads_fail() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    let first = cell.shard(1).owner;
+    let peer = (1..=6).rev().map(host).find(|host| *host != first).unwrap();
+    let attached = instance(first.get());
+    plant_volume(&cell, 1, |held| {
+        held.push(EventKind::Attach, peer, ERA).unwrap();
+    });
+    cell.drain(peer);
+    let stray = run_stray(&mut cell);
+    name(&mut cell, first, stray);
+    name(&mut cell, peer, attached);
+    cell.fixture.stated.insert(first.get(), attached);
+    let before = cell.volume(1);
+    let end = Step::End {
+        shard: shard(1),
+        host: peer,
+    };
+    for _ in 0..3 {
+        cell.tick();
+    }
+    cell.fixture.world.faults.reports.insert(first);
+    let mut alarms = 0;
+    for _ in 0..30 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        assert_eq!(stated_by(&survey, first), Some(attached), "{at}");
+        assert!(!survey.plan().steps.contains(&end), "{at}");
+        assert_eq!(recorded(&outcomes, 1), [], "{at}");
+        let refused = named(&seen_at(at, outcomes), at, end);
+        assert!(refused.is_none() || refused == MISMATCHED, "{at}");
+        alarms += usize::from(refused.is_some());
+    }
+    assert!(alarms > 10, "{alarms}");
+    assert_eq!(cell.volume(1), before);
+    assert_eq!(detaches(&cell), []);
+}
+
+#[test]
+fn a_host_s_first_report_refuses_the_end_that_is_due_on_the_tick_that_reads_it() {
+    let (mut cell, candidate, entry, sighted_us) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let earlier = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), earlier);
+    cell.silent.push(candidate.get());
+    cell.fixture.world.reports.remove(&candidate);
+    cell.restart();
+    let restarted = cell.now_us;
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    while cell.now_us - restarted < stuck_us {
+        let (survey, _) = cell.tick();
+        assert_eq!(stated_by(&survey, candidate), None);
+    }
+    assert!(cell.now_us - sighted_us >= stuck_us);
+    cell.silent.clear();
+    let at = cell.now_us;
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(stated_by(&survey, candidate), Some(earlier));
+    assert_eq!(named(&seen_at(at, outcomes), at, end), MISMATCHED);
+    let held = cell.volume(1);
+    let event = held.event(entry.1).unwrap();
+    assert_eq!((event.kind, event.instance), (EventKind::Attach, None));
+}
+
+#[test]
+fn a_candidate_whose_own_row_a_statement_contradicts_takes_no_reservation() {
+    let chosen = {
+        let mut control = Cell::new(6, 1);
+        control.run_until(40, |cell| slot(cell, 1).is_some());
+        slot(&control, 1).unwrap().host
+    };
+    let mut cell = Cell::new(6, 1);
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(chosen.get(), stray);
+    cell.run_until(80, |cell| cell.shard(1).standby.is_some());
+    let named = cell.shard(1).standby;
+    assert!(named.is_some_and(|named| named != chosen), "{named:?}");
+    assert!(cell.volume(1).latest(chosen).is_none());
+}
+
+#[test]
+fn no_capacity_end_serves_a_first_record_that_a_statement_refuses() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let (first, standby) = (cell.shard(1).owner, cell.shard(1).standby.unwrap());
+    let third = attach_third(&mut cell);
+    rebind(&cell, first, None);
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(first.get(), stray);
+    cell.lose(standby.get());
+    let ending =
+        |outcome: &Outcome| matches!(outcome.step, Step::End { host, .. } if host == third);
+    for _ in 0..60 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        assert!(!outcomes.iter().any(ending), "{at}");
+    }
+    assert!(cell.volume(1).live(third).is_some());
+
+    cell.fixture
+        .stated
+        .insert(first.get(), instance(first.get()));
+    let seen = run(&mut cell, 100, |cell| cell.volume(1).live(third).is_none());
+    assert_eq!(kinds(&reclaims_of(&seen, third))[0], Reclaim::Ended);
+}

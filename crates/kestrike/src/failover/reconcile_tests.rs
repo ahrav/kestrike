@@ -44,6 +44,8 @@ pub(in crate::failover) mod replay_driver;
 mod settle;
 #[path = "standbys_replay_tests.rs"]
 mod standbys_replay;
+#[path = "reconcile_stated_tests.rs"]
+mod stated;
 
 fn vol(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
@@ -2578,6 +2580,50 @@ fn a_standby_attach_behind_the_owner_s_fenced_end_keeps_the_mark_s_row() {
     assert!(marked.deposed(host(OWNER)).is_some());
     let reserved = crate::failover::standbys::mark_reserved(&marked, host(OWNER), host(SPARE));
     assert!(!reserved, "the reserve ends at the mark");
+}
+
+/// The volume keeps one event row for the owner's pending mark, so a host that needs the last row for its attach
+/// takes no census slot. With one more free row the same reservation takes the slot.
+#[test]
+fn a_reservation_behind_the_owner_s_fenced_end_takes_no_slot_for_an_attach_the_mark_s_row_refuses()
+{
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    for (free, slot) in [(1, false), (2, true)] {
+        let active = record().active;
+        let store = activated();
+        bump(&store);
+        edit_volume(&store, active, |held| {
+            let mut next = ended(held, OWNER);
+            let at = next.latest(host(OWNER)).unwrap().0;
+            let entry = next.events.iter_mut().find(|event| event.seq == at);
+            entry.unwrap().instance = Some(InstanceId::new("i-0000000000000000b").unwrap());
+            while next.events.len() < MAX_EVENTS - free {
+                next.push(EventKind::Detach, host(77), ERA).unwrap();
+            }
+            next
+        });
+        let reserved = reconciler(&store).reserve(
+            &StandbyGate::qualified(),
+            &Population { cap: 1 },
+            &wide(),
+            ZONE,
+            sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
+            &roomy(host(SPARE)),
+            |_| None,
+            |_| false,
+        );
+        let listed = store.0.borrow().current(&Key::Standbys(ZONE)).is_some();
+        assert_eq!(listed, slot, "{free} free rows: {reserved:?}");
+        match slot {
+            true => assert!(reserved.is_ok(), "{reserved:?}"),
+            false => assert_eq!(
+                reserved,
+                Err(ReconcileError::Population(PopulationRefusal::Closed))
+            ),
+        }
+    }
 }
 
 #[test]
@@ -10585,6 +10631,61 @@ fn a_full_record_keeps_a_gone_entry_that_binds_no_instance() {
     assert_eq!(shed.events[0].instance, Some(owner[0].instance));
 }
 
+#[test]
+fn a_full_record_sheds_a_gone_entry_whose_instance_a_live_entry_binds() {
+    use crate::failover::records::MAX_EVENTS;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let newcomer = SPARE + 40;
+    let owner = owner_peer();
+    let own = owner[0].instance;
+    let mut held = stored_volume(&activated(), active);
+    held.pairs.clear();
+    (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(own));
+    while held.events.len() < MAX_EVENTS {
+        held.push(EventKind::Attach, host(OWNER), ERA);
+        let entry = held.events.last_mut().unwrap();
+        entry.instance = Some(own);
+        if held.events.len() < MAX_EVENTS {
+            held.events.last_mut().unwrap().kind = EventKind::Gone;
+        }
+    }
+    let pair = attach_pair(&held, OWNER);
+    let held = held.enroll(host(OWNER), pair, &wide()).unwrap().unwrap();
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    let live = held.live(host(OWNER)).unwrap();
+    let gone = |held: &VolumeRecord| {
+        let gone = held
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::Gone);
+        gone.count()
+    };
+    assert_eq!((gone(&held), live), (MAX_EVENTS - 1, MAX_EVENTS as u32 - 1));
+    let store = seeded_with(held.clone());
+    let listing = [OWNER_INSTANCE.to_owned()];
+    let recorded = reconciler(&store)
+        .record_standby(
+            &gate,
+            sid(),
+            active,
+            host(newcomer),
+            ERA,
+            &wide(),
+            &binding_of(newcomer, &owner, Some(&listing)),
+        )
+        .map(drop);
+    assert_eq!(recorded, Ok(()));
+    let shed = stored_volume(&store, active);
+    assert_eq!(
+        (shed.events.len(), gone(&shed)),
+        (MAX_EVENTS, MAX_EVENTS - 2)
+    );
+    assert_eq!(shed.event(0), None, "the oldest gone entry leaves");
+    assert_eq!(shed.event(live), held.event(live));
+    assert!(shed.live(host(newcomer)).is_some());
+}
+
 /// One instance binds at most one attach or ended entry: a standby attach under the instance of another host's live
 /// or ended entry conflicts with no write, and so does one whose binding of the owner's live entry repeats the new
 /// entry's instance, or names two instances for the owner.
@@ -10923,7 +11024,7 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
             assert_eq!(held, before, "{listing:?}");
             let seq = before.live(host(third)).unwrap();
             let ended = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(third), seq, rows, &listing)
+                .end_attach_bound(&gate, sid(), active, host(third), seq, rows, &listing, &[])
                 .map(drop);
             assert_eq!(ended, Err(ReconcileError::RowUnlisted), "{listing:?}");
             assert_eq!(stored_volume(&store, active), before, "{listing:?}");
@@ -11858,6 +11959,7 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
                 seq,
                 &row(host(h), lookup),
                 &[],
+                &[],
             )
             .map(drop)
     };
@@ -11946,6 +12048,7 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
                 entry,
                 rows,
                 &ids(listing),
+                &[],
             )
             .map(drop);
         let stored = stored_volume(&store, active);
@@ -12001,6 +12104,10 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
     let twice = [peer(third, own), peer(third, wrong)];
     let unnamed = (Err(ReconcileError::Conflict), EventKind::Attach, None, 0);
     assert_eq!(attempt(third_alone, &twice, &listed), unnamed);
+    let taken = [peer(third, owner)];
+    assert_eq!(attempt(third_alone, &taken, &[owner, standby]), unnamed);
+    assert_eq!(attempt(third_alone, &taken, &beside), unnamed);
+    assert_eq!(attempt(third_alone, &taken, &listed), unnamed);
 
     let bound = (Ok(()), EventKind::Ended, Some(own), 1);
     let owner_alone: &[u64] = &[OWNER];
@@ -12028,7 +12135,16 @@ fn end_attach_bound_refuses_a_listing_row_that_is_no_instance_id_for_an_unbound_
         }
         let store = seeded_with(held.clone());
         let ended = reconciler(&store)
-            .end_attach_bound(&gate, sid(), active, host(third), entry, &rows, &listing)
+            .end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(third),
+                entry,
+                &rows,
+                &listing,
+                &[],
+            )
             .map(drop);
         let stored = stored_volume(&store, active);
         match unbound {
@@ -12065,7 +12181,7 @@ fn end_attach_bound_ends_a_listed_and_an_omitted_unbound_entry_in_either_order()
         for (ended, h) in order.into_iter().enumerate() {
             let seq = latest_seq(&store, h);
             let end = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(h), seq, &rows, &listing)
+                .end_attach_bound(&gate, sid(), active, host(h), seq, &rows, &listing, &[])
                 .map(drop);
             assert_eq!(end, Ok(()), "{order:?}");
             assert_eq!(commits(&store, Key::Volume(active)), before + ended + 1);
@@ -12080,6 +12196,83 @@ fn end_attach_bound_ends_a_listed_and_an_omitted_unbound_entry_in_either_order()
                 };
                 assert_eq!((event.kind, event.instance), expected, "{order:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_row_that_names_the_relisted_instance_of_another_host_s_gone_entry_binds_no_entry() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (named, third, gone) = (SPARE, SPARE + 1, SPARE + 5);
+    let gone_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let peer = |h: u64, instance| Peer {
+        host: host(h),
+        instance,
+    };
+    let with_gone = |mut held: VolumeRecord| {
+        held.push(EventKind::Attach, host(gone), ERA);
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(gone_instance));
+        held
+    };
+    let id = |instance: InstanceId| instance.as_str().to_owned();
+    let bound_in = |held: &VolumeRecord, h: u64| held.latest(host(h)).unwrap().1.instance;
+
+    let rows = [peer(third, gone_instance)];
+    let beside = [OWNER, named].map(|h| id(instance_of_host(host(h))));
+    for relisted in [true, false] {
+        let mut held = stored_volume(&standby_world(&[named, third], &[named]), active);
+        let entry = held.live(host(third)).unwrap();
+        let event = held.events.iter_mut().find(|event| event.seq == entry);
+        event.unwrap().instance = None;
+        let held = with_gone(held);
+        let store = seeded_with(held.clone());
+        let mut listing = beside.to_vec();
+        listing.extend(relisted.then(|| id(gone_instance)));
+        let ended = reconciler(&store)
+            .end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(third),
+                entry,
+                &rows,
+                &listing,
+                &[],
+            )
+            .map(drop);
+        let stored = stored_volume(&store, active);
+        match relisted {
+            true => assert_eq!((ended, stored), (Err(ReconcileError::RowUnlisted), held)),
+            false => assert_eq!(
+                (ended, bound_in(&stored, third)),
+                (Ok(()), Some(gone_instance))
+            ),
+        }
+    }
+
+    let rows = [peer(OWNER, gone_instance)];
+    for relisted in [true, false] {
+        let store = seeded_with(with_gone(stored_volume(&activated(), active)));
+        let before = stored_volume(&store, active);
+        let listing: Vec<String> = relisted.then(|| id(gone_instance)).into_iter().collect();
+        let binding = binding_of(SPARE, &rows, Some(&listing));
+        let recorded = reconciler(&store)
+            .record_standby(&gate, sid(), active, host(SPARE), ERA, &wide(), &binding)
+            .map(drop);
+        let stored = stored_volume(&store, active);
+        match relisted {
+            true => assert_eq!(
+                (recorded, stored),
+                (Err(ReconcileError::RowUnlisted), before)
+            ),
+            false => assert_eq!(
+                (recorded, bound_in(&stored, OWNER)),
+                (Ok(()), Some(gone_instance))
+            ),
         }
     }
 }
@@ -12183,7 +12376,16 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
             let store = seeded_with(held.clone());
             let seq = held.live(host(ending)).unwrap();
             let ended = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(ending), seq, &rows, &listing)
+                .end_attach_bound(
+                    &gate,
+                    sid(),
+                    active,
+                    host(ending),
+                    seq,
+                    &rows,
+                    &listing,
+                    &[],
+                )
                 .map(drop);
             let stored = stored_volume(&store, active);
             assert_eq!(ended.is_err(), stored == held, "{world:?}, {stray}");
@@ -12290,7 +12492,16 @@ fn end_attach_bound_reads_no_listed_instance_from_two_rows_of_a_host_that_disagr
         assert!(held.bound_by_lookup(host(older)));
         let store = seeded_with(held.clone());
         let ended = reconciler(&store)
-            .end_attach_bound(&gate, sid(), active, host(third), entry, rows, &listing)
+            .end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(third),
+                entry,
+                rows,
+                &listing,
+                &[],
+            )
             .map(drop);
         assert_eq!(ended, expected, "{rows:?}");
         let stored = stored_volume(&store, active);
@@ -12350,6 +12561,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
             host(third),
             entry,
             &rows,
+            &[],
             &[],
         );
         assert_eq!(ended.map(drop), Ok(()));
@@ -12541,6 +12753,7 @@ fn the_binding_end_writes_exactly_where_end_binds_admits() {
             host(of),
             entry,
             &row(host(of), Some(lookup)),
+            &[],
             &[],
         );
         let wrote = commits(&store, Key::Volume(active)) - before;

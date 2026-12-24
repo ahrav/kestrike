@@ -330,6 +330,22 @@ row to [Rules held twice](#rules-held-twice).
    reader of a regression target in `bash scripts/tool.sh verify-receipts admit` resolves no case id of
    `tools`, so an intake record that names such a test waits for that reader's own change.
 
+On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
+things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
+executable:
+
+- `mallopt` sets the trim threshold to 128 KiB, glibc's starting value. The call ends glibc's raising
+  of the mmap and trim thresholds at the free of a large mapped block, so an arena goes on returning
+  to the kernel a free top of that size or more.
+- A `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks the process
+  makes through the C library's `fork`. A start through `posix_spawn` runs no fork handler.
+
+The cases run as threads of one process and glibc keeps what a thread frees in that thread's arena.
+A fork copies the page tables of the process's resident memory, so a start behind a `pre_exec` hook
+costs time in proportion to what the process holds resident. The case
+`a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
+process of its own, since its readings count the whole process's allocator and resident memory.
+
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges
 three things before `main` (`crates/kestrike-tools/src/restart/watcher.rs`). They hold for every case
@@ -586,11 +602,10 @@ declares a case adds its row there and leaves the recorded documents as they are
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
 `compare` and the listing tests read the runner's listing with the added cases taken out, and the
 registry case `each_cited_control_entry_is_its_control_text` holds each added case to its row's
-outcome and shard. `declaration` of `crates/kestrike-tools/tests/judge_quint_replay.rs` writes
-`QUINT_INSTALL`, the `quint.install` of the registry the rows were recorded over, in place of the
-checkout's and removes the added cases from the registry and the roster that each start of the
-judge's replay reads, so each row of the replay is judged under the recorded digest; the step
-`trees` of the lane's install holds the installed tree to the checkout's `quint.install`.
+outcome and shard. The cases of `crates/kestrike-tools/tests/judge_quint_words/` judge evidence
+that holds a result of every case the runner lists, each added case among them, under the
+checkout's registry; the step `trees` of the lane's install holds the installed tree to the
+checkout's `quint.install`.
 The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares.
@@ -643,8 +658,22 @@ the two family CLI recordings, `over.properties` names the models whose property
 `crates/kestrike-tools/src/judge_quint/registry_tests.rs` holds the two to that pair. The rows of
 `over.controls` and of `written` restate entries of the checkout's registry, which
 `each_cited_control_entry_is_its_control_text` compares with them on each run, so a change of the
-registry leaves that blob as it is. `over.registry` of `judge_quint_replay_recorded.json` names the
-registry that recording laid over the tree beside the paths.
+registry leaves that blob as it is.
+
+A recording whose header holds `again` took the rows it names over a later tree: each path of
+`again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
+head's `blobs` where `again` holds none, and each path of `again.changed` written from the
+document that holds its text. The fenced tenure model and its
+23 replay traces were laid this way under the 493 tenure rows of `sweep_listing_recorded.json` and
+of `sweep_recorded.json`, the tenure rows of `traces_recorded.json`, `run_recorded.json` and
+`judge_quint/view_recorded.json`,
+every row of `tests/quint_tenure_replay_recorded.json` and the two tenure rows of
+`tests/quint_check_command_recorded.json`. Each states in `again.command` how the tool
+or the frozen script gave the rows. The frozen tree's `tenure_fixtures.py` is the
+frozen writer with the recipes of the 23 traces, whose lines
+`tests/tenure_fixtures_program_recorded.json` holds, and the frozen tree's `tenure_check.py` is the frozen check
+program whose case generator yields the tenure cases the tool lists at the head, field for field,
+whose lines `tests/tenure_check_program_recorded.json` holds.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
@@ -653,57 +682,30 @@ them, and a copy of the first commit's loss check program with the declarations 
 `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The note names the model's blob,
 the copy's blob where a row depends on the copy, and the rows that hold that family's change.
 
-`judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
-programs that recorded their rows, and neither program prints `over`. Each of the two headers
-states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
-`commit` names; the paths of `over.paths` with the blob of each, which `over.blobs` names as the
-sweep recording does; the check of the tree the rows come from; the recorder's start; and the step
-that lays `over` into the head the recorder printed, which `over.step` names. In the judge's
-header that step also lays `note` and `entered`, both written by hand, and takes out of `rows` and
-`files` what the names of `MOVED` in `tests/judge_quint_replay.rs` hold, while the head's `rows`
-keeps the recorder's own counts. The judge's `command` also states how the registry of that tree
-is made from the registry of the commit that holds the rows: with the recorded `quint.install`
-and without the cases the fixture does not name, every other byte unchanged. The runner's recorder
-starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
-step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
-base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
-checks that `git status` lists the overlay's paths, the registry, the loss family's files, the
-watchdog family's two files and the session family's two files alone, each path's blob and the
-registry's SHA-256. The loss family's
-files stand in that tree beside the
-overlay, as the header's `note` states them: `quint/loss.qnt` and its 118 traces as the commit that
-holds the rows holds them, and the loss check program as the base's text with the declarations of
-`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The watchdog family's two files
-stand beside them: `quint/watchdog.qnt` as the commit that holds the rows holds it, and the watchdog
-check program as the base's text with the outcome that
-`crates/kestrike-tools/src/quint_check/watchdog.rs` states for the directed run
-`watchdog-run-disarm-then-rearm` entered by hand. The session family's two files stand beside
-them as well: `quint/session.qnt` as the commit that holds the rows holds it, and the runner, the
-deleted script quint/check.py, as the base's text with the mutation that
-`crates/kestrike-tools/src/quint_check/session_cases.rs` declares for
-`mutant-ready-skips-pending` and the least trace that file declares for each reach witness
-entered by hand; the header's `runner` names the base's blob of the
-runner. The header's `entered` holds, for each of the three files entered by hand, the blob of
-the base's text, the blob entered and the lines of their difference. The case
-`each_entered_difference_applies_to_its_base_and_gives_the_blob_the_command_names` of
-`tests/judge_quint_replay.rs` applies each difference to its base's text with `git apply` and
-holds the result to the blob the command names. That one case reads each base from the
-checkout's history, so it needs a clone that holds the header's `commit`. The case
-`a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
-`tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
-path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK`, `LOSS_TRACES`, `WATCHDOG_MODEL`,
-`WATCHDOG_CHECK`, `SESSION_MODEL` and `SESSION_RUNNER` of its module, which name those files with
-the blob of each model, of each check program and of the runner. The case
+`quint_replay_report/watermark_run_recorded.json` holds the program that recorded its rows, and the
+program prints a head without `over`. The header states its invocation over the overlay in
+`command`, as numbered steps: a checkout of the base that `commit` names; the paths of `over.paths`
+with the blob of each, which `over.blobs` names as the sweep recording does; the check of the tree
+the rows come from; the recorder's start; and the step that lays `over` into the head the recorder
+printed, which `over.step` names. The runner's recorder starts on a commit of the overlay tree, where
+its own check of a clean checkout passes, and the last step sets `commit` back to the base. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
-`over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does
-not hold. Both compare `over` with `over` of the sweep recording, and each replay compares the
-SHA-256 of the program its header holds with a constant of its module. The judge's replay also
-compares the header's registry path and digest with constants of its module, which the case
-`a_head_that_names_another_registry_in_every_copy_is_refused` holds, and its reader of a
-`properties` row requires the row's `model` to name the row's argument under `quint/` with the
-digest the row's recorded output prints
-(`a_properties_row_whose_model_disagrees_with_its_argument_or_its_output_is_refused`).
+`over`, and compares `over.blobs` with the header's own `blobs`. It compares `over` with `over` of
+the sweep recording, and the replay compares the SHA-256 of the program its header holds with a
+constant of its module.
+
+The cases of `crates/kestrike-tools/tests/judge_quint_words/` start the words `judge`, `pins`,
+`derive`, `properties` and `shard` of the tool `judge-quint` as the build's binary. `evidence.rs` of
+that directory writes each evidence directory from the cases the checkout's runner declares and the
+registry's pins: a case's result, its input texts and a log in the form of its command and its
+declared outcome. `credit.rs` holds whole credit of a single run and of a join under a GitHub run
+and under a host run; `scenarios.rs` lists each refused evidence with its exit code, completion and
+reason, which `judge.rs`, `pins.rs` and `derive.rs` hold under their word; `properties.rs` holds each
+model under `quint/` to a row of its table `MODELS`, so a change of a model's credited property
+names changes that model's row; `shard.rs` holds each shard's listing to the registry's names of its
+parity; and `launcher.rs` holds `bash scripts/tool.sh judge-quint` to the binary's exit status,
+streams and report.
 
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
@@ -1377,9 +1379,64 @@ and its harnesses, so the lane lists and runs the package's library target alone
 the commands without `--lib`. The replay gives each recorded argument file, each refusal that states
 such a command or quotes its first words, and each SHA-256 a blob holds of a changed blob of no mark,
 the word `--lib` behind the package, and a row that reads such a blob takes stated difference 16.
+The recorded listings name every harness under the one file key `crates/kestrike/src/lib.rs`, a
+form no build of the recorded checkout writes. The replay gives each of them the two sources of
+that checkout that spell `kani::proof` as its file keys, with the first name under the first and
+the others under the second, and a row that reads such a listing, or a blob that holds its
+SHA-256, takes stated difference 17.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
 checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
 crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.
+
+The judge reads the local packages that a build of `kestrike` compiles: `PACKAGES` of
+`crates/kestrike-tools/src/kani/surface.rs` names `crates/kestrike`, `crates/spdk-sys` and
+`crates/kept-threads`. It scans the tracked Rust sources of each for Kani spellings, checks the
+manifest of each for Kani configuration, and binds each tracked file of each in a receipt. The list is
+held to the checkout in two directions. `packages` walks the manifests from `crates/kestrike`: each
+entry with a `path` in a `dependencies` or `build-dependencies` table, at top level or under a
+`target`, reaches a package, an entry with `workspace = true` takes its `path` from the workspace's
+`dependencies`, and a `patch` or `replace` entry of the workspace's manifest with a `path` counts as
+reached. A reached package outside the list is refused by the manifest, the entry and the package, so a
+further package is named and not passed over. `build_sources` then refuses a listed package that Git
+tracks files of and that no entry reaches. A listed package that the checkout holds no tracked file of
+is not read: the recorded checkout of the replay reaches `crates/spdk-sys` alone, and its rows keep the
+two packages they were recorded with. The walk leaves `dev-dependencies` out, since the lane's build,
+`cargo kani --lib`, compiles none: a listing and a batch of Kani 0.68.0 on this tree compiled
+`kestrike`, `spdk-sys` and `kept-threads` and no dev-dependency. An entry whose form does not say
+whether it names a local package is refused by name, and so is an entry with a `base`, which places
+its path below a directory the manifest does not state. A reached manifest that holds a `workspace`
+table or a `package.workspace` key is refused: the walk reads the dependencies a workspace gives from
+the top's `Cargo.toml` alone. A declared source that stands in the checkout outside the files the
+judge scans is refused by its name, and one the checkout does not hold is passed over.
+
+Two rules hold a declared source to the library target, and each decides what the other cannot.
+
+- The path rule (`check_surface`) decides for every `kani::` path of a declared source, a harness or
+  not. The path is refused where the source stands outside `crates/kestrike/src`, under its `bin`
+  directory, at its `main.rs`, or at the `path` of a `[[bin]]`, `[[test]]`, `[[example]]` or
+  `[[bench]]` table of the package's manifest. A target path in that manifest that is absolute or
+  climbs above the checkout is refused by the target's name and the path, ahead of any read of the
+  file system, and so is one that passes through a symbolic link, as it is written or with its `.` and
+  `..` steps folded.
+  The rule reads the source's path and the manifest. It reads no module tree and no `cfg`, and it takes
+  Cargo's default layout, a library rooted at `src/lib.rs` and binaries found under `src/bin`.
+- The listing rule (`check_listed`, in the judgment) decides whether the build compiles a harness
+  source. Kani 0.68.0 keys `standard-harnesses` of `kani-list.json` by the checkout path of the file in
+  which a harness's item stands: the module's file, also under `#[path]`; an included file for an item
+  that `include!` brings in; the file that defines a macro for a harness whose item stands in the
+  macro's body; and the calling file for an item the call hands to a macro. That is the file in which
+  the source rule reads the spelling `kani::proof`. So each declared source that spells `kani::proof`
+  must be a file key with a harness under it, or the judgment refuses by the source's name, and each
+  such key must be one of those sources, or the judgment refuses by the key. A file under `src` that
+  no module declares, or that only a module the Kani build leaves out declares, has no key. A key and
+  a source are compared with their `.` and `..` steps folded, with no symbolic link resolved, and a
+  key that is absolute or climbs above the checkout names no source. The rule is per file: a source
+  with one listed harness passes it though a `cfg` leaves out another proof of the same file, which
+  the comparison of the harness names shows only where the declaration names that harness.
+
+The path rule alone decides for a declared source that spells no `kani::proof`, such as one that
+holds symbolic constructors: the listing holds no key for it. The command `inventory` compares the
+listing's harness names with the declaration and runs neither rule.
 
 ## The bounded start
 
@@ -2434,7 +2491,15 @@ The cuts, each a JSON object:
   with `- **`, or the step's end, joined the same way. The item ends sooner at a separator line, one
   that is empty or holds blanks and tabs alone, where the next line with text is indented by neither
   a tab nor two blanks; a line indented by a tab or by two blanks behind a separator line stays in
-  the item. The activation-record checker
+  the item. With no separator line ahead of it, the item ends at a line indented by neither in two
+  cases. One: the line opens a block of its own on a page: a heading, a thematic break, a quote, a
+  fenced block, a list marker alone, or an item that opens with `- ` and its text; a step that
+  holds any other list marker ahead of a blank at that margin fails the cut. Two: no paragraph of
+  the item stands open for the line to continue, as behind a nested fenced block that closed, a
+  nested heading, a nested thematic break or a nested marker alone. A line left of the item that
+  follows text of the item, a nested item's or a nested quote's included, continues that
+  paragraph and stays in the item. The cut reads each such lead where it holds, so a lead inside a
+  literal of a `.rs` document changes nothing. The activation-record checker
   (`crates/kestrike-tools/src/tools/activation_records/runbook.rs`) still cuts a field at the next
   line that opens with `- **`.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the

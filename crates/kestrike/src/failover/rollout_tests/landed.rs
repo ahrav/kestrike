@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (4, 4), (4, 4)),
-    ("Report", (5, 5), (5, 5)),
+    ("Link", (5, 5), (5, 5)),
+    ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -81,14 +81,16 @@ impl Break {
 
 const STATUS_ROAD: &str = "\
 ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
-schema that executable seals, built from the status contract of its build, beside its reader for the schema the \
+schema that executable seals, built from the status contract of its build, \
+with the alarm catalog of that build, which pins that contract, beside its reader for the schema the \
 running reconciler seals, a check waived only where both schemas are read and equal, the executable's read from \
-that executable, and \
-keeps the earlier reader until no reconciler executable that a zone's deployment can start seals its schema and \
+that executable, in a waiver that covers the reader and reads no catalog, and \
+keeps the earlier reader until no reconciler process that runs seals its schema, \
+no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 11] = [
+const BREAKS: [Break; 13] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -181,6 +183,24 @@ const BREAKS: [Break; 11] = [
         migration: Migration::Owed {
             before: Versions::one(5),
             after: Versions::one(6),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "host-states-its-instance",
+        migration: Migration::Owed {
+            before: Versions::one(5),
+            after: Versions::one(6),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "host-states-its-instance",
+        migration: Migration::Owed {
+            before: Versions::one(6),
+            after: Versions::one(7),
             work: "format-step-migrations",
         },
     },

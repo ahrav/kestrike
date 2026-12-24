@@ -2370,3 +2370,27 @@ fn answers_no_probe_reads_a_down_instance_or_dwelt_impairment_under_a_silent_rep
         );
     }
 }
+
+#[test]
+fn a_rekeyed_host_s_statement_is_carried_for_one_fresh_window_or_until_its_next_report() {
+    let fresh = 30 * S;
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(1, 1), START);
+    let mut stating = report(1, 1);
+    stating.host.instance = Some(instance(7));
+    reports.accepted(stating, BootAdmission::New { slot: 0 }, START);
+    assert_eq!(reports.stated(host(1), START, fresh), Some(instance(7)));
+    reports.forget(host(1));
+    reports.track(&directory(1, 1), START + 10 * S);
+    assert!(reports.latest(host(1)).is_none());
+    let carried = |at: u64| reports.stated(host(1), START + at * S, fresh);
+    assert_eq!(
+        [carried(10), carried(30), carried(31)],
+        [Some(instance(7)), Some(instance(7)), None]
+    );
+    let mut next = report(1, 2);
+    next.host.instance = Some(instance(8));
+    reports.accepted(next, BootAdmission::New { slot: 0 }, START + 20 * S);
+    let stated = reports.stated(host(1), START + 20 * S, fresh);
+    assert_eq!(stated, Some(instance(8)));
+}

@@ -1082,10 +1082,14 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
                 "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
             ),
             _ => format!(
-                "the start failed: the mappings: \"{file}\": the record was made on an earlier boot of this host: release it with `kestrike-bind --release --state-dir /var/lib/kestrike/client`, then bind again: {typed}"
+                "the start failed: the mappings: \"{file}\": the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
             ),
         };
-        assert_eq!(shown.said.first(), Some(&failed), "{step}");
+        let said = shown.said.first().expect("the failed start's line");
+        assert_eq!(said, &failed, "{step}");
+        for command in ["--release", "bind again"] {
+            assert!(!said.contains(command), "{step}: {said}");
+        }
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
@@ -1312,7 +1316,9 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
 #[test]
 fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
-    let page = include_str!("../../../../docs/client-host.md");
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
+    let page = std::fs::read_to_string(&page)
+        .unwrap_or_else(|error| panic!("{}: {error}", page.display()));
     let unit = page
         .lines()
         .find_map(|line| line.strip_prefix("ExecStart="));

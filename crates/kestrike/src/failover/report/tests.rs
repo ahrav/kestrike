@@ -21,6 +21,7 @@ const PERIOD: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
 /// The fixtures' seal time in wall-clock microseconds since the Unix epoch.
 const SEALED: u64 = 1_750_000_000_000_000;
 const WRITER_HOST: u64 = 0x0102_0304_0506_0708;
+const STATED: &str = "i-0123456789abcdef0";
 const CONTRACT: &str = include_str!("contract.json");
 
 fn volume(name: &str) -> VolumeId {
@@ -125,6 +126,7 @@ pub(crate) fn unobserved(build: BuildIdentity, headroom: Headroom) -> HostState 
         detector: Detector::UNAVAILABLE,
         producer_missing: Members::Unavailable,
         recovery_io: Gauge::Unavailable,
+        instance: None,
     }
 }
 
@@ -151,6 +153,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         },
         producer_missing: Members::Known { used: 0, limit: 1 },
         recovery_io: known(1 << 20, 128 << 20),
+        instance: InstanceId::new(STATED),
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -659,6 +662,7 @@ pub(crate) fn view(report: &HostReport) -> Value {
         },
         "producer": { "missing": members(report.host.producer_missing) },
         "recovery_io": gauge(report.host.recovery_io),
+        "instance": report.host.instance.map(|id| id.as_str().to_owned()),
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
     })
 }
@@ -1140,6 +1144,12 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
             let len = usize::from(bytes[0]);
             assert!(bytes[1 + len..].iter().all(|&byte| byte == 0), "{field}");
             json!(std::str::from_utf8(&bytes[1..1 + len]).unwrap())
+        }
+        "instance" => {
+            let len = usize::from(bytes[0]);
+            assert!(bytes[1 + len..].iter().all(|&byte| byte == 0), "{field}");
+            let name = std::str::from_utf8(&bytes[1..1 + len]).unwrap();
+            if len == 0 { Value::Null } else { json!(name) }
         }
         "label" => {
             let table = row["table"].as_str().unwrap();
@@ -2179,6 +2189,16 @@ mod field_by_field {
             nominations: take_u64(&mut r)?,
         };
         let (producer_missing, recovery_io) = (take_members(&mut r)?, take_gauge(&mut r)?);
+        let stated = r.take::<20>()?;
+        let len = usize::from(stated[0]);
+        let instance = match stated.get(1..1 + len) {
+            _ if stated == [0; 20] => None,
+            Some(name) if stated[1 + len..] == [0; 20][1 + len..] => {
+                let name = std::str::from_utf8(name).ok();
+                Some(name.and_then(InstanceId::new).ok_or(ReportError::Field)?)
+            }
+            _ => return Err(ReportError::Field),
+        };
         let mut entries: Vec<VolumeEntry> = Vec::with_capacity(count);
         for _ in 0..count {
             let entry = take_entry(&mut r)?;
@@ -2198,6 +2218,7 @@ mod field_by_field {
                 detector,
                 producer_missing,
                 recovery_io,
+                instance,
             },
             entries,
         })
@@ -3355,6 +3376,78 @@ fn a_sealed_schema_4_report_refuses_by_schema() {
     assert_eq!(reader.seen.len(), 1);
 }
 
+#[test]
+fn a_sealed_schema_6_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-6"];
+    assert_eq!(refusal["error"], "schema 6");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x06"[..], 48 + 226 + 509 + 32)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 6 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+#[test]
+fn the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses() {
+    let (state, entries) = owner_serving();
+    let at = HEADER_LEN + HOST_LEN - 20;
+    assert_eq!(at, 48 + 226);
+    for stated in [Some(STATED), Some("i-01234567"), None] {
+        let host = HostState {
+            instance: stated.and_then(InstanceId::new),
+            ..state
+        };
+        assert_eq!(host.instance.is_some(), stated.is_some());
+        let bytes = sealed(1, &host, &entries);
+        let name = stated.unwrap_or_default().as_bytes();
+        let mut field = [0; 20];
+        field[0] = name.len() as u8;
+        field[1..1 + name.len()].copy_from_slice(name);
+        assert_eq!(bytes[at..at + 20], field, "{stated:?}");
+        let report = Reader::default().accept(&bytes, key_of).unwrap();
+        assert_eq!(report.host, host, "{stated:?}");
+    }
+    let bytes = sealed(1, &state, &entries);
+    for (offset, byte, what) in [
+        (0, 18, "a length one short of the ID"),
+        (0, 0, "a zero length ahead of the ID's bytes"),
+        (0, 20, "a length past the field"),
+        (3, b'A', "an uppercase digit"),
+        (1, b'j', "another prefix"),
+    ] {
+        let mut planted = bytes.clone();
+        planted[at + offset] = byte;
+        let refused = Reader::default().accept(&retagged(planted), key_of);
+        assert_eq!(refused, Err(ReportError::Field), "{what}");
+    }
+    let short = HostState {
+        instance: InstanceId::new("i-01234567"),
+        ..state
+    };
+    let mut padded = sealed(1, &short, &entries);
+    padded[at + 19] = 1;
+    let refused = Reader::default().accept(&retagged(padded), key_of);
+    assert_eq!(refused, Err(ReportError::Field), "a byte behind a short ID");
+}
+
 /// Setting `spent` on a serving entry changes only bit 5 of the flags byte. Without a serving state the encoder and
 /// the reader return `Flag` when bit 5 is set. For a serving entry with no load refusal, the reader returns `Field`
 /// when bit 7 is set, since the bit then names a load cause beside no refusal.
@@ -3839,6 +3932,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
             limit: u64::MAX,
         },
         recovery_io: top,
+        instance: InstanceId::new(STATED),
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
     let flipped = largest(0);

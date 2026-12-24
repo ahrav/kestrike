@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::failover::assignment::hmac;
-use crate::failover::attachments::{ControlPlane, Unlisted};
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
@@ -123,6 +123,7 @@ pub(crate) struct Fixture {
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
+    pub(crate) stated: BTreeMap<u64, InstanceId>,
     /// Whether each report the fixture seals holds its host's wait entries ([`Fixture::waits`]), as the report of a
     /// host whose standby processes run does. A fixture built with [`Fixture::new`] seals none.
     pub(crate) waiting: bool,
@@ -192,6 +193,7 @@ impl Fixture {
             headroom: unavailable_headroom(),
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
+            stated: BTreeMap::new(),
             waiting: false,
             stopped: std::collections::BTreeSet::new(),
             unhealthy: std::collections::BTreeSet::new(),
@@ -213,6 +215,7 @@ impl Fixture {
         };
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
+        state.instance = self.stated.get(&number).copied();
         if self.unhealthy.contains(&number) {
             state.health = Some(crate::failover::report::Health::Unhealthy);
         }

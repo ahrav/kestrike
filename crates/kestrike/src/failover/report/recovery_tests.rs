@@ -58,6 +58,7 @@ fn a_takeover_write_with_a_lost_reply_shows_unknown_and_restart() {
     for fault in faults.into_iter().chain([None]) {
         let lost = fault.is_some();
         let store = restart_tests::store(takeover_tests::shard_record(), with_c());
+        takeover_tests::fence_owner(&store);
         let path = takeover_of(&store, c_host());
         if let Some(fault) = fault {
             for arm in [Arm::Pass, Arm::Pass, fault] {
@@ -730,6 +731,7 @@ fn takeover_checks(
         ),
         (takeover::Check::Volume(Trigger::Activation), None),
         (takeover::Check::Predecessor, None),
+        (takeover::Check::Unfenced, None),
         (takeover::Check::Local(Local::Absent), None),
         (takeover::Check::TakeOver(store), Some(class)),
         (takeover::Check::Driver(Driver::LiveQueues), None),
@@ -1162,9 +1164,29 @@ fn a_cold_fallback_record_holds_saved_or_limit_and_a_clock_cause_records_none() 
         let mut status = RecoveryStatus::NO_ATTEMPT;
         status.fell_back(recorded.refusal, cause, target);
         assert_eq!(status.fallen_back(), Some(recorded), "{cause:?}");
+        let behind = Target {
+            attempts: target.attempts + 1,
+            ..target
+        };
+        status.acknowledge(&sealed(behind, recorded));
         let kept = status;
-        status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, target);
+        let later = Target {
+            attempts: target.attempts + 2,
+            ..target
+        };
+        status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, later);
         assert_eq!(status, kept, "{cause:?}: a clock recording changes nothing");
+        assert_eq!(
+            status.fallen_back_behind(behind),
+            Some(recorded),
+            "{cause:?}: the drop target stands"
+        );
+        status.start(RecoveryKind::Restart, 40);
+        assert_eq!(
+            status.fallen_back(),
+            None,
+            "{cause:?}: the acknowledgment stands"
+        );
         let open = cold_entry(target, Some(recorded));
         assert_eq!(open.fell_back(), Some(recorded), "{cause:?}");
     }

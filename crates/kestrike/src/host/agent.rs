@@ -91,6 +91,7 @@ use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
@@ -350,6 +351,7 @@ pub struct Agent {
     suspecting: bool,
     writer: Writer,
     build: BuildIdentity,
+    instance: Option<InstanceId>,
     /// The final statuses of incarnations whose restart held after a bump whose reply is unknown, one per volume,
     /// under HELD-RESTART-LATCH.
     latched: Vec<Status>,
@@ -379,7 +381,7 @@ impl Agent {
         (own, boot, booted_at_us): (Host, [u8; 16], u64),
         watch: WatchBounds,
         mut keys: Keys,
-        (writer, build): (Writer, BuildIdentity),
+        (writer, build, instance): (Writer, BuildIdentity, Option<InstanceId>),
     ) -> Result<Self, WatchRefusal> {
         keys.peers.sort_unstable_by_key(|(host, _)| *host);
         keys.probers.sort_unstable_by_key(|(host, _)| *host);
@@ -428,6 +430,7 @@ impl Agent {
             suspecting: false,
             writer,
             build,
+            instance,
             latched: Vec::new(),
             newest: Vec::new(),
             synced: None,
@@ -665,10 +668,17 @@ impl Agent {
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
+                let mut own = Self::own_entry(status)?;
+                if own.waiting_takeover() {
+                    let received = self.statuses.iter().find(|kept| kept.status == *status);
+                    let waited = received.map(|kept| now.saturating_sub(kept.published_after));
+                    let age = own.recovery.age_us.zip(waited);
+                    own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
+                }
                 let entry = VolumeEntry {
                     phase: Some(status.phase),
                     ended: status.ended,
-                    ..Self::own_entry(status)?
+                    ..own
                 };
                 entry.encode().is_ok().then_some(entry)
             })
@@ -712,6 +722,7 @@ impl Agent {
             detector: Detector::of(&self.watch.census()),
             producer_missing: produced.unwrap_or(Members::Unavailable),
             recovery_io: inputs.host.recovery_io,
+            instance: self.instance,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),

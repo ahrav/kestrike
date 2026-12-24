@@ -384,6 +384,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                                     seq,
                                     &super::row(target, bound),
                                     &[],
+                                    &[],
                                 ),
                             };
                             let witnessed = seq + u32::from(driver == Driver::OtherWitness);

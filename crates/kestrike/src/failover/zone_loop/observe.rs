@@ -57,7 +57,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::failover::attachments::Unlisted;
+use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::reconcile::unused;
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -127,6 +127,7 @@ pub struct HostView {
     pub down: bool,
     pub held_us: u64,
     pub gap_us: Option<u64>,
+    pub stated: Option<InstanceId>,
 }
 
 #[derive(Debug, Clone)]
@@ -524,11 +525,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let (unanswered, dropped) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
+        if InstanceSource::late(sources) {
+            let cleared = (self.instances).observe(&directory, Err(Unlisted), tick, now_us);
+            debug_assert!(cleared.is_err());
+        }
         let listed = instances.as_deref().map_err(|&unlisted| unlisted);
         let instances = (self.instances)
             .observe(&directory, listed, tick, now_us)
             .is_ok();
         let volumes = sources.volumes(zone);
+        if VolumeSource::late(sources) {
+            let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
+            debug_assert!(cleared.is_err());
+        }
         match &volumes {
             Ok(listed) => self.forget_sighted(listed),
             Err(Unlisted) => {
@@ -604,6 +613,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             zone,
             dropped,
         }
+    }
+
+    pub fn ended(&mut self, tick: u64, ended_us: u64) {
+        self.instances.ended(tick, ended_us);
+        self.volumes.ended(tick, ended_us);
     }
 
     fn admit(
@@ -713,6 +727,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 down: answers_no_probe(&rule, silence, answered_us, instance),
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),
+                stated: (self.reports).stated(host, now_us, self.bounds.fresh_us()),
             }
         };
         directory.zone_hosts().map(view).collect()
