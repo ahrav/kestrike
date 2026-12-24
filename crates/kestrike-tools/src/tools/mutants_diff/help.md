@@ -23,6 +23,9 @@ a path with a `/` is resolved against the invoking directory. Write
 `--tests=ARGS` with `=`, so a value that starts with `-` stays a value.
 Options are matched by their full names only.
 
+The runner reads the repository whose top level is the checkout's top, the
+top of the checkout whose launcher started it.
+
 The run judges the head commit, in this order:
 
 1. It requires `cargo mutants --version` to report the version of the line
@@ -201,7 +204,10 @@ rejected input and writes no report: malformed arguments; a start with
 SIGCHLD ignored, under which no child's exit can be read; a set `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` or
 `GIT_OBJECT_DIRECTORY`; an inherited variable that step 4 refuses; a
-directory outside a Git checkout; an unknown revision; a head or a named base
+directory outside a Git checkout; a directory at or below the checkout's top
+where that top stands below the top level of the repository Git finds, as in
+a copy of the tree that holds no `.git` entry inside another checkout; an
+unknown revision; a head or a named base
 for which Git prints anything but one full lowercase object ID and one line
 feed, the base's of the head's length, as Git does for a negated revision
 `^REV`; without `--base`, a

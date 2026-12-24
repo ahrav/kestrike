@@ -88,6 +88,10 @@ fn help() -> String {
          scans for that list, and a tree with no such file freezes no path. In the campaign\n\
          supervisor's known-findings rows the member issue passes. A file with a NUL byte in\n\
          its first 8000 bytes is unchecked.\n\n\
+         The tool reads the repository whose top level is the checkout's top. From a working\n\
+         directory at or below that top, it exits 2 where the top stands below the top level\n\
+         of the repository Git finds, as in a copy of the tree that holds no .git entry inside\n\
+         another checkout.\n\n\
          Exit 0 with no output for a tree that passes. Exit 1 with one line on standard output\n\
          for each failing line, as path, line number and the fragments found, and one line on\n\
          standard error. Exit 2 with one line on standard error where the tree has no\n\

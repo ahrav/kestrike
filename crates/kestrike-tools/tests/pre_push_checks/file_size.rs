@@ -311,8 +311,11 @@ fn a_scan_whose_standard_output_stands_at_the_file_size_limit_exits_120() {
 }
 
 const HELP: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]\n\nReport changes that \
-                    weaken a Rust test or its budget.\n\noptional arguments:\n  -h, --help   show this \
-                    help message and exit\n  --base BASE\n  --head HEAD\n";
+                    weaken a Rust test or its budget.\nThe tool reads the repository whose top level \
+                    is the checkout's top. From a\nworking directory at or below that top, it exits 2 \
+                    where the top stands below\nthe top level of the repository Git \
+                    finds.\n\noptional arguments:\n  -h, --help   show this help message and \
+                    exit\n  --base BASE\n  --head HEAD\n";
 
 #[test]
 fn the_scan_prints_its_help_and_exits_0_or_120_at_the_file_size_limit() {

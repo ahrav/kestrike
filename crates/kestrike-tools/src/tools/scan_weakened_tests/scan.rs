@@ -25,8 +25,11 @@ use super::{Change, Class, Failure, Finding, Shown};
 const TOOL: &str = super::NAME;
 const USAGE: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]";
 const HELP: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]\n\nReport changes that weaken \
-                    a Rust test or its budget.\n\noptional arguments:\n  -h, --help   show this help message \
-                    and exit\n  --base BASE\n  --head HEAD\n";
+                    a Rust test or its budget.\nThe tool reads the repository whose top level is the \
+                    checkout's top. From a\nworking directory at or below that top, it exits 2 where \
+                    the top stands below\nthe top level of the repository Git finds.\n\noptional \
+                    arguments:\n  -h, --help   show this help message and exit\n  --base BASE\n  \
+                    --head HEAD\n";
 const TIMEOUT_FILES: [&str; 2] = [".github/workflows/agent-checks.yml", "scripts/rust-lane.sh"];
 const STREAM_FAILED: u8 = 120;
 const LOG_BATCH: usize = 1024;

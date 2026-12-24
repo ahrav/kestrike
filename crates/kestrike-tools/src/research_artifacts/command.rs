@@ -15,7 +15,10 @@ const USAGE: &str = "usage: scan-research-artifacts [-h] [--head HEAD]";
 
 const HELP: &str = concat!(
     "usage: scan-research-artifacts [-h] [--head HEAD]\n\n",
-    "Refuse a commit whose tree holds a benchmark target or a profiler's output.\n\n",
+    "Refuse a commit whose tree holds a benchmark target or a profiler's output.\n",
+    "The tool reads the repository whose top level is the checkout's top. From a\n",
+    "working directory at or below that top, it exits 2 where the top stands below\n",
+    "the top level of the repository Git finds.\n\n",
     "optional arguments:\n",
     "  -h, --help   show this help message and exit\n",
     "  --head HEAD\n",

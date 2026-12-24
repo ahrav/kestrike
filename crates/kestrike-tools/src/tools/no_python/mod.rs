@@ -115,6 +115,10 @@ fn help() -> String {
          parent: a path that ends in .sh, or a file whose first line opens with #! and a word\n\
          and holds a piece that ends in sh, cut at white space, /, = and quote marks. A\n\
          commit with no parent is read by its tree alone.\n\n\
+         The tool reads the repository whose top level is the checkout's top. From a working\n\
+         directory at or below that top, it exits 2 where the top stands below the top level\n\
+         of the repository Git finds, as in a copy of the tree that holds no .git entry inside\n\
+         another checkout.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
