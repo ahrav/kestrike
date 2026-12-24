@@ -7968,7 +7968,8 @@ fn a_living_park_publishes_through_store_outages_of_90_s_and_120_s_with_no_gap_p
             standby: Some(c_host()),
             ..record
         });
-        let link: &'static Link = Box::leak(Box::default());
+        let owned = Link::default();
+        let link = &owned;
         let (mut agent, placement) = agent_of(&world);
         let (store, record) = (world.store.clone(), shard_now(&world.store));
         let issued = move |store: &Shared| {
