@@ -607,7 +607,10 @@ fn aws(case: &Path, args: &[String]) -> u64 {
             }
             // A put that stored its object logs a `done` event as its last
             // act before its reply, with the `t` of its call as `began`, so
-            // a case reads how long the put took and when it ended.
+            // a case reads how long the put took and when it ended. The
+            // event marks the stored object and not the end of the caller's
+            // upload: the reply, this process's exit and the caller's
+            // collection of both follow it.
             log(
                 case,
                 &json!({"event": "done", "command": "aws", "op": op, "key": key,
