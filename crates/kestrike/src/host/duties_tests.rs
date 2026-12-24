@@ -462,8 +462,13 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                 }
                 let acknowledged = (purges.get(2))
                     .is_some_and(|third| answers.iter().any(|answer| answer.request == third.1));
-                if acknowledged || since >= 40 * HELD {
+                if acknowledged {
                     stop.store(true, Ordering::Release);
+                } else {
+                    assert!(
+                        since < 40 * HELD,
+                        "the scene ends inside its budget of rounds"
+                    );
                 }
             },
             |owner, now| {
