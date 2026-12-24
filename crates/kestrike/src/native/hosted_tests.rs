@@ -44,6 +44,8 @@ use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
+const RECORDED: &str =
+    "native::hosted_tests::a_stop_recorded_ahead_of_the_bring_up_is_the_served_start_s_first_stop";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
 const UNGUARDED: &str =
@@ -73,6 +75,9 @@ const UNWOUND_COUNT: &str = "native::hosted_tests::a_start_in_reach_whose_starte
 const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice";
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
 const DEADLINE: Duration = Duration::from_secs(60);
+
+/// The time inside which a served start that found its stop recorded begins its release, for the case that holds that it waited for no further stop.
+const UNWAITED: Duration = Duration::from_secs(15);
 
 /// The time inside which a start that returned would have told its return, for a case that holds that none came behind a park.
 const UNRETURNED: Duration = Duration::from_millis(200);
@@ -3537,6 +3542,79 @@ fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
         };
         let Served { status, lines, .. } = serve_guarded(&state, read, None);
         assert_eq!(status, 0);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("READY format=1 word=serve"),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains(" ready=true ") && lines[1].contains(" ok=true"));
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// In a process of its own, a stop that the start's guard recorded ahead
+/// of the bring-up is the served start's first stop: the start comes up,
+/// prints its ready line, waits for no further stop, releases and ends at
+/// 0. The case takes the guard as the program's entry takes it, at a
+/// start's first act, raises SIGTERM under it, and then runs the start
+/// over its locks. A second thread sends a stop only where the start's
+/// release has not begun inside [`UNWAITED`], so that such a start ends
+/// too, and the case requires that it sent none.
+///
+/// The case rejects a start that installs a guard of its own behind the
+/// first act: one that is refused beside the guard that stands, and one
+/// whose install clears the stop that was recorded ahead of it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_recorded_ahead_of_the_bring_up_is_the_served_start_s_first_stop() {
+    crate::exact_child::run(RECORDED, DEADLINE, || {
+        let state = scratch("recorded");
+        let _serving = Serving::try_installed().expect("the start's guard");
+        // SAFETY: `raise` takes a valid signal number and reads no memory; the guard's handler stands.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        assert!(Serving::requested(), "the premise: the stop is recorded");
+        let (released, release) = mpsc::channel();
+        let second = std::thread::spawn(move || {
+            let waited = release.recv_timeout(UNWAITED).is_err();
+            if waited {
+                stop_the_unit();
+            }
+            waited
+        });
+        let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
+        let read = move || {
+            if counts.len() == 1 {
+                // The third read stands behind the release.
+                let _ = released.send(());
+            }
+            counts.pop_front().expect("a count the case scripted")
+        };
+        let (kind, start) = start_of("serve", &state, ROUTED);
+        let locked = Locked {
+            kind,
+            words: &start,
+            credential: &credential(),
+            run: RUN,
+            mappings: &mappings(false),
+            locks: (OwnerLock::acquire(&state).unwrap(), None),
+        };
+        let ((out, printed), (err, _)) = (Kept::over(&state), Kept::over(&state));
+        let prepare = |_: &Process| Hooks::default();
+        let streams = Streams { out, err };
+        let status = hosted_guarded(locked, prepare, &reader(read), None, streams);
+        let waited = second.join().expect("the second thread");
+        assert_eq!(status, 0);
+        assert!(
+            !waited,
+            "the start waited for a stop behind the recorded one"
+        );
+        let lines: Vec<String> = lines_of(&printed)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
             lines[0].starts_with("READY format=1 word=serve"),

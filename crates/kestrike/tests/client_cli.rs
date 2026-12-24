@@ -104,6 +104,25 @@ enum Inherited {
     Blocked,
 }
 
+/// Gives the calling process `inherited` as its disposition and mask of
+/// SIGTERM. It runs between `fork` and `exec`.
+fn given(inherited: Inherited) -> std::io::Result<()> {
+    // SAFETY: `signal` changes the calling process's disposition of SIGTERM alone; the set is zeroed storage that `sigemptyset` initializes ahead of its use, and a null old mask is valid.
+    let done = unsafe {
+        match inherited {
+            Inherited::Default => true,
+            Inherited::Ignored => libc::signal(libc::SIGTERM, libc::SIG_IGN) != libc::SIG_ERR,
+            Inherited::Blocked => {
+                let mut term: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&raw mut term);
+                libc::sigaddset(&raw mut term, libc::SIGTERM);
+                libc::sigprocmask(libc::SIG_BLOCK, &raw const term, std::ptr::null_mut()) == 0
+            }
+        }
+    };
+    done.then_some(()).ok_or_else(std::io::Error::last_os_error)
+}
+
 /// Starts the program with `args` and its output streams piped, and
 /// returns at once. `inherited` is the child's disposition and mask of
 /// SIGTERM, which stand across its `exec`. The caller runs inside
@@ -118,25 +137,54 @@ fn spawned_as(args: &[&OsStr], inherited: Inherited) -> Child {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let prepared = move || {
-        // SAFETY: `signal` changes the calling process's disposition of SIGTERM alone; the set is zeroed storage that `sigemptyset` initializes ahead of its use, and a null old mask is valid.
-        let done = unsafe {
-            match inherited {
-                Inherited::Default => true,
-                Inherited::Ignored => libc::signal(libc::SIGTERM, libc::SIG_IGN) != libc::SIG_ERR,
-                Inherited::Blocked => {
-                    let mut term: libc::sigset_t = std::mem::zeroed();
-                    libc::sigemptyset(&raw mut term);
-                    libc::sigaddset(&raw mut term, libc::SIGTERM);
-                    libc::sigprocmask(libc::SIG_BLOCK, &raw const term, std::ptr::null_mut()) == 0
-                }
-            }
-        };
-        done.then_some(()).ok_or_else(std::io::Error::last_os_error)
-    };
     // SAFETY: between `fork` and `exec` the closure calls `signal` or `sigprocmask`, which change the child's disposition or mask of SIGTERM and nothing of this process.
-    unsafe { command.pre_exec(prepared) };
+    unsafe { command.pre_exec(move || given(inherited)) };
     command.spawn().unwrap()
+}
+
+/// The words of a shell that starts the command line behind them as its
+/// first child, writes that child's id into the file its own name gives,
+/// and ends as the child ended, at 128 and the signal's number for a child
+/// that a signal ended. The id is the one the shell's own PID namespace
+/// gives the child.
+const FIRST_CHILD: &str = r#""$@" & echo "$!" > "$0"; wait "$!""#;
+
+/// Starts the program with `args` as the first process of a new PID
+/// namespace, with its output streams piped, and returns at once with the
+/// shell that started it: the shell leaves its own namespace's children to
+/// a new one ahead of its `exec`, so the program, its first child, is that
+/// namespace's first process, and the shell writes the id this process's
+/// namespace gives that child into `id`. `inherited` is the shell's
+/// disposition and mask of SIGTERM, which the program takes from it. The
+/// caller runs inside [`alone`].
+///
+/// # Errors
+///
+/// The error of `unshare` on a host that admits no new PID namespace to
+/// this process.
+fn spawned_first(args: &[&OsStr], inherited: Inherited, id: &Path) -> std::io::Result<Child> {
+    use std::os::unix::process::CommandExt;
+    assert!(ALONE.get(), "a child beside a held lock is spawned alone");
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .env_clear()
+        .args(["-c".as_ref(), FIRST_CHILD.as_ref(), id.as_os_str()])
+        .arg(env!("CARGO_BIN_EXE_kestrike-client"))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let prepared = move || {
+        given(inherited)?;
+        // SAFETY: `unshare` takes no memory argument, and the forked child has one thread.
+        match unsafe { libc::unshare(libc::CLONE_NEWPID) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    };
+    // SAFETY: between `fork` and `exec` the closure calls `signal` or `sigprocmask` and `unshare`, which change the child's disposition or mask of SIGTERM and the PID namespace of its children, and nothing of this process.
+    unsafe { shell.pre_exec(prepared) };
+    shell.spawn()
 }
 
 /// Pauses the calling case for `span`.
@@ -1282,15 +1330,87 @@ fn children_stay_until_waited_for() -> bool {
     standing.sa_sigaction != libc::SIG_IGN && standing.sa_flags & libc::SA_NOCLDWAIT == 0
 }
 
+/// SIGTERM's bit in a signal mask of a process's `status` file: the kernel
+/// writes each mask as hexadecimal digits, with bit `n - 1` for signal `n`.
+const TERM: u64 = 1 << (libc::SIGTERM - 1);
+
+/// Whether the masks of `status`, the text of a process's `status` file,
+/// hold SIGTERM: blocked on the process's first thread (`SigBlk`), ignored
+/// (`SigIgn`) and caught by a handler (`SigCgt`), in that order. A signal
+/// in none of the three has its default action and is open.
+fn sigterm_in(status: &str) -> [bool; 3] {
+    ["SigBlk:", "SigIgn:", "SigCgt:"].map(|name| {
+        let mask = status.lines().find_map(|line| line.strip_prefix(name));
+        let mask = mask.unwrap_or_else(|| panic!("no {name} line in {status:?}"));
+        u64::from_str_radix(mask.trim(), 16).unwrap() & TERM != 0
+    })
+}
+
+/// The starts the cases of a stop ahead of the bring-up run: each word of
+/// a start, given SIGTERM at its default, ignored and blocked.
+fn starts() -> impl Iterator<Item = (&'static str, Inherited)> {
+    let given = [Inherited::Default, Inherited::Ignored, Inherited::Blocked];
+    let starts = ["serve", "start-fail"].map(|word| given.map(|given| (word, given)));
+    starts.into_iter().flatten()
+}
+
+/// The one line a start that is the first process of its PID namespace
+/// writes on the error stream where it finds a stop recorded ahead of its
+/// bring-up.
+const STOPPED: &str = "kestrike-client: SIGTERM: stopped ahead of the bring-up\n";
+
+/// A start holds SIGTERM by a handler from its first act, ahead of its
+/// words' read and its first lock: inside its wait for the state
+/// directory's lock the signal is caught, open and not ignored, whatever
+/// the start was given. The kernel spares the first process of a PID
+/// namespace each signal whose action is the default, and no signal it
+/// holds a handler for, so a start that reads so takes a stop there
+/// whatever its place in its namespace.
+///
+/// The case rejects a start that leaves SIGTERM at its default action
+/// ahead of its guard, which reads the signal in none of the three masks.
+#[test]
+fn a_start_that_waits_for_the_state_directory_s_lock_holds_sigterm_by_a_handler() {
+    let client = Locked::new("handled");
+    for (word, inherited) in starts() {
+        let step = format!("{word} given SIGTERM {inherited:?}");
+        client.plant();
+        let status = alone(|| {
+            let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+            let mut child = client.waiting_as(word, inherited);
+            let status = fs::read_to_string(format!("/proc/{}/status", child.id()));
+            // The child holds no device and no record: it is ended here, at its wait.
+            child.kill().unwrap();
+            child.wait().unwrap();
+            status.unwrap()
+        });
+        assert_eq!(
+            sigterm_in(&status),
+            [false, false, true],
+            "{step}: blocked, ignored, caught"
+        );
+        fs::remove_file(client.bound.join("bind.lock")).unwrap();
+    }
+}
+
 /// A stop that arrives while a start waits for the state directory's lock
-/// ends the process by the signal. The start has not reached the guard
-/// that holds SIGTERM, which stands behind its locks: it removes no
-/// record, writes no line on either stream, and the lock of its mappings'
-/// directory has no holder once it is gone. A start sets SIGTERM to its
-/// default action and opens it ahead of its first lock, so this holds for
-/// a start that was given SIGTERM at its default, ignored or blocked. The
-/// case signals its child by the child's id, so it runs only in a process
-/// whose children stay until it waits for them.
+/// ends the process by the signal once the wait is over. The start holds
+/// SIGTERM by its guard from its first act, so the stop is recorded and
+/// ends nothing where it lands: the start takes the lock, reads the
+/// recorded stop under its locks, gives the locks back and makes the end
+/// by the signal itself, with SIGTERM set to its default action and
+/// raised. It removes no record, writes no line on either stream, and the
+/// lock of its mappings' directory has no holder once it is gone. This
+/// holds for a start that was given SIGTERM at its default, ignored or
+/// blocked. The stop is pending in the child when `kill` returns, and the
+/// child takes it on its way back from the call that takes the lock, so
+/// the start that holds the lock has recorded the stop. The case signals
+/// its child by the child's id, so it runs only in a process whose
+/// children stay until it waits for them.
+///
+/// The case rejects a start that reads a recorded stop behind its
+/// bring-up alone, which removes the records and ends at its mappings, and
+/// a start that ends at 1 for every stop ahead of its bring-up.
 #[test]
 fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_signal() {
     assert!(
@@ -1298,29 +1418,220 @@ fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_s
         "this process reaps its children with no wait (SIGCHLD is ignored or set with SA_NOCLDWAIT), so a child's id can name another process where the case signals it"
     );
     let client = Locked::new("stopped");
-    let given = [Inherited::Default, Inherited::Ignored, Inherited::Blocked];
-    let starts = ["serve", "start-fail"].map(|word| given.map(|given| (word, given)));
-    for (word, inherited) in starts.into_iter().flatten() {
+    for (word, inherited) in starts() {
         let step = format!("{word} given SIGTERM {inherited:?}");
         client.plant();
         let (output, stood) = alone(|| {
-            let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+            let held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
             let stood = files(&client.state);
             let child = client.waiting_as(word, inherited);
             let id = libc::pid_t::try_from(child.id()).unwrap();
             // SAFETY: `kill` takes a process id and a valid signal number, and reads no memory. The id names the child: this process reaps a child only by a wait of its own, as the case read at its start, and no wait has reaped this child, so the kernel keeps the id for it whether it runs or has exited.
             assert_eq!(unsafe { libc::kill(id, libc::SIGTERM) }, 0);
+            drop(held);
             let output = child.wait_with_output().unwrap();
             let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
             assert!(back.is_ok(), "{step}: the mappings' lock has no holder");
             (output, stood)
         });
-        assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{step}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.signal(),
+            Some(libc::SIGTERM),
+            "{step}: {stderr}"
+        );
         assert!(output.stdout.is_empty(), "{step}");
-        assert!(output.stderr.is_empty(), "{step}");
+        assert!(output.stderr.is_empty(), "{step}: {stderr}");
         assert_eq!(files(&client.state), stood, "{step}: the records stand");
         fs::remove_file(client.bound.join("bind.lock")).unwrap();
     }
+}
+
+/// Asserts that `output` is of a start that found a stop recorded ahead
+/// of its bring-up and that no signal ended: it ended by its own exit, at
+/// 1, printed nothing and wrote the one line of that stop.
+fn stopped_ahead(step: &str, output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.signal(), None, "{step}: {stderr}");
+    assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
+    assert!(output.stdout.is_empty(), "{step}: no READY");
+    assert_eq!(stderr, STOPPED, "{step}");
+}
+
+/// A start that is the first process of a new PID namespace, at its wait
+/// for the state directory's lock.
+struct First {
+    /// The shell that started it and ends as it ends.
+    shell: Child,
+    /// A descriptor of the start's process. The start is the shell's
+    /// child, which the shell reaps, so its id alone could come to name
+    /// another process where the case signals it.
+    process: std::os::fd::OwnedFd,
+}
+
+impl Locked {
+    /// [`waiting_as`](Self::waiting_as) for a start that is the first
+    /// process of a new PID namespace, which [`spawned_first`] starts.
+    ///
+    /// # Errors
+    ///
+    /// The error of a host that admits no new PID namespace to this
+    /// process.
+    fn waiting_first(&self, step: &str, inherited: Inherited) -> std::io::Result<First> {
+        use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+        let stood = files(&self.state);
+        let mappings = self.bound.join("mappings");
+        let written = self.root.join("first");
+        let _ = fs::remove_file(&written);
+        let words = start(step, &self.state, &mappings);
+        let mut shell = spawned_first(&words, inherited, &written)?;
+        let id = || {
+            fs::read_to_string(&written)
+                .ok()
+                .filter(|id| id.ends_with('\n'))
+        };
+        until("the shell writes its child's id", || id().is_some());
+        let id: libc::pid_t = id().unwrap().trim().parse().unwrap();
+        // SAFETY: `pidfd_open` takes a process id and no flags, and reads no memory.
+        let process = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+        let opened = std::io::Error::last_os_error();
+        assert!(process >= 0, "{step}: the start's process opens: {opened}");
+        // SAFETY: the call returned a descriptor that nothing else owns.
+        let process = unsafe { OwnedFd::from_raw_fd(RawFd::try_from(process).unwrap()) };
+        // The descriptor is the start's: behind its open, the id still names the shell's one child, so that child held the id from its start to this read.
+        let status = fs::read_to_string(format!("/proc/{id}/status")).unwrap();
+        let field = |name: &str| {
+            let field = status.lines().find_map(|line| line.strip_prefix(name));
+            field.unwrap_or_else(|| panic!("no {name} line in {status:?}"))
+        };
+        let parent = shell.id().to_string();
+        assert_eq!(field("PPid:").trim(), parent, "{step}: the shell's child");
+        let numbered: Vec<&str> = field("NSpid:").split_whitespace().collect();
+        assert!(
+            numbered.len() > 1 && numbered.last() == Some(&"1"),
+            "{step}: the premise: the start is the first process of a PID namespace of its own: {numbered:?}"
+        );
+        let entry = self.bound.join("bind.lock");
+        until("the start takes its mappings' lock", || entry.exists());
+        pause(Duration::from_millis(50));
+        let ended = shell.try_wait().unwrap();
+        assert_eq!(ended, None, "{step}: the start waits for the held lock");
+        assert_eq!(files(&self.state), stood, "{step}: the records stand");
+        Ok(First { shell, process })
+    }
+}
+
+/// The stop of the case above reaches a start that is the first process
+/// of its PID namespace, as the first process of a container is. The
+/// kernel sends such a process no signal whose action is the default, from
+/// its own namespace or from one above it, and each signal it holds a
+/// handler for: the start's guard stands from its first act, so the stop
+/// is recorded and ends the start ahead of its bring-up. The signal the
+/// start then raises for itself ends no such process, so this start ends
+/// by its own exit: at 1, with one line on the error stream, nothing
+/// printed and the records as it found them. The case sends the stop from
+/// the namespace above the start's.
+///
+/// The case rejects a start that leaves SIGTERM at its default action
+/// ahead of its guard: the kernel drops the stop, and the start goes on,
+/// removes the records and ends at its mappings.
+///
+/// A new PID namespace takes a capability of the caller's. On a host that
+/// admits none to this process the case holds nothing and says so, and it
+/// fails there where `KESTRIKE_REQUIRE_BODY` is set, as a case whose body
+/// cannot run does.
+#[test]
+fn a_stop_inside_that_wait_ends_a_start_that_is_the_first_process_of_its_pid_namespace() {
+    use std::os::fd::AsRawFd;
+    let client = Locked::new("first");
+    for (word, inherited) in starts() {
+        let step = format!("{word} given SIGTERM {inherited:?}, first of its PID namespace");
+        client.plant();
+        let ran = alone(|| {
+            let held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+            let stood = files(&client.state);
+            let first = client.waiting_first(word, inherited)?;
+            let (process, none) = (
+                first.process.as_raw_fd(),
+                std::ptr::null::<libc::siginfo_t>(),
+            );
+            // SAFETY: `pidfd_send_signal` takes a descriptor of a process, a valid signal number, a null `siginfo_t` and no flags, and reads no memory.
+            let sent = unsafe {
+                libc::syscall(libc::SYS_pidfd_send_signal, process, libc::SIGTERM, none, 0)
+            };
+            assert_eq!(sent, 0, "{step}: the stop is sent");
+            drop(held);
+            let output = first.shell.wait_with_output().unwrap();
+            let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
+            assert!(back.is_ok(), "{step}: the mappings' lock has no holder");
+            Ok::<_, std::io::Error>((output, stood))
+        });
+        let refused = |error: &std::io::Error| {
+            let refusals = [libc::EPERM, libc::ENOSPC, libc::EINVAL];
+            error
+                .raw_os_error()
+                .is_some_and(|code| refusals.contains(&code))
+        };
+        let (output, stood) = match ran {
+            Ok(ran) => ran,
+            Err(error) if refused(&error) => {
+                let reason =
+                    format!("this host admits no new PID namespace to this process: {error}");
+                assert!(
+                    std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                    "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+                );
+                eprintln!("not run: {reason}");
+                return;
+            }
+            Err(error) => panic!("{step}: the shell did not start: {error}"),
+        };
+        stopped_ahead(&step, &output);
+        assert_eq!(files(&client.state), stood, "{step}: the records stand");
+        fs::remove_file(client.bound.join("bind.lock")).unwrap();
+    }
+}
+
+/// The words a `stop` of the case below runs: the shell prints each `Sig`
+/// line of its parent's `status` file, and its parent is the `stop` that
+/// waits for it.
+const PARENT_MASKS: &str = r#"while read -r line; do case "$line" in Sig*) echo "$line" ;; esac; done < "/proc/$PPID/status""#;
+
+/// A step that is no start keeps the disposition and the mask of SIGTERM
+/// it was started with: only a start takes the guard. A `stop` given
+/// SIGTERM at its default, ignored or blocked reads so while it runs its
+/// words, with no handler of its own.
+///
+/// The case rejects a guard taken for every step, under which each `stop`
+/// reads the signal caught and open.
+#[test]
+fn a_stop_keeps_the_disposition_and_the_mask_of_sigterm_it_was_started_with() {
+    let root = scratch("stop-signal");
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    mode(&state, 0o700);
+    let given = [
+        (Inherited::Default, [false, false, false]),
+        (Inherited::Ignored, [false, true, false]),
+        (Inherited::Blocked, [true, false, false]),
+    ];
+    for (inherited, masks) in given {
+        let words = ["stop", "--state"].map(OsStr::new);
+        let shell = ["--", "/bin/sh", "-c", PARENT_MASKS].map(OsStr::new);
+        let words: Vec<&OsStr> = words
+            .into_iter()
+            .chain([state.as_os_str()])
+            .chain(shell)
+            .collect();
+        let output = alone(|| spawned_as(&words, inherited).wait_with_output().unwrap());
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            sigterm_in(&printed),
+            masks,
+            "a stop given SIGTERM {inherited:?}: blocked, ignored, caught: {printed:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// A pipe with room for no byte: its read end, and its write end, which
