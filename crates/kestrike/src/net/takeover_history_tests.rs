@@ -2407,19 +2407,11 @@ impl<'w> Serving<'w> {
     }
 
     fn detached(&self) -> bool {
-        use crate::failover::records::{EventKind, VolumeRecord};
+        use crate::failover::records::VolumeRecord;
         let store = self.records.0.borrow();
         let item = store.current(&crate::storage::store::Key::Volume(self.volume));
         let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
-        held.is_some_and(|held| {
-            let latest = held.latest(self.host).map(|(seq, _)| seq);
-            let entry = held.latest_entry(self.host);
-            entry.is_some_and(|(seq, entry)| match entry.kind {
-                EventKind::Gone => entry.instance.is_some(),
-                EventKind::Ended => Some(seq) != latest,
-                _ => false,
-            })
-        })
+        held.is_some_and(|held| held.fenced(self.host))
     }
 
     fn fence(&mut self, fenced: bool) {
@@ -4728,6 +4720,17 @@ fn control_a_deposed_fill_with_no_fence_lands_and_fails_one_owner_at_a_time() {
 fn a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off() {
     let (world, changed, _, _) = deposed_fill(false, true);
     assert!(!changed, "a write of the marked host landed");
+    let accounts = world
+        .judged()
+        .unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let served: Vec<_> = accounts.iter().map(|a| (a.tenure.a, a.served)).collect();
+    assert_eq!(served, [(10, 4), (12, 4)]);
+}
+
+#[test]
+fn a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off() {
+    let (world, changed, _, _) = deposed_fill(true, false);
+    assert!(!changed, "a write of the preempted host landed");
     let accounts = world
         .judged()
         .unwrap_or_else(|verdict| panic!("{verdict:?}"));
