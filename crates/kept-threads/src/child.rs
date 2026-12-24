@@ -316,8 +316,9 @@ pub enum Outcome {
         stdout: Vec<String>,
         stderr: Vec<String>,
     },
-    /// It was still running at the deadline, after reporting `reports`; the
-    /// supervisor then attempted to kill it and reaped it inside [`GRACE`].
+    /// The child was still running after reporting `reports`; the
+    /// supervisor then attempted to kill the child and reaped it within
+    /// [`GRACE`].
     /// `stdout` holds the
     /// collected standard-output lines.
     Stalled {
@@ -517,7 +518,8 @@ impl ExactChild {
     }
 
     /// Waits until `until` for the child's next report line. Every line it
-    /// reads stays in the transcript [`Self::finish`] classifies. Returns
+    /// reads stays in the transcript [`Self::finish`] classifies, within the
+    /// byte budget of [`Outcome::Unreaped`]. Returns
     /// `None` once `until` passes or the child's stdout closes.
     pub fn next_report(&mut self, until: Instant) -> Option<String> {
         loop {

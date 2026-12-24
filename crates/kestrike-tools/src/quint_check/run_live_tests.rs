@@ -1,6 +1,6 @@
 //! Replay compares each case directory with the recorded file inventory.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -12,6 +12,30 @@ use crate::process::Interrupt;
 
 #[path = "run_dispatch_fixture.rs"]
 pub(super) mod dispatch_fixture;
+
+struct Progress<'a> {
+    lines: &'a mut Vec<u8>,
+    shim: std::path::PathBuf,
+    installed: Option<u64>,
+}
+
+impl std::io::Write for Progress<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.lines.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.installed.is_none()
+            && let Ok(text) = fs::read(&self.shim)
+        {
+            let mode = fs::metadata(&self.shim)?.permissions().mode() & 0o7777;
+            crate::stand_in::install(&self.shim, &text, mode, |_| {})?;
+            self.installed = Some(fs::metadata(&self.shim)?.ino());
+        }
+        Ok(())
+    }
+}
 
 fn fixture(row: &Object, document: &Object, root: &Path) -> Environ {
     let fault = text(row.get("fault").unwrap());
@@ -208,8 +232,14 @@ fn actual(
     let source = dispatch_fixture::fault_source(&case, fault, top, &root.0).unwrap_or(source);
     let signal = signal_of(probe);
     let seconds = if signal.is_some() { 600 } else { 10 };
+    let shim = directory.join("bin/quint");
+    let mut progress = Progress {
+        lines: &mut stdout,
+        shim: shim.clone(),
+        installed: None,
+    };
     let mut runner =
-        Runner::new(&env, &interrupt, &mut stdout).with_bounds(seconds, Duration::from_secs(1));
+        Runner::new(&env, &interrupt, &mut progress).with_bounds(seconds, Duration::from_secs(1));
     let log = directory.join("quint.log");
     let (end, signaled) = signaled_at_marker(&log, &interrupt, signal, || {
         runner.run_case(
@@ -223,6 +253,16 @@ fn actual(
     });
     if let Err(reason) = signaled {
         panic!("{}: {reason}: {end:?}", text(row.get("label").unwrap()));
+    }
+    let status = runner.child_status();
+    if status.is_some() {
+        let standing = fs::metadata(&shim).ok().map(|shim| shim.ino());
+        assert_eq!(
+            progress.installed,
+            standing,
+            "{}: the shim a child met is the one the stand-in writer installed",
+            text(row.get("label").unwrap())
+        );
     }
     let mask = |content: &str| mask(content, &root.0, top);
     let made = directory.exists();
@@ -257,7 +297,7 @@ fn actual(
     (
         end,
         Evidence {
-            status: recorded_status(runner.child_status()),
+            status: recorded_status(status),
             stdout: mask(std::str::from_utf8(&stdout).unwrap()),
             stderr: String::new(),
             made,
