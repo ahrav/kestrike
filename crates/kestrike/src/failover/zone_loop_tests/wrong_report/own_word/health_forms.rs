@@ -939,6 +939,12 @@ fn a_start_longer_than_the_grace_on_every_host_under_the_rule_as_it_stands() {
             !run.mesh.procs.is_empty()
         );
         seen.push((start_s, moves.len(), served.len()));
+        println!(
+            "      the shard's rows {:?} | reports sealed unhealthy {:?} | with a producer missing {:?}",
+            run.mesh.rows(1),
+            run.mesh.seen.unhealthy_reports,
+            run.mesh.seen.missing_reports
+        );
     }
     assert_eq!(seen[0], (50, 0, 1), "a start inside the grace serves");
     assert_eq!(seen[1], (60, 0, 1));
