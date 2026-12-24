@@ -173,7 +173,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   names the input and its bound. A second limit on `KESTRIKE_N_REG` is read later: the attach, behind
   the soak store's spent attempt, refuses a Report above the largest transfer the device grants, where that
   is below 262,144 bytes. That refusal reads `kestrike-soak: attach: SpdkAttachError::ReservationLimits`, as
-  does the refusal of a queue that grants 2 commands or fewer. The optional inputs and their defaults:
+  does the refusal of a queue that grants 2 commands or fewer; it prints that one line and exits 2. The
+  optional inputs and their defaults:
   `KESTRIKE_SOAK_SECONDS` 60,
   `KESTRIKE_SOAK_SEED` 1, and `KESTRIKE_ALLOW_NO_IOMMU` off unless it reads `1`. The gated owner case's
   values are the starting values (`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a
@@ -227,7 +228,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
-- The `attach:` line keeps its code, and a second line names the state file at fault: `host.key` (the key
+- The `attach:` line keeps its code, and behind a refusal of the attach's authority a second line names the
+  state file at fault: `host.key` (the key
   that verifies the assignment), `assignment` (signed by that key for this instance, volume and attachment) or
   `authority` (this attachment's local record), or the metadata read with no answer, a refused session token
   or another instance. The soak needs the instance metadata service on, session tokens (IMDSv2) and a response
