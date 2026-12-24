@@ -1117,6 +1117,80 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// Two files that two parties publish at the log's path inside one converting reload: the first ahead of the
+/// record's exchange, which displaces it, and the second ahead of the swap back, which displaces that one in
+/// its turn and puts the first party's file back at the path. The path then names another file than the one
+/// the reload read, a state of the log: the reload refuses `NotFound`, with the writer's text that names
+/// where the second entry stands. The first party's file stands at the path and the second party's at the
+/// displaced name, each by its inode with its bytes, nothing stands at the staging name, the reload returns
+/// no marks, and a load of the path reads the first party's.
+#[test]
+fn two_files_published_at_the_path_inside_one_converting_reload_refuse_it_as_not_found_and_both_stand()
+ {
+    use std::io::ErrorKind::NotFound;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-second", 0o700);
+    let [path, first, second, staged, displaced] =
+        ["mark", "first", "second", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let (theirs, bytes) = another_log();
+    let later = Watermark::default().encode().unwrap();
+    put(&path, V3);
+    FileLog::new(first.clone())
+        .unwrap()
+        .record(&theirs)
+        .unwrap();
+    put(&second, &later);
+    let stood = [inode(&first), inode(&second)];
+    // The record makes two exchanges, the publication's and the swap back: ahead of each, the next party's
+    // file is renamed over the path.
+    let (mut published, to) = ([first.clone(), second.clone()].into_iter(), path.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Exchange
+                && let Some(from) = published.next()
+            {
+                std::fs::rename(&from, &to).unwrap();
+            }
+        }),
+    }));
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let refused = log.reload();
+    SCRIPT.set(None);
+    let renamed = [first.exists(), second.exists()];
+    assert_eq!(renamed, [false, false], "both parties' renames ran");
+    let refused = refused.map(drop).map_err(|error| {
+        let text = error.to_string();
+        let named = text.contains("a second entry took the record's name behind the exchange")
+            && text.contains("it stands at the displaced name \"mark.displaced\"");
+        (error.kind(), named)
+    });
+    assert_eq!(
+        refused,
+        Err((NotFound, true)),
+        "the reload's kind, and whether its text names the second entry"
+    );
+    let left = (
+        (inode(&path) == stood[0], held(&path, &bytes)),
+        (
+            inode(&displaced) == stood[1],
+            std::fs::read(&displaced).unwrap() == later,
+        ),
+        staged.exists(),
+    );
+    assert_eq!(
+        left,
+        ((true, "theirs"), (true, true), false),
+        "the first party's file at the path, the second party's at the displaced name, the staging name"
+    );
+    let loaded = log.load().map_err(|error| error.kind());
+    assert_eq!(loaded.as_ref(), Ok(&theirs), "a load of the path");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The converting reload behind a publication its record refuses, with the format 3 file in place. On a file
 /// system that refuses the exchange, made by the seam at the held directory's call, the reload returns the
 /// exchange's error with the writer's text and no cause of a displaced record: the path links the file the

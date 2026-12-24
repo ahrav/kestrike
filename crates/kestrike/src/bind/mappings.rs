@@ -605,6 +605,18 @@ impl Unconfirmed {
         error.get_ref()?.downcast_ref::<Self>().copied()
     }
 
+    /// The cause `error` carries, as [`of`](Self::of) reads it, or the cause under the text a record write
+    /// put over it. The refusal of a second entry at the record's name carries
+    /// [`Displaced`](Self::Displaced) so: its text names where the second entry stands, and `of` reads no
+    /// cause on it. A caller that answers a write's error by its cause and keeps the write's text reads the
+    /// cause here.
+    pub(crate) fn under(error: &io::Error) -> Option<Self> {
+        Self::of(error).or_else(|| {
+            let text: &Precondition = error.get_ref()?.downcast_ref()?;
+            Self::of(&text.error)
+        })
+    }
+
     fn error(self) -> io::Error {
         let kind = match self {
             Self::Staging => io::ErrorKind::InvalidData,
@@ -1240,9 +1252,10 @@ impl Mappings {
     ///   change the error.
     /// - The error of a swap back that failed, with a text: the record's name may link the written file, and
     ///   the entry it displaced may stand at the displaced name.
-    /// - An error of kind `NotFound` with a text and no cause of the writer's, where the swap back found a
-    ///   second entry at the record's name: that entry stands at the displaced name, the entry the exchange
-    ///   displaced stands at the record's name, and the written file stands at neither.
+    /// - An error of kind `NotFound` with a text and no cause that [`Unconfirmed::of`] reads, where the swap
+    ///   back found a second entry at the record's name: that entry stands at the displaced name, the entry
+    ///   the exchange displaced stands at the record's name, and the written file stands at neither. The
+    ///   text carries [`Unconfirmed::Displaced`] under it, which [`Unconfirmed::under`] reads.
     /// - The error of the unlink of step 4, other than `NotFound`, with a text: the record's name links the
     ///   written file, and the file read stands at the displaced name.
     /// - An error of kind `NotFound` that carries [`Unconfirmed::Absent`] where the look at the record's name

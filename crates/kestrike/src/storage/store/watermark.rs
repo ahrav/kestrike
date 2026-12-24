@@ -1334,11 +1334,14 @@ fn written(
 /// returns as `NotFound`. Any other `InvalidData` or `NotFound` of the record is the writer's refusal over its
 /// own staging entry or its directory, with the read file in place, and returns as kind `Other`. A path that
 /// names nothing behind the record's publication is a lost log: the writer's `Absent` returns as it is, kind
+/// `NotFound`. Where a second entry took the path between the record's exchange and its swap back, the
+/// path names the entry the exchange displaced, another file than the one read: the writer's refusal carries
+/// `Displaced` under its text, which names where the second entry stands, and returns as it is, kind
 /// `NotFound`.
 /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn unconverted(error: io::Error) -> io::Error {
     use crate::bind::Unconfirmed;
-    let kind = match (Unconfirmed::of(&error), error.kind()) {
+    let kind = match (Unconfirmed::under(&error), error.kind()) {
         (
             Some(Unconfirmed::Displaced | Unconfirmed::DisplacedUncleared(_) | Unconfirmed::Absent),
             _,
