@@ -585,10 +585,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     portable deadline and an entry the coverage excludes are left out of the load and refuse nothing. Of the pairs
     the conversion reads expired, one whose deadline lies at or below the reading's earliest bound, less one second
     on a stepped scale, reads finally expired: the load leaves its entry out, and it refuses nothing; a malformed
-    pair is refused ahead of that verdict, whatever its deadline, with the cause `saved`. The owner's report counts
-    an entry skipped as finally expired in `entries.retention.omitted` beside the other entries the load's
-    conversion skipped, and a deploy gate that watches a restart or a handoff of the shard can halt `load-damage`
-    on that count ([RB-wave](RB-wave.md) step 5 states when). Every other pair the
+    pair is refused ahead of that verdict, whatever its deadline, with the cause `saved`. Once every conversion piece
+    of the load has landed, the owner's report counts an entry skipped as finally expired in
+    `entries.retention.omitted` beside the other entries the load's conversion skipped, and a deploy gate that
+    watches a restart or a handoff of the shard can halt `load-damage` on that count ([RB-wave](RB-wave.md) step 5
+    states when); in a load that is refused during its conversion, `omitted` reads 0. Every other pair the
     conversion reads expired is kept as an expired member at the whole second of the load's monotonic sample, and
     where that second reaches the `u32::MAX` clamp recovery withholds the pair as an overflow, which refuses the
     load; that second lies about 136 years into the host's monotonic clock. The three reads can pass on such a host,

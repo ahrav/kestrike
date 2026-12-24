@@ -1357,8 +1357,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   conversion skipped, an entry whose deadline had finally passed at the load among them, so one ended member
   halts as damage does. The report holds both kinds in that one count. The owner's recovery line prints the ended
   ones apart as `expired`, once, behind the tenure's first complete read; the read of that line is
-  `TBD - BLOCKS EXECUTION`, so where `omitted` alone stands, record the kind as unknown: an ended member is no
-  ground for a `Resume` (step 6) or an `Abandon` (step 7) while it cannot be read),
+  `TBD - BLOCKS EXECUTION`, so where `omitted` alone stands, record the kind as unknown and escalate to
+  `{escalation_owner}`. The account is fixed for the tenure, so behind a `Resume` (step 6) the gate latches
+  `load-damage` again while the action stands unreleased, and an ended member is no ground for a `Resume` or an
+  `Abandon` (step 7)),
   `takeover` (a shard record changed owner with no transfer of the gate behind it,
   also on the tick that lists again a shard the directory had omitted, read against the owner of the shard's
   last listing (step 4), and behind a `Resume` for a change that a tick read under the halt that `Resume`

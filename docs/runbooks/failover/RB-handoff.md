@@ -604,7 +604,8 @@
   admitted generation and the entry stands at the record's tenure, halts `takeover` at any attempt counter above
   `E` (the Deviation below); `entries.recovery.outcome` `refused` halts `restart-refused`, except under the
   `entries.recovery.kind` `fresh` on an entry that names no `entries.tenure`, where the refusal halts nothing;
-  `entries.hold` `held` halts `restart-refused` on every entry (a refusal of
+  `entries.hold` `held` halts `restart-refused` on every entry but a takeover's, which the first of these readings
+  tests ahead of it and halts `takeover` (a refusal of
   kind `fresh` on an entry with no tenure is a fresh first acquisition's, of the volume the record names now, and
   grades nothing of the admitted action; the same refusal on an entry that names a tenure halts as every other
   refusal does); an
