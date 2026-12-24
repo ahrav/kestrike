@@ -26,6 +26,9 @@
 //! The fork handlers cover direct children that this process creates through the C library's
 //! `fork` on threads outside [`exempt`]. Group signaling covers descendants that remain in a
 //! registered child's group.
+//!
+//! Ahead of a `fork`, the process [`arrange`] ran in returns the system allocator's free memory
+//! to the system, at most once in `TRIM_EVERY` (`trim`, on glibc).
 
 use std::cell::Cell;
 use std::io;
@@ -156,8 +159,11 @@ extern "C" fn arrange() {
         SPARE.store(spare, Ordering::SeqCst);
         GROUPS.store(answer == GROUPED, Ordering::SeqCst);
     }
-    // SAFETY: both handlers call async-signal-safe functions, read and write atomics and read
-    // one thread-local cell. They stay registered for the life of the process.
+    // SAFETY: `forked` calls async-signal-safe functions, reads and writes atomics and reads one
+    // thread-local cell. `entering` runs on the thread that calls `fork`, ahead of the locks the
+    // C library's `fork` takes, and takes the allocator's locks in `trim`, as that `fork` does
+    // behind it in a process of more than one thread: it must not run in a signal handler that
+    // interrupted the allocator. Both stay registered for the life of the process.
     let registered = unsafe { libc::pthread_atfork(Some(entering), None, Some(forked)) };
     HANDLED.store(registered == 0, Ordering::SeqCst);
 }
@@ -346,7 +352,59 @@ fn answered(socket: &OwnedFd, wait: libc::c_int) -> Option<u8> {
 
 extern "C" fn entering() {
     // SAFETY: `getpid` takes no operand and reads no memory of the caller.
-    FORKER.store(unsafe { libc::getpid() }, Ordering::SeqCst);
+    let own = unsafe { libc::getpid() };
+    FORKER.store(own, Ordering::SeqCst);
+    #[cfg(target_env = "gnu")]
+    if own == OWNER.load(Ordering::SeqCst) {
+        trim();
+    }
+}
+
+/// The least time between two calls of `malloc_trim` in one process.
+#[cfg(target_env = "gnu")]
+const TRIM_EVERY: Duration = Duration::from_secs(2);
+
+/// `trim` returns the system allocator's free memory to the system where [`TRIM_EVERY`] has
+/// passed since the process's last trim or, for the first, since its first call. [`entering`]
+/// calls it on the thread that is about to fork, in the process [`arrange`] ran in.
+///
+/// A `fork` copies the page tables of what the process holds resident, and the forks of one
+/// process run one behind another, so a start through `fork` waits for the forks ahead of it
+/// for as long as the process's size makes each of them. In the library's whole test run most
+/// of that size is memory the cases have freed and the allocator keeps.
+///
+/// What a trim leaves as it is:
+///
+/// - The peak of the resident size: at the peak the memory is in use.
+/// - The starts of a run's first minutes, while the process holds little: they wait for the
+///   number of forks ahead of them. A process trims nothing until [`TRIM_EVERY`] has passed
+///   since its first `fork`, and a process that never forks through the C library never trims.
+///
+/// What a trim costs:
+///
+/// - A thread that takes memory again behind a trim pays the page faults of what it gets.
+/// - The trim runs ahead of its thread's `fork`, so that start waits for it. A `fork` of
+///   another thread runs on beside a trim and takes longer there.
+#[cfg(target_env = "gnu")]
+fn trim() {
+    use std::sync::LazyLock;
+    use std::sync::atomic::AtomicU64;
+
+    /// The first call's time, from which `TRIMMED` counts.
+    static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+    /// The milliseconds from `BEGAN` to the last trim, 0 until the first.
+    static TRIMMED: AtomicU64 = AtomicU64::new(0);
+    let now = u64::try_from(BEGAN.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let last = TRIMMED.load(Ordering::SeqCst);
+    let due = u128::from(now.saturating_sub(last)) >= TRIM_EVERY.as_millis();
+    if due
+        && TRIMMED
+            .compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        // SAFETY: `malloc_trim` takes one integer and moves no block that a caller holds.
+        unsafe { libc::malloc_trim(0) };
+    }
 }
 
 extern "C" fn forked() {
