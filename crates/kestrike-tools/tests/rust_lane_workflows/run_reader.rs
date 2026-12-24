@@ -908,3 +908,62 @@ fn a_step_or_a_defaults_key_that_names_a_shell_is_refused() {
         Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
     );
 }
+
+#[test]
+fn a_run_value_that_names_the_lane_script_in_another_form_than_a_plain_call_is_refused() {
+    let two = |planted: &str| {
+        format!(
+            "jobs:\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n      - run: {planted}\n"
+        )
+    };
+    for (planted, piece) in [
+        (
+            "bash \"scripts/rust-lane.sh\" fis",
+            "scripts/rust-lane.sh\" fis",
+        ),
+        (
+            "bash 'scripts/rust-lane.sh' fis",
+            "scripts/rust-lane.sh' fis",
+        ),
+        ("bash \"scripts\"/rust-lane.sh fis", "rust-lane.sh fis"),
+        (
+            "bash scripts/rust-lane.sh \"fis\"",
+            "scripts/rust-lane.sh \"fis\"",
+        ),
+        (
+            "bash scripts/rust-lane.sh 'fis'",
+            "scripts/rust-lane.sh 'fis'",
+        ),
+        (
+            "bash scripts/rust-lane.sh $LANE",
+            "scripts/rust-lane.sh $LANE",
+        ),
+        (
+            "bash scripts/rust-lane.sh fis\"\"",
+            "scripts/rust-lane.sh fis\"\"",
+        ),
+        (
+            "|\n          bash scripts/rust-lane.sh \\\n            fis",
+            "scripts/rust-lane.sh \\",
+        ),
+    ] {
+        assert_eq!(
+            command(&two(planted)),
+            Err(format!(
+                "a run value names the lane script in a form the reader cannot read: {piece}"
+            )),
+            "{planted:?}"
+        );
+    }
+    for sound in [
+        "wc -l scripts/rust-lane.sh",
+        "bash scripts/rust-lane.sh; echo done",
+        "bash scripts/rust-lane.sh toolchains && echo \"$MODULE\"",
+    ] {
+        assert_eq!(
+            command(&two(sound)),
+            Ok(Some("bash scripts/rust-lane.sh fis".to_owned())),
+            "{sound:?}"
+        );
+    }
+}

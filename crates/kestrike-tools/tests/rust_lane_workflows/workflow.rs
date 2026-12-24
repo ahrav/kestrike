@@ -833,6 +833,24 @@ pub fn lane_calls(text: &str) -> impl Iterator<Item = &str> {
         .map(|found| found.get(1).expect("the pattern has one group").as_str())
 }
 
+fn unread_mention(text: &str) -> Option<&str> {
+    const FILE: &str = "rust-lane.sh";
+    let ends = |c: char| c.is_ascii_whitespace() || ";&|()<>".contains(c);
+    let plain = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    text.match_indices(FILE).find_map(|(at, _)| {
+        let behind = &text[at + FILE.len()..];
+        let word = behind.trim_start_matches([' ', '\t']);
+        let word = &word[..word.find(ends).unwrap_or(word.len())];
+        let ahead = text[..at].strip_suffix("scripts/");
+        let called = behind.is_empty() || behind.starts_with(ends);
+        if ahead.is_some() && called && word.chars().all(plain) {
+            return None;
+        }
+        let line = &text[ahead.map_or(at, str::len)..];
+        Some(&line[..line.find('\n').unwrap_or(line.len())])
+    })
+}
+
 pub fn lane_commands(text: &str) -> Result<Keyed, String> {
     commands(&[text], None)
 }
@@ -875,6 +893,12 @@ fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
         if let Some(behind) = calls.find(|call| LANES.contains(call)) {
             return Err(format!(
                 "a run value calls the lane {behind} behind its first call"
+            ));
+        }
+        let unread = unread_mention(&value.text);
+        if let Some(mention) = unread.filter(|_| lane.is_none() || value.refusal.is_none()) {
+            return Err(format!(
+                "a run value names the lane script in a form the reader cannot read: {mention}"
             ));
         }
         let Some(lane) = lane else {
