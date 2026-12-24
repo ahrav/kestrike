@@ -918,6 +918,11 @@
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn replacements",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/replace.rs",
+     "symbol": "fn spare_host_lost",
+     "sha256": null
     }
    ],
    "alarms": [

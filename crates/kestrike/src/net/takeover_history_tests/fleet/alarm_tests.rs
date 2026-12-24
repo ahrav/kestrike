@@ -971,7 +971,8 @@ fn standby_silent_is_permitted_only_behind_three_unhealthy_reports_of_one_boot_o
 /// lands in the hosts' report period, and the run reaches the row's window of six statuses (`shard-silent`). Under
 /// `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and `hold-device` reads missing;
 /// under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume healthy, so `volume-lost` reads
-/// missing.
+/// missing and `owner-attach-ended` fires beyond the set. The loss flip ends the displaced owner's entry after the
+/// fence's detach and two settled listings.
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -983,7 +984,7 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
-        listed, "missing [\"volume-lost\"] extra [\"shard-silent\"]",
+        listed, "missing [\"volume-lost\"] extra [\"owner-attach-ended\"]",
         "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
          Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
          owner past six statuses"
@@ -1020,12 +1021,12 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
             "shard {shard}: the run from {from} ends at {until:?}, the tick behind the round H{} is named",
             successor - 1001
         );
-        let relieved = (report.hosts.held.iter()).find(|&&(_, host, _)| host != HOLDER);
-        let relieved = relieved.map(|&(round, ..)| round);
+        let held = (report.hosts.held.iter()).find(|&&(_, host, _)| host == HOLDER);
+        let held = held.map(|&(round, ..)| round);
         assert!(
-            matches!((round, relieved), (Some(named), Some(relieved)) if named < relieved),
-            "shard {shard}: H{} is named in round {round:?}, behind its own wait entry and while H3 holds s3, \
-             which another host takes in round {relieved:?}",
+            matches!((held, round), (Some(held), Some(named)) if held < named),
+            "shard {shard}: H{} is named in round {round:?}, behind its own wait entry and while the blocker \
+             stands, behind H3's hold of s3 from round {held:?}",
             successor - 1001
         );
     }
@@ -1046,6 +1047,15 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
         !behind.is_empty() && behind.iter().all(|&count| count == 0),
         "each status sealed behind the last one that counts the blocker counts none: {behind:?}"
     );
+    let narrower = Expected::Rows(&["hold-device", "volume-lost"]);
+    let judged = alarms::judged(
+        &report.alarm_log,
+        &catalog(),
+        narrower,
+        config.scenario.repairs(),
+    );
+    let extra = "missing [] extra [\"shard-silent\"]";
+    assert_eq!(judged, Verdict::Fail(rule, extra.to_owned()));
 }
 
 /// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds
@@ -1126,7 +1136,7 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
     let rule = "the fired alarm rows differ from the scenario's expected set";
     assert_eq!(alarms::ALARM_SET, rule);
     let window = window_of("shard-silent");
-    let (mut short, mut filled, mut wrong) = (0, 0, Vec::new());
+    let (mut unsilent, mut filled, mut wrong) = (0, 0, Vec::new());
     for cell in super::volumes::ReplaceCell::all() {
         let name = cell.name();
         let config = Config::replace(1, cell);
@@ -1135,7 +1145,7 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
         let read = cell_reading(&report, &inputs, refused);
         match read.silent {
             Some(silent) if silent >= window => filled += 1,
-            Some(silent) if silent > 0 => short += 1,
+            Some(0) => unsilent += 1,
             _ => {}
         }
         if !read.defects.is_empty() {
@@ -1148,8 +1158,8 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
         wrong.len()
     );
     assert!(
-        short > 0 && filled > 0,
-        "{short} cells read s0 silent short of the window and {filled} for it"
+        unsilent > 0 && filled > 0,
+        "{unsilent} cells read s0 silent on no status and {filled} for the window"
     );
 }
 
@@ -1318,20 +1328,34 @@ fn a_replace_cell_whose_statuses_two_writers_seal_fails_its_reading_ahead_of_its
 }
 
 #[test]
-fn a_short_replace_cell_fails_its_reading_with_its_silent_statuses_removed_or_uncounted() {
-    let (report, inputs) = legal_replace_cell("replace-createopen-acknowledged");
+fn a_replace_cell_fails_its_reading_with_its_silent_statuses_removed_uncounted_or_one_short() {
+    let (report, inputs) = legal_replace_cell("replace-replacement-acknowledged");
     let (silent, _) = silent_inputs(&report, &inputs);
-    assert!(!silent.is_empty() && silent.len() < window_of("shard-silent"));
+    let window = window_of("shard-silent");
+    assert!(silent.len() >= window);
     let removed = inputs_without(&inputs, &silent);
     assert_eq!(removed.len(), inputs.len() - silent.len());
     let read = cell_reading(&report, &removed, 0);
-    assert_eq!((read.silent, read.kinds()), (Some(0), vec![Defect::Run]));
+    let wanted = (Some(0), vec![Defect::Run, Defect::Stated]);
+    assert_eq!((read.silent, read.kinds()), wanted);
+    let shipped = catalog();
+    for (kept, fires) in [(window - 1, 0), (window, 1)] {
+        let cut = inputs_without(&inputs, &silent[kept..]);
+        assert_eq!(
+            firings(&shipped, &cut, "shard-silent").len(),
+            fires,
+            "{kept}"
+        );
+        let read = cell_reading(&report, &cut, 0);
+        assert_eq!(read.silent, Some(kept));
+        assert_eq!(read.kinds().contains(&Defect::Stated), fires == 0, "{kept}");
+    }
     let mut uncounted = inputs.clone();
     for &input in &silent {
         status_view(&mut uncounted, input)["zones"][0]["classes"]["silent"] = 0.into();
     }
     let read = cell_reading(&report, &uncounted, 0);
-    let wanted = (Some(silent.len()), vec![Defect::Count]);
+    let wanted = (Some(silent.len()), vec![Defect::Count, Defect::Firing]);
     assert_eq!((read.silent, read.kinds()), wanted);
 }
 
