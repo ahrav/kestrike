@@ -873,7 +873,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
     /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, and an `Alarm(Fence)` for each
-    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands past its deadline.
+    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`).
     ///
     /// # Errors
     ///

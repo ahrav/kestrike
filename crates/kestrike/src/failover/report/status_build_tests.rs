@@ -751,8 +751,6 @@ fn volume_gauges_reclaim_outcomes_and_closed_causes_count_once_each() {
     }
 }
 
-/// A takeover fence's mark stands as the host's latest event behind its ended entry. The marked host counts under that
-/// entry: beside its pair, without a pair once the new owner dropped it, and gone once the entry is.
 #[test]
 fn a_marked_host_counts_under_the_entry_behind_its_mark() {
     let counted = |volume: &VolumeRecord| {

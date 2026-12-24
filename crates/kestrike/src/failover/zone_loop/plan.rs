@@ -456,9 +456,6 @@ pub struct Plan {
     /// Each `End` in `Plan::capped` yields an `Alarm(EntryCap)` verdict.
     pub capped: Vec<Step>,
     pub relisted: Vec<Step>,
-    /// The `ReleaseAttach` each ended, unmarked owner still owes its fence while the survey holds no listing of its
-    /// volume. `ZoneLoop::actuate` runs none of them: it reads the fence's deadline for the entry and reports the step
-    /// with `Alarm(Fence)` from that deadline on.
     pub unlisted: Vec<Step>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,

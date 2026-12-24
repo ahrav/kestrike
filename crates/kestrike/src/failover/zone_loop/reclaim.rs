@@ -7,8 +7,9 @@
 //!   steps wait for the next survey. The end of the record's owner under the takeover fence is its one exception:
 //!   `end` takes `Reconciler::end_deposed`, whose reread must name the witness's `(g, owner, E)` and standby. The
 //!   owner's `Detach` and `ReleaseAttach` steps then send its detach and write the mark (`ZoneLoop::mark`), and
-//!   alarm `Fence` from `FENCE_PERIODS` settle times past the fence's first detach request. While the survey holds no
-//!   listing of the volume the plan gives the fence no step, and `ZoneLoop::unlisted` alarms from the same bound.
+//!   alarm `Fence` from `FENCE_PERIODS` settle times past the fence's first detach request, or past the first survey
+//!   that shows the ended entry before a request. `ZoneLoop::unlisted` applies the same bound while the survey's
+//!   listing of the volume is unread.
 //! - DETACH-LISTED: `detach` requests a detach only with a fresh witness for the surveyed entry, a `Detachable` from
 //!   `Reconciler::detachable` for an ended entry or a `Relisted` from `Reconciler::relisted` for a gone one
 //!   (DETACH-RELISTED), and a listing, read in the same step, that shows the witness's instance. The witness is
@@ -678,9 +679,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// The fence of `host`'s ended entry while the survey holds no listing of the shard's active volume. It takes the
-    /// clock the fence's steps take ([`Self::fencing`]) and returns their alarm once the deadline passed, so a listing
-    /// that stays unread pages as a detach that sticks does. It sends no request and writes nothing.
+    /// `unlisted` checks the fence deadline for `host`'s ended entry while the listing of the shard's active volume is
+    /// unread. It uses the clock of the fence's steps ([`Self::fencing`]) and returns `Alarm(Fence)` from the deadline
+    /// on.
     pub(super) fn unlisted(
         &mut self,
         tick: &Tick<'_>,

@@ -2584,9 +2584,6 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     cell.clean();
 }
 
-/// The owner's entry stands ended and the volume listing reads unread from then on, with the detach still to send or
-/// already sent. The fence alarms at its bound and not ahead of it, sends no detach and writes no mark while the
-/// listing stays unread, and reaches its mark once the listing reads again.
 #[test]
 fn a_fence_whose_volume_listing_stays_unread_behind_the_end_alarms_fence_at_the_bound() {
     for sent in [0, 1] {
@@ -2620,9 +2617,6 @@ fn a_fence_whose_volume_listing_stays_unread_behind_the_end_alarms_fence_at_the_
     }
 }
 
-/// A host's directory row names its instance whatever zone the row stands in. An entry that binds none, of a third
-/// host or of the owner itself, takes its instance from that row, so the fence reads the listed instance as recorded
-/// and runs to its mark.
 #[test]
 fn a_fence_reads_the_directory_row_of_an_unbound_entry_s_host_in_another_zone() {
     for third in [true, false] {
