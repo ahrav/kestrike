@@ -6,6 +6,7 @@
 //! - BOUNDED: the table's entries, the set of its occupied entries, its waiting queue and its index of sent pending invalidates are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record and its place in its slot's list), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The four passes of a turn over every operation, its step, the pass behind an activating READY, the pass behind an unsent INVALIDATE and the read of the operations' wake times, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one run taken from the set for each 64 entries.
+//! - LATE GETS YIELD: a turn offers the waiting operations to the engine in submit order, but for a get that has spent half of its wait, the time from the turn of its submit to its deadline: a turn offers such a get behind every other waiting operation, the newest such get first. So while gets arrive faster than the engine admits them, its room goes in submit order to gets that have more than half of their wait left, and a get the room passes by ends `Expired` at its deadline with no frame sent. In submit order alone the engine admits each get with what the queue left of its wait, and where the table holds more waiting gets than the engine admits within one wait, that is less than a get needs: the gets it sends then end `Expired` at their deadlines with the owner's work spent on them (Doshi and Heffes, *Overload Performance of Several Processor Queueing Disciplines for the M/M/1 Queue*, IEEE Transactions on Communications 34(6), 1986, on service orders under overload for customers that leave at a deadline). A turn offers each waiting operation once, puts and invalidates keep submit order, the queue stands in submit order behind the turn, and no call allocates.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which under CONFIRM UNCHALLENGED, the premise below, ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
 //! - CONFIRM UNCHALLENGED, a premise apart from the two on an acknowledgment's session: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Under it the engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so the driver sees each activation the engine accepted as a turn that began in another engine state and ended `Active`. Where the engine takes one, a poll's receive batch can hold an activation that the turn's two reads of the state do not show: a READY with the CHALLENGE behind it, which leaves the state outside `Active` at both ends, or the CHALLENGE with, behind it, the READY that echoes the number the engine took for its next CONFIRM, which leaves the state `Active` at both ends. The driver then sees no activation in that turn: it counts no generation and leaves the invalidates sent before that READY pending, to end `Failed` in the turn of the next activation it sees, else by their deadline or a cancel. The session generation counts the activations the driver saw, up to its last value, where it stands. The count is a reading for the caller and for the session policy, which counts the ending of a get or a put only under the generation of its admission and counts none admitted at the last value: what ties an acknowledgment to the session of its invalidate is the order of a turn's passes, not this number. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
@@ -36,7 +37,7 @@
 //!
 //! [`Driver::peers`] gives one row for each endpoint: its slot, whether its last activating READY was admitted, the slot's fault, and its client's session as the engine's observer reads it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -147,7 +148,7 @@ pub struct Driver<'m, D> {
     operations: Records<Operation>,
     /// The entries of `operations` that hold an operation: an entry is a member from the submit that takes it to the take or the step that releases it. A turn's passes over every operation walk it.
     occupied: Occupied,
-    /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
+    /// The entries whose operations wait for the engine to admit them, in submit order. A turn's offers keep exactly those, in that order, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
     /// The entries whose invalidates an engine call sent and that have no terminal yet, by key and interval: an invalidate joins in the offer that sends it and leaves at its ending, by its INVALIDATED, its deadline, a cancel or the next activation the driver sees at its own endpoint. A waiting invalidate of a key and interval is sent only once `Router::moved_from` reads the route as moved from the endpoint of each one held here; the limit of one for each endpoint of a slot rests on that read.
     invalidates: Invalidates,
@@ -299,7 +300,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         // The key function runs ahead of the entry's take, so a function that fails leaves the table as it was.
         let slot = (self.key_function)(&submit.key, self.router.slots());
-        let Ok((entry, generation)) = self.operations.insert(Operation::new(submit, slot)) else {
+        let operation = Operation::new(submit, slot, now_us);
+        let Ok((entry, generation)) = self.operations.insert(operation) else {
             unreachable!("a free entry takes the operation")
         };
         self.occupied.set(entry);
@@ -334,7 +336,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.operations.get(id.entry, id.generation).is_none()
     }
 
-    /// One turn at `now_us`, which is at or after the time of every earlier call: makes the hub's one receive and polls each endpoint's client, in endpoint order; gives the session policy what each poll showed of its endpoint, a datagram it accepted, then an activating READY, which starts the endpoint's next session generation, or the engine's state `Failed` or `Opening`, and reads the READY check from the client's observer; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval holds it back, as the module's text states, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
+    /// One turn at `now_us`, which is at or after the time of every earlier call: makes the hub's one receive and polls each endpoint's client, in endpoint order; gives the session policy what each poll showed of its endpoint, a datagram it accepted, then an activating READY, which starts the endpoint's next session generation, or the engine's state `Failed` or `Opening`, and reads the READY check from the client's observer; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine once, in submit order and a get that has spent half of its wait behind the others (LATE GETS YIELD), an invalidate only while no sent invalidate of its key and interval holds it back, as the module's text states, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
     ///
     /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline, which is 0 while a HELLO waits to leave behind a poll whose transport refused no send, and else the retry time of the refused send; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; and `now_us` while an ended request waits to retire, where an INVALIDATE this turn offered stayed unsent, in a turn in which the policy opened a session, whatever retry time a send that the poll's transport refused left in the engine, and behind a turn whose receive returned a datagram, whether or not a client accepted it or the hub filed it, since one turn makes one receive call and the transport may hold more than that call returned. An invalidate that waits behind a pending one of its key and interval asks for no turn of its own: the turn that ends the pending one offers it, and so does the first turn that finds the slot's route moved from the pending one's endpoint to another, which the READY that moves it brings. `None` when the driver knows of no such time. The returned time is no bound on the caller's sleep. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does; it sees no return by the device of a source slot a put waits for or of a receive buffer a get waits for; and it sees no change another holder makes to the shard routes its client shares, which ends the session's gets and puts at the next poll once the route stops admitting the session's tenure. A level-triggered readiness read of the transport shows the first of the three and neither of the others, so the caller keeps that read and, where its device returns capacity with no datagram or another holder can change its shard routes, also turns again within a period of its own. A submit or a cancel behind the turn gives the next turn work at once, whatever time this one returned.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
@@ -422,8 +424,16 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             }
         }
         // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue. An invalidate keeps its place unoffered while a sent invalidate of its key and interval is pending, one this pass sent among them, so each such invalidate leaves behind the ending of the one before it. A pending one whose endpoint the slot's route has moved from holds none back: the walk takes the next past that endpoint's refusal to the endpoint that holds the route.
-        self.waiting.retain(|&at| {
+        // LATE GETS YIELD: whether the pass in submit order kept a late get in its place, unoffered. The turn's step has ended every operation at or past its deadline, so a late get here is one the engine may still admit.
+        let yielded = Cell::new(false);
+        let mut offer = |at: u32, offers: Offers| {
             let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
+            // The pass in submit order keeps a late get in its place and the pass of the late gets keeps every other entry, so a turn offers each entry once.
+            let late = live(at).is_some_and(|operation| operation.late_get(now_us));
+            if late != matches!(offers, Offers::Late) {
+                yielded.set(yielded.get() | late);
+                return true;
+            }
             let deferred = sent
                 && live(at).is_some_and(|new| {
                     new.unsent()
@@ -492,7 +502,14 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                     sent |= operation.invalidation().is_some();
                     waits
                 })
-        });
+        };
+        self.waiting.retain(|&at| offer(at, Offers::Timely));
+        if yielded.get() {
+            // The late gets, from the newest: the queue stands in submit order before and behind their pass.
+            self.waiting.make_contiguous().reverse();
+            self.waiting.retain(|&at| offer(at, Offers::Late));
+            self.waiting.make_contiguous().reverse();
+        }
         // The index holds exactly the invalidates sent and pending: each joined in the offer that sent it and left at its ending.
         debug_assert_eq!(
             self.invalidates.len() as usize,
@@ -676,6 +693,14 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             }
         }
     }
+}
+
+/// Which waiting operations one pass of a turn's offers offers (LATE GETS YIELD).
+enum Offers {
+    /// Every waiting operation but a late get, in submit order.
+    Timely,
+    /// The late gets alone, from the newest.
+    Late,
 }
 
 /// JOINS WHERE ITS OFFER IS SENT: files `at`, the entry of `operation`, which an engine call has just admitted, in the index of sent pending invalidates where the operation is an invalidate, whose admission is the send of its INVALIDATE. An entry is offered only while its operation waits, so it is admitted, and filed, once.

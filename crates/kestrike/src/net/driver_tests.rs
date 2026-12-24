@@ -2334,6 +2334,68 @@ fn an_operation_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
     });
 }
 
+/// LATE GETS YIELD: the engine's room goes to the waiting gets in submit order, and to a get that has spent half of its wait only behind every other, the newest such get first. Under a silent owner four gets hold the engine's four request slots and two or three gets wait behind them, each with a wait of 24 rounds, which is late 12 rounds behind its submit; a cancel of one holder then frees one request slot, and the case reads which waiting get the engine admits. With two gets two rounds apart none is late, and the room goes to the first. With two gets 14 rounds apart the first is late, and the room goes to the second. With a third get one round behind those two, the room goes to the second still, the older of the two that are not late. With two gets one round apart and the cancel 14 rounds behind them both are late, and the room goes to the second, the newer. A driver that offers in submit order alone fails the last three readings; one that offers the newest get first fails the first and the third; and one that offers the late gets in submit order fails the last. No call of any history allocates.
+#[test]
+fn engine_room_goes_to_a_get_past_half_its_wait_behind_every_other_and_newest_first() {
+    const WAIT: u64 = 24 * ROUND_US;
+    // Which waiting gets the engine admitted: the get of each member of `gaps` is submitted that many rounds behind the one before it, and the cancel comes `rest` rounds behind the last.
+    let admitted = |gaps: &[u64], rest: u64| {
+        let mut admitted = Vec::new();
+        let sizes = Sizes {
+            entries: SHAPE.request_slots + 3,
+            ..SIZES
+        };
+        scene_sized(0x2B, slot_zero, &[], sizes, |mut scene| {
+            scene.open(1);
+            scene.silent = true;
+            let holding: Vec<_> = (0..SHAPE.request_slots)
+                .map(|_| scene.submit(key(1), Request::Get, &[], 400_000))
+                .collect();
+            // The first round admits the four, and the second's poll sends their GETs.
+            scene.round();
+            scene.round();
+            let mut waiting = Vec::new();
+            for gap in gaps.iter().chain([&rest]) {
+                for _ in 0..*gap {
+                    scene.round();
+                }
+                if waiting.len() < gaps.len() {
+                    waiting.push(scene.submit(key(1), Request::Get, &[], WAIT));
+                }
+            }
+            assert!(scene.cancel(holding[0]), "a pending get takes its cancel");
+            // The rounds until a turn admits a waiting get into the room the cancelled holder leaves, four at most.
+            for _ in 0..4 {
+                scene.round();
+                admitted = (waiting.iter())
+                    .map(|id| scene.driver.admitted_us(*id).is_some())
+                    .collect();
+                if admitted.contains(&true) {
+                    break;
+                }
+            }
+            for id in waiting.into_iter().chain(holding) {
+                scene.cancel(id);
+                assert_eq!(scene.end(id, 1).outcome, Outcome::Cancelled);
+            }
+            scene.drain();
+        });
+        admitted
+    };
+    assert_eq!(admitted(&[0, 2], 0), [true, false], "none is late");
+    assert_eq!(admitted(&[0, 14], 0), [false, true], "the first is late");
+    assert_eq!(
+        admitted(&[0, 14, 1], 0),
+        [false, true, false],
+        "the older of the two that are not late"
+    );
+    assert_eq!(
+        admitted(&[0, 1], 14),
+        [false, true],
+        "the newer of two late"
+    );
+}
+
 /// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening whose frames the link loses and which fails, and one more for each session that replaces the one before it: the one the policy opens by itself behind the failed opening's backoff, and one behind a lost session. An invalidate under the last session is acknowledged.
 #[test]
 fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_a_new_one() {

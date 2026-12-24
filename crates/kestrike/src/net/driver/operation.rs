@@ -354,6 +354,8 @@ pub(super) struct Operation {
     /// The endpoint at `place`, whose client every engine call of the operation goes to; endpoint 0 until the first offer, while the engine holds nothing of it.
     endpoint: u32,
     deadline_us: u64,
+    /// The middle of the operation's wait: halfway from the turn time of its submit to its deadline.
+    middle_us: u64,
     intended_us: u64,
     attempted_us: u64,
     admission: Option<Turn>,
@@ -365,7 +367,8 @@ pub(super) struct Operation {
 }
 
 impl Operation {
-    pub(super) fn new(submit: Submit, slot: u32) -> Self {
+    /// The operation of `submit` for `slot`, submitted at `now_us`, which stands before the submit's deadline.
+    pub(super) fn new(submit: Submit, slot: u32, now_us: u64) -> Self {
         Self {
             key: submit.key,
             request: submit.request,
@@ -373,6 +376,7 @@ impl Operation {
             place: 0,
             endpoint: 0,
             deadline_us: submit.deadline_us,
+            middle_us: now_us + submit.deadline_us.saturating_sub(now_us) / 2,
             intended_us: submit.intended_us,
             attempted_us: submit.attempted_us,
             admission: None,
@@ -391,6 +395,11 @@ impl Operation {
     /// Whether the operation still waits for the engine to admit it.
     pub(super) fn waiting(&self) -> bool {
         self.pending() && self.admission.is_none()
+    }
+
+    /// Whether the operation is a get that still waits for the engine to admit it with half of its wait spent at `now_us`: admitted from here on, it has no more of its wait left than it has waited.
+    pub(super) fn late_get(&self, now_us: u64) -> bool {
+        self.waiting() && matches!(self.request, Request::Get) && now_us >= self.middle_us
     }
 
     /// The operation's slot and the place in the slot's endpoint list it stands at.
