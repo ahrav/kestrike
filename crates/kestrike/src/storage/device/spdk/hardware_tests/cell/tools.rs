@@ -209,23 +209,18 @@ pub(crate) fn imaged(
     Ok((image, sha256))
 }
 
-/// The returned descriptor refers to the file whose type and execute bits were checked, even if `path` is replaced.
-pub(crate) fn executable_at(path: &Path) -> io::Result<File> {
-    let source = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = source.metadata()?;
-    if !meta.is_file() || meta.mode() & 0o111 == 0 {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    Ok(source)
-}
-
 impl Tools {
     /// Opens the file at `path` once, checks through that descriptor that it is a regular file with an execute bit, and pins its sealed image.
     pub(crate) fn pinned(path: &Path) -> Result<Self, Unpinned> {
-        let source = executable_at(path).map_err(|_| Unpinned::File)?;
+        let source = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|_| Unpinned::File)?;
+        let meta = source.metadata().map_err(|_| Unpinned::File)?;
+        if !meta.is_file() || meta.mode() & 0o111 == 0 {
+            return Err(Unpinned::File);
+        }
         let (image, sha256) = imaged(&source, anonymous)?;
         Ok(Self {
             image,
@@ -387,10 +382,8 @@ pub(crate) fn sha256_read_at(
     }
 }
 
-pub(crate) const RUNNING: &str = "/proc/self/exe";
-
 pub(crate) fn built() -> io::Result<String> {
-    sha256_through(&File::open(RUNNING)?)
+    sha256_through(&File::open("/proc/self/exe")?)
 }
 
 pub(crate) fn sha256_of(bytes: &[u8]) -> String {

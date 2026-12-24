@@ -420,20 +420,6 @@ pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
     limit_s.saturating_mul(500)
 }
 
-/// [`Executable::word`] refers to the held file for the lifetime of the `Executable`, even if another file replaces it at its original path.
-pub(crate) struct Executable(std::fs::File);
-
-impl Executable {
-    pub(crate) fn held(path: &Path) -> std::io::Result<Self> {
-        super::tools::executable_at(path).map(Self)
-    }
-
-    pub(crate) fn word(&self) -> String {
-        use std::os::fd::AsRawFd;
-        format!("/proc/{}/fd/{}", std::process::id(), self.0.as_raw_fd())
-    }
-}
-
 #[cfg(test)]
 pub(crate) fn run_words(
     unit: &str,
@@ -453,7 +439,6 @@ pub(crate) fn run_words(
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
 /// `NotifyAccess=main` makes systemd accept the owner's requests to extend that wait.
-/// With `Type=exec`, `systemd-run` reports startup success only after systemd successfully invokes `executable`.
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
@@ -469,7 +454,6 @@ pub(crate) fn cased_words(
         "--property=LimitMEMLOCK=infinity".to_owned(),
         format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(limit_s)),
         "--property=NotifyAccess=main".to_owned(),
-        "--property=Type=exec".to_owned(),
     ];
     words.extend(
         env.iter()
