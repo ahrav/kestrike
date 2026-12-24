@@ -1885,9 +1885,11 @@ impl Fleet<'_> {
             self.ticked(r, before, None);
             return;
         }
-        let logged = Logged::of(&survey);
+        let mut logged = Logged::of(&survey);
         self.plant_storm(r);
+        let rows = self.recon.outcomes.len();
         self.actuate_turn(r, survey);
+        logged.overdue(&self.recon.outcomes[rows..]);
         self.check_census(r);
         self.ticked(r, before, Some(&logged));
     }

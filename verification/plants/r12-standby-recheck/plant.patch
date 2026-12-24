@@ -1,5 +1,5 @@
 diff --git a/crates/kestrike/src/failover/reconcile.rs b/crates/kestrike/src/failover/reconcile.rs
-index 8306b24946..85c192e4ea 100644
+index c418f305c9..1306788a8f 100644
 --- a/crates/kestrike/src/failover/reconcile.rs
 +++ b/crates/kestrike/src/failover/reconcile.rs
 @@ -987,19 +987,8 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
