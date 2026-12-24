@@ -1746,6 +1746,7 @@ impl ServeCore {
     }
 
     /// A CANCEL with a matching key ends the session's live request, caches the CANCEL's status, and drops the request's pending ERROR.
+    /// A matching CANCEL frees the wire slot for another GET while the cancelled request's record drains.
     /// The CANCEL also clears the queued replies of its session on the peer's ring for its wire ID and key. A CANCEL with a different key leaves the live request running.
     /// A CANCEL on a fresh identity settles the identity, so a later GET for it is dropped. On a wire slot another request still binds, that GET is refused while the binding lasts and dropped once it frees.
     pub fn cancel<C: Chunk, F>(
@@ -1771,6 +1772,7 @@ impl ServeCore {
         {
             let status = Status::from_wire(header.status).unwrap_or(Status::Cancelled);
             self.end_silently(requests, table, Terminal::Error(status), now_us);
+            unbind_sent(requests, table);
         }
         self.clear_replies(session.peer, session.epoch, header.request, &header.key);
     }
@@ -3072,7 +3074,7 @@ enum Next {
 
 fn unbind_sent<C, F>(requests: &mut Requests<C, F>, id: RequestId) {
     if let Some(serve) = requests.serve(id) {
-        debug_assert!(serve.ended, "a sent terminal belongs to an ended request");
+        debug_assert!(serve.ended, "a request frees its binding once it ended");
         if serve.ended {
             let (peer, wire) = (serve.peer, RequestId::from_wire(serve.request));
             requests.unbind(peer, wire.slot(), id);
