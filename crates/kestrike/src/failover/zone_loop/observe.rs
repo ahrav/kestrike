@@ -127,13 +127,7 @@ pub struct HostView {
     pub down: bool,
     pub held_us: u64,
     pub gap_us: Option<u64>,
-}
-
-impl HostView {
-    pub(crate) fn stated(&self, fresh_us: u64) -> Option<InstanceId> {
-        let fresh = self.advanced_us.is_some() && self.held_us <= fresh_us;
-        self.report.as_ref().filter(|_| fresh)?.host.instance
-    }
+    pub stated: Option<InstanceId>,
 }
 
 #[derive(Debug, Clone)]
@@ -719,6 +713,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 down: answers_no_probe(&rule, silence, answered_us, instance),
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),
+                stated: (self.reports).stated(host, now_us, self.bounds.fresh_us()),
             }
         };
         directory.zone_hosts().map(view).collect()

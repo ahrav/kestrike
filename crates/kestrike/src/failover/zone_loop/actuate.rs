@@ -1906,7 +1906,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => return (self.failed(error.into()), false),
         }
         let unbound = peers(view.directory.hosts().iter());
-        let stated = stated(&view.hosts, self.bounds.fresh_us());
+        let stated = stated(&view.hosts);
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,

@@ -183,30 +183,109 @@ fn a_host_whose_report_is_older_than_the_fresh_window_is_judged_by_the_listing_a
     assert_eq!((event.kind, event.instance), (EventKind::Ended, Some(own)));
 }
 
+fn stated_by(survey: &Survey, host: Host) -> Option<InstanceId> {
+    let view = survey.observation().zone.as_ref().unwrap();
+    let mut hosts = view.hosts.iter();
+    hosts.find(|view| view.entry.host == host).unwrap().stated
+}
+
 #[test]
-fn the_first_report_a_loop_reads_of_a_host_states_nothing_until_the_host_s_next_report() {
+fn a_report_states_its_instance_from_its_receipt_for_one_fresh_window_of_answered_reads() {
     let mut cell = Cell::new(6, 1);
     let host = cell.shard(1).owner;
     let own = instance(host.get());
     cell.fixture.stated.insert(host.get(), own);
-    let fresh_us = cell.bounds.fresh_us();
-    assert_eq!(fresh_us, 30 * S);
-    let stated = |survey: &Survey| {
-        let view = survey.observation().zone.as_ref().unwrap();
-        let mut hosts = view.hosts.iter();
-        let found = hosts.find(|view| view.entry.host == host).unwrap();
-        let held = found
-            .report
-            .as_ref()
-            .and_then(|report| report.host.instance);
-        (held, found.stated(fresh_us))
-    };
-    assert_eq!(stated(&cell.tick().0), (Some(own), None));
-    assert_eq!(stated(&cell.tick().0), (Some(own), Some(own)));
-    cell.restart();
-    assert_eq!(stated(&cell.tick().0), (Some(own), None));
-    assert_eq!(stated(&cell.tick().0), (Some(own), Some(own)));
+    assert_eq!(cell.bounds.fresh_us(), 30 * S);
+    let next = |cell: &mut Cell| stated_by(&cell.tick().0, host);
+    assert_eq!(next(&mut cell), Some(own));
     cell.silent.push(host.get());
-    let later: Vec<_> = (0..4).map(|_| stated(&cell.tick().0).1).collect();
+    let later: Vec<_> = (0..4).map(|_| next(&mut cell)).collect();
     assert_eq!(later, [Some(own), Some(own), Some(own), None]);
+
+    cell.restart();
+    let stored: Vec<_> = (0..5).map(|_| next(&mut cell)).collect();
+    assert_eq!(stored, [Some(own), Some(own), Some(own), Some(own), None]);
+
+    cell.silent.clear();
+    assert_eq!(next(&mut cell), Some(own));
+    cell.fixture.world.faults.reports.insert(host);
+    let unread: Vec<_> = (0..6).map(|_| next(&mut cell)).collect();
+    assert_eq!(unread, [Some(own); 6]);
+    cell.fixture.world.faults.reports.clear();
+    cell.silent.push(host.get());
+    let behind: Vec<_> = (0..5).map(|_| next(&mut cell)).collect();
+    assert_eq!(behind, [Some(own), Some(own), Some(own), Some(own), None]);
+    cell.fixture.world.faults.reports.insert(host);
+    assert_eq!(next(&mut cell), None);
+}
+
+#[test]
+fn the_owner_s_statement_holds_the_two_wrong_facts_while_its_report_reads_fail() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    let first = cell.shard(1).owner;
+    let peer = (1..=6).rev().map(host).find(|host| *host != first).unwrap();
+    let attached = instance(first.get());
+    plant_volume(&cell, 1, |held| {
+        held.push(EventKind::Attach, peer, ERA).unwrap();
+    });
+    cell.drain(peer);
+    let stray = run_stray(&mut cell);
+    name(&mut cell, first, stray);
+    name(&mut cell, peer, attached);
+    cell.fixture.stated.insert(first.get(), attached);
+    let before = cell.volume(1);
+    let end = Step::End {
+        shard: shard(1),
+        host: peer,
+    };
+    for _ in 0..3 {
+        cell.tick();
+    }
+    cell.fixture.world.faults.reports.insert(first);
+    let mut alarms = 0;
+    for _ in 0..30 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        assert_eq!(stated_by(&survey, first), Some(attached), "{at}");
+        assert!(!survey.plan().steps.contains(&end), "{at}");
+        assert_eq!(recorded(&outcomes, 1), [], "{at}");
+        let refused = named(&seen_at(at, outcomes), at, end);
+        assert!(refused.is_none() || refused == MISMATCHED, "{at}");
+        alarms += usize::from(refused.is_some());
+    }
+    assert!(alarms > 10, "{alarms}");
+    assert_eq!(cell.volume(1), before);
+    assert_eq!(detaches(&cell), []);
+}
+
+#[test]
+fn a_host_s_first_report_refuses_the_end_that_is_due_on_the_tick_that_reads_it() {
+    let (mut cell, candidate, entry, sighted_us) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let earlier = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), earlier);
+    cell.silent.push(candidate.get());
+    cell.fixture.world.reports.remove(&candidate);
+    cell.restart();
+    let restarted = cell.now_us;
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    while cell.now_us - restarted < stuck_us {
+        let (survey, _) = cell.tick();
+        assert_eq!(stated_by(&survey, candidate), None);
+    }
+    assert!(cell.now_us - sighted_us >= stuck_us);
+    cell.silent.clear();
+    let at = cell.now_us;
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(stated_by(&survey, candidate), Some(earlier));
+    assert_eq!(named(&seen_at(at, outcomes), at, end), MISMATCHED);
+    let held = cell.volume(1);
+    let event = held.event(entry.1).unwrap();
+    assert_eq!((event.kind, event.instance), (EventKind::Attach, None));
 }

@@ -374,6 +374,14 @@ fn listing_gap_us(bounds: &ZoneBounds) -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
+    carried: BTreeMap<Host, Carried>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Carried {
+    instance: InstanceId,
+    held_us: u64,
+    read_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -385,6 +393,7 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
+    held_us: Option<u64>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
     gap_us: Option<u64>,
@@ -416,6 +425,7 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
+                held_us: None,
                 advanced_us: None,
                 unanswered_us: None,
                 gap_us: None,
@@ -425,6 +435,8 @@ impl ReportMemory {
             (entry.host, kept.unwrap_or_else(untracked))
         };
         self.hosts = directory.zone_hosts().map(&mut seen).collect();
+        let hosts = &self.hosts;
+        self.carried.retain(|host, _| hosts.contains_key(host));
     }
 
     /// Records `report`, which a `report::Reader` accepted with `admission`. The caller tracks the report's host
@@ -434,10 +446,25 @@ impl ReportMemory {
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
+        let host = report.writer.host;
         if Self::advance(seen, &report, admission, now_us) {
             seen.latest = Some(Arc::new(report));
+            seen.held_us = Some(now_us);
+            self.carried.remove(&host);
         }
         seen.read_us = Some(now_us);
+    }
+
+    pub(crate) fn stated(&self, host: Host, now_us: u64, fresh_us: u64) -> Option<InstanceId> {
+        let within = |from: u64, to: u64| to.saturating_sub(from) <= fresh_us;
+        let seen = self.hosts.get(&host)?;
+        if let Some(held) = &seen.latest {
+            let (held_us, read_us) = seen.held_us.zip(seen.read_us)?;
+            return held.host.instance.filter(|_| within(held_us, read_us));
+        }
+        let carried = self.carried.get(&host)?;
+        let stands = within(carried.held_us, carried.read_us) && within(carried.read_us, now_us);
+        stands.then_some(carried.instance)
     }
 
     /// The report of `host` that took its baseline or stamped its last advance, so the held report and the stamp
@@ -467,7 +494,19 @@ impl ReportMemory {
     }
 
     pub fn forget(&mut self, host: Host) {
-        self.hosts.remove(&host);
+        let carried = self.hosts.remove(&host).and_then(|seen| {
+            let instance = seen.latest.as_ref()?.host.instance?;
+            let (held_us, read_us) = seen.held_us.zip(seen.read_us)?;
+            Some(Carried {
+                instance,
+                held_us,
+                read_us,
+            })
+        });
+        match carried {
+            Some(carried) => self.carried.insert(host, carried),
+            None => self.carried.remove(&host),
+        };
     }
 
     /// The loop time from the host's previous advance, or its baseline before the first advance, to the held

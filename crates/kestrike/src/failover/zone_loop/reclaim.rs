@@ -351,7 +351,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     return (Verdict::Wait(Reason::Unlisted), None);
                 };
                 let rows = peers(tick.view.directory.hosts().iter());
-                let stated = stated(&tick.view.hosts, self.bounds.fresh_us());
+                let stated = stated(&tick.view.hosts);
                 (rows, listed, stated)
             }
         };

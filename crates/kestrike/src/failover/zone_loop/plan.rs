@@ -1118,7 +1118,7 @@ impl<'a> Zone<'a> {
     }
 
     fn stated(&self) -> Vec<Peer> {
-        stated(&self.view.hosts, self.bounds.fresh_us())
+        stated(&self.view.hosts)
     }
 
     fn end_misstated(&self, volume: &VolumeRecord, host: Host) -> bool {
@@ -2869,9 +2869,9 @@ fn fresh_need(plan: &ShardPlan) -> bool {
     matches!(plan.state, ShardState::Enrolling { need: held, .. } if held == need)
 }
 
-pub(super) fn stated(hosts: &[HostView], fresh_us: u64) -> Vec<Peer> {
+pub(super) fn stated(hosts: &[HostView]) -> Vec<Peer> {
     let stated = |view: &HostView| {
-        let instance = view.stated(fresh_us)?;
+        let instance = view.stated?;
         let host = view.entry.host;
         Some(Peer { host, instance })
     };
