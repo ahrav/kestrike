@@ -19,20 +19,22 @@
  * the stop returned, and `held` the release stage the stop's report holds. The
  * second start is asked where the reload stood and the first start returned a
  * number below the stages': it came up, or it was refused ahead of any native
- * step and the second reads that refusal again. The stop is asked where the
- * first start came up and the second gave no cause to stay alive. The program
- * ends at 0 only where the line reads
- * `first=0 reload=ok second=3 stop=0 held=none`, at 2 with its usage line for
- * words it refuses, ahead of any effect, and at 1 otherwise.
+ * step and the second reads that refusal again. The stop is asked of the one
+ * runtime that is up: the first start's where the second gave no cause to
+ * stay alive, or the second's where the first was refused and the second came
+ * up, which the line then shows as a failed probe. The program ends at 0 only
+ * where the line reads `first=0 reload=ok second=3 stop=0 held=none`, at 2
+ * with its usage line for words it refuses, ahead of any effect, and at 1
+ * otherwise.
  *
  * Behind an answer for which the header's table "When the process may end"
  * reads "stays alive" the program keeps itself alive: a first or a second
  * start so answered and a stop that left a stage held with no outcome. It
- * keeps itself alive as well behind a second start that came up, which leaves
- * two runtimes, and behind a stop that did not return KESTRIKE_OK. It prints
- * its line ahead of the hold, but for a first start so answered, which holds
- * with no line. The program reads the state directory's word and uses none of
- * that directory.
+ * keeps itself alive as well behind a second start that came up beside the
+ * first, which leaves two runtimes, and behind a stop that did not return
+ * KESTRIKE_OK. It prints its line ahead of the hold, but for a first start so
+ * answered, which holds with no line. The program reads the state
+ * directory's word and uses none of that directory.
  */
 
 #define _GNU_SOURCE
@@ -118,10 +120,18 @@ int main(int argc, char **argv)
 	reloaded = dlclose(library) == 0 && loaded(&behind) != NULL;
 	if (reloaded && first < KESTRIKE_START_STAGE_THREAD)
 		second = behind.start(&start.config, &again);
-	holds = second == KESTRIKE_OK || (second >= 0 && start_holds(second));
-	if (first == KESTRIKE_OK && !holds) {
-		/* Where the reload failed, the first load's stop is the mapped image's. */
-		stopped = (reloaded ? behind : before).stop(result.runtime, &report);
+	/* Two runtimes, or a second start the table holds: no stop is asked. */
+	holds = (first == KESTRIKE_OK && second == KESTRIKE_OK) ||
+		(second >= 0 && start_holds(second));
+	if (!holds && (first == KESTRIKE_OK || second == KESTRIKE_OK)) {
+		/*
+		 * One runtime is up: the first start's, or the second's behind a
+		 * first that was refused. Where the reload failed, the first
+		 * load's stop is the mapped image's.
+		 */
+		kestrike_runtime_token up = first == KESTRIKE_OK ? result.runtime : again.runtime;
+
+		stopped = (reloaded ? behind : before).stop(up, &report);
 		holds = stopped != KESTRIKE_OK || (report.held_present == KESTRIKE_PRESENT &&
 						   report.outcome_present == KESTRIKE_ABSENT);
 		if (report.held_present == KESTRIKE_PRESENT)
