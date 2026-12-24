@@ -438,6 +438,24 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
         ),
         "tenure-run-armRegistersOverUnlistedKey-inverted: the checked runs hold no row armRegistersOverUnlistedKey"
     );
+    assert_eq!(
+        refusal(
+            &runs("takeoverPredecessorLanding"),
+            &RUN_MUTATIONS,
+            &MUTANTS
+        ),
+        "tenure-reach-witnessLandAfterTakeoverFb: the checked runs hold no row takeoverPredecessorLanding"
+    );
+    let mut unlanded = RUNS.to_vec();
+    let landing = unlanded
+        .iter_mut()
+        .find(|run| run.0 == "takeoverPredecessorLanding")
+        .unwrap();
+    landing.1.retain(|action| action != "land");
+    assert_eq!(
+        refusal(&unlanded, &RUN_MUTATIONS, &MUTANTS),
+        "tenure-reach-witnessLandAfterTakeoverFb: its recipe holds no action land"
+    );
     let edits: Vec<RunEdits> = RUN_MUTATIONS
         .iter()
         .filter(|row| row.0 != "reusedAttachmentKey")
