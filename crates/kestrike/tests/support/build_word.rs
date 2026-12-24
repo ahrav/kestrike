@@ -17,12 +17,26 @@ pub fn declared_rows() -> String {
         .collect()
 }
 
+/// The SHA-256 of the file at `path` as the host's `sha256sum` gives it for its standard input: 64 lowercase
+/// hexadecimal digits. The program is no code of this workspace, so the digest a build prints is held to
+/// another implementation than the one that made it.
+fn hashed(path: &std::path::Path) -> String {
+    let output = std::process::Command::new("sha256sum")
+        .stdin(std::fs::File::open(path).unwrap())
+        .output()
+        .unwrap_or_else(|error| panic!("premise: sha256sum starts: {error}"));
+    assert!(output.status.success(), "premise: {output:?}");
+    let line = String::from_utf8(output.stdout).unwrap();
+    line.split(' ').next().unwrap().to_owned()
+}
+
 /// Starts `program` with the one word `build`, an empty environment and no standard input, and holds the run
 /// to the word's contract: exit status 0, nothing on standard error, and on standard output a build line with
-/// a digest of 64 lowercase hexadecimal digits ahead of the rows of the set this build declares, with nothing
-/// behind them. A second run, on a standard output opened for reading alone, is held to exit status 1: a
-/// program that printed through the process's own handle, which reports such a write as done, would end 0
-/// there. Returns the digest's text, which a target that can hash the program's file compares with it.
+/// the SHA-256 of `program`'s own file, as [`hashed`] gives it, ahead of the rows of the set this build
+/// declares, with nothing behind them. A program that printed another file's digest, in the same 64 digits,
+/// fails the comparison. A second run, on a standard output opened for reading alone, is held to exit status
+/// 1: a program that printed through the process's own handle, which reports such a write as done, would end
+/// 0 there. Returns the digest's text.
 pub fn printed_digest(program: &std::path::Path) -> String {
     let unwritable = std::fs::File::open(program).unwrap();
     let unwritten = std::process::Command::new(program)
@@ -47,11 +61,7 @@ pub fn printed_digest(program: &std::path::Path) -> String {
     let digest = build
         .strip_prefix("build=")
         .unwrap_or_else(|| panic!("{program:?}: {build}"));
-    let lowercase = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-    assert!(
-        digest.len() == 64 && digest.bytes().all(lowercase),
-        "{program:?}: {build}"
-    );
+    assert_eq!(digest, hashed(program), "{program:?}: {build}");
     assert_eq!(rows, declared_rows(), "{program:?}");
     digest.to_owned()
 }
