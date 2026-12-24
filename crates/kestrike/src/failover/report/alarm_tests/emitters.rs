@@ -835,6 +835,8 @@ mod survey {
             advanced_us: None,
             preceded_us: None,
             down: verdict == HostEvidence::Lost,
+            held_us: 0,
+            gap_us: None,
         }
     }
 

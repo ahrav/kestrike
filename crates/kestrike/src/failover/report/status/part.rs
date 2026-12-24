@@ -150,6 +150,11 @@ labels! {
     StoreAlarm, pub STORE_ALARMS, [Clear, Regression, Checkpoint, Log, Namespace]
 }
 
+labels! {
+    /// The status counts zone loop step alarms by reason.
+    Alarmed, pub ALARMS, [Foreign, Fence]
+}
+
 /// The highest generation a replacement can activate, the limit of the generation budget.
 pub const GENERATION_MAX: u64 = u32::MAX as u64 - 1;
 
@@ -304,6 +309,7 @@ pub struct Events {
     pub creates: [u32; CREATES.len()],
     pub attaches: [u32; ATTACHES.len()],
     pub reclaims: [u32; RECLAIMS.len()],
+    pub alarms: [u32; ALARMS.len()],
 }
 
 /// One shard outside the served class, or one served shard with no standby past its target: its class, its standby
