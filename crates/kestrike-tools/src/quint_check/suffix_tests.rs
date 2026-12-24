@@ -826,6 +826,19 @@ fn a_run_s_twin_declares_its_recipe_s_length_plus_one_states_and_its_safety_case
 }
 
 #[test]
+fn a_run_and_a_mutant_of_an_empty_recipe_are_refused_by_name() {
+    let refused = |name: &str| {
+        Refusal(format!(
+            "{name}: a declared trace of the recipe's length plus one takes a recipe of one action or more"
+        ))
+    };
+    let run = run_cases("idle", &[], "done", settings(0, &[]));
+    assert_eq!(run.unwrap_err(), refused("suffix-run-idle"));
+    let mutant = mutant("idle", "Retained", &[&[]], &[], &[]);
+    assert_eq!(mutant.unwrap_err(), refused("suffix-mutant-idle"));
+}
+
+#[test]
 fn a_source_spelled_past_the_path_limit_reads_the_model_its_pure_form_names() {
     let case = &generated()[16];
     let plain = inputs(case, &source()).unwrap();
