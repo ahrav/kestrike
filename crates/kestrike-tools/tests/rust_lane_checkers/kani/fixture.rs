@@ -273,6 +273,7 @@ impl BatchLane {
             .env("RUNNER_TEMP", self.lane.dir())
             .env("STUB_KANI_LOG", self.lane.path("kani-runs.txt"))
             .env("STUB_LISTING", self.lane.path("listing.json"))
+            .env("STUB_TOP", &self.top)
             .env("STUB_HARNESSES", self.lane.path("harnesses"))
             .envs(overrides.iter().copied());
         command
@@ -382,20 +383,35 @@ set -eu
 case " $* " in
   *" config "*) echo '{}' ; exit 0 ;;
 esac
+built() {
+    [ -z "${STUB_NO_RECORD:-}" ] || return 0
+    local at="$1/kani/stub/debug" top=${STUB_TOP// /\\ }
+    mkdir -p "$at"
+    printf '%s: %s %s%s /usr/lib/outside.a\n' "${at// /\\ }/libkestrike.rlib" \
+        "$top/crates/kestrike/src/lib.rs" \
+        "$top/crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs" "$2" \
+        >| "$at/libkestrike.d"
+}
 if [ "$1 ${2:-} ${3:-}" = 'kani --lib list' ]; then
     [ -n "${STUB_NO_LISTING:-}" ] || cp "$STUB_LISTING" kani-list.json
+    built "$CARGO_TARGET_DIR" ''
     exit 0
 fi
 case "$1 ${2:-} ${3:-} ${4:-}" in
     'kani -p kestrike --lib') ;;
     *) printf 'error: the batch %s names no library target\n' "$*" >&2; exit 101 ;;
 esac
-names=()
+names=() target='' other=''
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --harness ]; then names+=("$2"); shift; fi
+    if [ "$1" = --target-dir ]; then target=$2; shift; fi
     shift
 done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
+for name in "${names[@]}"; do
+    [ "$name" != "${STUB_REBUILT:-}" ] || other=" ${STUB_TOP// /\\ }/crates/kestrike/src/lib.rs.orig"
+done
+built "$target" "$other"
 ended() {
     for name in "${names[@]}"; do
         if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi

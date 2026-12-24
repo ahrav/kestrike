@@ -477,7 +477,7 @@ fn each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses() 
         ["kani-2.argv", "kani-2.txt", "kani-2.exit"]
     );
     let files = evidence_files(&expected, Some("pr")).expect("the files list");
-    assert_eq!(files.len(), 1 + 3 * cut.len());
+    assert_eq!(files.len(), 1 + 4 * cut.len());
     assert_eq!(files[0], "kani-run.json");
 }
 
@@ -494,7 +494,7 @@ fn a_budget_that_holds_the_summed_weight_runs_the_profile_as_one_batch_and_an_un
     );
     assert_eq!(
         evidence_files(&expected, Some("pr")).expect("the files list")[1..],
-        ["kani.argv", "kani.txt", "kani.exit"]
+        ["kani.argv", "kani.txt", "kani.exit", "kani.d"]
     );
     for (profile, shown) in [(Some("nightly"), "'nightly'"), (None, "None")] {
         match profile_cases(&expected, profile) {
@@ -547,7 +547,7 @@ fn a_weight_sum_past_the_integer_digits_opens_the_next_batch() {
         evidence_files(&expected, Some("pr"))
             .expect("the files list")
             .len(),
-        1 + 3 * 2
+        1 + 4 * 2
     );
 }
 

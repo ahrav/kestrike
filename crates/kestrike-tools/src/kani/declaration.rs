@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::built::batch_record;
 use super::{EXPECTED, FIELD_SENSITIVITY, INVENTORY, KINDS, RUN_RECORD, VERUS};
 use crate::genmc::refusal::{Error, lookup, member, read_json, string, tool_failure};
 use crate::json::{Integer, Object, Value};
@@ -514,6 +515,7 @@ pub fn evidence_files(expected: &Declaration, profile: Option<&str>) -> Result<V
     let mut files = vec![RUN_RECORD.to_owned()];
     for batch in batch_files(count) {
         files.extend(batch.names().map(str::to_owned));
+        files.push(batch_record(batch.stem()));
     }
     Ok(files)
 }

@@ -1,6 +1,7 @@
 //! The Kani judge's listing of what a build of `kestrike` compiles: the workspace's manifest, the
-//! manifest of each local package the build compiles and every file Git tracks under those
-//! packages.
+//! manifest of each local package the build compiles, every file Git tracks under those
+//! packages, and each tracked file at or below a path the build's dependency record names outside
+//! those packages.
 //!
 //! The Kani judge checks the manifests and Rust sources used to build `kestrike` for syntax that
 //! configures Kani or references its crate, and checks the harness listing and the cargo
@@ -51,12 +52,6 @@ pub const PACKAGES: [&str; 3] = [COMPILED[0], COMPILED[1], "crates/kept-threads"
 const MANIFEST: &str = MANIFESTS[0];
 /// `cargo kani --lib` builds dependencies from these tables for the library and its build script.
 const BUILT_TABLES: [&str; 3] = ["dependencies", "build-dependencies", "build_dependencies"];
-/// The file this list names of what a build of `kestrike` compiles from outside those two
-/// packages, and the only one it names: the build script of `crates/spdk-sys` includes it by
-/// `#[path]`, for the SHA-256 of the commit's patch set. [`check_surface`] and the judge's
-/// committed list take it through [`build_sources`], so a change of it alone moves an input hash
-/// of a receipt.
-pub const INCLUDED: [&str; 1] = ["crates/kestrike-tools/src/measure/sha256.rs"];
 /// The bound on the run of `git ls-files`, counted on the monotonic clock from the capture's start.
 pub const GIT_SECONDS: u64 = 60;
 
@@ -123,21 +118,32 @@ pub fn compiled_sources(
 }
 
 /// `build_sources` returns [`MANIFEST`] first, then the manifests of packages reached by
-/// [`packages`], then the tracked paths of [`PACKAGES`] and [`INCLUDED`] in the order of
-/// [`compiled_sources`].
+/// [`packages`], then, in the order of [`compiled_sources`], the tracked paths of [`PACKAGES`]
+/// and each tracked path at or below a path of `read` outside those packages. `read` holds the
+/// paths a build read below the top, relative to it, as [`super::built::Built::below`] returns
+/// them.
 ///
 /// # Errors
 ///
 /// `build_sources` propagates errors from [`packages`] and [`compiled_sources`]. It returns a
 /// tool failure for a reached member of [`PACKAGES`] with no tracked descendant, for a package of
 /// [`PACKAGES`] with a tracked descendant but outside the reach of [`packages`], and for a
-/// path in [`INCLUDED`] missing from `git ls-files` output.
-pub fn build_sources(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
+/// path of `read` with no tracked file at or below it.
+pub fn build_sources(
+    top: &Path,
+    environ: &Environ,
+    read: &[String],
+) -> Result<Vec<PathBuf>, Error> {
     let reached = packages(top)?;
+    let inside = |path: &&str| {
+        PACKAGES
+            .iter()
+            .any(|package| Path::new(path).starts_with(package))
+    };
     let roots: Vec<&str> = PACKAGES[COMPILED.len()..]
         .iter()
-        .chain(&INCLUDED)
         .copied()
+        .chain(read.iter().map(String::as_str).filter(|path| !inside(path)))
         .collect();
     let sources = compiled_sources(top, environ, &roots)?;
     let tracked = &sources[MANIFESTS.len()..];
@@ -160,16 +166,24 @@ pub fn build_sources(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Erro
             _ => {}
         }
     }
-    for name in INCLUDED {
-        if !tracked.iter().any(|path| path == Path::new(name)) {
+    for path in read {
+        if !tracked.iter().any(|file| file.starts_with(path)) {
             return Err(tool_failure(format!(
-                "git ls-files does not list {name}, which a build of the compiled packages includes"
+                "the build read {} below the checkout, and Git tracks no file at or below it, \
+                 so no receipt can bind that input",
+                Text::from(path.as_str()).repr()
             )));
         }
     }
+    let held = |file: &&PathBuf| {
+        PACKAGES.iter().any(|package| file.starts_with(package))
+            || read.iter().any(|path| file.starts_with(path))
+    };
     let manifests = std::iter::once(PathBuf::from(MANIFEST))
         .chain(reached.iter().map(|package| manifest_of(package).into()));
-    Ok(manifests.chain(tracked.iter().cloned()).collect())
+    Ok(manifests
+        .chain(tracked.iter().filter(held).cloned())
+        .collect())
 }
 
 fn manifest_of(package: &str) -> String {
@@ -705,16 +719,14 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
     None
 }
 
-/// `check_surface` reads every tracked `.rs` file in the compiled packages and the one file of
-/// [`INCLUDED`]. If the raw text
+/// `check_surface` reads every `.rs` file that [`build_sources`] lists for `read`. If the raw text
 /// contains `kani`, the check rejects a first line beginning with `#!` unless it begins with `#![`
 /// (after an optional BOM), a raw string glued to the preceding token, and a Kani spelling outside
 /// the admitted names or the declared sources. The check reads the text with its comments blanked
 /// and its strings kept; a `cfg(not(kani))` or `cfg!(kani)` switch, a macro that builds a path from
 /// the crate's name, an admitted item re-exported from a declared source, a local item or import
 /// named `kani`, a local `assert` or `panic` macro and a source included under another extension
-/// pass it. Outside the compiled packages, `check_surface` reads only the file named by
-/// [`INCLUDED`].
+/// pass it.
 ///
 /// The lane lists and runs the harnesses of the package's library target alone, so the check
 /// rejects a `kani::` path in a declared source outside that target's default layout. The path
@@ -725,14 +737,19 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
 ///
 /// `check_surface` returns a tool failure for the first violation. It also returns an error if
 /// listing sources or reading a `.rs` file or the package's manifest fails.
-pub fn check_surface(top: &Path, expected: &Declaration) -> Result<Vec<Text>, Error> {
-    check_surface_in(top, expected, &std::env::vars_os().collect())
+pub fn check_surface(
+    top: &Path,
+    expected: &Declaration,
+    read: &[String],
+) -> Result<Vec<Text>, Error> {
+    check_surface_in(top, expected, &std::env::vars_os().collect(), read)
 }
 
 pub(crate) fn check_surface_in(
     top: &Path,
     expected: &Declaration,
     environ: &Environ,
+    read: &[String],
 ) -> Result<Vec<Text>, Error> {
     let mut proved = Vec::new();
     let declared: Vec<(&Text, PathBuf)> = expected
@@ -741,7 +758,7 @@ pub(crate) fn check_surface_in(
         .filter_map(|name| Some((name, top.join(name.to_os()?))))
         .collect();
     let roots: std::cell::OnceCell<Vec<PathBuf>> = std::cell::OnceCell::new();
-    let listed: Vec<PathBuf> = build_sources(top, environ)?
+    let listed: Vec<PathBuf> = build_sources(top, environ, read)?
         .into_iter()
         .map(|path| top.join(path))
         .collect();
@@ -870,7 +887,7 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
     .map_err(Error::Os)?
 }
 
-fn linked(top: &Path, written: &Path) -> Option<PathBuf> {
+pub(super) fn linked(top: &Path, written: &Path) -> Option<PathBuf> {
     let mut prefix = PathBuf::new();
     for component in written.components() {
         prefix.push(component);
@@ -882,7 +899,7 @@ fn linked(top: &Path, written: &Path) -> Option<PathBuf> {
     None
 }
 
-fn folded(path: &Path) -> Option<PathBuf> {
+pub(super) fn folded(path: &Path) -> Option<PathBuf> {
     let mut folded = PathBuf::new();
     for component in path.components() {
         match component {

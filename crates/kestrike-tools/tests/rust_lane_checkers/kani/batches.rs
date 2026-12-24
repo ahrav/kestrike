@@ -144,6 +144,79 @@ fn a_kani_listing_that_writes_no_file_fails_the_lane_and_leaves_an_earlier_listi
     );
 }
 
+#[test]
+fn the_kani_lane_keeps_each_build_s_dependency_record_and_the_receipt_binds_what_it_names() {
+    let fixture = BatchLane::new();
+    let step = fixture.run("pr", &[]);
+    let report = fixture.report(&step);
+    assert_eq!(
+        (step.code, member(&report, "code")),
+        (Some(0), &count(0)),
+        "{step:?} {report:?}"
+    );
+    let total = fixture.pr.len();
+    assert!(
+        total > 1,
+        "the premise: the pr profile runs several batches"
+    );
+    let top = fixture.top.display().to_string();
+    let built = fixture.lane.path("kani-target/kani/stub/debug");
+    let record = format!(
+        "{}/libkestrike.rlib: {top}/crates/kestrike/src/lib.rs \
+         {top}/crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs /usr/lib/outside.a\n",
+        built.display()
+    );
+    let receipt = fixture.record("receipt.json");
+    let inputs = member(&receipt, "inputs");
+    let records: Vec<String> = std::iter::once("kani-list.d".to_owned())
+        .chain((1..=total).map(|index| format!("kani-{index}.d")))
+        .collect();
+    for name in &records {
+        assert_eq!(read_file(&fixture.evidence.join(name)), record, "{name}");
+        assert_eq!(
+            string(member(inputs, name)),
+            hexdigest(record.as_bytes()),
+            "{name}"
+        );
+    }
+    let taken = "crates/kestrike-tools/src/measure/sha256.rs";
+    let bytes = fs::read(fixture.top.join(taken)).expect("the top holds the file the build took");
+    assert_eq!(string(member(inputs, taken)), hexdigest(&bytes));
+
+    let step = fixture.run("pr", &[("STUB_REBUILT", &fixture.pr[1][0])]);
+    let report = fixture.report(&step);
+    assert_eq!(
+        (step.code, member(&report, "code")),
+        (Some(1), &count(2)),
+        "{step:?}"
+    );
+    assert_eq!(
+        string(member(&report, "reason")),
+        format!(
+            "kani-2.d and kani-list.d name different inputs: \
+             '{top}/crates/kestrike/src/lib.rs.orig' stands in one of them alone, so the batch's \
+             build read other files than the listing's build (batch 2 of {total})"
+        )
+    );
+}
+
+#[test]
+fn a_kani_listing_that_leaves_no_dependency_record_fails_the_lane_ahead_of_its_first_batch() {
+    let fixture = BatchLane::new();
+    let step = fixture.run("pr", &[("STUB_NO_RECORD", "1")]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        fixture.lane.read("evidence/failure.txt"),
+        "cargo kani --lib list left no one dependency record of the library in its target \
+         directory\n"
+    );
+    assert!(
+        names(&fixture.evidence, "kani", ".argv").is_empty(),
+        "the lane ran a batch with no record of the listing's build"
+    );
+    assert!(!exists(&fixture.evidence.join("kani-list.d")));
+}
+
 fn batch_files(total: usize, index: usize) -> [(&'static str, String); 3] {
     let stem = if total == 1 {
         "kani".to_owned()
