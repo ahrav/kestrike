@@ -476,7 +476,7 @@ fn status_fields_and_fixtures() {
 
 /// `StatusReader::accept` returns `Schema { found: 3 }` for the contract's sealed schema-3 status before key lookup.
 /// A schema-3 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
-/// boot's high-water marks and accepts the schema-4 status at that sequence.
+/// boot's high-water marks and accepts the schema-5 status at that sequence.
 #[test]
 fn a_sealed_schema_3_status_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
@@ -514,7 +514,7 @@ fn a_sealed_schema_3_status_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_4_reader_reads_both() {
+fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_5_reader_reads_both() {
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9];
     let bytes = sealed(core::slice::from_ref(&part));
@@ -530,7 +530,7 @@ fn a_schema_3_reader_refuses_the_alarm_counts_by_schema_and_a_schema_4_reader_re
     );
     assert_eq!(
         (three.err(), calls.get()),
-        (Some(ReportError::Schema { found: 4 }), 0)
+        (Some(ReportError::Schema { found: 5 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -758,7 +758,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 16_768);
+    assert_eq!(bytes.len(), 16_832);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -838,7 +838,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 5] {
+    for found in [1, 2, 3, 4, 6] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -961,23 +961,15 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         "the second zone keeps its own LSN budget"
     );
     const READ_END: u64 = (1 << 48) - 1;
-    let wide = refused(|z| {
-        z[0].budgets.lsn = known(READ_END, READ_END);
-        z[1].budgets.lsn = known(30, READ_END);
-    });
-    let accepted = StatusReader::default()
-        .accept(&wide.unwrap(), key_of)
-        .unwrap();
-    assert_eq!(
-        [accepted.zones[0].budgets.lsn, accepted.zones[1].budgets.lsn],
-        [known(READ_END, READ_END), known(30, READ_END)],
-        "an LSN budget of limit 2^48 - 1 seals and accepts, at its limit and below it"
-    );
-    assert_eq!(
-        refused(|z| z[0].budgets.lsn = known(READ_END + 1, READ_END)),
-        field,
-        "an LSN budget whose next LSN passes the limit 2^48 - 1"
-    );
+    for (used, why) in [(READ_END, "at its limit"), (30, "below it")] {
+        let mut zones = vec![sample(1, 3), sample(2, 2)];
+        zones[1].budgets.lsn = known(used, READ_END);
+        assert_eq!(
+            writer().seal(&zones, SEALED, 0),
+            field,
+            "the writer seals the limit LSN_LIMIT + 1 alone: a budget of limit 2^48 - 1, {why}"
+        );
+    }
     for (limit, why) in [
         (READ_END + 1, "an LSN budget of limit 2^48"),
         (READ_END - 1, "an LSN budget of limit 2^48 - 2"),
@@ -1260,6 +1252,20 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let wide = edited(&[(lsn + 11, 0xFF), (lsn + 12, 0xFF)], 0)
         .expect("an LSN budget of limit 2^48 - 1 accepts");
     assert_eq!(wide.zones[0].budgets.lsn, known(30, (1 << 48) - 1));
+    let limit = [(lsn + 11, 0xFF), (lsn + 12, 0xFF)];
+    let low: Vec<(usize, u8)> = (3..9).map(|at| (lsn + at, 0xFF)).collect();
+    let spent = edited(&[&limit[..], &low].concat(), 0)
+        .expect("an LSN budget at the limit 2^48 - 1 accepts");
+    let end = (1 << 48) - 1;
+    assert_eq!(spent.zones[0].budgets.lsn, known(end, end));
+    assert_eq!(
+        edited(
+            &[&limit[..], &[(lsn + 2, 0x01), (lsn + 8, 0x00)]].concat(),
+            0
+        ),
+        Err(ReportError::Field),
+        "a next LSN of 2^48 under the limit 2^48 - 1"
+    );
     let over = edited(&[(pairs + 8, 0xFF)], 0).expect("pairs above the summed pair cap accept");
     assert_eq!(over.zones[0].attaches.pairs, known(0xFF, 64));
     assert_eq!(
