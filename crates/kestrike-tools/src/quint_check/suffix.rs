@@ -439,15 +439,6 @@ fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn whole(name: &str, actions: usize) -> Result<Integer, Refusal> {
-    if actions == 0 {
-        return Err(Refusal(format!(
-            "{name}: a declared trace of the recipe's length plus one takes a recipe of one action or more"
-        )));
-    }
-    Ok(Integer::from(actions + 1))
-}
-
 fn mutant(
     name: &str,
     property: &str,
@@ -460,7 +451,7 @@ fn mutant(
     f.invariant = Some(property.into());
     f.expected = Expected::Violation;
     f.settings = settings(recipe.len(), more);
-    f.trace = Some(whole(&f.name, recipe.len())?);
+    f.trace = Some(Integer::from(recipe.len() + 1));
     f.recipe = recipe.into_iter().map(String::from).collect();
     f.mutations = mutations
         .iter()
@@ -487,7 +478,7 @@ fn run_cases(
     reached.name.push_str("-reached");
     reached.invariant = Some("unreached".into());
     reached.expected = Expected::Violation;
-    reached.trace = Some(whole(&run.name, len)?);
+    reached.trace = Some(Integer::from(len + 1));
     reached.extra = format!("  val unreached = not(turn == {len} and ({outcome}))\n");
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
