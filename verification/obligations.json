@@ -1613,7 +1613,47 @@
         },
         {
           "test": "net::takeover_history_tests::failed_tail::control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer_replaced",
-          "violation": "block that still fails (Plant::OpenTail fails here)"
+          "violation": "each later start serves what D served (Plant::OpenTail fails here)"
+        },
+        {
+          "test": "net::takeover_history_tests::failed_tail::control_with_the_closed_suffix_read_a_later_start_applies_the_failed_blocks_that_read_whole_again",
+          "violation": "each tenure behind the failed blocks serves what D served"
+        },
+        {
+          "test": "net::takeover_history_tests::readmitted::control_with_the_closed_suffix_read_the_next_recovery_applies_a_readmitted_owners_blocks",
+          "violation": "the recovery installs no fill of the interval and serves what D served"
+        },
+        {
+          "test": "net::takeover_history_tests::readmitted::control_with_the_closed_suffix_read_the_next_recovery_applies_a_readmitted_owners_blocks",
+          "violation": "an INVALIDATE C held and never acknowledged lands in a block and removes no entry D served"
+        },
+        {
+          "test": "net::takeover_history_tests::readmitted::control_with_the_closed_suffix_read_the_next_recovery_applies_a_readmitted_owners_blocks",
+          "violation": "C's replacement of an object of the cut lands, and the recovery serves the cut's version"
+        },
+        {
+          "test": "net::takeover_history_tests::readmitted::control_with_the_closed_suffix_read_the_next_recovery_applies_a_readmitted_owners_blocks",
+          "violation": "the first recovery behind the interval serves what D served"
+        },
+        {
+          "test": "net::takeover_history_tests::readmitted::control_with_the_closed_suffix_read_the_next_recovery_applies_a_readmitted_owners_blocks",
+          "violation": "the recovery reads no block of it"
+        },
+        {
+          "test": "net::takeover_history_tests::held_write::late_landing::control_with_the_closed_suffix_read_the_restart_replays_a_block_landed_after_the_successors_load",
+          "violation": "D's restart applies no record of the landed block"
+        },
+        {
+          "test": "storage::recovery::tail_confirm_tests::closed_end::control_with_the_closed_suffix_read_a_whole_block_at_the_end_applies_its_record",
+          "violation": "the load asks for the block at the end once, applies no record of it and installs"
+        },
+        {
+          "test": "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_misread_block_adds",
+          "violation": "a retained entry outside every damage set was lost on host loss"
+        },
+        {
+          "test": "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_third_load_refuses_the_units_the_misread_block_adds",
+          "violation": "the third tenure loads warm at the unit capacity and serves every judged key"
         },
         {
           "test": "net::takeover_history_tests::failed_tail::control_with_the_coverage_page_cleared_the_successor_serves_the_covered_version",
