@@ -3488,12 +3488,10 @@ fn a_changed_frame_among_three_is_dropped_alone() {
     });
 }
 
-/// An authentic version 2 PUT DATA of a granted fragment reaches the owner and is dropped at parse, alone and as one
-/// of a full DATA group: each drop is counted, the group's version 3 neighbors are received around the missing
-/// fragment, and the version 3 copies at the refused frames' sequences are then taken, so no refusal consumed a
-/// replay position, and the upload publishes.
+/// Dropping an authentic version 3 PUT DATA frame at parse time leaves its replay position available for the version 4 copy at the same sequence number.
 #[test]
-fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
+fn a_put_data_of_another_version_is_dropped_alone_and_within_a_data_group() {
+    let version = super::DropReason::Version as usize;
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(4 * FRAGMENT_LEN as usize, 29);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -3503,31 +3501,36 @@ fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
                 scene.sealed(1, &header, &body, |_| {})
             })
             .collect();
-        let v2 = |scene: &Scene<'_, '_>, index: usize| {
-            super::frame_tests::recast_to_version_2(
+        let other = |scene: &Scene<'_, '_>, index: usize| {
+            super::frame_tests::recast_to_version(
                 &scene.rings[1],
                 PeerId(0),
                 OWNER.endpoint,
                 &datagrams[index],
                 Direction::ClientToOwner,
+                3,
             )
         };
         let before = scene.owner.report();
-        let lone = v2(&scene, 0);
+        let lone = other(&scene, 0);
         scene.nets[1].borrow_mut().inject(1, &lone);
         scene.turns(4);
         let alone = scene.owner.report();
         assert_eq!(
-            (alone.received, alone.dropped),
-            (before.received + 1, before.dropped + 1),
-            "the lone version 2 fragment reaches the owner and is dropped"
+            (alone.received, alone.dropped, alone.dropped_by[version]),
+            (
+                before.received + 1,
+                before.dropped + 1,
+                before.dropped_by[version] + 1
+            ),
+            "the lone version 3 fragment reaches the owner and is dropped for its version"
         );
         assert_eq!(acks(&scene.replies(1)), [], "no fragment is received");
-        let grouped = v2(&scene, 1);
+        let grouped = other(&scene, 1);
         for recast in [&lone, &grouped] {
             assert_eq!(
                 parse(Crc32c::detect(), recast, false).err(),
-                Some(FrameError::Version { found: 2 })
+                Some(FrameError::Version { found: 3 })
             );
         }
         super::owner::TRIPLED_DATA.with(|count| count.set(0));
@@ -3538,13 +3541,17 @@ fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
         assert_eq!(
             super::owner::TRIPLED_DATA.with(std::cell::Cell::get),
             3,
-            "the group's three version 3 fragments share one pass"
+            "the group's three version 4 fragments share one pass"
         );
         let group = scene.owner.report();
         assert_eq!(
-            (group.received, group.dropped),
-            (alone.received + 4, alone.dropped + 1),
-            "the group's version 2 fragment alone is dropped"
+            (group.received, group.dropped, group.dropped_by[version]),
+            (
+                alone.received + 4,
+                alone.dropped + 1,
+                alone.dropped_by[version] + 1
+            ),
+            "the group's version 3 fragment alone is dropped for its version"
         );
         let replies = scene.replies(1);
         assert_eq!(

@@ -1,8 +1,4 @@
-//! Every tagging and verifying path of one `KeyRing` against an HMAC-SHA256 computed here from `sha2::Sha256`:
-//! the leftmost 16 bytes of the HMAC over the domain block, the 176 header bytes and the covered
-//! body. The covered bodies are the ones whose inner hash ends on a fixed or assembled padding block: an
-//! empty body, a body of one 16-byte slice (a GET DATA frame's digest from `KeyRing::mac_input`, and a
-//! 16-byte PUT DATA body) and the same 16 bytes split over two slices; an 80-byte body stands beside them.
+//! These tests check every `KeyRing` tagging and verification path against the leftmost 16 bytes of an HMAC-SHA256 computed with `sha2::Sha256` over the bytes `net::tag_reference` assembles. The covered bodies are an empty body, a 16-byte GET DATA digest, a 16-byte PUT DATA body as one slice and as two slices, and an 80-byte body.
 //!
 //! `KeyRing::tag` hashes one input alone, `tag_pair` and the groups of four, three and two of `tags` take the
 //! group path, `tags` hashes an input alone only when it is the one input left to hash, which below the vector
@@ -143,18 +139,18 @@ fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
         .into()
 }
 
-/// The tag the frame of `input` must carry: the leftmost 16 bytes of the HMAC under `KEY` of the domain
-/// block (the endpoint big-endian, the direction byte, eleven zero bytes), the header bytes and the body.
+/// `KeyRing` must emit this tag for `input` and accept the corresponding frame sealed with this tag.
 fn reference(input: &MacInput<'_>) -> [u8; 16] {
-    let mut bytes = input.endpoint.to_be_bytes().to_vec();
-    bytes.push(match input.direction {
+    let direction = match input.direction {
         Direction::ClientToOwner => 1,
         Direction::OwnerToClient => 2,
-    });
-    bytes.extend_from_slice(&[0; 11]);
-    bytes.extend_from_slice(input.header);
-    bytes.extend_from_slice(input.body[0]);
-    bytes.extend_from_slice(input.body[1]);
+    };
+    let bytes = super::tag_reference::mac_input(
+        input.endpoint,
+        direction,
+        input.header,
+        &input.body.concat(),
+    );
     let mut tag = [0; 16];
     tag.copy_from_slice(&hmac(&KEY, &bytes)[..16]);
     tag

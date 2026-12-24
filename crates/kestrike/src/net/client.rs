@@ -37,8 +37,8 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
-    mac_input_for, parse, seal,
+    Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, OtherVersion, Status,
+    VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
@@ -182,6 +182,8 @@ pub struct PollReport {
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
+    /// `other_version` records the wire versions from the last `FrameError::Version` for an owner datagram in this poll: `found` comes from the datagram and `spoken` is `VERSION`. The datagram also counts in `dropped`.
+    pub other_version: Option<OtherVersion>,
     /// GETs this poll decided, whose terminal observations [`Client::terminal`] then gives. A GET that
     /// [`Client::cancel`] or [`Client::close`] ends counts in the fetch report's outcomes alone.
     /// The close consumes the client with that report, so callers read [`Client::fetch_report`] before closing.
@@ -840,6 +842,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             withheld,
             session_wires,
             unrouted: 0,
+            other_version: None,
         };
         // Datagrams go two at a time, their tags verified together; a datagram without a parsed partner is verified alone.
         let got = got.min(scratch.len());
@@ -911,6 +914,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             report.dropped += u32::from(!accepted);
         }
         report.unrouted += inbox.unrouted;
+        if let Some(found) = inbox.other_version {
+            report.other_version = Some(OtherVersion {
+                found,
+                spoken: VERSION,
+            });
+        }
     }
 
     /// Resends the bootstrap frame of an opening that went unanswered, or fails the opening once its resends are spent. The resend is the pending handshake's CONFIRM while [`Sessions::confirm`] grants a repeat, and a fresh HELLO otherwise.
@@ -1315,15 +1324,23 @@ struct Inbox<'c, 'm> {
     withheld: &'c mut bool,
     session_wires: &'c mut u64,
     unrouted: u32,
+    other_version: Option<u16>,
 }
 
 impl<'m> Inbox<'_, 'm> {
     /// The datagram parsed, when it came from the owner and parses.
-    fn parsed<'b>(&self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
+    fn parsed<'b>(&mut self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
         if meta.peer != Some(OWNER) {
             return None;
         }
-        parse(self.crc, lease.bytes(), meta.truncated).ok()
+        match parse(self.crc, lease.bytes(), meta.truncated) {
+            Ok(frame) => Some(frame),
+            Err(FrameError::Version { found }) => {
+                self.other_version = Some(found);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.

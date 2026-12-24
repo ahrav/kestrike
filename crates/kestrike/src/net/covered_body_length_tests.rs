@@ -39,9 +39,10 @@ fn covered(
     Some(bytes)
 }
 
-/// The bytes a tag over `encoded` and `payload` must cover: the endpoint big-endian, the direction byte and eleven zeros, then the header's first 176 bytes, then the payload.
+/// `mac_input_for` must yield the big-endian `ENDPOINT`, the direction byte, the epoch (`encoded[168..176]`), three zero bytes, `encoded[..176]`, and both `payload` slices, in that order.
 fn expected(encoded: &[u8; HEADER_LEN], payload: [&[u8]; 2], direction: Direction) -> Vec<u8> {
     let mut bytes = vec![0x0A, 0x0B, 0x0C, 0x0D, direction as u8];
+    bytes.extend_from_slice(&encoded[168..176]);
     bytes.resize(16, 0);
     bytes.extend_from_slice(&encoded[..176]);
     bytes.extend_from_slice(payload[0]);
@@ -159,9 +160,6 @@ fn every_golden_header_yields_an_input_for_its_own_payload_length_alone() {
     assert_eq!(wrong, [], "golden frames whose input broke the length rule");
 }
 
-/// With the payload's length right, each other refusal stands alone: the header recast to each of the versions
-/// 0, 1, 2, 4, 0x0300 and 0xFFFF, the kind byte set to a value no kind lists, and a DATA header each yield no
-/// input, and the header they were made from yields one.
 #[test]
 fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data() {
     let (header, body) = put_data();
@@ -169,7 +167,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
     let whole: [&[u8]; 2] = [&body, &[]];
     let control = covered(&header, whole, direction);
 
-    let recast: Vec<(u16, bool)> = [0u16, 1, 2, 4, 0x0300, u16::MAX]
+    let recast: Vec<(u16, bool)> = [0u16, 1, 2, 3, 0x0400, u16::MAX]
         .into_iter()
         .map(|version| {
             let mut bytes = header;
@@ -203,7 +201,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
     assert_eq!(
         control,
         Some(expected(&header, whole, direction)),
-        "the version 3 PUT DATA header yields its input"
+        "the version 4 PUT DATA header yields its input"
     );
     assert_eq!(
         recast,
@@ -211,11 +209,11 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
             (0, false),
             (1, false),
             (2, false),
-            (4, false),
-            (0x0300, false),
+            (3, false),
+            (0x0400, false),
             (u16::MAX, false)
         ],
-        "a version other than 3 yields no input"
+        "a version other than 4 yields no input"
     );
     assert_eq!(
         unlisted,

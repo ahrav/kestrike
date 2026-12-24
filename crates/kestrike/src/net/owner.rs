@@ -300,6 +300,8 @@ pub enum DropReason {
     Vacant,
     /// It carries the transport's truncation flag, which the frame parse refuses first.
     Truncated,
+    /// The parser returns `FrameError::Version` when the frame's version field differs from [`VERSION`](super::VERSION).
+    Version,
     /// It fails another frame parse check, or its ownership body does not decode.
     Malformed,
     /// The key ring refuses the datagram under its peer's key at one of the checks [`AuthError`] names: principal,
@@ -360,7 +362,7 @@ pub struct OwnerReport {
     /// datagram out of this count.
     pub get_datagrams: u64,
     /// Refused frames of packed datagrams by the reason of the first check each failed, indexed by [`DropReason`]:
-    /// `Malformed`, `Unauthenticated` or `Session`. Receive refusals by reason are
+    /// `Version`, `Malformed`, `Unauthenticated` or `Session`. Receive refusals by reason are
     /// `dropped_by[r] + packed_dropped_by[r]`.
     pub packed_dropped_by: [u64; DropReason::COUNT],
     /// Session-admitted frames whose wire generation names another operation's
@@ -5482,10 +5484,10 @@ fn parsed_put_data<'l>(
         .ok_or(DropReason::Kind)
 }
 
-/// The drop reason of a frame parse refusal: the truncation flag, which the parse checks first, or any other check.
 fn parse_reason(error: super::frame::FrameError) -> DropReason {
     match error {
         super::frame::FrameError::Truncated => DropReason::Truncated,
+        super::frame::FrameError::Version { .. } => DropReason::Version,
         _ => DropReason::Malformed,
     }
 }

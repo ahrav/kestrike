@@ -82,7 +82,7 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     if be(bytes, 12, 2) != 192 {
         return Err(Refusal::HeaderLen);
     }
-    if be(bytes, 8, 2) != 3 {
+    if be(bytes, 8, 2) != 4 {
         return Err(Refusal::Version);
     }
     if bytes[10] < 1 || bytes[10] > 29 {

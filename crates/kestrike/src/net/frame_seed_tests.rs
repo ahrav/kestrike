@@ -2,7 +2,7 @@
 //!
 //! Each label names a leaf of [`FrameError`]: [`reason`] follows `FrameError::Field` into [`Field`] and `Field::Body` into [`OwnershipError`]. Each arm names one leaf, with `..` only over payload fields, so its exhaustive match requires an arm for each new leaf before this module compiles. The macro refuses an arm joined by a top-level `|`, and review checks that no variant position holds `_`, a binding or a nested `|`. [`check`] requires a row or an [`EXEMPT`] entry for each label. A label identifies the leaf alone, and the frame tests check the payloads, such as `found` and the kind a field refusal carries.
 //!
-//! Each row starts from a committed `v3-` vector. A header edit reseals the header crc with the frame tests' bitwise reference crc, and a body edit also rewrites the datagram length; the body crc stays stale because every body refusal precedes the body crc check. The unedited `truncated` seed and the `short`, `datagram-len`, `header-crc` and `body-crc` seeds keep the vector's stored header crc.
+//! Each row starts from a committed `v4-` vector.
 //!
 //! The decoder returns the first failing check of the processing order, so the seed for a reason passes every earlier check and fails that one. Obligations `frame-parse-never-panics-and-reencodes`, `v3-ownership-frame-grammar` and `v3-whole-body-tag-and-version-refusal` require the decoder's typed refusals that these seeds reach.
 //!
@@ -95,7 +95,7 @@ pub(super) fn table() -> Vec<Row> {
         let (_, bytes) = vectors
             .iter()
             .find(|(vector, _)| *vector == name)
-            .expect("a committed v3 vector");
+            .expect("a committed v4 vector");
         bytes.clone()
     };
     let header = |name: &str, edit: fn(&mut Vec<u8>)| {
@@ -119,51 +119,51 @@ pub(super) fn table() -> Vec<Row> {
     vec![
         Row {
             truncated: true,
-            ..seed("truncated", base("v3-get"))
+            ..seed("truncated", base("v4-get"))
         },
-        seed("short", unsealed("v3-get", |b| b.truncate(HEADER_LEN - 1))),
-        seed("magic", header("v3-get", |b| b[0] = b'X')),
-        seed("header-len", header("v3-get", |b| b[13] = 191)),
-        seed("version", header("v3-get", |b| b[9] = 1)),
-        seed("kind", header("v3-get", |b| b[10] = 30)),
-        seed("flags", header("v3-get", |b| b[11] = 1)),
-        seed("reserved", header("v3-get", |b| b[14] = 1)),
-        seed("datagram-len", unsealed("v3-get", |b| b.push(0))),
-        seed("header-crc", unsealed("v3-get", |b| b[60] ^= 1)),
+        seed("short", unsealed("v4-get", |b| b.truncate(HEADER_LEN - 1))),
+        seed("magic", header("v4-get", |b| b[0] = b'X')),
+        seed("header-len", header("v4-get", |b| b[13] = 191)),
+        seed("version", header("v4-get", |b| b[9] = 1)),
+        seed("kind", header("v4-get", |b| b[10] = 30)),
+        seed("flags", header("v4-get", |b| b[11] = 1)),
+        seed("reserved", header("v4-get", |b| b[14] = 1)),
+        seed("datagram-len", unsealed("v4-get", |b| b.push(0))),
+        seed("header-crc", unsealed("v4-get", |b| b[60] ^= 1)),
         seed(
             "field-client-nonce",
-            header("v3-get", |b| b[40..56].fill(0)),
+            header("v4-get", |b| b[40..56].fill(0)),
         ),
-        seed("body-crc", unsealed("v3-hello", |b| b[195] = 9)),
-        seed("field-request", header("v3-hello", |b| b[63] = 1)),
-        seed("field-datagram-len", body("v3-hello", |b| b.push(0))),
-        seed("field-slot-cap", body("v3-hello", |b| b[0..4].fill(0))),
-        seed("field-window-cap", body("v3-hello", |b| b[4..8].fill(0))),
+        seed("body-crc", unsealed("v4-hello", |b| b[195] = 9)),
+        seed("field-request", header("v4-hello", |b| b[63] = 1)),
+        seed("field-datagram-len", body("v4-hello", |b| b.push(0))),
+        seed("field-slot-cap", body("v4-hello", |b| b[0..4].fill(0))),
+        seed("field-window-cap", body("v4-hello", |b| b[4..8].fill(0))),
         seed(
             "field-owner-nonce",
-            header("v3-holder", |b| b[24..40].fill(0)),
+            header("v4-holder", |b| b[24..40].fill(0)),
         ),
-        seed("field-epoch", header("v3-holder", |b| b[168..176].fill(0))),
-        seed("field-allocation", header("v3-holder", |b| b[72] = 1)),
-        seed("field-total", header("v3-holder", |b| b[80] = 1)),
-        seed("field-metadata-len", header("v3-holder", |b| b[88] = 1)),
-        seed("field-body-len", header("v3-holder", |b| b[92] = 1)),
-        seed("field-index", header("v3-holder", |b| b[96] = 1)),
-        seed("field-count", header("v3-holder", |b| b[100] = 1)),
-        seed("field-offset", header("v3-holder", |b| b[104] = 1)),
-        seed("field-grant", header("v3-holder", |b| b[116] = 1)),
-        seed("field-status", header("v3-holder", |b| b[121] = 1)),
-        seed("field-remaining", header("v3-holder", |b| b[124] = 1)),
-        seed("field-key", header("v3-holder", |b| b[128] = 1)),
-        seed("body-length", body("v3-holder", |b| b.truncate(59))),
-        seed("body-shard", body("v3-holder", |b| b[4..8].fill(0))),
-        seed("body-tenure", body("v3-holder", |b| b[19] = 9)),
-        seed("body-volume", body("v3-holder", |b| b[2] = 3)),
-        seed("body-flags", body("v3-holder", |b| b[1] = 8)),
-        seed("body-responder", body("v3-holder", |b| b[44..60].fill(0))),
-        seed("body-reserved", body("v3-holder", |b| b[3] = 1)),
-        seed("body-report-age", body("v3-who-holds", |b| b[43] = 1)),
-        seed("body-caps", body("v3-ready", |b| b[4..8].fill(0))),
+        seed("field-epoch", header("v4-holder", |b| b[168..176].fill(0))),
+        seed("field-allocation", header("v4-holder", |b| b[72] = 1)),
+        seed("field-total", header("v4-holder", |b| b[80] = 1)),
+        seed("field-metadata-len", header("v4-holder", |b| b[88] = 1)),
+        seed("field-body-len", header("v4-holder", |b| b[92] = 1)),
+        seed("field-index", header("v4-holder", |b| b[96] = 1)),
+        seed("field-count", header("v4-holder", |b| b[100] = 1)),
+        seed("field-offset", header("v4-holder", |b| b[104] = 1)),
+        seed("field-grant", header("v4-holder", |b| b[116] = 1)),
+        seed("field-status", header("v4-holder", |b| b[121] = 1)),
+        seed("field-remaining", header("v4-holder", |b| b[124] = 1)),
+        seed("field-key", header("v4-holder", |b| b[128] = 1)),
+        seed("body-length", body("v4-holder", |b| b.truncate(59))),
+        seed("body-shard", body("v4-holder", |b| b[4..8].fill(0))),
+        seed("body-tenure", body("v4-holder", |b| b[19] = 9)),
+        seed("body-volume", body("v4-holder", |b| b[2] = 3)),
+        seed("body-flags", body("v4-holder", |b| b[1] = 8)),
+        seed("body-responder", body("v4-holder", |b| b[44..60].fill(0))),
+        seed("body-reserved", body("v4-holder", |b| b[3] = 1)),
+        seed("body-report-age", body("v4-who-holds", |b| b[43] = 1)),
+        seed("body-caps", body("v4-ready", |b| b[4..8].fill(0))),
     ]
 }
 
@@ -196,12 +196,13 @@ fn check(rows: &[Row]) -> Result<(), String> {
     Ok(())
 }
 
-/// The libFuzzer dictionary text: frame constants big-endian as on the wire, with the retired version 2 and one above each cap as refusal boundaries.
+/// The libFuzzer dictionary uses wire byte order. Versions 2 and 3 and values one above each cap target parser refusals.
 fn dictionary() -> String {
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         ("magic".into(), MAGIC.to_vec()),
         ("version".into(), VERSION.to_be_bytes().to_vec()),
         ("version_2".into(), 2u16.to_be_bytes().to_vec()),
+        ("version_3".into(), 3u16.to_be_bytes().to_vec()),
         (
             "header_len".into(),
             u16::try_from(HEADER_LEN).unwrap().to_be_bytes().to_vec(),
@@ -283,7 +284,7 @@ fn a_seed_table_with_a_wrong_missing_or_accepted_row_fails_the_check() {
     assert_eq!(check(&missing), Err("body-reserved has no seed".into()));
 
     let mut accepted = rows.clone();
-    accepted[magic].bytes = vector("v3-get");
+    accepted[magic].bytes = vector("v4-get");
     assert_eq!(
         check(&accepted),
         Err("magic: accepted, declared magic".into())

@@ -1,8 +1,4 @@
-//! The MAC input is a 16-byte domain block (the owner endpoint identifier, the direction,
-//! eleven zero bytes), the canonical header bytes `[0, 176)`, then the covered body: the whole declared body
-//! of every kind except DATA, and for DATA the 16-byte digest of its body. A DATA frame whose tag does not
-//! cover its body's digest, so that a changed body byte still authenticates under the kept header and tag,
-//! breaks the property.
+//! A DATA frame's covered body is the 16-byte digest of its body, and a PUT DATA frame's covered body is its whole declared body. A changed body byte under the kept header and tag fails authentication.
 //!
 //! Each test seals one frame as its sender does, with the tag `KeyRing::tag` gives the input of
 //! `KeyRing::mac_input`, and records two things. The first is the input itself: its domain block, its header
@@ -141,11 +137,11 @@ fn sealed_and_received(
     }
 }
 
-/// The domain block of a frame travelling `direction`: the endpoint big-endian, the direction byte and
-/// eleven zero bytes.
-fn domain(direction: u8) -> [u8; 16] {
+/// The domain block encodes the owner endpoint identifier as four big-endian bytes, `direction` as one byte, and `epoch` as eight big-endian bytes, followed by three zero bytes.
+fn domain(direction: u8, epoch: u64) -> [u8; 16] {
     let mut block = [0; 16];
     block[..5].copy_from_slice(&[0x00, 0xE1, 0x00, 0x01, direction]);
+    block[5..13].copy_from_slice(&epoch.to_be_bytes());
     block
 }
 
@@ -193,7 +189,11 @@ fn a_data_tag_covers_the_session_keyed_digest_of_its_body() {
         digest, elsewhere,
         "premise: the digest is keyed by the session, {seen:?}"
     );
-    assert_eq!(seen.domain, domain(2), "the domain block, {seen:?}");
+    assert_eq!(
+        seen.domain,
+        domain(2, header.epoch),
+        "the domain block, {seen:?}"
+    );
     assert!(
         seen.header_covered,
         "the canonical header bytes [0, 176), {seen:?}"
@@ -231,7 +231,11 @@ fn a_put_data_tag_covers_its_whole_declared_body() {
         body.len(),
         "premise: the header declares the body"
     );
-    assert_eq!(seen.domain, domain(1), "the domain block, {seen:?}");
+    assert_eq!(
+        seen.domain,
+        domain(1, header.epoch),
+        "the domain block, {seen:?}"
+    );
     assert!(
         seen.header_covered,
         "the canonical header bytes [0, 176), {seen:?}"

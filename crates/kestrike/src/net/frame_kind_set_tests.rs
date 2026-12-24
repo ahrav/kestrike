@@ -125,7 +125,7 @@ fn an_unlisted_kind_byte_fails_with_the_kind_error_on_every_canonical_header() {
 /// A header canonical for INVALIDATED, kind 28, fails with `FrameError::Kind` once its kind byte is 30, 0 or 255; the bytes 27 and 28, which share the header's shape, parse to INVALIDATE and INVALIDATED, and the byte 29 reads as PARKED and fails on the allocation field, where the vector holds its interval's low end.
 #[test]
 fn the_kind_byte_30_on_an_invalidated_header_fails_with_the_kind_error() {
-    let invalidated = vector("v3-invalidated");
+    let invalidated = vector("v4-invalidated");
     assert_eq!(
         invalidated[KIND_AT],
         Kind::Invalidated as u8,
@@ -165,7 +165,7 @@ fn the_kind_byte_30_on_an_invalidated_header_fails_with_the_kind_error() {
 /// PARKED's field rule on its vector: the frame travels owner to client, parses with any request and any key, and fails once any other object, length, fragment, grant, status or duration field holds a one, or once it carries a body byte, naming that field. The fields are written at their literal offsets, in the order the ordered checks read them.
 #[test]
 fn a_parked_frame_carries_its_request_and_key_and_fails_on_every_other_field() {
-    let parked = vector("v3-parked");
+    let parked = vector("v4-parked");
     assert_eq!(
         parked[KIND_AT],
         Kind::Parked as u8,

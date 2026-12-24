@@ -435,6 +435,10 @@ mod sources_refusal_tests;
 mod stale_session_data_tests;
 #[cfg(test)]
 mod status_literal_tests;
+#[cfg(test)]
+mod tag_input_tests;
+#[cfg(test)]
+mod tag_reference;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod takeover_damaged_unit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -520,8 +524,8 @@ pub use fetch::{
 };
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,
-    MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, RETRY_DOUBLINGS, Status, VERSION, encode,
-    mac_input_for, parse, seal,
+    MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION,
+    encode, mac_input_for, parse, seal,
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]

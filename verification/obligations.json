@@ -10654,7 +10654,7 @@
     {
       "id": "frame-parse-agrees-with-the-reference-decoder",
       "property": "P-E-50",
-      "transition": "parse and the fixed-field reference decoder net::frame_reference::decode over the 60 v3 vectors, the 33 byte-assembled goldens and each single-byte edit of their first 200 bytes to 0x00, 0x01, 0x80, 0xFF and the low bit flipped, raw and resealed with the bitwise crc32c, each judged with the truncation flag clear and the vectors and goldens also with it set, and the 38 refusal seed rows of net::frame_seed_tests, each judged with its truncation flag",
+      "transition": "parse and the fixed-field reference decoder net::frame_reference::decode over the 60 v4 vectors, the 33 byte-assembled goldens and each single-byte edit of their first 200 bytes to 0x00, 0x01, 0x80, 0xFF and the low bit flipped, raw and resealed with the bitwise crc32c, each judged with the truncation flag clear and the vectors and goldens also with it set, and the 38 refusal seed rows of net::frame_seed_tests, each judged with its truncation flag",
       "invariant": "every vector and golden is accepted alike, reading equal kinds, header fields, stored body crcs and body bytes, and refused alike with the truncation flag set; no edit is over-strict, over-lenient or read differently, and the resealed edits reach agreement on acceptance of an edited byte under the header crc, agreement on refusal and an unjudged field refusal of a header byte; each refusal seed row gets the verdict its label declares: agreement on refusal for the ten fixed-field labels, agreement on acceptance for body-crc, and unjudged for the per-kind field and body labels; an unjudged datagram earns no credit",
       "job": "workspace",
       "tests": [
@@ -10690,12 +10690,12 @@
     {
       "id": "frame-parse-never-panics-and-reencodes",
       "property": "P-E-50",
-      "transition": "frame parse and encode over fuzzed bytes, seeded with every v3 kind, READY and ownership seeds among them, the v2 rejection seeds, and the reject- refusal seeds, one per refusal reason the decoder returns other than truncation, which the truncated parse of every input reaches",
+      "transition": "frame parse and encode over fuzzed bytes, seeded with every v4 kind, READY and ownership seeds among them, the v2 rejection seeds, and the reject- refusal seeds, one per refusal reason the decoder returns other than truncation, which the truncated parse of every input reaches",
       "invariant": "parse returns a typed refusal or a header that encodes again, and a frame whose body crc holds encodes to its own header bytes; no accepted frame is one the reference decoder refuses or reads to other fields; the run reports a nonzero execution count",
       "job": "fuzz",
       "tests": [],
       "controls": [],
-      "reference": "libFuzzer's execution count and the tracked frame seed corpus of v3 frames, v2 rejection vectors and reject- refusal seeds, each refusal seed checked by net::frame_seed_tests; the fixed-field reference decoder net::frame_reference::decode, which net::frame_differential::judge compares with parse on each input with the truncation flag set and clear and, with the flag clear, on a copy of each input of at least 192 bytes resealed with the crate crc; inventory rows frame-fuzz and frame-fuzz-smoke"
+      "reference": "libFuzzer's execution count and the tracked frame seed corpus of v4 frames, v2 rejection vectors and reject- refusal seeds, each refusal seed checked by net::frame_seed_tests; the fixed-field reference decoder net::frame_reference::decode, which net::frame_differential::judge compares with parse on each input with the truncation flag set and clear and, with the flag clear, on a copy of each input of at least 192 bytes resealed with the crate crc; inventory rows frame-fuzz and frame-fuzz-smoke"
     },
     {
       "id": "fresh-first-acquisition-order-and-crash",
@@ -25854,16 +25854,16 @@
     {
       "id": "v3-ownership-frame-grammar",
       "property": "T3; T21",
-      "transition": "v3 parsing and emission, the refusal of version 2 as an unknown version, and the READY and ownership body codecs",
-      "invariant": "every former v2 corpus file, status seed and fixed v2 tag keeps its literal bytes and refuses as an unknown version before authentication; all 29 v3 kinds round-trip; READY carries its caps, the shard and an activated (g, a, host ID) tenure; the six ownership kinds carry the shard, an optional volume with its state, an optional tenure, the Report age, the responder and validity bits; PARKED, kind 29, carries its request and its key with every other object, length, fragment, grant, status and duration field zero and no body; unknown kinds, versions, flags, statuses and reserved values, an oversized DATA body and each malformed body or volume name refuse with their exact error; no export kind exists; for each error leaf parse followed by check_body returns, one tracked seed is refused for exactly that leaf, and each seed other than the truncated one is the corpus file reject-<label>",
+      "transition": "v4 parsing and emission, the refusal of every other version by name, and the READY and ownership body codecs",
+      "invariant": "every former v2 corpus file, status seed and fixed v2 tag keeps its literal bytes and refuses as an unknown version before authentication; all 29 v4 kinds round-trip; READY carries its caps, the shard and an activated (g, a, host ID) tenure; the six ownership kinds carry the shard, an optional volume with its state, an optional tenure, the Report age, the responder and validity bits; PARKED, kind 29, carries its request and its key with every other object, length, fragment, grant, status and duration field zero and no body; unknown kinds, versions, flags, statuses and reserved values, an oversized DATA body and each malformed body or volume name refuse with their exact error; no export kind exists; for each error leaf parse followed by check_body returns, one tracked seed is refused for exactly that leaf, and each seed other than the truncated one is the corpus file reject-<label>",
       "job": "workspace",
       "tests": [
         "net::frame_tests::golden_frames_parse_to_their_fields_and_reencode_identically",
-        "net::frame::tests::v3_vectors_round_trip",
-        "net::frame::tests::v3_rejects_before_state_change",
+        "net::frame::tests::v4_vectors_round_trip",
+        "net::frame::tests::v4_rejects_before_state_change",
         "net::frame::tests::no_export_kind",
         "net::frame_kind_set_tests::a_parked_frame_carries_its_request_and_key_and_fails_on_every_other_field",
-        "net::frame::tests::v3_fast_and_ordered_parsing_agree_and_the_codec_allocates_nothing",
+        "net::frame::tests::v4_fast_and_ordered_parsing_agree_and_the_codec_allocates_nothing",
         "net::frame_vector_tests::version_2_corpus_files_keep_their_literal_fields_and_refuse_as_unknown_versions",
         "net::frame_vector_tests::fixed_version_2_tags_refuse_before_authentication",
         "net::status_literal_tests::version_2_status_seeds_refuse_as_unknown_versions",
@@ -25876,24 +25876,34 @@
           "violation": "magic: refused magic, declared header-len"
         }
       ],
-      "reference": "independently byte-assembled frame corpus with literal decoded fields and sentinel destinations; the refusal seeds are byte edits of the v3 vectors with headers resealed by the tests' bitwise crc, the label match is exhaustive over the error leaves, and the reject- files and frame.dict are compared with the table and the dictionary builder that write them"
+      "reference": "independently byte-assembled frame corpus with literal decoded fields and sentinel destinations; the refusal seeds are byte edits of the v4 vectors with headers resealed by the tests' bitwise crc, the label match is exhaustive over the error leaves, and the reject- files and frame.dict are compared with the table and the dictionary builder that write them"
     },
     {
       "id": "v3-whole-body-tag-and-version-refusal",
       "property": "T3; T21; T23",
-      "transition": "v3 MAC generation and authentication, and the refusal of version 2 frames on hosts and the client",
-      "invariant": "every non-DATA body byte is covered and DATA's digest covers its body through single and grouped authentication; an authentic version 2 copy of HELLO, CHALLENGE, CONFIRM, READY, a GET and an ERROR refuses at parse as an unknown version, so it reaches no session table; an owner given a version 2 HELLO leaves its sessions, report and replies unchanged, and a client given a version 2 Heartbeat leaves its session and shard route unchanged; an owner drops a version 2 PUT DATA alone and within a full DATA group and then takes its version 3 copy at the same sequence",
+      "transition": "v4 MAC generation and authentication, the bytes of a header that stand outside the MAC input, and the refusal of frames of another version on hosts and the client",
+      "invariant": "every non-DATA body byte is covered and DATA's digest covers its body through single and grouped authentication; a tag covers each header byte of an accepted frame, directly or through a byte that fixes it: the session epoch stands in the domain block, the header crc stands outside the input of a frame with no covered body and of a GET's DATA, and DATA's datagram length, grant, status, reserved field and remaining duration stand outside it as well; parse refuses every other value of each such byte on the quick road and on the ordered road, a DATA field under a recomputed header crc and the datagram length by the fragment rule where the received length equals the declared one; a DATA body cut at a trailing zero keeps its digest and its tag and is refused by the fragment rule, and under a total that admits the cut body the tag fails; two inputs that differ in the epoch alone get two tags under one key; the data key's derivation input holds DA at the version field, which no version 4 frame holds; each committed tag equals the crate's tag alone, in a pair, in groups of three and four, through the portable lanes and in batches of 1 to 17 and of all 60; an authentic copy of HELLO, CHALLENGE, CONFIRM, READY, a GET and an ERROR recast to version 2, 3 or 5 refuses at parse by its version, so it reaches no session table; an owner given a HELLO of version 2, 3 or 5 counts it under the drop reason Version alone and leaves its sessions and replies unchanged, and a client given a Heartbeat of version 2, 3 or 5 reports the version found beside the version it speaks and leaves its session and shard route unchanged, while a poll that receives no frame names no version; an owner drops a version 3 PUT DATA alone and within a full DATA group, counts each under Version, and then takes its version 4 copy at the same sequence",
       "job": "workspace",
       "tests": [
-        "net::frame::tests::v3_mac_inputs_cover_whole_non_data_bodies_and_data_keeps_its_digest",
-        "net::auth_tests::v3_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group_paths",
-        "net::auth_tests::version_2_frames_refuse_at_parse_before_either_session_table",
-        "net::owner::tests::a_version_2_hello_is_refused_before_any_session_change",
-        "net::owner::tests::a_version_2_ownership_reply_leaves_the_client_route_and_session_unchanged",
-        "net::put_tests::a_version_2_put_data_is_dropped_alone_and_within_a_data_group"
+        "net::frame::tests::v4_mac_inputs_cover_whole_non_data_bodies_and_data_keeps_its_digest",
+        "net::auth_tests::v4_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group_paths",
+        "net::auth_tests::frames_of_another_version_refuse_at_parse_before_either_session_table",
+        "net::owner::tests::a_hello_of_another_version_counts_under_version_and_changes_no_session",
+        "net::owner::tests::an_ownership_reply_of_another_version_is_reported_with_both_versions",
+        "net::put_tests::a_put_data_of_another_version_is_dropped_alone_and_within_a_data_group",
+        "net::tag_input_tests::every_kind_byte_and_body_length_tags_as_the_reference",
+        "net::tag_input_tests::two_inputs_that_differ_in_the_epoch_alone_get_two_tags_under_one_key",
+        "net::tag_input_tests::the_fields_outside_the_hash_are_the_header_crc_and_a_data_frames_fixed_fields",
+        "net::tag_input_tests::a_planted_header_crc_is_refused_on_both_roads_at_every_other_value",
+        "net::tag_input_tests::a_planted_fixed_field_of_data_is_refused_on_both_roads_under_a_recomputed_header_crc",
+        "net::tag_input_tests::a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_length",
+        "net::tag_input_tests::a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragment_rule",
+        "net::tag_input_tests::the_data_keys_input_differs_from_every_version_4_frames_in_the_version_field",
+        "net::tag_input_tests::the_committed_tags_hold_on_the_lone_paired_grouped_portable_and_wide_paths",
+        "net::tag_input_tests::the_reference_meets_the_published_sha_256_hmac_and_polyval_vectors"
       ],
       "controls": [],
-      "reference": "fixed HMAC-SHA256 tags, independent hand HMAC, body tampering, authentic version 2 copies whose header crc and tag are recomputed, and report snapshots with the matching v3 frame succeeding"
+      "reference": "fixed HMAC-SHA256 tags written into the corpus by a generator outside the crate; net::tag_reference, which builds the MAC input and computes SHA-256, HMAC and POLYVAL with its own offsets and constants and meets the FIPS 180-4, RFC 4231 and RFC 8452 vectors; an independent hand HMAC; body tampering; authentic copies of another version whose header crc and tag are recomputed over the recast header; and report snapshots with the matching v4 frame succeeding"
     },
     {
       "id": "verified-cores-compile-from-one-production-source",

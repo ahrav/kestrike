@@ -41,7 +41,7 @@ impl Raw {
     /// A GET of key `0x07..` from a live session.
     pub(super) fn get() -> Self {
         Self {
-            version: 3,
+            version: 4,
             kind: 5,
             principal: 0x0102_0304,
             key_epoch: 9,
@@ -242,15 +242,13 @@ pub(super) fn reseal(bytes: &mut [u8]) {
     bytes[160..164].copy_from_slice(&crc.to_be_bytes());
 }
 
-/// Non-DATA `datagram`, sealed under `ring`'s key for `peer` at owner `endpoint` and `direction`, recast to version
-/// 2: the version field holds 2, and the header crc and the whole-body tag are recomputed over the recast header, so
-/// only the version differs from a canonical, authentic frame.
-pub(super) fn recast_to_version_2(
+pub(super) fn recast_to_version(
     ring: &super::auth::KeyRing,
     peer: super::datagram::PeerId,
     endpoint: u32,
     datagram: &[u8],
     direction: Direction,
+    version: u16,
 ) -> Vec<u8> {
     assert_ne!(
         datagram[10],
@@ -258,7 +256,7 @@ pub(super) fn recast_to_version_2(
         "a DATA tag covers a body digest"
     );
     let mut bytes = datagram.to_vec();
-    bytes[8..10].copy_from_slice(&2u16.to_be_bytes());
+    bytes[8..10].copy_from_slice(&version.to_be_bytes());
     reseal(&mut bytes);
     let (head, body) = bytes.split_at(HEADER_LEN);
     let input = super::frame::MacInput {
@@ -525,7 +523,7 @@ fn every_truncation_below_the_header_is_short_and_the_truncation_flag_wins() {
     );
 }
 
-/// The fixed fields fail in order: magic, header length, version, kind, flags, then each reserved field; a frame whose version field holds 1 or 2 fails at the version, after the magic and header length.
+/// The parser reports the first invalid field in this order: magic, header length, version, kind, flags, then each reserved field.
 #[test]
 fn fixed_field_faults_fail_in_the_processing_order() {
     let raw = Raw::get();
@@ -544,6 +542,8 @@ fn fixed_field_faults_fail_in_the_processing_order() {
         ),
         (raw.edited(|b| b[9] = 1), FrameError::Version { found: 1 }),
         (raw.edited(|b| b[9] = 2), FrameError::Version { found: 2 }),
+        (raw.edited(|b| b[9] = 3), FrameError::Version { found: 3 }),
+        (raw.edited(|b| b[9] = 5), FrameError::Version { found: 5 }),
         (
             raw.edited(|b| {
                 b[9] = 2;
@@ -553,7 +553,7 @@ fn fixed_field_faults_fail_in_the_processing_order() {
         ),
         (
             raw.edited(|b| b[8] = 1),
-            FrameError::Version { found: 0x0103 },
+            FrameError::Version { found: 0x0104 },
         ),
         (raw.edited(|b| b[10] = 0), FrameError::Kind { found: 0 }),
         (raw.edited(|b| b[10] = 30), FrameError::Kind { found: 30 }),
@@ -1475,7 +1475,7 @@ fn put_grants_and_receipt_masks_stay_within_their_bounds() {
     );
 }
 
-/// Every golden with 1 in its version field fails at the version check, after the magic and header length, and the encoder writes version 3 into every header.
+/// Every golden with 1 in its version field fails at the version check, after the magic and header length, and the encoder writes version 4 into every header.
 #[test]
 fn version_one_frames_fail_after_magic_and_header_length() {
     for (name, raw) in goldens() {
@@ -1512,7 +1512,7 @@ fn version_one_frames_fail_after_magic_and_header_length() {
         let header = parse(crc(), &bytes, false).expect("canonical").header();
         let mut out = [0u8; HEADER_LEN];
         encode(crc(), &header, [&raw.payload, &[]], &mut out).expect("canonical");
-        assert_eq!(out[8..10], [0, 3], "{name}");
+        assert_eq!(out[8..10], [0, 4], "{name}");
     }
 }
 
