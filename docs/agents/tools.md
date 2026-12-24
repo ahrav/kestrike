@@ -330,6 +330,22 @@ row to [Rules held twice](#rules-held-twice).
    reader of a regression target in `bash scripts/tool.sh verify-receipts admit` resolves no case id of
    `tools`, so an intake record that names such a test waits for that reader's own change.
 
+On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
+things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
+executable:
+
+- `mallopt` sets the trim threshold to 128 KiB, glibc's starting value. The call ends glibc's raising
+  of the mmap and trim thresholds at the free of a large mapped block, so an arena goes on returning
+  to the kernel a free top of that size or more.
+- A `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks the process
+  makes through the C library's `fork`. A start through `posix_spawn` runs no fork handler.
+
+The cases run as threads of one process and glibc keeps what a thread frees in that thread's arena.
+A fork copies the page tables of the process's resident memory, so a start behind a `pre_exec` hook
+costs time in proportion to what the process holds resident. The case
+`a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
+process of its own, since its readings count the whole process's allocator and resident memory.
+
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges
 three things before `main` (`crates/kestrike-tools/src/restart/watcher.rs`). They hold for every case

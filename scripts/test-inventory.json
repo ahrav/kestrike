@@ -2795,6 +2795,7 @@
             "host::duties::step_tests::power_cut_tests::control_flipped_payload_bytes_fail_the_warm_sweep_at_every_cut",
             "host::duties::step_tests::power_cut_tests::the_grown_sweep_reaches_no_state_the_hole_skipping_or_the_span_blind_replay_changes",
             "host::duties::step_tests::two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix",
+            "host::duties::tests::a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_until_its_open_ends",
             "host::duties::transfer_tests::a_crash_at_each_step_of_the_transfer_leaves_one_restart_serving_the_cut",
             "host::duties::transfer_tests::a_denied_transfer_restarts_once_and_an_alarm_after_its_commit_ends_withdrawn",
             "host::duties::transfer_tests::a_failed_shard_read_beside_a_read_volume_record_keeps_the_certified_transfer",
@@ -3504,8 +3505,10 @@
             "net::coverage_tests::the_rows_cover_every_satisfiable_pair_over_the_whole_product",
             "net::driver::table_sequences_tests::every_sequence_of_six_calls_keeps_the_table_bounded_and_each_ticket_to_its_own_request",
             "net::driver::table_sequences_tests::negative_control_a_table_that_forgets_generations_lets_a_ticket_reach_another_request",
+            "net::driver_tests::a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index",
             "net::driver_tests::a_settled_put_keeps_its_outcome",
             "net::driver_tests::an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request",
+            "net::driver_tests::an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline",
             "net::driver_tests::an_unsettled_sent_put_ends_as_possibly_published_and_begins_once",
             "net::driver_tests::every_operation_under_every_ending_writes_one_terminal_by_its_deadline",
             "net::driver_tests::negative_control_a_copy_out_that_drops_the_last_fragment_fails_the_byte_comparison",
@@ -7008,9 +7011,19 @@
       "required": {
         "tools": {
           "modules": [
+            "probe_fence",
             "runbook_commands"
           ],
           "tests": [
+            "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
+            "probe_fence::a_probe_that_is_not_refused_leaves_no_earlier_receipt",
+            "probe_fence::an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_receipt",
+            "probe_fence::a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_receipt",
+            "probe_fence::a_refusal_is_read_from_the_output_a_receipt_keeps",
+            "probe_fence::a_fences_directory_that_is_a_link_or_absent_ends_the_tool_ahead_of_both_commands",
+            "probe_fence::a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands",
+            "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
+            "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
             "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
             "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step"
           ]
