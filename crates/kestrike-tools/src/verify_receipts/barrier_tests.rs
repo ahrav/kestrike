@@ -9,6 +9,8 @@ use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::domains::BARRIERS;
 use crate::verify_receipts::shared::{Crash, READ_LIMIT};
+#[cfg(target_os = "linux")]
+use crate::verify_receipts::test_support::Opens;
 use crate::verify_receipts::test_support::{fifo_at, unwaited};
 
 const SHA: &str = "abababababababababababababababababababababababababababababababab";
@@ -69,7 +71,8 @@ impl Lane {
         assert_eq!(refusals, ["raw-scan-mismatch"]);
         let declared = lane.scratch.0.join(BARRIERS);
         let declaration = fs::read(&declared).unwrap();
-        let scan = super::barrier_scan(&declared, &declaration, &lane.evidence())
+        let extents = Ok(Value::Object(lane.extents.clone()));
+        let scan = super::barrier_scan(&declared, &declaration, &extents)
             .unwrap()
             .unwrap();
         for (name, value) in scan.into_members() {
@@ -332,6 +335,166 @@ fn the_receipt_binds_the_digest_of_the_declaration_bytes_its_sites_and_callers_c
     };
     let bound = json::line(inputs.get(BARRIERS).unwrap());
     assert_eq!(bound, format!("{:?}", crate::python::hexdigest(&judged)));
+}
+
+#[test]
+fn the_receipt_binds_the_digest_of_the_record_bytes_its_scan_was_judged_from() {
+    let lane = Lane::new();
+    let at = |name: &str| lane.evidence().join(name);
+    let judged = ["extents.json", "report.json"].map(|name| (name, fs::read(at(name)).unwrap()));
+    let rewritten = |_: &[Text]| {
+        let mut failing = lane.extents.clone();
+        let Some(Value::Object(sites)) = failing.get_mut("sites") else {
+            panic!("the extents record holds no sites");
+        };
+        sites.remove("fill-run");
+        fs::write(at("extents.json"), json::line(&Value::Object(failing))).unwrap();
+        fs::write(at("report.json"), r#"{"credited": false}"#).unwrap();
+        Ok(Vec::new())
+    };
+    let (receipt, refusals) =
+        barrier_receipt(&lane.scratch.0, &lane.evidence(), &rewritten).unwrap();
+    assert!(refusals.is_empty(), "the lane is refused");
+    let Value::Object(members) = &receipt else {
+        panic!("the receipt is no object");
+    };
+    assert_eq!(
+        json::line(members.get("executed").unwrap()),
+        r#"["fill-run", "segment-attempt", "sequence-begin", "sequence-terminate"]"#
+    );
+    let Some(Value::Object(inputs)) = members.get("inputs") else {
+        panic!("the inputs are no object");
+    };
+    for (name, bytes) in judged {
+        assert_ne!(fs::read(at(name)).unwrap(), bytes, "{name} was rewritten");
+        let bound = json::line(inputs.get(name).unwrap());
+        assert_eq!(
+            bound,
+            format!("{:?}", crate::python::hexdigest(&bytes)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_link_at_a_record_s_name_is_a_fault_ahead_of_the_callers_run() {
+    let unstarted = |_: &[Text]| -> Result<Vec<Text>, Crash> {
+        panic!("the callers ran behind a record that is a link")
+    };
+    for name in ["report.json", "extents.json"] {
+        for target in ["kept.json", "gone.json"] {
+            let lane = Lane::new();
+            let path = lane.evidence().join(name);
+            fs::rename(&path, lane.evidence().join("kept.json")).unwrap();
+            std::os::unix::fs::symlink(target, &path).unwrap();
+            let fault = barrier_receipt(&lane.scratch.0, &lane.evidence(), &unstarted).unwrap_err();
+            assert_eq!(
+                fault.to_string(),
+                format!("OSError: {}: '{name}' is a symbolic link", path.display()),
+                "{name} -> {target}"
+            );
+        }
+    }
+    let lane = Lane::new();
+    let path = lane.evidence().join("identity.json");
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("gone.json", &path).unwrap();
+    let fault = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        format!(
+            "OSError: {}: 'identity.json' is a symbolic link",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn an_entry_that_is_no_regular_file_is_no_record_and_bytes_that_are_no_json_keep_their_digest() {
+    type Plant = fn(&Path);
+    let plants: [(&str, Plant, &str); 3] = [
+        (
+            "a directory",
+            |path| fs::create_dir(path).unwrap(),
+            "[Errno 21] Is a directory: '{path}'",
+        ),
+        ("a FIFO", fifo_at, "it is no regular file"),
+        (
+            "a socket",
+            |path| drop(std::os::unix::net::UnixListener::bind(path).unwrap()),
+            "it is no regular file",
+        ),
+    ];
+    let leads = [
+        (
+            "extents.json",
+            "the lane holds no extents.json to judge its scan from: ",
+        ),
+        ("identity.json", "the lane left no build identity to read: "),
+    ];
+    for (what, plant, reason) in plants {
+        for (name, lead) in leads {
+            let lane = Lane::new();
+            let path = lane.evidence().join(name);
+            fs::remove_file(&path).unwrap();
+            plant(&path);
+            let (top, evidence) = (lane.scratch.0.clone(), lane.evidence());
+            let (receipt, refusals) = unwaited(&path, move || {
+                barrier_receipt(&top, &evidence, &no_gap).unwrap()
+            });
+            let shown = path.display().to_string();
+            let wanted = format!(
+                "{lead}unreadable {shown}: {}",
+                reason.replace("{path}", &shown)
+            );
+            let reasons: Vec<String> = refusals
+                .iter()
+                .map(|refused| json::line(&refused.reason))
+                .collect();
+            assert!(
+                reasons.contains(&format!("{wanted:?}")),
+                "{what} at {name}: {reasons:?}"
+            );
+            assert!(
+                !json::line(&receipt).contains(&format!("{name:?}")),
+                "{what} at {name} is bound"
+            );
+        }
+    }
+    let lane = Lane::new();
+    fs::write(lane.evidence().join("extents.json"), "{").unwrap();
+    let (receipt, refusals) = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap();
+    assert_eq!(refusals[0].code, "unbound-input");
+    let Value::Object(members) = &receipt else {
+        panic!("the receipt is no object");
+    };
+    let Some(Value::Object(inputs)) = members.get("inputs") else {
+        panic!("the inputs are no object");
+    };
+    assert_eq!(
+        json::line(inputs.get("extents.json").unwrap()),
+        format!("{:?}", crate::python::hexdigest(b"{"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_receipt_opens_each_file_it_binds_for_reading_once() {
+    let lane = Lane::new();
+    fs::write(lane.evidence().join("pins.txt"), "pin\n").unwrap();
+    let declared = lane.scratch.0.join(BARRIERS);
+    let mut opens = Opens::of(&[&lane.evidence(), declared.parent().unwrap()]);
+    barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap();
+    assert_eq!(
+        opens.names(),
+        [
+            "expected.json",
+            "extents.json",
+            "identity.json",
+            "pins.txt",
+            "report.json"
+        ]
+    );
 }
 
 #[test]

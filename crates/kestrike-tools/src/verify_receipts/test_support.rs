@@ -147,3 +147,42 @@ pub(super) fn unwaited<T: Send + 'static>(
     }
     read.expect("the read waits for no writer")
 }
+
+#[cfg(target_os = "linux")]
+pub(super) struct Opens(std::os::fd::OwnedFd);
+
+#[cfg(target_os = "linux")]
+impl Opens {
+    pub(super) fn of(directories: &[&Path]) -> Self {
+        use rustix::fs::inotify::{CreateFlags, WatchFlags, add_watch, init};
+        let queue = init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).expect("the queue is made");
+        // The inotify queue coalesces successive identical unread events. An intervening
+        // `ACCESS` or `CLOSE_NOWRITE` event keeps two `OPEN` events for the same entry distinct.
+        let events = WatchFlags::OPEN | WatchFlags::ACCESS | WatchFlags::CLOSE_NOWRITE;
+        for directory in directories {
+            add_watch(&queue, *directory, events).expect("the watch is added");
+        }
+        Self(queue)
+    }
+
+    pub(super) fn names(&mut self) -> Vec<OsString> {
+        use rustix::fs::inotify::{ReadFlags, Reader};
+        let mut records = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
+        let mut reader = Reader::new(&self.0, &mut records);
+        let mut names = Vec::new();
+        loop {
+            match reader.next() {
+                Ok(record) if record.events().contains(ReadFlags::OPEN) => names.extend(
+                    record
+                        .file_name()
+                        .map(|name| std::ffi::OsStr::from_bytes(name.to_bytes()).to_owned()),
+                ),
+                Ok(_) => {}
+                Err(rustix::io::Errno::AGAIN) => break,
+                Err(error) => panic!("the watch's queue reads: {error}"),
+            }
+        }
+        names.sort();
+        names
+    }
+}
