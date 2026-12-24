@@ -871,7 +871,8 @@ fn a_recorded_file_of_another_owner_than_the_one_handed_to_written_is_refused_wi
             let user = read.metadata().unwrap().uid();
             let owner = if own { user } else { user.wrapping_add(1) };
             let file = (call == "reload").then_some(&read);
-            let recorded = super::written(&path, &marks, slots, file, owner)
+            let recorded = crate::bind::HeldDirectory::containing(&path)
+                .and_then(|(dir, name)| super::written(&dir, name, &marks, slots, file, owner))
                 .map(drop)
                 .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
             let refusal = (!own).then_some((PermissionDenied, None));
@@ -2596,7 +2597,8 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
         }
         let stood = named.then(|| inode(&path));
         let owner = read.metadata().unwrap().uid();
-        let recorded = super::written(&path, &marks, slots, Some(&read), owner)
+        let recorded = crate::bind::HeldDirectory::containing(&path)
+            .and_then(|(dir, name)| super::written(&dir, name, &marks, slots, Some(&read), owner))
             .map(drop)
             .map_err(super::unconverted)
             .map_err(|error| error.kind());

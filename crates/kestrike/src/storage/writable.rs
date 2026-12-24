@@ -804,6 +804,13 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             })
     }
 
+    /// The cause a flush saved on this fill's write set when it ended a run of the set unwritten, classified as the receive path classifies a refused submit: `Closed` for closed admission, `Lost` on a lost volume, and otherwise `Refused`. `None` for a set that no flush refused, before staging or on another volume.
+    pub fn flush_refusal<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<ReceiveError> {
+        let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage))?;
+        let refusal = volume.write_refusal(staging.set)?;
+        Some(ReceiveError::of_submit(refusal, volume.is_lost()))
+    }
+
     /// Write commands of this fill awaiting their terminals on `volume`; zero
     /// before staging or on another volume.
     pub(crate) fn outstanding_commands<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> u32 {

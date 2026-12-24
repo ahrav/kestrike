@@ -184,7 +184,8 @@ fn ran(row: &Row<'_>) -> Seen {
         }
     };
     let (written, reached) = scripted_run(row.outcomes, observe, || {
-        Mappings::write_kept_over(&record, WRITTEN, &read)
+        let (directory, name) = HeldDirectory::containing(&record)?;
+        Mappings::write_kept_over(&directory, name, WRITTEN, &read)
     });
     let untaken = (
         EXCHANGE_ERRNO.take(),
@@ -717,7 +718,8 @@ fn a_write_with_no_file_read_reaches_no_exchange_and_takes_the_steps_it_took() {
     fs::write(&record, READ).unwrap();
     let read = fs::File::open(&record).unwrap();
     EXCHANGE_ERRNO.set(Some(libc::EINVAL));
-    let refused = Mappings::write_kept_over(&record, WRITTEN, &read);
+    let refused = HeldDirectory::containing(&record)
+        .and_then(|(directory, name)| Mappings::write_kept_over(&directory, name, WRITTEN, &read));
     let untaken = EXCHANGE_ERRNO.take();
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(
