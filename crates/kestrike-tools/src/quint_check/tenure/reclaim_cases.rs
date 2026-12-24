@@ -539,7 +539,14 @@ pub fn ready_cases() -> Result<Vec<Case>, Refusal> {
             "{safety}  val runSafety = reclaimSafety and (turn == {len} implies ({end}))\n"
         );
         let name = format!("tenure-run-{name}");
-        reached(&name, "runSafety", recipe, &unfenced_processes(n), &extra, end)
+        reached(
+            &name,
+            "runSafety",
+            recipe,
+            &unfenced_processes(n),
+            &extra,
+            end,
+        )
     };
     let dropped = |n: u64, wait: Replacement| [unfenced_processes(n), vec![edit(wait)]].concat();
     let mutant = |name: &str, recipe: &[String], mutations: Vec<(String, String)>| {
@@ -626,5 +633,15 @@ pub fn ready_cases() -> Result<Vec<Case>, Refusal> {
     let name = format!("{name}-mutant-no-wait-on-decided-preempt");
     let f = declared(name, "EndedPreemptSparesLiveAttach", unwaited);
     cases.push(beyond(searched(f, bound, extra), prefix.len())?);
+
+    let name = "tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision";
+    let unreached = "  val unreached = not(witnessEndedPreemptMovesHolder)\n";
+    cases.push(violated(directed(
+        name,
+        "unreached",
+        &REGISTER_AHEAD_OF_DECISION,
+        unfenced_processes(7),
+        unreached,
+    ))?);
     Ok(cases)
 }

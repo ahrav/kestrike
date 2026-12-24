@@ -81,6 +81,15 @@ pub static ARM_BEHIND_DECISION: LazyLock<Vec<String>> = LazyLock::new(|| [
     r_cas("h3", 6), acts(&["takeoverReport1(6)", "nameStandby(\"h1\")"]), r_takeover("h1", 7), r_end(2),
     acts(&["endedPreempt(\"h2\")", "takeoverPreempt(2)"]),
 ].concat());
+#[rustfmt::skip]
+pub static REGISTER_AHEAD_OF_DECISION: LazyLock<Vec<String>> = LazyLock::new(|| [
+    acts(&["nameStandby(\"h3\")"]), r_cas("h3", 2), acts(&["takeoverReport1(2)", "nameStandby(\"h1\")"]),
+    r_cas("h1", 3), acts(&["nameStandby(\"h3\")"]), r_cas("h3", 4),
+    acts(&["takeoverReport1(4)", "takeoverPreempt(4)", "nameStandby(\"h2\")"]), r_cas("h2", 5),
+    acts(&["takeoverReport1(5)", "nameStandby(\"h3\")"]), r_cas("h3", 6), acts(&["nameStandby(\"h1\")"]),
+    r_takeover("h1", 7), acts(&["takeoverReport1(6)", "takeoverPreempt(2)", "takeoverReport1(3)"]), r_end(2),
+    acts(&["endedPreempt(\"h2\")", "takeoverPreempt(5)", "endedPreemptLands(true)"]),
+].concat());
 
 /// The landing consumes the offered turn; process `p` remains in `phase`.
 pub fn waited(p: u64, phase: &str) -> String {
