@@ -149,11 +149,11 @@ fn codec_rows() -> Result<(), String> {
             return Err(format!("one byte long of {message:?}"));
         }
         let mut version = bytes.clone();
-        version[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+        version[..2].copy_from_slice(&(super::READS.1 + 1).to_be_bytes());
         if decode(&version) != Err(LinkError::Version) {
             return Err(format!("wrong version of {message:?}"));
         }
-        version[..2].copy_from_slice(&(VERSION - 1).to_be_bytes());
+        version[..2].copy_from_slice(&(super::READS.0 - 1).to_be_bytes());
         if decode(&version) != Err(LinkError::Version) {
             return Err(format!("the previous version of {message:?}"));
         }

@@ -111,7 +111,7 @@ use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::Host;
 use crate::failover::report::HostReport;
-use crate::failover::rollout::grade::target;
+use crate::failover::rollout::grade::{ended_exit, target};
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Members, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
@@ -238,7 +238,12 @@ impl Deploy {
             .and_then(|host| host.report.as_deref());
         let answered = report.is_some_and(|report| {
             (report.entries.iter()).any(|entry| {
-                entry.shard == shard && entry.exit.is_some_and(|exit| exit.operation == action.id)
+                let ended = ended_exit(entry, action).map(|ended| ended.exit);
+                entry.shard == shard
+                    && [entry.exit, ended]
+                        .into_iter()
+                        .flatten()
+                        .any(|exit| exit.operation == action.id)
             })
         });
         !answered

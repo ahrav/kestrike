@@ -170,6 +170,7 @@ mod verification {
 
     fn candidate() -> HostReport {
         HostReport {
+            schema: crate::failover::report::SCHEMA,
             writer: WriterId {
                 host: host(),
                 boot: kani::any(),

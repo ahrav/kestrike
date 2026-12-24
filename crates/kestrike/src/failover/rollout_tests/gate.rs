@@ -923,6 +923,14 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
             }
+            Family::Link => {
+                let (low, high) = crate::host::link::READS;
+                (low.into(), high.into())
+            }
+            Family::Report => {
+                let (low, high) = report::READS;
+                (low.into(), high.into())
+            }
             _ => range,
         };
         assert_eq!(

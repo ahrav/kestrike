@@ -3706,6 +3706,53 @@ fn an_exit_the_owner_reports_ended_for_the_operation_stops_the_resend() {
 }
 
 #[test]
+fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
+    use crate::failover::report::form_tests::sealed_6;
+    for (above, copies) in [(0, 1), (1, 2)] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.step();
+        zone.step();
+        assert_eq!(zone.requests().len(), 1);
+        zone.silent.push(OWNER);
+        let record = zone.record();
+        let epoch = (record.attempts + above) * 2;
+        let ended = crate::failover::report::EndedExit {
+            exit: Exit {
+                operation: ExitOperation::new([7; 16]).unwrap(),
+                status: ExitStatus::Restarting(Restart::TransferUnknown),
+            },
+            tenure: (
+                record.generation,
+                crate::net::ownership::ActivatedEpoch::new(epoch).unwrap(),
+            ),
+            withdrawal: Some(Withdrawal::Planned),
+        };
+        let entry = VolumeEntry {
+            ended_exit: Some(ended),
+            ..zone.owner_entry()
+        };
+        for round in 1..=6 {
+            zone.publish();
+            let writer = (host(OWNER), &host_key(OWNER), [0xEE; 16]);
+            let state = super::observe::host_state();
+            let sealed = sealed_6(writer, &state, &[entry], (round, u64::MAX / 2 + round));
+            zone.fixture.world.reports.insert(host(OWNER), sealed);
+            zone.surveyed();
+        }
+        assert_eq!(
+            zone.requests().len(),
+            copies,
+            "{above} above the admitted tenure"
+        );
+        assert_eq!(zone.unreleased(), 1);
+    }
+}
+
+#[test]
 fn a_retired_host_that_stops_reporting_holds_no_handoff() {
     let mut zone = Zone::built(true, |listing| {
         listing.hosts[BYSTANDER as usize - 1].state = DirectoryState::Retired;
@@ -5408,7 +5455,7 @@ pub(crate) const RETIRED: &str = "a host the directory retired kept the wave hel
 
 /// Sets the schema field of a sealed report to one above the reader's, which the reader refuses at that field.
 fn on_another_schema(bytes: &mut [u8]) {
-    let schema = crate::failover::report::SCHEMA + 1;
+    let schema = crate::failover::report::READS.1 + 1;
     bytes[4..6].copy_from_slice(&schema.to_be_bytes());
 }
 

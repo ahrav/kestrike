@@ -22,6 +22,8 @@ const PERIOD: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
 const SEALED: u64 = 1_750_000_000_000_000;
 const WRITER_HOST: u64 = 0x0102_0304_0506_0708;
 const CONTRACT: &str = include_str!("contract.json");
+const EXITS: &[ExitStatus] = super::EXITS.split_at(EXITS_5).0;
+const ENDINGS: &[Ended] = super::ENDINGS.split_at(ENDINGS_5).0;
 const SEALED_MAX: usize = report_len(MAX_ENTRIES, ENTRY_LEN);
 
 fn volume(name: &str) -> VolumeId {
@@ -88,6 +90,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
             side_list: false,
         },
         exit: None,
+        ended_exit: None,
         pressure: unavailable_pressure(),
         registrants: None,
         hold: None,
@@ -511,6 +514,7 @@ pub(crate) fn exit_label(status: ExitStatus) -> &'static str {
         ExitStatus::Restarting(Restart::Planned) => "restarting-planned",
         ExitStatus::Restarting(Restart::TransferRefused) => "restarting-transfer-refused",
         ExitStatus::Restarting(Restart::TransferUnknown) => "restarting-transfer-unknown",
+        ExitStatus::Overtaken => "overtaken",
     }
 }
 
@@ -1301,6 +1305,7 @@ fn fields_and_fixtures() {
         let bytes = unhex(case["bytes"].as_str().unwrap());
         let report = Reader::default().accept(&bytes, key_of).unwrap();
         let expected = HostReport {
+            schema: SCHEMA,
             writer: writer(next).envelope.id,
             sequence: next,
             sealed_at_us: SEALED,
@@ -2131,6 +2136,7 @@ mod field_by_field {
             entries.push(entry);
         }
         Ok(HostReport {
+            schema: SCHEMA,
             writer,
             sequence,
             sealed_at_us,
@@ -2353,6 +2359,7 @@ mod field_by_field {
             checkpoint_age_us,
             captures,
             exit,
+            ended_exit: None,
             pressure,
             registrants,
             hold,
@@ -3446,6 +3453,7 @@ fn largest(at: usize) -> VolumeEntry {
             operation: operation(0xFF),
             status: *EXITS.last().unwrap(),
         }),
+        ended_exit: None,
         pressure: Pressure {
             frontier: top,
             ancestry: top,
@@ -3579,6 +3587,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
     assert_eq!(bytes.len(), SEALED_MAX);
     let report = Reader::default().accept(&bytes, key_of).unwrap();
     let expected = HostReport {
+        schema: SCHEMA,
         writer: writer(1).envelope.id,
         sequence: u64::MAX - 1,
         sealed_at_us: u64::MAX,

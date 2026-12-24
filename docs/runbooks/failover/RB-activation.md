@@ -835,15 +835,15 @@ the deployment runs on AArch64.
   accept rolls out: which side moves first, the hosts that write the reports or the loop that reads them, and
   what a reader does with the other schema while builds of both run. On this tree no rule states it:
   `TBD - BLOCKS EXECUTION`. The one rule this tree holds refuses the wave and states no rollout: a
-  build reads and writes one report schema (`Family::Report` of `FormatSet::current` in
+  build reads report schemas 5 and 6 and writes one (`Family::Report` of `FormatSet::current` in
   `failover/rollout/formats.rs`), `compatible` there asks each of two builds to read every version the other
   writes, and `Gate::start` refuses `incompatible` a start or a rollback whose target's format set fails that
   against the set the release lists for the build of a host with a fresh report (`failover/rollout/gate.rs`). So
-  where the release lists each build's own set, the deploy gate admits no wave between host builds of two report
-  schemas. The question opens with the change that ships such a build: the first report a production build seals
+  where the release lists each build's own set, the deploy gate admits a wave between host builds of two report
+  schemas only where each reads the other's. The question opens with the change that ships such a build: the first report a production build seals
   freezes schema 5, and from then on a change to its layout, its label tables, its unavailable encodings, its
   decoder's field rules or its units, an appended label included, uses a new schema (the module documentation of
-  `failover/report.rs`). A reader accepts its own schema alone. `authenticated` refuses other bytes at the schema
+  `failover/report.rs`). A reader accepts schemas 5 and 6. `authenticated` refuses other bytes at the schema
   field, before it reads the writer or verifies the tag, so the zone's loop counts the refusal under
   `zones.events.refused.schema` and accepts no report of a host that writes another schema (the `report-schema`
   row of [RB-route-deploy](RB-route-deploy.md)). Once that host's last accepted report is older than the loop's

@@ -501,7 +501,7 @@ impl StatusReader {
             false => Ok(()),
         };
         let key = |host| key(host).map(|key| key.0);
-        let body = authenticated(bytes, (MAGIC, SCHEMA, DOMAIN), layout, key)?;
+        let body = authenticated(bytes, (MAGIC, (SCHEMA, SCHEMA), DOMAIN), layout, key)?;
         let status = decode(body)?;
         admit(
             &mut self.seen,
