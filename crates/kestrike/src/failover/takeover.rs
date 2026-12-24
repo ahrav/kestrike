@@ -135,7 +135,7 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};
-use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::records::{PastLimit, ShardRecord, VolumeRecord};
 use crate::failover::restart::{
     Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
     layout_holds, parse,
@@ -201,6 +201,9 @@ pub enum Check {
     Stale,
     /// Step 1: the record names this host owner; the caller runs the same-host restart.
     Restart,
+    /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
+    /// (`ShardRecord::within_limit`). The takeover refuses before its compare-and-swap or any device command.
+    PastLimit(PastLimit),
     /// Step 1: the record admits no further session.
     Exhausted(SessionRefusal),
     /// Step 1, or a volume reread after a Report: the volume record retires the volume ([`Trigger`]).
@@ -489,6 +492,7 @@ impl<'a> Takeover<'a> {
         {
             return Err(Check::Stale);
         }
+        record.within_limit().map_err(Check::PastLimit)?;
         exhausted(record).map_err(Check::Exhausted)?;
         if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
             return Err(Check::SuffixOnly);

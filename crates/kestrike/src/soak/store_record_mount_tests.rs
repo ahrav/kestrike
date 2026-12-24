@@ -27,6 +27,7 @@ const NO_MOUNT_ID: &str = "the kernel reports no mount ID for the file";
 const REFUSED_MOUNT: &str = "this host refuses a mount in a user and mount namespace";
 
 type Answer = Result<Option<(u64, String)>, (io::ErrorKind, String)>;
+type Rows = fn(&Path) -> Result<Vec<String>, i32>;
 
 fn key(shard: u32) -> Key {
     Key::Shard(Shard::new(shard).unwrap())
@@ -574,34 +575,41 @@ fn a_store_directory_s_open_under_a_covered_descriptor_directory_is_refused() {
     );
 }
 
-fn state_and_store_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+/// What a soak's open of its directories tells where the descriptor directory is covered behind `step`: whether the
+/// refusal states the state directory's rule, whether it names the cause, and whether it ends in the act.
+fn told_behind(root: &Path, step: Admission) -> Result<String, i32> {
     let lock = super::locked_under(root)?;
     let landed = Rc::new(std::cell::Cell::new(Err(NO_REPORT)));
     let lands = Rc::clone(&landed);
     BEHIND.set(Some((
-        Admission::Made,
+        step,
         Box::new(move || {
             let beside = Path::new("/beside");
             lands.set(covered(-1, beside, beside));
         }),
     )));
-    let told = |opened: Result<(HeldDir, u32), String>| {
-        opened.map(|_| "opened").map_err(|line| {
-            (
-                line.starts_with("soak store: the state directory must be "),
-                line.contains("the path reached another directory than the held one"),
-                line.ends_with(UNPLACED),
-            )
-        })
-    };
-    let store = told(store_dir(&lock));
+    let told = store_dir(&lock).map(|_| "opened").map_err(|line| {
+        (
+            line.starts_with("soak store: the state directory must be "),
+            line.contains("the path reached another directory than the held one"),
+            line.ends_with(UNPLACED),
+        )
+    });
     drop(BEHIND.take());
     landed.get()?;
-    let state = told(store_dir(&lock));
-    Ok(vec![
-        format!("the store directory: {store:?}"),
-        format!("the state directory: {state:?}"),
-    ])
+    Ok(format!("{told:?}"))
+}
+
+fn store_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    let told = told_behind(root, Admission::Made)?;
+    Ok(vec![format!("the store directory: {told}")])
+}
+
+/// The rule's check reads the kernel's overflow user ID through the descriptor directory, so the cover goes on
+/// behind that check.
+fn state_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    let told = told_behind(root, Admission::Rule)?;
+    Ok(vec![format!("the state directory: {told}")])
 }
 
 #[test]
@@ -610,16 +618,24 @@ fn a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told
         "soak::store::tests::record_mount::a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told_to_escalate",
         DEADLINE,
         || {
-            let root = super::mount_root("directory-descriptor-cover");
-            DirBuilder::new()
-                .mode(0o700)
-                .create(root.join("beside").join(STORE_DIR))
-                .unwrap();
-            let seen = rows_of(&root, state_and_store_under_covered_descriptors);
-            fs::remove_dir_all(&root).unwrap();
-            let Some(seen) = seen else {
-                return not_run(REFUSED_MOUNT);
-            };
+            let covers: [(&str, Rows); 2] = [
+                ("store-open-cover", store_under_covered_descriptors),
+                ("state-open-cover", state_under_covered_descriptors),
+            ];
+            let mut seen = Vec::new();
+            for (name, rows) in covers {
+                let root = super::mount_root(name);
+                DirBuilder::new()
+                    .mode(0o700)
+                    .create(root.join("beside").join(STORE_DIR))
+                    .unwrap();
+                let told = rows_of(&root, rows);
+                fs::remove_dir_all(&root).unwrap();
+                let Some(told) = told else {
+                    return not_run(REFUSED_MOUNT);
+                };
+                seen.extend(told);
+            }
             assert_eq!(
                 seen,
                 [
