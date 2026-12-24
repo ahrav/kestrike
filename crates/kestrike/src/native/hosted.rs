@@ -1766,6 +1766,28 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     })
 }
 
+/// The opening of the line of a start that the hosted configuration's checks refused: the word of the start whose value [`Start::hosted`] puts into the field the refusal names. The refusal names a field of the library's configuration, and two of those names read as another word of the program than the one at fault: the library's `slots` holds the shard number `--shard` gives, where `--slots` is the client's cap, and its client's batch is `--batch` held under `--reserve`, so a reserve of zero is refused as that batch. `None` for a start that was already up, for the mappings, whose refusal names its file, and for a field no word gives, whose value is the program's own.
+fn worded(refused: &StartError) -> Option<String> {
+    let StartError::Config(refused) = refused else {
+        return None;
+    };
+    let word = match refused.field() {
+        "dataplane.pools" => "--pool",
+        "dataplane.reserve" => "--reserve",
+        "dataplane.port" => "--port",
+        "dataplane.peers" => "--peer",
+        "dataplane.hugepage_dir" => "--hugepage-dir",
+        "dataplane.recovery" => "--recovery-ms",
+        "dataplane.teardown" => "--teardown-ms",
+        "dataplane.engine_bytes" => "--engine-bytes",
+        "slots" => "--shard",
+        "clients.caps" => "--slots",
+        "clients.batch" => "--batch, which a start holds under --reserve",
+        _ => return None,
+    };
+    Some(format!("the configuration's checks refused {word}: "))
+}
+
 fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<String> {
     let bringup::StartError::Arena(failure) = refused else {
         return None;
@@ -1933,8 +1955,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            let stale = stale(words, error).unwrap_or_default();
-            unsaid.push(format!("the start failed: {stale}{error:?}"));
+            let opening = stale(words, error).or_else(|| worded(error));
+            let opening = opening.unwrap_or_default();
+            unsaid.push(format!("the start failed: {opening}{error:?}"));
         }
         None => {}
     }

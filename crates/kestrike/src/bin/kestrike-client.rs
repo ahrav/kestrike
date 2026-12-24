@@ -121,7 +121,13 @@
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
-//! the arena's stage, though no stage ran. The start's table holds eight
+//! the arena's stage, though no stage ran. The start's line names the word
+//! whose value those checks refused, ahead of the refusal as the library
+//! types it, as
+//! `the start failed: the configuration's checks refused --shard: Config(Slots)`.
+//! The library's `slots` in that refusal is the shard number `--shard`
+//! gives, not the cap of `--slots`, and a `--reserve` of zero is refused
+//! as the batch it holds at zero, under `--batch` with `--reserve`. The start's table holds eight
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
