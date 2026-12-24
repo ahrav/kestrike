@@ -80,6 +80,7 @@ thread_local! {
     pub(crate) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// `CALLS` counts the `openat` system calls that [`HeldDirectory::openat`] makes on the calling thread.
     pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// On the calling thread, the next successful `pin` call runs the action stored in `PINNED` once before returning.
     pub(super) static PINNED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
     /// The next metadata read of a pin in [`reopened_regular`] on the calling thread fails with this errno.
@@ -249,12 +250,7 @@ impl HeldDirectory {
     }
 
     fn pinned(&self, name: &OsStr) -> io::Result<File> {
-        let pinned = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
-        #[cfg(test)]
-        if let Some(act) = PINNED.take() {
-            act();
-        }
-        Ok(pinned)
+        pin(Some(self.0.as_fd()), &component(name)?)
     }
 
     /// `regular_at` opens `path` for data as [`regular`](Self::regular) opens an entry of a held directory.
@@ -266,11 +262,7 @@ impl HeldDirectory {
     pub(crate) fn regular_at(path: &Path, write: bool) -> io::Result<File> {
         let named = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let pinned = opened_at(None, &named, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
-        #[cfg(test)]
-        if let Some(act) = PINNED.take() {
-            act();
-        }
+        let pinned = pin(None, &named)?;
         reopened_regular(path.as_os_str(), &pinned, write)
     }
 
@@ -671,6 +663,15 @@ pub fn reaches_held(path: &Path, held: BorrowedFd<'_>) -> io::Result<()> {
         let cause = Misplaced::Unread(path.as_os_str().to_owned(), error);
         io::Error::new(io::ErrorKind::InvalidData, cause)
     })
+}
+
+fn pin(directory: Option<BorrowedFd<'_>>, name: &CStr) -> io::Result<File> {
+    let pinned = opened_at(directory, name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+    #[cfg(test)]
+    if let Some(act) = PINNED.take() {
+        act();
+    }
+    Ok(pinned)
 }
 
 fn opened_at(

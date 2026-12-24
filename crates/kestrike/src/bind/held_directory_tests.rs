@@ -781,6 +781,7 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
         let new_opened = super::fixture::data_opened(&other, || {
             opened = Some(open(&held, OsStr::new("record"), false));
         });
+        let renamed = PINNED.take().is_none();
         let read = opened
             .unwrap()
             .map_err(|error| error.kind())
@@ -789,9 +790,9 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
                 file.read_to_end(&mut bytes).unwrap();
                 bytes
             });
-        let named = fs::read(&record).unwrap();
+        let named = super::host::Host::bytes_of(&record, 64);
         fs::remove_dir_all(&dir).unwrap();
-        seen.push((pinned_fifo, read, new_opened, named));
+        seen.push((pinned_fifo, read, new_opened, renamed, named));
     }
     assert_eq!(
         seen,
@@ -800,16 +801,19 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
                 true,
                 Err(ErrorKind::InvalidData),
                 false,
-                b"the new file".to_vec()
+                true,
+                Some(b"the new file".to_vec())
             ),
             (
                 false,
                 Ok(b"the pinned file".to_vec()),
                 false,
-                b"the new file".to_vec()
+                true,
+                Some(b"the new file".to_vec())
             ),
         ],
-        "(a FIFO was pinned, the read, a data open of the new file, the bytes under the name behind the read)"
+        "(a FIFO was pinned, the read, a data open of the new file, the rename ran behind the pin, the bytes of a \
+         regular file under the name behind the read)"
     );
 }
 
