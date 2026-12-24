@@ -30,9 +30,12 @@
 //! shape's own ([`AttachShape::EBS`]). No run on a device has shown that an attach admits them; the storage's
 //! own constructors, its engine budget and the gate's comparison of the shape are what a build checks.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and not the warm attach's
-//! charge, so a configuration can plan whose warm attach the start's budget refuses. The attach refuses that
-//! charge ahead of its claim of the volume, so no load runs that could drop the checkpoint, and such an owner
-//! ends as a fault at each start for as long as the shard's record names a checkpoint.
+//! charge. The terms of that charge that follow from the plan's sizing, its entry cap and its payload units,
+//! are bounded with them by the engine budget and the guard's limit, below the start's budget by arithmetic
+//! that no case holds. The term the plan does not bound is the copy of the shard's coverage, which follows from
+//! the shard's pages. Where that copy takes the charge past the start's budget, the attach refuses ahead of its
+//! claim of the volume, so no load runs that could drop the checkpoint, and such an owner ends as a fault at
+//! each start for as long as the shard's record names a checkpoint.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
