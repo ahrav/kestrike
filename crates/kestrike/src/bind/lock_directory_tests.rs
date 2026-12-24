@@ -108,8 +108,9 @@ fn listed(dir: &Path) -> Result<Vec<String>, io::ErrorKind> {
 /// the resolved path for directory descriptors. A descriptor on an unlinked directory is outside the count: its
 /// link reads as the path with ` (deleted)` behind it, a text the count does not compare.
 ///
-/// The listing holds the descriptors of every test of this process. The count passes over two failures of a
-/// link's read and returns every other failure as its error:
+/// The listing holds the descriptors of the table this thread shares, those of the other test threads of that
+/// table among them. The count passes over two failures of a link's read and returns every other failure as its
+/// error:
 ///
 /// - `NotFound`: the descriptor closed behind the listing.
 /// - `ENAMETOOLONG`: the kernel writes a link's text into `PATH_MAX` bytes and fails the read of a path that
