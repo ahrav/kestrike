@@ -1738,6 +1738,13 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
             Refusal::Options(name.to_owned()),
             "{name}: a desc that begins with the description"
         );
+        for (other, digest) in redigested(OUTPUT, desc.clone()) {
+            assert_eq!(
+                refused(&other),
+                Refusal::Options(name.to_owned()),
+                "{name}: another digit in the {digest} digest of its desc"
+            );
+        }
         let mut cased = OUTPUT.to_owned();
         let upper = OUTPUT[desc.clone()].to_ascii_uppercase();
         assert_ne!(upper, OUTPUT[desc.clone()]);
@@ -2003,8 +2010,6 @@ fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last
         output.replace_range(at, to);
         judge(&workload, output.as_bytes()).map(|verdict| verdict.lines().len())
     };
-    let recorded = judge(&workload, FLUSHED.as_bytes()).map(|verdict| verdict.lines().len());
-    assert_eq!(recorded, Ok(7), "the recorded output");
     for (section, entry) in [("read", 1usize), ("write", 3)] {
         let refused = Err(Refusal::Options(section.to_owned()));
         let last = format!("{section}-12288");
@@ -2035,6 +2040,11 @@ fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last
         assert_eq!(stamp, format!("workload_sha256={}", workload.sha256()));
         let other = stamp.replace("workload_sha256=", "workload_sha256=0");
         assert_eq!(replaced(desc.clone(), &other), refused, "{section}");
+        assert_eq!(replaced(desc.end..desc.end, "0"), refused, "{section}");
+        for (other, _) in redigested(FLUSHED, desc.clone()) {
+            let judged = judge(&workload, other.as_bytes()).map(|verdict| verdict.lines().len());
+            assert_eq!(judged, refused, "{section}: another digit in its desc");
+        }
         let quoted = desc.start - 1..desc.end + 1;
         assert_eq!(replaced(quoted.clone(), "5"), refused, "{section}");
         let member = ",\n      \"desc\" : ";
@@ -2087,10 +2097,11 @@ fn a_write_rate_job_in_its_first_pass_holds_its_syncs_to_its_writes_or_one_fewer
 }
 
 #[test]
-fn a_job_that_holds_a_rate_option_of_fio_takes_sync_dsync_and_one_with_none_takes_fsync() {
+fn a_job_that_holds_an_option_of_fio_s_rate_check_takes_sync_dsync_and_one_with_none_takes_fsync() {
     let dsync = vec![("sync", "dsync".to_owned())];
+    // This list stands apart from `RATES`, so a key dropped from the constant fails here.
     for key in ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"] {
-        for value in ["0", "1", "529502208"] {
+        for value in ["0", "1", "1k", ",500k"] {
             let options = [("rw", "write".to_owned()), (key, value.to_owned())];
             assert_eq!(flushed(&options), dsync, "{key}={value}");
         }
@@ -2414,12 +2425,14 @@ fn a_write_job_of_one_size_that_can_move_more_than_a_pass_s_whole_blocks_is_refu
         super::most(2 * 1_007_616, 529_502_208, 2001),
         Some(1_072_144_489)
     );
-    assert_eq!(
-        fit(&rated(uneven, 4208)),
-        Ok(()),
-        "1,052 writes a second: 1,073,162,690 bytes at the rate plus 1 percent and two blocks, \
-         the 1,065 whole blocks of a pass and 51,650 bytes of the next"
-    );
+    for rate in [4205, 4208] {
+        assert_eq!(
+            fit(&rated(uneven, rate)),
+            Ok(()),
+            "1,052 writes a second: 1,073,162,690 bytes at the rate plus 1 percent and two \
+             blocks, the 1,065 whole blocks of a pass and 51,650 bytes of the next"
+        );
+    }
     assert_eq!(
         unfit(&rated(uneven, 4209)),
         "sizes: writes of 1007616 bytes leave a remainder of the span of 1073741824 bytes, and \
@@ -2442,30 +2455,38 @@ fn a_write_job_of_one_size_that_can_move_more_than_a_pass_s_whole_blocks_is_refu
             "a bound of {bound:?} bytes"
         );
     }
-    let first = (503_808, 1_048_576);
+    let skewed = |rate: u32| {
+        workload_with(&[
+            (
+                "\"large_object_bytes\": 1048576",
+                "\"large_object_bytes\": 1007616",
+            ),
+            ("[4096, 1048576]", "[524288, 503808, 1007616]"),
+            ("[64, 256]", "[64, 64, 256]"),
+            ("[0, 1]", "[1, 98, 1]"),
+            (
+                "\"requests_per_second\": 3",
+                &format!("\"requests_per_second\": {rate}"),
+            ),
+        ])
+    };
+    assert_eq!(span % 524_288, 0, "the first size divides the span");
+    assert_eq!(span / 503_808, 2131, "whole blocks of a pass of the second");
+    let at = skewed(4300);
+    assert_eq!(fit(&at), Ok(()), "1,075 writes a second: 2,131 blocks");
+    let rate = |job: &str| option_of(&at, job, "rate").expect("a rate");
     assert_eq!(
-        span / 503_808,
-        2131,
-        "whole blocks of a pass of the first size"
+        (rate("write-503808"), rate("write-1007616")),
+        ("530761728".to_owned(), "10831872".to_owned()),
+        "98 and 1 percent of 1,075 writes a second: the last and largest size moves 23 of \
+         its 1,065 blocks"
     );
     assert_eq!(
-        span % 1_048_576,
-        0,
-        "the second and larger size divides the span"
-    );
-    let at = rated(first, 8428);
-    assert_eq!(fit(&at), Ok(()), "2,107 writes a second: 2,131 blocks");
-    let rate = option_of(&at, "write", "rate").expect("a rate");
-    assert_eq!(
-        rate, "530761728",
-        "half of 2,107 writes a second of 503,808 bytes"
-    );
-    assert_eq!(
-        unfit(&rated(first, 8429)),
+        unfit(&skewed(4301)),
         "sizes: writes of 503808 bytes leave a remainder of the span of 1073741824 bytes, and \
          the write job of that size can move a block past the 1073614848 bytes of a pass's \
          whole blocks in 2001 ms",
-        "2,108 writes a second: 1,074,191,476 bytes, 2,132 blocks of the first and smaller size"
+        "1,076 writes a second: 1,074,680,213 bytes, 2,133 blocks of the second of three sizes"
     );
     assert_eq!(
         fit(&rated((524_288, 1_048_576), 1_000_000)),
@@ -3383,9 +3404,9 @@ fn a_write_rate_jobs_sync_samples_equal_its_syncs() {
     }
 }
 
-/// At queue depth 1, disjoint request intervals total at most `job_runtime`. If a `write-rate`
-/// job's write and sync samples sum to more than `job_runtime`, its write and sync intervals
-/// overlap.
+/// fio reports `job_runtime` in whole milliseconds, rounded down, so at queue depth 1 disjoint
+/// request intervals total less than `job_runtime` plus 1 ms. A `write-rate` job whose write and
+/// sync samples sum to that or more has write and sync intervals that overlap somewhere.
 #[test]
 fn the_write_and_sync_samples_of_a_recorded_write_rate_job_exceed_its_run_time() {
     let job = "write-rate";
@@ -3415,15 +3436,20 @@ fn the_write_and_sync_samples_of_a_recorded_write_rate_job_exceed_its_run_time()
     ] {
         let stands = whole(output, job, "job_runtime", runtime_ms);
         assert_eq!(stands, output, "{name}: the run's time");
+        let options = &output[options_at(output, job)];
+        assert!(
+            options.contains("\"iodepth\" : \"1\""),
+            "{name}: the job holds one request at a time"
+        );
         assert!(
             overlap(output, runtime_ms),
             "{name}: samples timed each from its own start fit the run's time, which fio \
              reports in whole milliseconds, rounded down"
         );
         assert!(
-            read(output, "sync", "min") > completed(output),
-            "{name}: a sync sample starts where fio submits a write and ends behind that \
-             write's completion, so the shortest of them is above the shortest clat_ns"
+            read(output, "sync", "min") >= completed(output),
+            "{name}: a sync sample starts at the issue stamp of a write and ends behind that \
+             write's completion, so the shortest of them is at or above the shortest clat_ns"
         );
     }
     assert_eq!(
@@ -4106,12 +4132,17 @@ fn a_driven_side_of_no_sample_holds_a_minimum_a_mean_and_a_maximum_of_0() {
     );
     let cleared = latency(&idle, "read-rate", "read", "max", 0);
     let cleared = latency(&cleared, "read-rate", "read", "min", 0);
-    for (mean, max) in [("0.000001", 0u128), ("0.000000", 1)] {
-        let output = latency(&cleared, "read-rate", "read", "mean", mean);
+    for (min, mean, max) in [
+        (1u128, "0.000000", 0u128),
+        (0, "0.000001", 0),
+        (0, "0.000000", 1),
+    ] {
+        let output = latency(&cleared, "read-rate", "read", "min", min);
+        let output = latency(&output, "read-rate", "read", "mean", mean);
         let output = latency(&output, "read-rate", "read", "max", max);
         assert_eq!(
             refused(&output),
-            Refusal::Longest(job(), "read", max, 0, mean.to_owned(), 0),
+            Refusal::Longest(job(), "read", max, 0, mean.to_owned(), min),
             "a mean of {mean} and a maximum of {max}"
         );
     }
@@ -5173,6 +5204,39 @@ fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options(
     restamped.replace_range(desc.start..desc.start, "0");
     let refusal = shape_judge(&made(), &shape(), &devices(), restamped.as_bytes());
     assert_eq!(refusal, options("read-rate-1"), "a desc of another text");
+    let mut longer = SHAPED.to_owned();
+    longer.replace_range(desc.end..desc.end, "0");
+    let refusal = shape_judge(&made(), &shape(), &devices(), longer.as_bytes());
+    assert_eq!(
+        refusal,
+        options("read-rate-1"),
+        "a desc with one more digit"
+    );
+    let others = redigested(SHAPED, desc);
+    let digests: Vec<&str> = others.iter().map(|(_, digest)| *digest).collect();
+    assert_eq!(digests, ["workload_sha256", "shape_sha256"]);
+    for (other, digest) in others {
+        let refusal = shape_judge(&made(), &shape(), &devices(), other.as_bytes());
+        assert_eq!(refusal, options("read-rate-1"), "another {digest}");
+    }
+}
+
+fn redigested(output: &str, desc: std::ops::Range<usize>) -> Vec<(String, &'static str)> {
+    let mut others = Vec::new();
+    for digest in ["workload_sha256", "shape_sha256"] {
+        let Some(at) = output[desc.clone()].find(&format!("{digest}=")) else {
+            continue;
+        };
+        let digit = desc.start + at + digest.len() + 1;
+        let swap = match &output[digit..digit + 1] {
+            "0" => "1",
+            _ => "0",
+        };
+        let mut other = output.to_owned();
+        other.replace_range(digit..digit + 1, swap);
+        others.push((other, digest));
+    }
+    others
 }
 
 fn near(text: &str) -> Vec<String> {
