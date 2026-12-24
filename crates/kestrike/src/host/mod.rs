@@ -9,7 +9,8 @@
 //! [`fencer`] adapts any reservation-capable driver to the device halves of the restart, the fresh first acquisition
 //! and the takeover before the volume attaches. [`recover::recover`] runs a restart or fresh role's sequence through
 //! it, and [`serve::bring_up`] takes the tenure that sequence acquired to a `Live` owner endpoint, or hands over the
-//! final status of a bring-up that holds on a refused warm load. [`serve::serve`]
+//! final status of a bring-up that holds on a refused warm load, that ends on a setup fault or that holds over a
+//! root of an unsupported version. [`serve::serve`]
 //! polls that owner until one exit ends the tenure and tears it down, and [`serve::wait`] holds a parked process,
 //! which leaves when its role changed. [`recover::stand_by`] is the wait of a standby or unnamed host: it publishes
 //! the wait's status to the host agent, enrolls an attached host's pair and runs the takeover a nomination starts.
@@ -20,6 +21,8 @@
 //! ended short of `Live`, and run one serving turn, and its driver
 //! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
 //! offers each open's outcome once, as one line, to a writer its caller passes.
+//! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
+//! ends the cycle of an owner whose store ties a value to no cycle.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -113,6 +116,7 @@ macro_rules! unit_test {
 pub mod agent;
 pub mod cause;
 pub mod config;
+pub mod cycle;
 pub mod duties;
 pub mod exit;
 pub mod fallback;

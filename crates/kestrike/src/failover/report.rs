@@ -8,12 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 3 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 5 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the fields schema 3 leaves out and sealed fixtures, a schema-2 report
-//! among them:
+//! label tables, the unavailable encodings, the schema-5 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -154,7 +153,7 @@ pub use observed::{Observed, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 3;
+pub const SCHEMA: u16 = 5;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -407,6 +406,7 @@ labels! {
         Regression,
         /// The log failed to record a raised watermark.
         Log,
+        /// A shard record triggered [`Regression::Checkpoint`](crate::storage::store::Regression::Checkpoint).
         Checkpoint,
         /// A record named another store instance than the store's.
         Namespace,
@@ -524,6 +524,10 @@ labels! {
 pub struct Captures {
     pub refused: Option<u64>,
     pub abandoned: Option<u64>,
+    /// A pass of the entry's tenure ended abandoned at its side-list bound; bit 6 of the flags byte. The decoder
+    /// accepts a set `side_list` flag only when `abandoned` is `Some(n)` with `n > 0`, because `n` includes that
+    /// pass.
+    pub side_list: bool,
 }
 
 /// Recovery-history pressure: the required delta history, the retained ancestry, the unresolved checkpoint slots in
@@ -663,8 +667,8 @@ pub struct VolumeEntry {
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
     pub volume_state: Option<VolumeState>,
-    /// The serving state when the producer builds the entry. Without it the three flags are unavailable, and the
-    /// codec carries them only as false.
+    /// `None` makes `withheld`, `quarantine`, `flip` and `spent` unavailable.
+    /// The codec carries an unavailable flag as `false` and refuses an entry that sets one with [`ReportError::Flag`].
     pub serving: Option<serving::State>,
     /// Readiness is withheld; bit 0 of the flags byte.
     pub withheld: bool,
@@ -674,6 +678,8 @@ pub struct VolumeEntry {
     pub quarantine: bool,
     /// The serving machine holds a flip request; bit 2.
     pub flip: bool,
+    /// [`Observed::spent`]; bit 5. The decoder accepts a set `spent` flag only when `serving` is `Some`.
+    pub spent: bool,
     pub withdrawal: Option<Withdrawal>,
     pub refusal: Option<Refusal>,
     pub enumeration: Enumeration,
@@ -732,8 +738,8 @@ pub struct VolumeEntry {
     pub coverage: Coverage,
     /// Held INVALIDATEs awaiting their coverage write, of the hold bound.
     pub invalidations: Gauge,
-    /// Reads of the tenure whose terminal outcome was a header or chunk mismatch, a key mismatch of the first extent
-    /// excepted, which the owner answers missing.
+    /// Reads of the tenure whose terminal outcome was a header or chunk mismatch. A key mismatch of the first extent,
+    /// which the owner answers missing, counts among them, and a fingerprint's collision counts as one.
     pub read_defects: Option<u64>,
     /// Reads of the tenure that completed.
     pub served: Option<u64>,
@@ -1256,6 +1262,11 @@ listed! {
     LOAD_CAUSES, LoadCause, [Saved, Limit, Clock]
 }
 
+const _: () = assert!(
+    LOAD_CAUSES.len() == 3,
+    "cause codes 1 to 3 fill bits 3 and 4 of the flags byte; a fourth code would land on the spent bit, bit 5"
+);
+
 /// The code of an optional label: 0 for `None`, else one past its position in `table`, or 255, which no table
 /// reaches, for a value `table` lacks.
 fn code<T: PartialEq>(table: &[T], value: Option<&T>) -> u8 {
@@ -1379,6 +1390,7 @@ impl VolumeEntry {
             withheld: false,
             quarantine: false,
             flip: false,
+            spent: false,
             withdrawal: None,
             refusal: None,
             enumeration: Enumeration::Unavailable,
@@ -1390,6 +1402,7 @@ impl VolumeEntry {
             captures: Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             },
             exit: None,
             pressure: Pressure {
@@ -1542,7 +1555,12 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     w.label(&STATES, e.volume_state);
     w.label(SERVING, e.serving);
     let cause = code(LOAD_CAUSES, e.load_cause.as_ref()) << 3;
-    w.u8(u8::from(e.withheld) | u8::from(e.quarantine) << 1 | u8::from(e.flip) << 2 | cause);
+    w.u8(u8::from(e.withheld)
+        | u8::from(e.quarantine) << 1
+        | u8::from(e.flip) << 2
+        | cause
+        | u8::from(e.spent) << 5
+        | u8::from(e.captures.side_list) << 6);
     w.label(WITHDRAWALS, e.withdrawal);
     w.label(REFUSALS, e.refusal);
     w.u8(index(ENUMERATIONS, &e.enumeration));
@@ -2000,7 +2018,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     let serving = f.label(SERVING)?;
     out.serving = serving;
     let flags = f.u8();
-    flag((flags >> 5 == 0) & (serving.is_some() | (flags & 7 == 0)))?;
+    flag((flags >> 7 == 0) & (serving.is_some() | (flags & 0x27 == 0)))?;
     out.load_cause = match (flags >> 3) & 3 {
         0 => None,
         code => Some(LOAD_CAUSES[usize::from(code) - 1]),
@@ -2008,6 +2026,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.withheld = flags & 1 != 0;
     out.quarantine = flags & 2 != 0;
     out.flip = flags & 4 != 0;
+    out.spent = flags & 0x20 != 0;
     let withdrawal = f.label(WITHDRAWALS)?;
     out.withdrawal = withdrawal;
     let withdrawn = matches!(
@@ -2033,9 +2052,13 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     let age = f.count()?;
     out.checkpoint_age_us = age;
     field(checkpoint.is_some() | age.is_none())?;
+    let (refused, abandoned) = (f.count()?, f.count()?);
+    let side_list = flags & 0x40 != 0;
+    flag(!side_list | abandoned.is_some_and(|count| count > 0))?;
     out.captures = Captures {
-        refused: f.count()?,
-        abandoned: f.count()?,
+        refused,
+        abandoned,
+        side_list,
     };
     let status = f.label(EXITS)?;
     let operation: [u8; 16] = f.bytes();

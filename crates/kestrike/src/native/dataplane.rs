@@ -16,6 +16,9 @@
 //! - [`stop_port`] proves the port's DMA off; its proof releases the packet
 //!   mempools and then retires the port's lease, so the registration may
 //!   undo.
+//! - [`PATCHES`] states two digests of the native patch set, as the binding
+//!   crate's library holds them: the one the linked install's build record
+//!   states and the one of the checkout the build read.
 //!
 //! Datagrams to a peer leave from [`SOURCE_PORTS`] consecutive ports at this
 //! host's base port, addressed to the peer's base port through the next-hop
@@ -118,6 +121,21 @@ impl fmt::Display for StartupReport {
         Ok(())
     }
 }
+
+/// Two digests of the native patch set, as the binding crate's library holds
+/// them: the digest the linked install's build record states, `None` where
+/// the binding crate's build handed none on, ahead of the digest of the patch
+/// set the build read in its checkout. Each digest is 64 lowercase
+/// hexadecimal digits. The first is the record's statement and no measure of
+/// the linked archives: the two differ where the record states another patch
+/// set than the checkout holds, and two equal digests say that the record and
+/// the checkout agree. The archives are held to the record only where the
+/// starter of the build states their measure to the binding crate's build,
+/// which then hands on no digest for a record that describes other archives.
+/// The lab-built owner program states the two in the line its start prints;
+/// its package names no binding crate, so it reads them here, and the item
+/// stands under no cfg, since the two are facts of every build.
+pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
 
 /// Why the dataplane did not attach or start.
 #[derive(Debug, Clone, PartialEq, Eq)]

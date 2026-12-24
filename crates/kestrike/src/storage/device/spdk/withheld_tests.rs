@@ -2100,6 +2100,61 @@ fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lea
     assert!(super::disk::attached().remove("0000:b7:1e.0"));
 }
 
+/// The withheld attach returns the configuration error when the rollback's register reads show that the
+/// controller remains enabled through the admin timeout. The rollback disconnects once and leaves the
+/// controller attached, and the lease, the address and the device lock stay with the process.
+#[test]
+fn a_withheld_attach_whose_rollback_proves_no_disable_returns_with_its_lease_address_and_lock_kept()
+{
+    let bdf = "0000:b7:1a.1";
+    let rig = rig(bdf);
+    SCRIPT.with_borrow_mut(|script| {
+        script.namespace_data = None;
+        script
+            .registers
+            .extend(std::iter::repeat_n(ready_masks(), 4096));
+    });
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+    let inventory = rig.setup.lock.mappings().unwrap();
+    let brief = super::disk::SpdkConfig {
+        timeout_admin_us: 1,
+        ..CONFIG
+    };
+    let refused = Pending::<Scripted>::attach(
+        rig.setup.host(),
+        &rig.setup.lock,
+        &mut registration,
+        brief,
+        &inventory,
+        (limits(), claim),
+    )
+    .err();
+    assert_eq!(refused, Some(SpdkAttachError::Capture));
+    let count = |call| calls().iter().filter(|&&made| made == call).count();
+    assert_eq!(
+        (count(Call::Disconnect), count(Call::Detach)),
+        (1, 0),
+        "the rollback starts one disable and detaches nothing: {:?}",
+        calls()
+    );
+    assert!(
+        SCRIPT.with_borrow(|script| !script.registers.is_empty()),
+        "premise: every register read of the rollback read the controller enabled"
+    );
+    assert_eq!(registration.devices(), 1, "the lease stays counted");
+    assert!(attached().contains(bdf), "the address stays attached");
+    let entry = inventory.nvme.unwrap();
+    assert!(
+        matches!(
+            super::disk::DeviceClaim::acquire(rig.setup.host(), &entry),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the device lock stays held"
+    );
+    assert!(attached().remove(bdf));
+}
+
 /// The text of one source of the driver's directory.
 fn source(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2108,21 +2163,39 @@ fn source(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// The limit the withheld module states: the controller keeps the identifier an install confirmed until its
-/// reset, and the driver resets a controller at its stop alone. The driver's one disconnect stands in its
-/// quiesce, the native layer names SPDK's disconnect once and no reset or reconnect, and no other source of the
-/// driver starts one. The bindings' own case holds the generated surface to no reset and no reconnect.
+/// The fact the module comment of `mod.rs` states: the controller keeps the identifier an install confirmed until its
+/// reset.
 #[test]
-fn the_driver_resets_a_controller_at_its_stop_alone() {
+fn the_driver_binds_one_disconnect_as_its_only_reset() {
     let disk = source("disk.rs");
-    let quiesce = disk
-        .split_once("    fn quiesce(&mut self) -> QuiesceStatus {\n")
-        .map(|(_, body)| body.split_once("\n    }\n").map_or(body, |(body, _)| body))
-        .expect("the driver's quiesce");
+    let within = |opening: &str| {
+        let body = disk.split_once(opening).map(|(_, body)| body);
+        let body = body.unwrap_or_else(|| panic!("{opening}"));
+        body.split_once("\n    }\n").map_or(body, |(body, _)| body)
+    };
     assert_eq!(disk.matches("N::disconnect(").count(), 1);
     assert!(
-        quiesce.contains("N::disconnect(self.ctrlr.as_ptr())"),
-        "the one disconnect is the quiesce's"
+        within(
+            "    unsafe fn start_disable(ctrlr: NonNull<sys::spdk_nvme_ctrlr>) -> QuiesceStatus {\n"
+        )
+        .contains("N::disconnect(ctrlr.as_ptr())"),
+        "the one disconnect is the shared start of a disable"
+    );
+    assert_eq!(disk.matches("Self::start_disable(").count(), 2);
+    assert!(
+        within("    fn quiesce(&mut self) -> QuiesceStatus {\n")
+            .contains("Self::start_disable(self.ctrlr)"),
+        "the quiesce starts its disable"
+    );
+    assert!(
+        within("    unsafe fn disabled_within(\n").contains("Self::start_disable(ctrlr)"),
+        "the rollback's stop starts its disable"
+    );
+    assert_eq!(disk.matches("Self::disabled_within(").count(), 1);
+    assert!(
+        within("    pub(super) unsafe fn configured(\n")
+            .contains("Self::disabled_within(ctrlr, patience, deadline)"),
+        "the rollback's stop runs in a refused configuration alone"
     );
     let native = source("native.rs");
     assert_eq!(
