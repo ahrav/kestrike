@@ -74,14 +74,14 @@ fn unit_2_read_twice(units: &[Unit], first: Unit, second: &[Unit]) -> SlotLoad {
     decode.finish().expect("no helper failed")
 }
 
-const OPENED_BY_SECOND: &str =
-    "the load installs unit 2, which failed its first read and opened on its second";
-
 fn unit_2_opened_by_its_second_read_alone() -> Result<(), String> {
     let (entries, units) = hundred();
     let load = unit_2_read_twice(&units, chunk_torn(&units[2]), &units[2..3]);
     if load.installable() {
-        return Err(OPENED_BY_SECOND.to_string());
+        return Err(
+            "the load installs unit 2, which failed its first read and opened on its second"
+                .to_string(),
+        );
     }
     let (damage, load) = damaged(load);
     assert_eq!(damage.alarm(), LoadRefusal::Unreadable);
@@ -95,13 +95,13 @@ fn unit_2_opened_by_its_second_read_alone() -> Result<(), String> {
 
 #[test]
 fn control_a_decode_that_keeps_a_unit_its_two_reads_dispute_installs_the_unit_its_first_read_failed()
-{
+ {
     KEEP_DISPUTED_UNITS.with(|plant| plant.set(true));
     let refused = unit_2_opened_by_its_second_read_alone();
     KEEP_DISPUTED_UNITS.with(|plant| plant.set(false));
     assert_eq!(
         refused.expect_err("the planted decode installs"),
-        OPENED_BY_SECOND
+        "the load installs unit 2, which failed its first read and opened on its second"
     );
 }
 
