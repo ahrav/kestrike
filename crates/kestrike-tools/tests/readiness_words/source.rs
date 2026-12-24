@@ -9,8 +9,11 @@ use ra_ap_rustc_lexer::{self as lexer, FrontmatterAllowed, LiteralKind, TokenKin
 
 use super::cuts::Reading;
 
-pub(super) const LIFETIME: &str = "a lifetime with a digit first or with an emoji, which the compiler refuses; a \
-     character literal of an emoji that never closes reads as one";
+pub(super) const LIFETIME: &str = "a lifetime whose name is no identifier, which the compiler refuses; a character \
+     literal of an emoji that never closes reads as one";
+
+pub(super) const PREFIXED: &str =
+    "a lifetime directly ahead of `#`, a prefix that edition 2024 reserves";
 
 pub(super) const FRONTMATTER: &str = "a frontmatter block; a Rust file that the word tables read opens with code, \
      since the compiler reads the block as metadata";
@@ -69,9 +72,15 @@ pub(super) fn code(text: &str) -> Result<Reading, String> {
             TokenKind::BlockComment {
                 terminated: false, ..
             } => return Err(unclosed("a block comment")),
+            TokenKind::UnknownPrefixLifetime => {
+                return Err(format!(
+                    "line {} opens {PREFIXED}",
+                    text[..at].matches('\n').count() + 1
+                ));
+            }
             TokenKind::Lifetime {
                 starts_with_number: true,
-            } => {
+            } if !lexer::is_ident(&span[1..]) => {
                 return Err(format!(
                     "line {} opens {LIFETIME}",
                     text[..at].matches('\n').count() + 1

@@ -6,7 +6,7 @@ use kestrike_tools::text::Text;
 
 use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::read::read_text;
-use super::source::{FRONTMATTER, LIFETIME};
+use super::source::{FRONTMATTER, LIFETIME, PREFIXED};
 use super::{cut, document, written};
 
 const GUARD: &str = "if !unsettled.retires {";
@@ -226,6 +226,30 @@ fn a_rust_file_with_a_lifetime_the_compiler_refuses_is_refused_with_the_lifetime
         failed_on(name, row, &[&refusal]);
     }
     for (name, text) in [
+        (
+            "emoji-hash.rs",
+            "fn f() {\n    let a = '\u{1f600}#; let gate = The_gate_holds;\n}\n",
+        ),
+        (
+            "prefix.rs",
+            "fn f() {\n    let a = 'a#; let gate = The_gate_holds;\n}\n",
+        ),
+    ] {
+        let refusal = format!("line 2 opens {PREFIXED}");
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
+        let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
+        failed_on(name, row, &[&refusal]);
+    }
+    for (name, text) in [
+        (
+            "emoji-name.rs",
+            "fn f<'\u{2139}>(x: &'\u{2139} u8) -> &'\u{2139} u8 { let gate = The_gate_holds; x }\n",
+        ),
+        (
+            "raw.rs",
+            "fn f<'r#a>(x: &'r#a u8) { let gate = The_gate_holds; }\n",
+        ),
         (
             "named.rs",
             "fn f<'a>(x: &'a str) { let gate = The_gate_holds; }\n",
