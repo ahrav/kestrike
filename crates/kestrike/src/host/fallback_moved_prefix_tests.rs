@@ -3,9 +3,12 @@
 //! of a restart under the fixture plan.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use super::*;
-use crate::host::serve::tests::{SuffixEncoder, warm_volume_from};
+use crate::host::duties::capture_tests::served_after_restart_on;
+use crate::host::serve::tests::{SuffixEncoder, warm_volume_at, warm_volume_from};
+use crate::net::{Outcome, Status};
 use crate::storage::device::BlockWrite;
 use crate::storage::volume_fixture::OneBlock;
 use crate::storage::warm_sim::{PREFIX, sealed_suffix_block, storage_changed};
@@ -47,6 +50,8 @@ enum Ended {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Met {
     ended: Ended,
+    /// `medium` is true when the media bytes match their snapshot from before `built()`.
+    medium: bool,
     named: bool,
     first_plan: String,
     restored: Option<String>,
@@ -120,15 +125,22 @@ fn relaid(store: &Shared, units: u64) {
     );
 }
 
-fn meets_on(plan: Plan, area: BlockWrite) -> Met {
-    let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
-    let (store, media) = match area {
+fn volume_on(area: BlockWrite) -> (Shared, Media) {
+    match area {
         BlockWrite::Atomic => warm_volume(),
         BlockWrite::Sealed => {
             let sealed = warm_volume_from(1, &[sealed_suffix_block as SuffixEncoder]);
             (sealed.0, sealed.1)
         }
-    };
+    }
+}
+
+fn meets_on(plan: Plan, area: BlockWrite) -> Met {
+    let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+    meets_over(plan, volume_on(area))
+}
+
+fn meets_over(plan: Plan, (store, media): (Shared, Media)) -> Met {
     if let Plan::Relaid(units) | Plan::Cold(units) = plan {
         relaid(&store, units);
     }
@@ -142,6 +154,7 @@ fn meets_on(plan: Plan, area: BlockWrite) -> Met {
     }
     let registry = own_holds();
     let world = (&store, &registry, &media);
+    let ahead = media.borrow().clone();
     let ended = match built() {
         Err(refusal) => Ended::Unbuilt(short(refusal)),
         Ok(changed) => {
@@ -180,6 +193,7 @@ fn meets_on(plan: Plan, area: BlockWrite) -> Met {
             })
         }
     };
+    let medium = *media.borrow() == ahead;
     let named = shard_now(&store).checkpoint.is_some();
     let first_plan = first_plan_again(world);
     let restored = matches!(plan, Plan::Relaid(_) | Plan::Cold(_)).then(|| {
@@ -188,6 +202,7 @@ fn meets_on(plan: Plan, area: BlockWrite) -> Met {
     });
     Met {
         ended,
+        medium,
         named,
         first_plan,
         restored,
@@ -195,21 +210,26 @@ fn meets_on(plan: Plan, area: BlockWrite) -> Met {
 }
 
 #[test]
-fn a_start_under_a_moved_metadata_prefix_is_refused_and_the_fixture_plan_then_opens_the_pool_whole()
-{
+fn a_start_under_a_moved_metadata_prefix_is_refused_or_installs_at_shifted_addresses_by_where_the_suffix_lies()
+ {
+    let attach = "Fault(\"volume attach: NamedSlot { units: 40, metadata_units: 48 }\")";
+    let refused = Ended::Short {
+        exit: attach.to_owned(),
+        custody: "driver",
+        outcome: None,
+        cause: None,
+        fallen: "Kept".to_owned(),
+    };
     for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let alone = meets_on(Plan::Moved, area);
-        let attach = "Fault(\"volume attach: NamedSlot { units: 40, metadata_units: 48 }\")";
-        let refused = Ended::Short {
-            exit: attach.to_owned(),
-            custody: "driver",
-            outcome: None,
-            cause: None,
-            fallen: "Kept".to_owned(),
-        };
         assert_eq!(
-            (alone.ended, alone.named, alone.first_plan.as_str()),
-            (refused, true, WHOLE),
+            (
+                alone.ended,
+                alone.medium,
+                alone.named,
+                alone.first_plan.as_str()
+            ),
+            (refused.clone(), true, true, WHOLE),
             "{area:?}: the plan alone moved"
         );
 
@@ -231,8 +251,8 @@ fn a_start_under_a_moved_metadata_prefix_is_refused_and_the_fixture_plan_then_op
             "{area:?}: the plan and the volume record moved"
         );
         assert_eq!(
-            (both.named, both.restored.as_deref()),
-            (true, Some(WHOLE)),
+            (both.medium, both.named, both.restored.as_deref()),
+            (true, true, Some(WHOLE)),
             "{area:?}: the record put back"
         );
 
@@ -259,10 +279,57 @@ fn a_start_under_a_moved_metadata_prefix_is_refused_and_the_fixture_plan_then_op
                 "{area:?}: {name}"
             );
             assert_eq!(
-                (met.first_plan.as_str(), met.restored.as_deref()),
-                (EMPTY, Some(EMPTY)),
+                (met.medium, met.first_plan.as_str(), met.restored.as_deref()),
+                (true, EMPTY, Some(EMPTY)),
                 "{area:?}: {name}: the fixture plan again"
             );
         }
     }
+
+    let from_zero = || {
+        let (store, media, _) = warm_volume_at(0, (1, 1), |replace, _| vec![replace]);
+        (store, media)
+    };
+    let alone = meets_over(Plan::Moved, from_zero());
+    assert_eq!(
+        (
+            alone.ended,
+            alone.medium,
+            alone.named,
+            alone.first_plan.as_str()
+        ),
+        (refused, true, true, WHOLE),
+        "a suffix at LSN 0: the plan alone moved"
+    );
+    let both = meets_over(Plan::Relaid(MOVED), from_zero());
+    let installed = Ended::Live {
+        installed: 4,
+        omitted: 0,
+        residents: 4,
+    };
+    assert_eq!(
+        (
+            both.ended,
+            both.medium,
+            both.named,
+            both.restored.as_deref()
+        ),
+        (installed, true, true, Some(WHOLE)),
+        "a suffix at LSN 0: the plan and the volume record moved"
+    );
+    let (store, media) = from_zero();
+    relaid(&store, MOVED);
+    let ahead = media.borrow().clone();
+    let served = served_after_restart_on(
+        (store, Rc::clone(&media)),
+        own_holds(),
+        || storage_changed(moved),
+        &[1, 2, 3, 4],
+    );
+    let failed = |n| (n, Outcome::Failed(Status::IntegrityError), Vec::new());
+    assert_eq!(
+        (served, *media.borrow() == ahead),
+        ([1, 2, 3, 4].map(failed).to_vec(), true),
+        "a suffix at LSN 0: (the GET of each installed entry, the medium holds its bytes)"
+    );
 }
