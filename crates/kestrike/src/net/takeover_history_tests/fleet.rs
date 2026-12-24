@@ -137,6 +137,7 @@ pub(crate) mod catalog;
 pub(crate) mod cycles;
 pub(crate) mod degraded;
 pub(crate) mod draws;
+pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
@@ -160,6 +161,8 @@ mod alarm_tests;
 mod degraded_tests;
 #[cfg(test)]
 mod driven;
+#[cfg(test)]
+mod ended_tests;
 #[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
@@ -209,8 +212,11 @@ const WAIT_ROUNDS: u32 = 8_000;
 const FIRST_KEY_EPOCH: u64 = 16;
 const FIRST_HOST_ID: u8 = 0x40;
 pub(crate) const SHARE_BYTES: u64 = 1 << 22;
-/// The host share of [`Config::limited`], under which a takeover's recovery load meets its limiter.
-pub(crate) const LIMITED_SHARE_BYTES: u64 = 40_960;
+pub(crate) const BOOT_READ_BYTES: u64 = 4 * crate::storage::IO_UNIT as u64;
+pub(crate) const TAKEOVER_READ_BYTES: u64 =
+    BOOT_READ_BYTES + 2 * super::SUFFIX_STEP * crate::storage::IO_UNIT as u64;
+/// [`Config::limited`] sets the host share to half the combined read bytes of two takeovers and one boot.
+pub(crate) const LIMITED_SHARE_BYTES: u64 = (2 * TAKEOVER_READ_BYTES + BOOT_READ_BYTES) / 2;
 const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 /// The tenure slots each host holds beyond its seeded roles when reconcilers run, for loads of shards it was
 /// designated for during the run.
@@ -1528,7 +1534,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail";
+    b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -3032,6 +3038,7 @@ struct Cell {
     /// `host::recover` and `host::stand_by` marked it for the sequences the process ran ([`Cell::marked`]). A host
     /// whose process ran no sequence holds none.
     recovery: std::cell::RefCell<Vec<(Host, crate::failover::report::RecoveryStatus)>>,
+    unheld: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
 }
 
 /// How a scenario seeds one shard: with or without its named standby, and with a third attached host.
@@ -3262,6 +3269,7 @@ impl Cell {
             held: Vec::new(),
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
+            unheld: std::cell::RefCell::default(),
         }
     }
 
@@ -3338,6 +3346,18 @@ impl Cell {
         let mut recovery = self.recovery.borrow_mut();
         recovery.retain(|(of, _)| *of != host);
         recovery.push((host, status));
+    }
+
+    fn keep_unheld(&self, host: Host, status: Option<crate::host::link::Status>) {
+        let mut unheld = self.unheld.borrow_mut();
+        unheld.retain(|(of, _)| *of != host);
+        unheld.extend(status.map(|status| (host, status)));
+    }
+
+    fn take_unheld(&self, host: Host) -> Option<crate::host::link::Status> {
+        let mut unheld = self.unheld.borrow_mut();
+        let at = unheld.iter().position(|(of, _)| *of == host)?;
+        Some(unheld.swap_remove(at).1)
     }
 
     /// Accounts a refused restart, takeover or fresh activation that holds the shard: the check joins the cell's
@@ -4466,7 +4486,7 @@ impl<'c> Fleet<'c> {
             fleet.planted = true;
         }
         let grounds: Vec<Grounds> = (schedule.iter())
-            .map(|&(at, _)| Grounds::over(storage_shared(1, fleet.share(at))))
+            .map(|&(at, _)| Grounds::shared(fleet.share(at)))
             .collect();
         let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
@@ -4560,7 +4580,7 @@ impl<'c> Fleet<'c> {
         bounds::tenures(planned).map_err(Stopped::Shape)?;
         members.extend(returns);
         let grounds: Vec<Grounds> = (members.iter())
-            .map(|&member| Grounds::over(storage_shared(1, fleet.share_on(member))))
+            .map(|&member| Grounds::shared(fleet.share_on(member)))
             .collect();
         let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
         let mut slots = Slots {
@@ -5024,6 +5044,7 @@ impl<'c> Fleet<'c> {
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
