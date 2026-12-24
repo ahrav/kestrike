@@ -7535,6 +7535,24 @@
       "reference": "the PUT report read before and after each BEGIN and the BEGIN's wire status"
     },
     {
+      "id": "each-fuzz-lane-ends-ahead-of-its-frame-run-where-the-doctest-run-fails",
+      "property": "each-fuzz-lane-ends-ahead-of-its-frame-run-where-the-doctest-run-fails",
+      "transition": "scripts/rust-lane.sh fuzz and fuzz-smoke under a stand-in Cargo whose doctest run exits 101, in a fresh evidence directory and in one that an earlier attempt filled",
+      "invariant": "each fuzz lane hands the doctests of the crates that hold compile_fail blocks to the Cargo of its NIGHTLY pin, one argument a word, under the step's 6-minute deadline and in the fuzz lanes' target directory; a failing doctest run ends the lane at exit 1 ahead of the frame run, behind the pins' record and the seeds-only fuzz.json, with the failure line doctests failed; see doctests.txt in the evidence, and leaves neither the runs nor the exit status of an earlier attempt in the evidence; a lane script that lacks the step starts no doctest run, prints no line of the step's seconds and goes on to its frame run behind a doctest run that would fail",
+      "job": "workspace",
+      "tests": [
+        "rust_lane_fuzz::a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run",
+        "rust_lane_fuzz::a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence"
+      ],
+      "controls": [
+        {
+          "test": "rust_lane_fuzz::negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_failing_doctest_run",
+          "violation": "the step states no seconds"
+        }
+      ],
+      "reference": "the stand-in Cargo's record of the words and of the target directory of its doctest call, the lane's exit status and the files of its evidence directory; the control runs each lane from a copy of the lane script with the one line of the step doctests taken out; LIMITS: the diagnostic half of the change on the compile_fail blocks, that a former error code fails under the pinned nightly, has no test function to cite, so the record holds the lane's half alone; the cases run the lane script against stand-ins for Cargo, the worker and nm, and start no rustdoc"
+    },
+    {
       "id": "each-get-refusal-counts-once-by-status-and-cause",
       "property": "adm-n-06-refusal-attribution-sum-identity",
       "transition": "GET refusals at the serve core: peer-share and table pressure in one turn, a busy wire slot, an invalid slot, a dropped stale generation and a one-reply ring that drops an ERROR; a GET refused at the read-backed count beside one refused under a later generation of a wire slot a live GET binds",

@@ -6785,11 +6785,15 @@
         "tools": {
           "modules": [
             "runbook_commands",
+            "rust_lane_fuzz",
             "verify_receipts_replay::pointer"
           ],
           "tests": [
             "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
             "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
+            "rust_lane_fuzz::a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence",
+            "rust_lane_fuzz::a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run",
+            "rust_lane_fuzz::negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_failing_doctest_run",
             "verify_receipts_replay::pointer::negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_link",
             "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name"
           ]

@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
@@ -75,6 +75,24 @@ struct Answers {
     smoke: bool,
     /// A supplied worker sets its own statuses; `worker_exit` and `fuzz_exit` configure the default.
     worker: Option<&'static str>,
+    /// The lane runs a copy of its script that lacks the step `doctests`.
+    without_doctests: bool,
+}
+
+/// The path of a copy of the lane script in `lane`'s directory with the one line of the step `doctests`
+/// taken out. The copy reads the checkout from the working directory, as the script does.
+fn without_the_doctest_step(lane: &Lane) -> PathBuf {
+    let script = fs::read_to_string(top().join("scripts/rust-lane.sh")).unwrap();
+    let step = |line: &&str| line.starts_with("  step doctests deadline ");
+    assert_eq!(
+        script.lines().filter(step).count(),
+        1,
+        "premise: the lane script holds the step doctests on one line"
+    );
+    let kept: Vec<&str> = script.lines().filter(|line| !step(line)).collect();
+    let copy = lane.path("rust-lane-without-doctests.sh");
+    fs::write(&copy, kept.join("\n") + "\n").unwrap();
+    copy
 }
 
 /// A missing build record returns an empty string. Each campaign uses the caller's evidence
@@ -129,7 +147,12 @@ esac
     );
     let record = lane.path("campaign-build-env.txt");
     let word = if answers.smoke { "fuzz-smoke" } else { "fuzz" };
-    let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &[word]);
+    let script = if answers.without_doctests {
+        without_the_doctest_step(lane)
+    } else {
+        "scripts/rust-lane.sh".into()
+    };
+    let mut command = lane.lane(top(), &script, &[word]);
     command
         .envs(env.iter().copied())
         .env("STUB_RUN", run)
@@ -216,9 +239,9 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
 /// target directory, whose name ends in `-fuzz`: the directory the lane holds ahead of
 /// `target_dir fuzz` carries no suffix. A failing run ends the lane ahead of the frame run, behind
 /// the pins' record and the seeds-only `fuzz.json`. A pull request runs `fuzz-smoke` and the
-/// schedule runs `fuzz`, so the case holds the step in both.
-#[test]
-fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
+/// schedule runs `fuzz`, so the case holds the step in both. With `without_doctests` each lane runs
+/// a copy of its script that lacks the step.
+fn a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(without_doctests: bool) {
     for smoke in [false, true] {
         let doctests = |lane: &Lane, doctests_exit| {
             campaign(
@@ -226,6 +249,7 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
                 Answers {
                     doctests_exit,
                     smoke,
+                    without_doctests,
                     ..Default::default()
                 },
                 &[
@@ -284,6 +308,21 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
             "smoke={smoke}, doctests_exit=0: {step:?}"
         );
     }
+}
+
+#[test]
+fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
+    a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(false);
+}
+
+/// The planted mutation: the lane's text without its step `doctests`. The copy starts no doctest run, so the
+/// failing run that the stand-in Cargo holds ready ends no lane: the lane `fuzz` goes on to its frame run and
+/// prints no line of the step's seconds, and the assertion of
+/// [`a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run`] on that line fails.
+#[test]
+#[should_panic(expected = "smoke=false: the step states no seconds: ")]
+fn negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_failing_doctest_run() {
+    a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(true);
 }
 
 /// A fuzz lane's receipt reads `fuzz.json` and `exit.txt` of the evidence. The doctest step stands
