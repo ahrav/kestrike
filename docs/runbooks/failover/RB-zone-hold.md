@@ -213,8 +213,8 @@ hold.
   step 1's read of other runs' Evidence under the lock shows none of their claims still stands. A hold
   that another run changed since is inherited, whatever this run recorded. Where it
   reads false while this run still needs the hold, run step 1 again: where its read under the lock still shows
-  `false`, it sets the hold as this run's own once that set is admitted. Where the locked read is `true`,
-  it writes nothing, and the hold is inherited unless step 1 still finds
+  `false`, it sets the hold as this run's own once that set is admitted. Where the locked read is `true`, it
+  writes no flag, and the hold is inherited unless step 1 still finds
   this run as the run that set it.
   Where the document that read false reads `directory_version` null, do not take this branch: follow the rule on
   a null version below.
