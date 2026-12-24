@@ -36,7 +36,7 @@ const LANGUAGES: [(&str, [&str; 3]); 2] = [
 const STRICT: [&str; 4] = ["-pedantic", "-Wall", "-Wextra", "-Werror"];
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 18] = [
+const LINES: [&str; 19] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -55,6 +55,7 @@ const LINES: [&str; 18] = [
     "start-no-descriptors",
     "start-no-batch",
     "start-no-mappings",
+    "start-few-fetch-boxes",
 ];
 
 /// The directory of the header, which a program names to its compiler.
@@ -235,7 +236,8 @@ mod interface {
     /// descriptors and its batch and leaves both at the initializer's zero
     /// returns the descriptors' number, with the descriptors corrected the
     /// batch's, and with both corrected the number of the mappings path,
-    /// the next refusal.
+    /// the next refusal. A whole record but for its client's fetch boxes,
+    /// one below the fetch window, returns the boxes' number.
     #[test]
     fn a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back() {
         let library = shipped::library();

@@ -48,7 +48,7 @@ pub struct FetchConfig {
     pub attempts: u32,
     /// Fragments each request's window holds: the receive slots charged per request, clamped to `1..=4096`.
     pub window: u32,
-    /// Data boxes the core may promise: each live request reserves its initial grant, and leases the application still holds from closed requests stay counted until dropped. The caller sizes the receive pool's data cap at least `boxes` and dedicates its data boxes to this core; under that condition every granted fragment has a box.
+    /// Data boxes the core may promise: each live request reserves its initial grant, and leases the application still holds from closed requests stay counted until dropped. At least one window as the core clamps it, the bound [`check_boxes`](Self::check_boxes) holds, so a request granted the full window can start. The caller sizes the receive pool's data cap at least `boxes` and dedicates its data boxes to this core; under that condition every granted fragment has a box.
     pub boxes: u32,
 }
 
@@ -83,6 +83,27 @@ impl FetchConfig {
         }
         Ok(())
     }
+
+    /// The window as the core holds it: `window` held to `1..=`[`MAX_WINDOW`](super::MAX_WINDOW). The clamp is written here alone: [`check_boxes`](Self::check_boxes), [`FetchCore::new`] and [`FetchCore::charge`] read it from this function.
+    fn clamped_window(&self) -> u32 {
+        self.window.clamp(1, MAX_WINDOW)
+    }
+
+    /// Holds `boxes` to its low end, one window as the core clamps it. It sets no upper end: the receive pool's data capacity, which needs the pool, bounds the boxes from above. [`FetchCore::new`] refuses a configuration by this function, and a start that wants the refusal ahead of what it acquires calls it on the configuration alone.
+    ///
+    /// # Errors
+    ///
+    /// `boxes` below the clamped window, with both.
+    pub fn check_boxes(&self) -> Result<(), FetchBoxesError> {
+        let window = self.clamped_window();
+        if self.boxes < window {
+            return Err(FetchBoxesError {
+                found: self.boxes,
+                window,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The value of a fetch ladder that lies under its low end, named by its field of [`FetchConfig`].
@@ -92,6 +113,14 @@ pub enum FetchLadderError {
     RetryUs { found: u64 },
     /// `attempts` is below [`FetchConfig::MIN_ATTEMPTS`].
     Attempts { found: u32 },
+}
+
+/// The `boxes` of a [`FetchConfig`] lie below one window: `found` boxes, where the core's window, clamped, holds `window` fragments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchBoxesError {
+    pub found: u32,
+    /// The window as the core clamps it, which differs from the configuration's `window` where that lies outside `1..=4096`.
+    pub window: u32,
 }
 
 /// Why a core could not be built.
@@ -748,7 +777,7 @@ pub struct FetchCore<'p> {
 impl<'p> FetchCore<'p> {
     /// Bytes a core over a table of `slots` request slots charges, or `None` when they overflow `usize`.
     pub fn charge(config: &FetchConfig, slots: u32) -> Option<usize> {
-        (config.window.clamp(1, MAX_WINDOW) as usize)
+        (config.clamped_window() as usize)
             .checked_mul(slots as usize)?
             .checked_mul(size_of::<Option<Held<'p>>>())?
             .checked_add(Marks::charge(slots))?
@@ -760,18 +789,18 @@ impl<'p> FetchCore<'p> {
     ///
     /// # Errors
     ///
-    /// `Boxes` when `boxes` holds less than the clamped window, `Paired` when `requests` already serves a fetch core, or `Budget`; `budget` is unchanged on every error.
+    /// `Boxes` when `boxes` holds less than the clamped window, by [`FetchConfig::check_boxes`], `Paired` when `requests` already serves a fetch core, or `Budget`; `budget` is unchanged on every error.
     pub fn new(
         config: FetchConfig,
         requests: &mut ClientRequests<'p>,
         budget: &mut EngineBudget,
     ) -> Result<Self, FetchCoreError> {
         let config = FetchConfig {
-            window: config.window.clamp(1, MAX_WINDOW),
+            window: config.clamped_window(),
             ..config
         };
         let slots = requests.table().slots();
-        if config.boxes < config.window {
+        if config.check_boxes().is_err() {
             return Err(FetchCoreError::Boxes);
         }
         if requests.serves(Operation::Get) {

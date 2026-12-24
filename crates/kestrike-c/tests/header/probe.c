@@ -5,10 +5,12 @@
  * linked against: the version call, the starts the library refuses ahead of
  * any native step (no record, a record at another size, one at another
  * version, one whose only defect is its null credential, one the hosted
- * client refuses for its empty list of nodes, and three it refuses behind
- * its checks of the arena, the deadlines and the hugepage directory: one
- * for no payload descriptor, one for a batch of no datagram and one for no
- * mappings path), and each call of a token that names nothing.
+ * client refuses for its empty list of nodes, three it refuses behind its
+ * checks of the arena, the deadlines and the hugepage directory: one for
+ * no payload descriptor, one for a batch of no datagram and one for no
+ * mappings path, and one whole record but for its client's fetch boxes,
+ * one below the fetch window), and each call of a token that names
+ * nothing.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -62,6 +64,27 @@ int main(void)
 		{ KESTRIKE_POOL_READ_RESPONSE, 1, 4096 },
 	};
 	static const uint8_t hugepages[] = "/dev/hugepages";
+	static const kestrike_pool whole[3] = {
+		{ KESTRIKE_POOL_READ_RESPONSE, 8, 16384 },
+		{ KESTRIKE_POOL_PACKET_RECEIVE, 8, 16384 },
+		{ KESTRIKE_POOL_PACKET_HEADER, 8, 4096 },
+	};
+	static const kestrike_peer peers[1] = { { { 10, 0, 2, 7 }, 9000 } };
+	static const uint32_t endpoints[1] = { 0 };
+	static const kestrike_slot slots[1] = { { endpoints, 1, 1 } };
+	/*
+	 * In the record's order: the three retry times; the endpoint, the
+	 * principal, the slots and the window; the fetch's resends, its
+	 * window and its boxes, one box short of the window; the upload's
+	 * resends, the bootstrap's resends and the batch.
+	 */
+	static const kestrike_client clients[1] = { {
+		2000000, 2000000, 2000000,
+		1, 0x0C11, 2, 4,
+		8, 4, 3,
+		8, 4, 2,
+	} };
+	static const uint8_t mappings[] = "/var/lib/kestrike/bind/mappings";
 	kestrike_config config = KESTRIKE_CONFIG_INIT;
 	kestrike_config resized = KESTRIKE_CONFIG_INIT;
 	kestrike_config reversioned = KESTRIKE_CONFIG_INIT;
@@ -127,5 +150,25 @@ int main(void)
 	config.batch = 1;
 	line("start-no-mappings", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_START_CONFIG_MAPPINGS);
+	/*
+	 * A whole record but for its client's fetch boxes. Every check ahead
+	 * of the boxes' reads the record alone, the mappings path by its
+	 * form, so the start is refused at load with the boxes' number.
+	 */
+	config.pools = whole;
+	config.pools_count = 3;
+	config.peers = peers;
+	config.peers_count = 1;
+	config.clients = clients;
+	config.clients_count = 1;
+	config.slots = slots;
+	config.slots_count = 1;
+	config.mappings = mappings;
+	config.mappings_len = (uint32_t)(sizeof(mappings) - 1);
+	config.port = 7000;
+	config.reserve = 2;
+	config.principal = 0x0C11;
+	line("start-few-fetch-boxes", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES);
 	return 0;
 }

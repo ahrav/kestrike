@@ -172,6 +172,8 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_SLOTS 124
 /* `descriptors` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_DESCRIPTORS 125
+/* a client's `fetch_boxes` */
+#define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 126
 /*
  * The polling thread: the operating system refused it, its core is
  * unreadable, or it is allowed a CPU at or above the native environment's

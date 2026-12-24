@@ -287,7 +287,7 @@ pub fn start_error(error: &StartError) -> i32 {
     }
 }
 
-/// The number of the field `ConfigError::field` names for `error`, 101 to 125. A name keeps its number: 101 to 123 follow the order in which that function names those fields, and `slots` and `dataplane.descriptors`, which it names among them, hold the next free numbers, 124 and 125, each in the order it came. One arm for each name, each kind of the handle's refusals and of the validators it calls written out.
+/// The number of the field `ConfigError::field` names for `error`, 101 to 126. A name keeps its number: 101 to 123 follow the order in which that function names those fields, and `slots`, `dataplane.descriptors` and `clients.fetch.boxes`, which it names among them, hold the next free numbers, 124 to 126, each in the order it came. One arm for each name, each kind of the handle's refusals and of the validators it calls written out.
 fn config_error(error: &ConfigError) -> i32 {
     use BufferConfigError as Arena;
     use ConfigError as Refused;
@@ -340,6 +340,7 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
         Refused::Slots => 124,                       // `slots`
         Refused::Descriptors => 125,                 // `dataplane.descriptors`
+        Refused::FetchBoxes(_) => 126,               // `clients.fetch.boxes`
     }
 }
 
