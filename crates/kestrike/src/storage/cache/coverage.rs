@@ -29,9 +29,10 @@
 //!   withdrawal, [`Fencing::fence`], [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_begin`]
 //!   return the withdrawal error before issuing a request, [`Fencing::cover_end`] returns it for the reply it awaits
 //!   and applies nothing, and [`Fencing::coverage`] answers `None`.
-//! - REPLY-PAIRING: [`Fencing::cover_end`] applies only the reply to the one request the fencing awaits, the last
-//!   [`PageRequest`] it issued, named by the fencing's process-unique identity and its request count, and refuses
-//!   any other reply with [`Withdraw::Unpaired`] before changing a known value, the fenced count or the coverage.
+//! - REPLY-PAIRING: [`Fencing::cover_end`] applies only the reply to the request the fencing awaits on the reply's
+//!   page, the last [`PageRequest`] it issued for that page, identified by the fencing's `id` and its request
+//!   count, and refuses any other reply with [`Withdraw::Unpaired`] before changing a known value, the fenced count
+//!   or the coverage.
 //! - KEY-MARKS: for each fenced page the fencing holds the mark of every key of the page's known value. A coverage
 //!   write states an entry new to its page only when the entry's mark is new, so a merge that reads no page entry
 //!   merges into a value with no interval of its key; every other merge takes the page's own intervals of its key.
@@ -1372,7 +1373,8 @@ pub enum Withdraw {
     NoPage { page: u16 },
     /// The reply passed to [`Fencing::cover_end`] answers no request the fencing awaits: a reply to another
     /// fencing's request, of the same session or another, to a request already applied, or to one a later
-    /// [`Fencing::cover_begin`] replaced. Nothing is applied, and the fencing does not latch it.
+    /// request of the same page replaced. [`Fencing::cover_end`] returns [`Withdraw::Unpaired`] before changing the
+    /// known value, fenced count, or coverage, and leaves the latch unchanged.
     Unpaired,
 }
 
@@ -1521,6 +1523,12 @@ pub struct PageReply {
     index: Box<KeyIndex>,
 }
 
+impl PageReply {
+    pub fn page(&self) -> u16 {
+        self.page
+    }
+}
+
 #[derive(Debug)]
 enum Answer {
     Written {
@@ -1580,9 +1588,9 @@ pub struct PageCensus {
 /// the page carried since a read of the page last became its known value. `index[p]` holds page p's [`KeyIndex`]
 /// while no request of the page carries it: the index the page's last applied reply brought, or `None` before the
 /// page's first applied reply and after a request or reply that carried the index was dropped. A use checks it
-/// against the known value (KEY-INDEX). `id` is the fencing's process-unique
-/// identity, `steps` counts the coverage requests it issued, and `awaiting` holds the count of the one whose reply
-/// [`Fencing::cover_end`] takes.
+/// against the known value (KEY-INDEX). The `id` and request count identify a request. `steps` counts issued
+/// requests, and `awaiting[p]` holds the request count that [`Fencing::cover_end`] accepts for page `p`, so each
+/// page can await at most one request independently of other pages.
 ///
 /// [`Fencing::install`] is the one writer of `known` and keeps the growth figures of the known values beside it,
 /// so [`Fencing::census`] reads them in constant time: `saturated` counts the known values that read saturated,
@@ -1604,7 +1612,7 @@ pub struct Fencing {
     withdrawn: Option<Withdraw>,
     id: u64,
     steps: u64,
-    awaiting: Option<u64>,
+    awaiting: Vec<Option<u64>>,
 }
 
 impl fmt::Debug for Fencing {
@@ -1689,7 +1697,7 @@ impl Fencing {
             withdrawn: None,
             id: FENCINGS.fetch_add(1, Ordering::Relaxed),
             steps: 0,
-            awaiting: None,
+            awaiting: vec![None; usize::from(record.pages.get())],
         })
     }
 
@@ -2075,9 +2083,10 @@ impl Fencing {
     /// saturation the page's merge makes, enters the coverage before the call returns, so FILL admission refuses
     /// what the write will block before the write is issued (COVER-BEFORE-SUBMIT); the entries stay in the coverage
     /// whatever later happens to the request. Once every page is fenced, it returns the exact-version write of the
-    /// merged page on the page's known value, and [`Fencing::cover_end`] then awaits that request's reply alone: a
-    /// later call replaces the awaited request, and the earlier one's reply is refused. While a page is unfenced it
-    /// returns `Ok(None)` with no request.
+    /// merged page on the page's known value, and [`Fencing::cover_end`] then awaits that request's reply for the
+    /// page. A later call for the same page replaces the page's awaited request, and [`Fencing::cover_end`] rejects
+    /// the earlier reply with [`Withdraw::Unpaired`]. Other pages retain their awaited requests. For an unfenced
+    /// page, [`Fencing::cover_begin`] returns `Ok(None)`.
     ///
     /// Under a warm bootstrap the call changes the coverage that the warm source checks restored entries against,
     /// so its caller makes no call before the warm load's `LoadComplete`.
@@ -2151,14 +2160,15 @@ impl Fencing {
     /// the client. The regression of a lower-fence page that the client returned is the fencing's: it withdraws the
     /// tenure and does not withdraw the client.
     pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw> {
-        let awaited = (self.awaiting).map(|n| Step {
+        let slot = self.awaiting.get(usize::from(reply.page)).copied();
+        let awaited = slot.flatten().map(|n| Step {
             fencing: self.id,
             n,
         });
         if awaited != Some(reply.step) {
             return Err(Withdraw::Unpaired);
         }
-        self.awaiting = None;
+        self.awaiting[usize::from(reply.page)] = None;
         if let Some(withdraw) = self.withdrawn {
             return Err(withdraw);
         }
@@ -2188,7 +2198,7 @@ impl Fencing {
     /// the page's [`KeyIndex`] and the tenure's page bound.
     fn issue(&mut self, page: u16, op: Op) -> PageRequest {
         self.steps += 1;
-        self.awaiting = Some(self.steps);
+        self.awaiting[usize::from(page)] = Some(self.steps);
         PageRequest {
             step: Step {
                 fencing: self.id,

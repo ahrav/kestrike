@@ -595,9 +595,9 @@ enum Reply {
 /// A coverage write in flight across `drain(Mutations)` commits, and its reply acknowledges nothing and sends no
 /// INVALIDATED. A coverage call in stage 2 starts no write. After the resume the old reply acknowledges neither the
 /// entry held on another page nor the retry of the old write's key and interval. Before a later write starts,
-/// `cover_end` returns `Done` for the old reply and acknowledges nothing. Once a later write starts, `cover_end`
-/// refuses the old reply `Unpaired`, while that write is in flight and after it ends. Each later entry's own page
-/// commit acknowledges that entry. Only the retry's request receives INVALIDATED.
+/// `cover_end` returns `Done` for the old reply and acknowledges nothing. Once a later write of the old write's page
+/// starts, `cover_end` refuses the old reply `Unpaired`, while that write is in flight and after it ends. Each later
+/// entry's own page commit acknowledges that entry. Only the retry's request receives INVALIDATED.
 #[test]
 fn a_coverage_write_in_flight_across_a_drain_acknowledges_nothing() {
     for order in [
@@ -637,8 +637,15 @@ fn a_coverage_write_in_flight_across_a_drain_acknowledges_nothing() {
             let mut acknowledged = Vec::new();
             let mut reply = Some(reply);
             if order == Reply::LaterWriteInFlight {
-                let later = scene.owner.cover_begin(None, now).unwrap();
+                let page = |name| page_of(&key(name), record().pages);
+                let after = (page(other) < page(5)).then_some(page(other));
+                let later = scene.owner.cover_begin(after, now).unwrap();
                 let later = later.expect("a later write starts");
+                assert_eq!(
+                    later.page(),
+                    page(5),
+                    "the later write is of the old write's page"
+                );
                 let refused = scene
                     .owner
                     .cover_end(reply.take().unwrap(), &mut acknowledged, now);
@@ -716,6 +723,54 @@ fn control_an_unbound_coverage_reply_acknowledges_a_later_entry_before_its_commi
     use crate::storage::page_coverage::UNBOUND_REPLIES;
     UNBOUND_REPLIES.with(|plant| plant.set(true));
     a_coverage_write_in_flight_across_a_drain_acknowledges_nothing();
+}
+
+/// While another page's write is in flight, `cover_end` returns `Done` for the pre-drain reply and leaves both
+/// invalidations held for their own page commits.
+#[test]
+fn an_ended_writes_reply_beside_another_pages_write_acknowledges_nothing() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, mut client) = fenced(&mut scene);
+        let _ended = wire_invalidate(&mut scene, 2, 5);
+        let other = on_another_page(5);
+        let page = |name| page_of(&key(name), record().pages);
+        let now = scene.turn * 100;
+        let write = scene.owner.cover_begin(None, now).unwrap().unwrap();
+        let reply = write.run(&mut client);
+        scene.owner.drain(DrainStage::Mutations, now);
+        assert!(scene.owner.resume(Resume::Cut));
+        let mut budget = WorkBudget::new(1 << 12);
+        (scene.owner)
+            .invalidate_interval(&key(other), versions(3, 5), 4, &mut budget)
+            .unwrap();
+        let retry = wire_invalidate(&mut scene, 3, 5);
+        let after = (page(5) < page(other)).then_some(page(5));
+        let later = scene.owner.cover_begin(after, now).unwrap();
+        let later = later.expect("a later write starts");
+        assert_eq!(later.page(), page(other));
+        let mut acknowledged = Vec::new();
+        let ended = scene.owner.cover_end(reply, &mut acknowledged, now);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert!(acknowledged.is_empty(), "{acknowledged:?}");
+        assert_eq!(scene.owner.held_invalidations(), 2);
+        let before = commits(&store, 5);
+        let ended = scene
+            .owner
+            .cover_end(later.run(&mut client), &mut acknowledged, now);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(acknowledged, [(key(other), versions(3, 5))]);
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, now)
+            .unwrap();
+        assert_eq!(
+            commits(&store, 5),
+            before + 1,
+            "the retry's own page commit"
+        );
+        scene.turns(4);
+        assert_eq!(invalidated(&mut scene), [retry.request]);
+    });
 }
 
 /// A coverage write the size limit rejects, with its reply delivered across `drain(Mutations)`, ends `Unresolved`

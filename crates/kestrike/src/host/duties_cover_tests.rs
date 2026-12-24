@@ -326,7 +326,7 @@ fn a_size_rejection_saturates_and_a_failed_condition_rereads_before_any_acknowle
                 };
                 if phase == 0 && probe.on(0) == [true, false] && !duties.paging {
                     assert!(
-                        duties.page_next.is_some(),
+                        !duties.page_next.is_empty(),
                         "the saturated write waits a turn"
                     );
                     assert!(
@@ -465,7 +465,7 @@ fn a_newer_fence_of_no_activated_session_after_a_withdrawal_reruns() {
                     withdrew = true;
                 }
                 let exit = duties.turn(owner, now);
-                if planted && !armed && duties.page_next.is_some() {
+                if planted && !armed && !duties.page_next.is_empty() {
                     duties.lane.inline_mut().hold();
                     armed = true;
                 } else if armed && !withdrew && probe.on(0).len() < 2 {
@@ -620,7 +620,7 @@ fn a_withdrawal_drops_a_waiting_follow_up_request() {
                 assert!(duties.acknowledged().is_empty());
                 if held
                     && withdrawn_at.is_none()
-                    && duties.page_next.is_some()
+                    && !duties.page_next.is_empty()
                     && probe.on(0).len() == 2
                 {
                     owner.authority_event(Event::Withdraw(Cause::Unheld), now);
@@ -629,7 +629,7 @@ fn a_withdrawal_drops_a_waiting_follow_up_request() {
                 if let Some(at) = withdrawn_at {
                     assert_eq!(probe.on(0), [true, false], "the saturated write is dropped");
                     if now > at + 30 * ROUND_US {
-                        assert!(duties.page_next.is_none());
+                        assert!(duties.page_next.is_empty());
                         return Some(Exit::Stopped);
                     }
                 }
@@ -663,7 +663,7 @@ fn a_drain_and_a_resume_drop_a_waiting_follow_up_request() {
                     let exit = duties.turn(owner, now);
                     if held
                         && waiting_at.is_none()
-                        && duties.page_next.is_some()
+                        && !duties.page_next.is_empty()
                         && probe.on(0).len() == 2
                     {
                         store.0.borrow_mut().limit = usize::MAX;
@@ -682,7 +682,7 @@ fn a_drain_and_a_resume_drop_a_waiting_follow_up_request() {
                     assert_eq!(probe.on(0), [true, false], "the saturated write is dropped");
                     assert!(duties.acknowledged().is_empty());
                     if now > at + 30 * ROUND_US {
-                        assert!(duties.page_next.is_none());
+                        assert!(duties.page_next.is_empty());
                         assert_eq!(commits(&store, 0), before, "no page commit");
                         assert!(!stored(&store, 0).saturated);
                         return Some(Exit::Stopped);
@@ -769,7 +769,7 @@ fn a_failed_page_step_takes_the_withdrawn_authoritys_exit() {
                     }
                     let viewing = duties.viewing.is_some();
                     let exit = duties.turn(owner, now);
-                    if held && probe.on(0) == [true, false] && duties.page_next.is_some() {
+                    if held && probe.on(0) == [true, false] && !duties.page_next.is_empty() {
                         duties.lane.inline_mut().hold();
                     }
                     if let Some(at) = adopted {
@@ -795,9 +795,9 @@ fn a_failed_page_step_takes_the_withdrawn_authoritys_exit() {
     }
 }
 
-/// An unavailable re-read after a failed condition carries no value of the page: nothing is acknowledged, every
-/// held entry stays held and refused for FILL, and no page request of either held page goes out until one view period
-/// after the re-read; then each page is acknowledged after its own commit.
+/// After an unavailable re-read following a failed condition, the page's entry stays held and refuses FILL, and the
+/// next request for either held page waits at least one view period after the re-read. Both writes share an issue
+/// timestamp.
 #[test]
 fn an_unavailable_reread_waits_one_view_period_for_every_page() {
     staged(|mut stage| {
@@ -846,9 +846,17 @@ fn an_unavailable_reread_waits_one_view_period_for_every_page() {
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        let [(_, true, 0), (reread, false, 0), (resumed, _, _), ..] = issued[..] else {
-            panic!("a failed write, then its re-read: {issued:?}");
+        let [
+            (first, true, 0),
+            (second, true, _),
+            (reread, false, 0),
+            (resumed, _, _),
+            ..,
+        ] = issued[..]
+        else {
+            panic!("both pages' writes, then the failed write's re-read: {issued:?}");
         };
+        assert_eq!(first, second, "both writes leave in one turn");
         assert!(
             resumed - reread >= TEST_VIEW_US,
             "no page request during the wait"
