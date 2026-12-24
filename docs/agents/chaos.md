@@ -194,8 +194,12 @@ nonzero and leaves the committed claim as it was. The second command prints noth
 claim. Where `main` itself holds a finding, the second command prints it at a tip above `main`
 that leaves its cause in place, and exits 1. The tip then passes where each line it prints stands
 in the same command's output at the push's base: the ref's commit on the remote or, for a new
-ref, the tip's merge base with `origin/main`. While a finding stands the validator compares no
-claim, so equal outputs say nothing about the claim. The pre-push hook's tool `pre-push-checks` runs it as
+ref, the tip's merge base with `refs/remotes/origin/main`. That rule holds for a base that the
+tip's history holds and for two complete reports; a base the hook skips counts as an empty
+report, as [the pre-push checks](ci.md#pre-push-checks) state. While a finding other than `stale-claim` stands the validator compares no
+claim, so equal outputs say nothing about the claim. A `stale-claim` line names the claim file and
+reads the same at each tree whose claim differs from that tree's own render, so a tip and a base
+that both print it pass the comparison, and the tip's claim still needs a new render. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
 
 A `row-changed-after-run` or `stale-receipt` finding stays after a new render: a
@@ -216,7 +220,7 @@ The receipt of a run records, under each tool's name, the build's digest of the 
 library and of the judges' library, and the SHA-256 of each ledger row it names. Before you make a run whose receipt is to
 merge, merge the destination branch into the branch that makes the run, so that a
 later merge changes none of them. The check is the second command above at the merged
-tip: it prints nothing.
+tip: it prints no finding that the destination's own tip lacks.
 
 The pre-push hook refuses a receipt or run record that holds 12 digits in a row, or
 three groups of 4 joined by `-`, with no letter or digit beside them, since that is the
