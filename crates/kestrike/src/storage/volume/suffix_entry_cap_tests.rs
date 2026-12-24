@@ -1766,10 +1766,25 @@ fn every_key_a_successor_of_fewer_slots_serves_behind_a_misread_suffix_block_is_
     let Narrowed {
         keys,
         slot,
+        published,
         judged,
-        third: Tenure { outcome, lost, .. },
-        ..
+        third:
+            Tenure {
+                outcome,
+                lost,
+                report,
+                ..
+            },
     } = narrowed_successor(cap, false);
+    assert!(!published, "premise: the second tenure publishes nothing");
+    assert_eq!(
+        (outcome, report.cause),
+        (
+            MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::StaleWrite),
+            Some(LoadCause::Limit)
+        ),
+        "premise: the third load refuses the misread block's insert of a slot past its pool"
+    );
     assert!(
         outcome == MetadataOutcome::Open && lost.is_empty(),
         "a retained entry outside every damage set was lost on host loss: under an entry cap of {cap} the first \
@@ -1778,16 +1793,6 @@ fn every_key_a_successor_of_fewer_slots_serves_behind_a_misread_suffix_block_is_
          with no fault, ended {outcome:?} and keys {lost:?} do not serve their bytes",
         keys.tail,
         judged.len()
-    );
-}
-
-#[test]
-fn a_successor_of_fewer_slots_refuses_the_wider_writers_block_that_its_predecessor_misread() {
-    let narrowed = narrowed_successor(layout().entries as usize, false);
-    assert!(!narrowed.published, "the second tenure publishes nothing");
-    assert_eq!(
-        narrowed.third.outcome,
-        MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::StaleWrite)
     );
 }
 
