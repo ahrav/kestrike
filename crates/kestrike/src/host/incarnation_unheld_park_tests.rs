@@ -159,7 +159,11 @@ fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_perio
         let at_stop = Some((issues.clone(), Some(starting)));
         assert_eq!(issued.take(), at_stop, "standby {standby}, second {second}");
         assert_eq!(commands(&world.registry), issues, "standby {standby}");
-        assert_eq!(shard_now(&world.store).attempts, attempts, "second {second}");
+        assert_eq!(
+            shard_now(&world.store).attempts,
+            attempts,
+            "second {second}"
+        );
         let parked = unheld_parked(&holder, run(2));
         assert_eq!((parked.tenure, parked.target), (None, None));
         let entry = parked.entry.expect("the status's entry");
@@ -584,7 +588,11 @@ fn a_no_holder_park_whose_status_the_cell_never_takes_returns_it_unpublished() {
     let ending = ran.ending.expect("a restart role runs its sequence");
     let check = restart::Check::Unheld;
     assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
-    assert_eq!(ending.left, Some(Exit::Stopped), "the park runs to its stop");
+    assert_eq!(
+        ending.left,
+        Some(Exit::Stopped),
+        "the park runs to its stop"
+    );
     assert_eq!(calls.get(), 4, "the callback runs twice a park call");
     let parked = unheld_parked(&holder, run(2));
     assert_eq!(ending.unpublished.as_deref(), Some(&parked));
@@ -606,7 +614,10 @@ fn a_no_holder_restart_whose_stop_is_unproven_runs_no_park_and_publishes_no_refu
     let ending = ran.ending.expect("a restart role runs its sequence");
     let check = restart::Check::Unheld;
     assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
-    assert_eq!(ending.left, None, "no park behind a stop that is not proven");
+    assert_eq!(
+        ending.left, None,
+        "no park behind a stop that is not proven"
+    );
     assert!(!ran.events.contains(&"park"), "{:?}", ran.events);
     assert!(ending.unpublished.is_none());
     let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
