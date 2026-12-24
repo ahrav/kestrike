@@ -309,7 +309,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         status_key,
         bounds,
     };
-    crate::aws::listings(&service, &crate::aws::role()).ok_or(ConfigError::Value("name"))?;
+    crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;
     Ok(service)
 }
 

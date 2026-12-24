@@ -24,18 +24,10 @@
 //! inside a request of an earlier refresh is refused with `WouldBlock`,
 //! and so is one that needs a new helper while the process's orphans are
 //! at their bound (`kept_threads::LIVE_ORPHANS`).
-//!
-//! Clones of a `Role` share one state: the credentials, the refresh
-//! spacing and the helper threads. The clients of one process that sign
-//! with clones of one role therefore attempt one refresh between them per
-//! `REFRESH_SPACING` while their credentials stay unexpired, and a refresh
-//! one of them fetched serves them all. A call holds the shared state for
-//! its refresh, so a clone's call on another thread waits for that refresh.
 
 use std::io;
 use std::net::SocketAddr;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use kept_threads::Workers;
@@ -69,14 +61,9 @@ pub(crate) const REFRESHERS: usize = 2;
 const LISTING: &str = "iam/security-credentials/";
 
 /// `Role` holds the instance role's latest credentials and refreshes them
-/// from the IMDSv2 service at its endpoint. A clone shares the state of
-/// the role it was cloned from.
-#[derive(Debug, Clone)]
-pub struct Role(Arc<Mutex<Shared>>);
-
-/// The state the clones of one `Role` share.
+/// from the IMDSv2 service at its endpoint.
 #[derive(Debug)]
-struct Shared {
+pub struct Role {
     endpoint: SocketAddr,
     held: Option<Held>,
     /// The deadline of the last refresh attempted.
@@ -110,35 +97,15 @@ impl Role {
     /// `at` reads credentials through IMDSv2 from the service at
     /// `endpoint`.
     pub(crate) fn at(endpoint: SocketAddr) -> Self {
-        Self(Arc::new(Mutex::new(Shared {
+        Self {
             endpoint,
             held: None,
             attempted: None,
             begun: None,
             helpers: Workers::new("credential refresh", REFRESHERS),
-        })))
+        }
     }
 
-    /// The state this role shares with its clones. Every field holds a whole value between two statements of
-    /// `Shared::keys`, so the state a panicked call left is taken as it stands.
-    fn shared(&self) -> MutexGuard<'_, Shared> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// `keys` is [`Shared::keys`] over the state this role shares with its
-    /// clones, with the keys copied out of it.
-    pub(crate) fn keys(
-        &mut self,
-        clock: &impl Clock,
-        deadline: Instant,
-    ) -> Result<(Keys, SystemTime), io::ErrorKind> {
-        let mut shared = self.shared();
-        let (keys, now) = shared.keys(clock, deadline)?;
-        Ok((keys.clone(), now))
-    }
-}
-
-impl Shared {
     /// `keys` returns the credentials to sign with and the clock reading
     /// at which they are unexpired. It drops held credentials that
     /// `clock`'s first reading finds expired, and refreshes once when no
@@ -156,7 +123,7 @@ impl Shared {
     /// document already expired, when the refresh fails and no unexpired
     /// credentials remain at the reading taken after it. It then drops the
     /// expired credentials.
-    fn keys(
+    pub(crate) fn keys(
         &mut self,
         clock: &impl Clock,
         deadline: Instant,
@@ -353,9 +320,10 @@ impl Role {
     /// at `endpoint`. A call whose clock reads at least `REFRESH_MARGIN`
     /// before `expiry` signs with `keys` and sends no metadata request.
     pub(crate) fn holding(keys: Keys, expiry: SystemTime, endpoint: SocketAddr) -> Self {
-        let role = Self::at(endpoint);
-        role.shared().held = Some(Held { keys, expiry });
-        role
+        Self {
+            held: Some(Held { keys, expiry }),
+            ..Self::at(endpoint)
+        }
     }
 }
 

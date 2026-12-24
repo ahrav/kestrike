@@ -43,9 +43,10 @@
   that failed in the tick: `tick <n>: store: GetItem of <key> returned <fault>`, `tick <n>: instances: <failure>`
   or `tick <n>: volumes: <failure>` ([the reconciler guide](../../agents/reconciler.md#failed-reads)). No decision
   of the loop reads the cause.
-- Inside the last ten minutes of its credentials the service asks the metadata service for new ones at most
-  once in 5 s, for its three clients together. A call that finds that service silent waits up to 500 ms for
-  it and then signs with the credentials it holds, with no line
+- Inside the last ten minutes of its credentials each of the service's three clients asks the metadata
+  service for new ones at most once in 5 s of the host's wall clock while it holds unexpired ones. A call
+  whose refresh finds that service silent waits up to 500 ms for it and then signs with the credentials it
+  holds, where they still read unexpired, with no line
   ([the reconciler guide](../../agents/reconciler.md#credential-read)).
 - The command `verdict` is no service and the unit never starts it. It reads the zone's volume listing once, writes
   nothing, and exits 0 on a complete volume read, 5 on an incomplete one, 2 on a refused command line or

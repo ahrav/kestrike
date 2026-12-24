@@ -84,12 +84,11 @@ fn refused_state(service: &Service, error: &StateError) {
 }
 
 fn run(service: &Service) -> u8 {
-    let role = aws::role();
     let (instances, volumes) =
-        aws::listings(service, &role).expect("config::load accepted the zone's listings");
+        aws::listings(service).expect("config::load accepted the zone's listings");
     let exit = run::serve(
         service,
-        || aws::table(service, &role),
+        || aws::table(service),
         instances,
         volumes,
         signal::boot_us,
@@ -104,6 +103,6 @@ fn run(service: &Service) -> u8 {
 
 fn verdict(service: &Service) -> u8 {
     let (_, mut volumes) =
-        aws::listings(service, &aws::role()).expect("config::load accepted the zone's listings");
+        aws::listings(service).expect("config::load accepted the zone's listings");
     process::verdict(service.bounds(), &mut volumes)
 }

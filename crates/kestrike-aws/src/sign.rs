@@ -21,7 +21,6 @@ pub(crate) const AUTHORIZATION: &str = "authorization";
 /// token.
 pub(crate) const ADDED: [&str; 4] = [AUTHORIZATION, HOST, DATE, TOKEN];
 
-#[derive(Clone)]
 pub(crate) struct Keys {
     pub(crate) access_key_id: String,
     pub(crate) secret_access_key: String,
