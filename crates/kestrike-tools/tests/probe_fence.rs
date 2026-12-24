@@ -302,12 +302,17 @@ fn a_receipt_for_another_command_than_its_row_s_reads_stale() {
 /// The tool removes the fence's receipt ahead of its commands, so a receipt stands for the last
 /// attempt alone: behind a probe that is not refused the fence has none, and the validator
 /// states its probe missing. The stand-in exits 0 with the row's expected text in its output,
-/// which a judgment by the text alone would record as a refusal.
+/// which a judgment by the text alone would record as a refusal. The line of cause holds what
+/// the probe printed: the stand-in's words ahead of the expected text stand in it, which a line
+/// that states the status and the expected text alone lacks.
 #[test]
 fn a_probe_that_is_not_refused_leaves_no_earlier_receipt() {
     let tree = tree(IDENTITY, THROUGH, EXPECT);
     earlier(&tree.0);
-    ended(&probed(&tree.0, FENCE), &tree.0, 1, "a probe that exits 0");
+    let ran = probed(&tree.0, FENCE);
+    ended(&ran, &tree.0, 1, "a probe that exits 0");
+    let cause = text(&ran.stderr);
+    assert!(cause.contains("stand-in: no caller "), "{cause}");
     let missing = judged(&tree.0);
     assert!(
         matches!(&missing[..], [finding] if finding.starts_with("probe-missing: ")),
@@ -344,7 +349,9 @@ fn an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_recei
 /// A file the kernel refuses as no executable stands as each string too: a start that hands such
 /// a file to a shell, as the C library's search does behind a failed `execve`, runs its text,
 /// which as the identity lets the refused probe through to a receipt and as the probe ends the
-/// tool with status 1.
+/// tool with status 1. The line of a failed and of a silent identity holds what the identity
+/// printed, as a receipt keeps it and in the escaped form that keeps it one line: the failed
+/// identity's text and the silent one's blanks, each with its line feed as `\n`.
 #[test]
 fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_receipt() {
     let missing = "No such file or directory";
@@ -386,6 +393,12 @@ fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_recei
         earlier(&tree.0);
         ended(&probed(&tree.0, FENCE), &tree.0, 2, row);
         assert!(!tree.0.join(STARTED).exists(), "{row}: the probe started");
+    }
+    let lines = [(FAILED, r"'unix user stand-in\n'"), (SILENT, r"'  \n'")];
+    for (identity, printed) in lines {
+        let tree = tree(identity, REFUSED, EXPECT);
+        let cause = text(&probed(&tree.0, FENCE).stderr);
+        assert!(cause.contains(printed), "{identity}: {cause}");
     }
 }
 
@@ -667,4 +680,21 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
         assert_eq!(receipts(&tree.0), NONE, "signal {signal}");
         assert!(sleeper.reaped(), "signal {signal}: the sleeper is reaped");
     }
+}
+
+/// The line of a probe that was not refused holds what the probe printed, as a receipt keeps it:
+/// its standard output with its standard error behind it, in the escaped form that keeps the line
+/// one line. The stand-in writes one line on its standard error, then one on its standard
+/// output, neither with the row's expected text, and exits 3. The tool ends with status 1, and
+/// its line holds the two lines in the receipt's order, each line feed as `\n`, between the
+/// quotes of the escaped form.
+#[test]
+fn the_line_of_a_probe_that_is_not_refused_holds_both_streams_as_a_receipt_keeps_them() {
+    let tree = tree(IDENTITY, "/bin/sh  streams.sh", EXPECT);
+    let script = "echo 'stand-in: denied' >&2\necho probed\nexit 3\n";
+    stand_in(&tree.0, "streams.sh", script);
+    let ran = probed(&tree.0, FENCE);
+    ended(&ran, &tree.0, 1, "a probe that exits 3 without the text");
+    let cause = text(&ran.stderr);
+    assert!(cause.contains(r"'probed\nstand-in: denied\n'"), "{cause}");
 }

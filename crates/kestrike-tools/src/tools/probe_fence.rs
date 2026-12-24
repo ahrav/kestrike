@@ -79,10 +79,13 @@
 //! receipt it cannot remove or write, a removal it cannot sync, a command that does not start or
 //! that it does not see end within 120 seconds, and an identity command that fails or prints
 //! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
-//! standard error. A write that fails can leave its new file, `.<fence-id>.json.new`, in the
-//! receipts' directory; where it fails behind the rename, at the directory's sync, the receipt
-//! stands whole behind exit 2. An ending whose own line cannot be written exits 120, behind a
-//! receipt where the tool wrote one.
+//! standard error. The line of exit 1 holds the probe's output, and the line of an identity
+//! command that fails or prints nothing the identity's, each cut as a receipt keeps it and
+//! written as `Text::repr` of the crate's module `text` writes a text, with each line end as
+//! its escape, so that the line stays one line. A write that fails can leave its new file,
+//! `.<fence-id>.json.new`, in the receipts' directory; where it fails behind the rename, at the
+//! directory's sync, the receipt stands whole behind exit 2. An ending whose own line cannot be
+//! written exits 120, behind a receipt where the tool wrote one.
 
 pub const NAME: &str = "probe-fence";
 
@@ -298,19 +301,22 @@ mod recorder {
         folder
             .sync_all()
             .map_err(|error| unrecorded(format!("cannot sync the removal of {shown}: {error}")))?;
-        let (known, who) = ran(identity, top)?;
-        let who = who.strip();
+        let (known, printed) = ran(identity, top)?;
+        let who = printed.strip();
         if known != 0 || who.is_empty() {
             return Err(unrecorded(format!(
-                "the identity command {} exited {known} or printed nothing, so the probe did not run",
-                identity.repr()
+                "the identity command {} exited {known} and printed {}, where an identity exits 0 \
+                 and prints a text, so the probe did not run",
+                identity.repr(),
+                printed.repr()
             )));
         }
         let (status, output) = ran(command, top)?;
         if status == 0 || !output.contains(expect) {
             return Err(Stop::refused(format!(
-                "the probe of {fence} was not refused: it exited {status}, where a refusal exits with \
-                 another status than 0 and prints {}",
+                "the probe of {fence} was not refused: it exited {status} and printed {}, where a \
+                 refusal exits with another status than 0 and prints {}",
+                output.repr(),
                 expect.repr()
             )));
         }
