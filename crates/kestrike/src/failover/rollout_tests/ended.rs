@@ -691,3 +691,44 @@ fn a_folded_exit_that_lost_to_a_takeover_is_no_reading_for_its_transfer() {
         world.later(1);
     }
 }
+
+#[test]
+fn a_covered_owner_change_read_under_a_standing_halt_moves_the_baseline_to_the_record_read() {
+    for third in [false, true] {
+        let (mut world, mut gate, action) = admitted();
+        world.omitted.push(shard(1));
+        assert_eq!(read(&mut gate, &mut world), (None, 1));
+        world.omitted.clear();
+        let overtaken = waiting(&world, Some(kept(&action, ExitStatus::Overtaken, 0)));
+        leave(&mut world, overtaken);
+        world.unread.push(shard(1));
+        for _ in 0..2 {
+            world.later(1);
+            assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        }
+        world.unread.clear();
+        world.later(20);
+        serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
+        assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        if third {
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            record.owner = host(4);
+            record.attempts += 1;
+            record.standby = None;
+            let record = *record;
+            world.entries.insert(shard(1), serving_entry(&record));
+            world.renew(host(4));
+        }
+        world.later(1);
+        tick(&mut gate, &mut world, vec![Command::Resume]);
+        let expected = match third {
+            true => (Some(Reason::Takeover), 1),
+            false => (None, 1),
+        };
+        assert_eq!(
+            (gate.halt(), gate.unreleased().count()),
+            expected,
+            "a third host {third}"
+        );
+    }
+}

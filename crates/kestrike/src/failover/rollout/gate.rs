@@ -2265,6 +2265,7 @@ impl Gate {
         if let Some(shard) = raised {
             self.consume(shard);
         }
+        self.cover(observation);
         self.remember(observation);
         self.surveyed |= self.rebuilt;
         self.began.taken = None;
@@ -2483,6 +2484,7 @@ impl Gate {
         }
         // A refused tick records a watched row's reported takeover so resume can act on it.
         self.note(observation, &BTreeSet::new());
+        self.cover(observation);
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
@@ -2829,20 +2831,6 @@ impl Gate {
     ) -> Option<Shard> {
         if self.halt == Some(Reason::Takeover) {
             for admitted in &mut self.actions {
-                let (shard, generation, attempts) = admitted.action.shard;
-                let source = (admitted.action.host, generation, attempts);
-                let read = observation.shard(shard).and_then(|fact| fact.record);
-                let moved = read.filter(|record| {
-                    admitted.progress == Progress::Unverified
-                        && admitted.latched.owes()
-                        && record.owner != source.0
-                        && self.owners.get(&shard) == Some(&source)
-                });
-                if let Some(record) = moved {
-                    let tenure = (record.owner, record.generation, record.attempts);
-                    self.owners.insert(shard, tenure);
-                    self.kept.remove(&shard);
-                }
                 admitted.latched.pay();
             }
         }
@@ -2895,6 +2883,20 @@ impl Gate {
                 && action.host == from
                 && action.shard == (shard, generation, attempts)
         })
+    }
+
+    fn cover(&mut self, observation: &Observation<'_>) {
+        for fact in &observation.shards {
+            let read = (fact.record).zip(self.owners.get(&fact.shard).copied());
+            let Some((record, before)) = read else {
+                continue;
+            };
+            if before.0 != record.owner && self.reported(fact.shard, before) {
+                let tenure = (record.owner, record.generation, record.attempts);
+                self.owners.insert(fact.shard, tenure);
+                self.kept.remove(&fact.shard);
+            }
+        }
     }
 
     fn consume(&mut self, shard: Shard) -> bool {
