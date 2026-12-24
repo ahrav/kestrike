@@ -2144,6 +2144,7 @@ fn the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_k
     let stop = concat!(
         "    let idle = rig.idle();\n",
         "    drop(rig);\n",
+        "    drop(unwound);\n",
         "    drop(guard);\n",
         "    let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {\n",
         "        finish(env, arena)\n",

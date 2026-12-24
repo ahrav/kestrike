@@ -700,6 +700,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
+        ("commands_tests.rs".to_owned(), 1),
         ("exercise_tests.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),

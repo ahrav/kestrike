@@ -428,7 +428,11 @@ pub(crate) fn readable(pipe: &PipeReader) -> io::Result<bool> {
 }
 
 /// `polled` returns `Ok(true)` for any reported event, including a hangup or descriptor error. A timeout of `wait` or `EINTR` yields `Ok(false)`; other `poll` failures propagate.
-fn polled(descriptor: libc::c_int, events: libc::c_short, wait: Duration) -> io::Result<bool> {
+pub(crate) fn polled(
+    descriptor: libc::c_int,
+    events: libc::c_short,
+    wait: Duration,
+) -> io::Result<bool> {
     let mut polled = libc::pollfd {
         fd: descriptor,
         events,

@@ -375,6 +375,21 @@ fn passed_env(var: Var<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `passed_once` reads each `PASSED` variable from `var` once at call time. The returned closure reuses those results, including `None`, and delegates each other lookup to `var`.
+pub(crate) fn passed_once(var: Var<'_>) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+    let observed: Vec<(String, Option<std::ffi::OsString>)> = (PASSED.iter())
+        .map(|short| {
+            let name = Reader::name(short);
+            let word = var(&name);
+            (name, word)
+        })
+        .collect();
+    move |asked| match observed.iter().find(|(name, _)| name == asked) {
+        Some((_, word)) => word.clone(),
+        None => var(asked),
+    }
+}
+
 fn owned_names() -> impl Iterator<Item = String> {
     let cell = PASSED.iter().chain(&WITHHELD).chain([&ORDINAL, &CHOSEN]);
     let cell = cell.chain(&LAUNCHED);
@@ -2192,6 +2207,7 @@ pub(crate) fn start_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
+    let var: Var<'_> = &passed_once(var);
     let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -2460,7 +2476,8 @@ pub(crate) fn submitted(
     let unit = unit_name(base, ordinal);
     let launch = (env.as_slice(), unset.as_slice());
     let lane = (binder.case(), super::subcommands::started());
-    let words = cased_words(&unit, base.limit_s, launch, executable, lane);
+    let words =
+        passable(&env).and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));
     let ran = words
         .map_err(Unlaunched::Unstarted)
         .and_then(|words| units.run(&words));

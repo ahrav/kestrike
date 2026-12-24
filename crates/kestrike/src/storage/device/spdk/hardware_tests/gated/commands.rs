@@ -1006,6 +1006,7 @@ fn tenure(
         }
     };
     let guard = AbortOnUnwind;
+    let unwound = super::super::cell::said::Deferred::begin();
     let parting = hand.looked();
     let readying = std::cell::RefCell::new(None);
     let ready_dir = std::cell::RefCell::new(Some(Readying::held(&lock)));
@@ -1076,6 +1077,7 @@ fn tenure(
     reported(&mut rig.started);
     let idle = rig.idle();
     drop(rig);
+    drop(unwound);
     drop(guard);
     let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {
         finish(env, arena)
@@ -1302,6 +1304,7 @@ pub(crate) fn tenure_served(
 /// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
 /// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
 fn start_command(var: Var<'_>) -> i32 {
+    let var: Var<'_> = &commands::passed_once(var);
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
