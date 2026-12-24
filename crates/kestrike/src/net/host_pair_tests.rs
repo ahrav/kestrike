@@ -723,7 +723,8 @@ fn serve_the_volume<'e>(
     } = owner.shutdown().map_err(|_| "shut down").unwrap();
     drop((cache, cache_registration));
     // The disable stands ahead of the port's DMA stop, which follows this body. The stage's own disable then
-    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs.
+    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs, and for
+    // a body that unwinds ahead of this line, where the runner asks the stage's stop.
     disable(&mut disk).unwrap_or_else(|error| panic!("{error}"));
     let sent = burst.report();
     eprintln!("burst {sent:?}");

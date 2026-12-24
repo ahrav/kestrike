@@ -56,9 +56,13 @@
 //! returns. Where that is not shown, the case's thread parks for good in
 //! place of failing, behind its attempt at one line on standard error, and
 //! the process keeps its memory and its lock until the host is contained
-//! from outside. The runner's claim and its reading are the network
-//! function's alone: a controller beside the port is its role's stage to
-//! stop, and the runner shows nothing of that stop.
+//! from outside. A device that the role's stage attached beside the port,
+//! as an owner's controller, is held to the same rule by that stage's own
+//! stop, which alone proves it: a start that returned shows that stop in
+//! its release, and behind an unwind the runner asks the stage's stop
+//! itself, ahead of the function's. Where no stop of that device is proven,
+//! by a stop that refused or unwound or with no driver left to ask, the
+//! case's thread parks as well, behind a line of its own.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
 //! [`IgnoredTerm`] ahead of its start: outside its serving loop the signal
@@ -99,11 +103,11 @@ use crate::bind::{Mappings, OwnerLock};
 use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
-    ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
-    PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
-    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    in_reach, probed, run, watched,
+    ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Cause, Dataplane,
+    DataplaneConfig, DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native,
+    OpsReport, Port, PortError, RecoveryStage, RecoveryWatch, Release, ReleaseStage, Returned,
+    Role, Stages, StartError, StartupReport, Station, StopFailure, Supervisor, Unregistered,
+    Watchdog, Wire, bring_up, in_reach, probed, run, watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
@@ -631,8 +635,9 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 /// the body's assertions among them, unwinds out of the bring-up, which
 /// then runs no release stage. Where the start entered its environment's
 /// native initialization, each of these leaves the call only behind the
-/// function's bus mastering shown off, by [`stopped_or_held`]: where it is
-/// not shown, the call neither returns nor unwinds.
+/// function's bus mastering shown off and behind a proven stop of the
+/// device its stage attached, by [`stopped_or_held`]: where either is not
+/// shown, the call neither returns nor unwinds.
 pub(super) fn served<C>(
     mappings: &Mappings,
     lock: &OwnerLock,
@@ -709,6 +714,27 @@ pub(super) fn served_under<C>(
 /// and did not read back.
 const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and its bus mastering is not shown off";
 
+/// The notice of a case's thread that parks because its start ended with a
+/// device of its role's stage unstopped: the one line it attempts ahead of
+/// parking. The line is the same where the stage's stop refused, where it
+/// unwound, and where the stage held no driver to ask.
+const HELD_UNSTOPPED: &str = "the device the hardware case's role attached beside its port may still reach memory: no stop of it is proven";
+
+/// Whether the release of a start that returned leaves a device of the
+/// role's stage with no stop proven. Such a release ended at the stage's
+/// stop, where the stop refused, the registration refused its proof or a
+/// lease of the stage stayed with no proof; or it ended with the
+/// registration's count of the stage's leases that no proof retired, which
+/// at the undo is the lease of a stage's attach that refused and kept its
+/// device. Every other release shows the stage's leases retired, or none
+/// made: behind an attach that completed its stages hold the stage's stop,
+/// and behind one that refused the undo's own count of leases passed.
+fn unstopped<E>(release: &Release<E>) -> bool {
+    release.as_ref().is_err_and(|held| {
+        held.stage == ReleaseStage::CallerStop || matches!(held.cause, Cause::CallerUnstopped(_))
+    })
+}
+
 /// The shared runner's one start over `stages`, with `caller` as the
 /// role's stage, for `body`: it returns the body's value behind a release
 /// that ran to its end.
@@ -729,16 +755,24 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// still write memory that an exit would hand back. Where it is shown, the
 /// start ends as its own outcome says.
 ///
-/// The claim and the reading are the network function's alone. A
-/// controller beside the port, as a volume owner's, is its stage's to
-/// stop, and the runner reads nothing of it: where an unwind skips that
-/// stage's stop, or the stop refuses, the start still ends as its outcome
-/// says, with the controller's stop unproven.
+/// THE STAGE'S DEVICE STOPS AS THE FUNCTION DOES: a device that the role's
+/// stage attached beside the port, as a volume owner's controller, is held
+/// to the same rule by the stage's own stop, which alone proves it. A
+/// start that returned shows that stop in its release ([`unstopped`]). An
+/// unwind returns no release, so the runner asks the stage's stop itself,
+/// once, ahead of the function's stop, as a release orders them: a proof,
+/// or the answer of a stage that holds no device, lets the unwind resume,
+/// and a refusal or a stop that itself unwinds proves nothing. Both stops
+/// are asked before either holds, so a held process has stopped what it
+/// could. Where the stage's device is unstopped, the calling thread parks
+/// with [`HELD_UNSTOPPED`] as its notice. A stage that attaches a device
+/// therefore keeps its driver in reach of its stop on every exit of the
+/// body, and refuses its stop where it holds none.
 ///
 /// # Panics
 ///
 /// Where the claim refuses, ahead of every stage, with the claim's refusal.
-/// Behind the reading above: where a stage refused the start, with the
+/// Behind the two readings above: where a stage refused the start, with the
 /// start's error and the release's outcome; where the release held, with
 /// the held release; and where the bring-up unwound, with that unwind's
 /// own payload.
@@ -770,19 +804,27 @@ where
             supervisor,
             platform,
             &mut budget,
-            caller,
+            &mut *caller,
             body,
         )
     }));
-    let unstopped = match &ended {
+    let (function, device) = match &ended {
         Ok(Ended { body, release }) => {
             let probed = body.as_ref().err().is_none_or(probed);
-            in_reach(probed, release, || Stages::<P>::stop_function(stages))
+            let function = in_reach(probed, release, || Stages::<P>::stop_function(stages));
+            (function, unstopped(release))
         }
-        Err(_) => Stages::<P>::stop_function(stages).is_err(),
+        Err(_) => {
+            let stopped = catch_unwind(AssertUnwindSafe(|| caller.stop()));
+            let device = !stopped.is_ok_and(|stop| stop.is_ok());
+            (Stages::<P>::stop_function(stages).is_err(), device)
+        }
     };
-    if unstopped {
+    if function {
         hold(HELD_IN_REACH);
+    }
+    if device {
+        hold(HELD_UNSTOPPED);
     }
     let Ended { body, release } = ended.unwrap_or_else(|panic| resume_unwind(panic));
     let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));
