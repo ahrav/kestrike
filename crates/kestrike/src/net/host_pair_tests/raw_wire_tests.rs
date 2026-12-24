@@ -3035,7 +3035,8 @@ fn a_raw_wire_teardown_accepts_payload_refusals_up_to_the_exhausted_count_and_no
 /// its port ahead of the readiness line, so no ask meets an end without one; the pinger checks its samples path,
 /// admits its inputs and draws its word ahead of the bring-up, creates the samples file under its second name
 /// behind the port's start, hands its run the read of its port, writes its run's refusal ahead of the body's
-/// end, and gives the file its final name behind the verdict, as its last step.
+/// end, writes its last line only inside the closure it hands the verdict, and gives the file its final name
+/// behind the verdict, as its last step.
 #[test]
 fn each_hardware_case_keeps_the_order_of_its_body() {
     let text = include_str!("raw_wire.rs");
@@ -3102,7 +3103,7 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "sync_all()",
             "the raw wire case ends: {reason}",
             "(port, rule)",
-            "observe: raw-wire samples written",
+            "let last = || observe(format_args!(\"observe: raw-wire samples written\"));",
             "verdict(written, resets, told, last)",
             "concluded(ended, &second, samples)",
         ],
