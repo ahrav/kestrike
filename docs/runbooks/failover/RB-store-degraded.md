@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -306,6 +306,11 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   ahead of this step's first stop shows no run for the rollback to return, and the rollback does not start the
   unit even where a stop of this step ended a run that started behind the record. On a detected entry there is
   none: the name points at the table after the event, and the unit stays stopped.
+  The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk. Where that file
+  has not run in the zone, by the three readings of the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares),
+  take that entry ahead of the start: a unit whose start the entry holds gets no start from the rollback, and
+  the rollback's record names it among the units it left as they were, with the entry's record.
   A run that this rollback starts prints `status_schema=<n>` ahead of the status line of the first tick whose
   sealed status it published, so the journal shows at that line that the run opened the table and published a
   sealed status.

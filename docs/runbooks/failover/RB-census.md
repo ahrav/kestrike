@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -313,6 +313,11 @@
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
+  The restart starts the file that the unit's `ExecStart=` names as it stands on disk. Where that file has not
+  run in the zone, by the three readings of the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares),
+  take that entry ahead of the edit; where the entry holds the start, stop before the edit, resume the deploy
+  dispatch from the stop that this step set, and escalate to `{escalation_owner}` with the entry's record.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
   does). On a document with no `Unobserved` row, `census` less the shard rows that print a `target` is the number

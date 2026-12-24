@@ -746,6 +746,12 @@
 - **Retry or reconcile:** at most one start per repair, and no repair and no start without the Action's read of
   step R1's evidence immediately ahead of it: where a record of step R1 holds the unit at that read, or the read
   does not show that none does, start nothing and repair nothing.
+  Each start that this step issues, the start of a stopped unit and the one further start behind a failed run
+  among them, starts the file that the unit's `ExecStart=` names as it stands on disk. Where that file has not
+  run in the zone, by the three readings of the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares),
+  take that entry ahead of the start; where the entry holds the start, start nothing and escalate to
+  `{escalation_owner}` with its record.
 - **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as
   found put back (`{config}`), the previous content at a higher version (the directory file) or the owner as
   found (the status key file). A mode that granted the group or others a permission of a key file is never put

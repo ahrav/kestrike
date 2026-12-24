@@ -759,6 +759,17 @@ empty `InvocationID`, where an enabled unit, and a unit that ended
 `failed`, keep all three of their last run. The runbooks read those
 values of a stopped unit, so enable the unit on each host that runs it.
 
+That `enable --now` is the first start of a reconciler executable in the
+zone. Ahead of it, read the schema the file seals with `schema` and make
+the check of [The sealed status's schema](#the-sealed-statuss-schema),
+which the status reader entry of
+[RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+holds as a step: a zone's first start has no running service, so the check
+is not waived and the start waits for the evaluator's reader. The same
+entry stands ahead of each later start of a file that has not run in the
+zone, the first start behind an upgrade or a rollback of the executable
+among them.
+
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
 writes with `ReadWritePaths=`, which leaves the directory's owner and mode
