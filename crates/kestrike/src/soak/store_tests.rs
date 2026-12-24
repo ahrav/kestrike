@@ -5284,7 +5284,7 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
 
 /// A format 3 slot's digest binds its 116 body bytes to its index, so each exchanged body is sealed at its new
 /// index and the file still decodes.
-fn first_marks_exchanged(file: &[u8]) -> Vec<u8> {
+pub(in crate::soak) fn first_marks_exchanged(file: &[u8]) -> Vec<u8> {
     let mut out = file.to_vec();
     for (index, from) in [(0u32, 1), (1, 0)] {
         let body = &file[128 * (1 + from)..][..116];
