@@ -1080,6 +1080,8 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
     assert_eq!(lengths(nested.repeat(4), &way).unwrap(), [selected; 4]);
     assert!(5 * selected < limit);
     over_limit(lengths(nested.repeat(5), &way), &root);
+    let longer = format!("{}mod outer {{{outer} }}\n", nested.repeat(3));
+    over_limit(lengths(longer, &way), &root);
 }
 
 #[test]

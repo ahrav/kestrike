@@ -14,6 +14,8 @@ use super::lane::{
     lane_values, no_scope, unweighed,
 };
 use crate::control_text::placed_root;
+#[cfg(target_os = "linux")]
+use crate::control_text::roots_tests::{opens, watched};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 use crate::process::{Overlong, spawned};
@@ -662,14 +664,30 @@ fn the_sibling_file_of_a_last_scope_is_opened_by_the_build_that_compiles_the_sco
     let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();
     let lib = source.join("lib.rs");
     let root = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
+    #[cfg(target_os = "linux")]
+    let queue = |module: &str| watched(&source.join(format!("{module}_part.rs")));
+    #[cfg(target_os = "linux")]
+    let mut queues = [queue("wide"), queue("narrow")];
     for (arch, built) in [(Arch::X86_64, "wide"), (Arch::Aarch64, "narrow")] {
         let left_out = if built == "wide" { "narrow" } else { "wide" };
         assert_eq!(root.lane_compiles(left_out, arch, true), Ok(false));
         assert_eq!(root.lane_witness(left_out, arch), Ok(None));
+        #[cfg(target_os = "linux")]
+        assert_eq!(queues.each_mut().map(opens), [0, 0], "{left_out}");
         let fault = root.lane_compiles(built, arch, true).unwrap_err();
         assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
         let reason = fault.reason().to_str().unwrap();
         assert!(reason.contains(&format!("{built}_part.rs")), "{reason}");
+        #[cfg(target_os = "linux")]
+        {
+            let [wide, narrow] = queues.each_mut().map(opens);
+            let (opened, closed) = if built == "wide" {
+                (wide, narrow)
+            } else {
+                (narrow, wide)
+            };
+            assert!(opened >= 1 && closed == 0, "{built}: {wide} {narrow}");
+        }
     }
 }
 
