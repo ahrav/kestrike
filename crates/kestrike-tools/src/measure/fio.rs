@@ -1029,7 +1029,7 @@ fn stripped<'o>(expected: &[Job], output: &'o [u8]) -> &'o [u8] {
     output.strip_prefix(notices.as_bytes()).unwrap_or(output)
 }
 
-fn syncing(job: &Job) -> bool {
+fn holds_fsync(job: &Job) -> bool {
     job.options.iter().any(|(key, _)| *key == "fsync")
 }
 
@@ -1162,7 +1162,7 @@ fn judged(
         let (sync, path) = side(&job.name, "sync")?;
         let (latency, at) = child(sync, "lat_ns", &path)?;
         let synced = integer(sync, "total_ios", &path)? + integer(latency, "N", &at)?;
-        if !syncing(job) && synced != 0 {
+        if !holds_fsync(job) && synced != 0 {
             return Err(Refusal::Idle(job.name.clone()));
         }
     }
@@ -1249,7 +1249,7 @@ fn judged(
         let percent = seconds * 10_000_000;
         let mut grace = longest(driven(job))? + percent;
         let mut counted = None;
-        if syncing(job) {
+        if holds_fsync(job) {
             let (sync, path) = side(&job.name, "sync")?;
             let syncs = integer(sync, "total_ios", &path)?;
             let pass_syncs = match whole_passes {
