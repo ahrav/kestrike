@@ -581,15 +581,16 @@ static void answered(struct line *reply, int passed, int fact, const struct line
 
 /*
  * The tally of the step `concurrent-gets`, which its threads share under
- * `lock`: the step's words, the count of the gets that returned their object's
+ * `tallying`, a lock that stands for the process's life outside what a step
+ * resets: the step's words, the count of the gets that returned their object's
  * exact bytes, and each distinct reading in byte order with the gets that gave
  * it. A reading with no digest is one of 17 for each object of the fill set,
  * and every other holds 64 digits, so a tally of more than READINGS readings
  * fits no frame and is kept as `over`.
  */
 #define READINGS 128
+static pthread_mutex_t tallying = PTHREAD_MUTEX_INITIALIZER;
 static struct tally {
-	pthread_mutex_t lock;
 	kestrike_handle_token handle;
 	uint64_t deadline_us;
 	uint32_t seed, threads, gets, exact, readings;
@@ -629,7 +630,7 @@ static void *worked(void *given)
 			break;
 		settled(tally.handle, object, 0, tally.deadline_us, &ended);
 		stated(object, &ended, 1, fact);
-		pthread_mutex_lock(&tally.lock);
+		pthread_mutex_lock(&tallying);
 		tally.exact += (uint32_t)ended.exact;
 		while (at < tally.readings && strcmp(tally.reading[at].fact, fact) < 0)
 			at++;
@@ -644,7 +645,7 @@ static void *worked(void *given)
 			tally.reading[at].count = 1;
 			tally.readings++;
 		}
-		pthread_mutex_unlock(&tally.lock);
+		pthread_mutex_unlock(&tallying);
 	}
 	return NULL;
 }
@@ -675,7 +676,6 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 	uint32_t at;
 
 	memset(&tally, 0, sizeof tally);
-	pthread_mutex_init(&tally.lock, NULL);
 	tally.handle = handle;
 	tally.deadline_us = deadline_us;
 	tally.seed = (uint32_t)value[SEED];
