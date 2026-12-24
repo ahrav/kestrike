@@ -647,6 +647,8 @@ pub(crate) fn identifies(
 /// `adopted` owns the descriptor an open returned as `result`, once
 /// [`returned`] admits it as a descriptor number: the returned `File`
 /// closes it on drop. A failed open and a result of 0 own nothing.
+/// `EBADF` from `F_GETFD` identifies a closed descriptor. `adopted` closes
+/// the descriptor when `F_GETFD` returns `-1` with an `errno` other than `EBADF`.
 /// [`returned`] reads a negative `result` against the calling thread's `errno`, so the caller passes `result` to `adopted` before any other call sets `errno`.
 ///
 /// # Safety
@@ -662,6 +664,13 @@ pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<Fil
     let flags = unsafe { raw(libc::SYS_fcntl, words) };
     if flags < 0 {
         let error = failed("fcntl", flags);
+        if error.raw_os_error() != Some(libc::EBADF) {
+            // SAFETY: `close` takes the number by value. The caller's
+            // contract makes `number` the descriptor the open returned, and
+            // a probe error other than `EBADF` leaves the descriptor's
+            // status unknown.
+            let _closed = unsafe { raw(libc::SYS_close, [Word::from(number), 0, 0, 0, 0, 0]) };
+        }
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("`{call}` returned {number}, which names no open descriptor: {error}"),

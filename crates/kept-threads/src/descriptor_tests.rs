@@ -2871,6 +2871,72 @@ fn an_open_answered_with_a_held_number_is_refused_and_that_number_closed() {
 }
 
 #[test]
+fn an_open_whose_descriptor_probe_is_refused_leaves_no_descriptor_at_its_number() {
+    let id = "child::tests::descriptor::an_open_whose_descriptor_probe_is_refused_leaves_no_descriptor_at_its_number";
+    run(id, DEADLINE, || {
+        let root = proc();
+        let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
+        let reserved = read
+            .try_clone()
+            .expect("premise: the case duplicates the pipe");
+        let taken = reserved.as_raw_fd();
+        let query = [
+            Arg::Low {
+                index: 0,
+                word: taken.cast_unsigned(),
+            },
+            Arg::Low {
+                index: 1,
+                word: libc::F_GETFD.cast_unsigned(),
+            },
+        ];
+        let filter = reporting(&[(libc::SYS_fcntl, &query)]);
+        let forged = Arc::new(Mutex::new(None::<libc::seccomp_notif_resp>));
+        let forges = Arc::clone(&forged);
+        let attended = attending_after(id, filter, move |_| {
+            let mut forged = forges.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(forged.take().unwrap_or_else(continued))
+        });
+        drop(reserved);
+        assert_eq!(
+            free_number(),
+            Some(taken),
+            "premise: the next open takes the number the case reserved"
+        );
+        let probed = |answer: Option<libc::seccomp_notif_resp>| {
+            *forged.lock().unwrap_or_else(PoisonError::into_inner) = answer;
+            let held = opened(&root, c"thread-self/status");
+            let number = held.as_ref().map(AsRawFd::as_raw_fd);
+            (number.map_err(io::Error::kind), closed(taken))
+        };
+        let refused = (Err(io::ErrorKind::InvalidData), true);
+        let rows = [
+            (
+                "answered below the error range",
+                probed(Some(value(BELOW_ERRORS))),
+                refused,
+            ),
+            (
+                "failed with `EIO`",
+                probed(Some(failure(libc::EIO))),
+                refused,
+            ),
+            ("answered by the kernel", probed(None), (Ok(taken), false)),
+        ];
+        assert_eq!(attended.ended(), Ok(()));
+        let wrong: Vec<_> = rows
+            .iter()
+            .filter(|(_, given, wanted)| given != wanted)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "by the rows (the `F_GETFD` probe of the opened number {taken}, given, wanted), each \
+             the open's result beside whether the number is closed behind it: {wrong:#?}"
+        );
+    });
+}
+
+#[test]
 fn an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing() {
     let id = "child::tests::descriptor::an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing";
     run(id, DEADLINE, || {
