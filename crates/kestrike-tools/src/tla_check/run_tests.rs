@@ -1239,7 +1239,12 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
             marked,
             "the signal was recorded ahead of the stand-in's mark"
         );
-        assert!(returned.saturating_duration_since(recorded) < RETURNED);
+        // A return ahead of the record is no answer to the signal and fails the bound as well.
+        let span = returned.checked_duration_since(recorded);
+        assert!(
+            span.is_some_and(|span| span < RETURNED),
+            "the run returned {span:?} behind the record"
+        );
         assert!(
             matches!(result, Err(RunFailure::Interrupted(found)) if found == signal),
             "{result:?}"

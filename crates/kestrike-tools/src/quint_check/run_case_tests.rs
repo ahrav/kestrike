@@ -808,7 +808,14 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
         marked,
         "the signal was recorded ahead of the stand-in's mark"
     );
-    assert!(returned.saturating_duration_since(recorded) < Duration::from_secs(600));
+    // The record can stand ahead of the return of the stand-in's start, which beside other cases
+    // can take minutes, so the bound outlasts such a start. A return ahead of the record is no
+    // answer to the signal and fails the bound as well.
+    let span = returned.checked_duration_since(recorded);
+    assert!(
+        span.is_some_and(|span| span < Duration::from_secs(600)),
+        "the run returned {span:?} behind the record"
+    );
     assert_eq!(ran.end, End::Stopped(143));
     assert_eq!(ran.lines, "RUN  progress\n");
     let directory = ran.output.0.join("progress");
