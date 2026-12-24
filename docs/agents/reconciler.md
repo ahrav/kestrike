@@ -1872,7 +1872,7 @@ adds one keeps it above what a run takes:
   inside a refresh and up to four lookup threads while lookups are in
   flight, so at most nineteen. Under a bound of 1 each start exits 1 with
   `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
-  `stage: Connect, kind: WouldBlock`; the unit starts it again each time.
+  `stage: Connect, step: lookup, kind: WouldBlock`; the unit starts it again each time.
   Under a bound of 3 to 6 the run goes on, and a listing whose client has
   no helper thread stays out of `complete=`. The runs measured printed no
   line for it: their build preceded the tick's line for a failed read
@@ -2005,8 +2005,8 @@ then fails with no request sent. So:
   connection behind a renewal that answers the new address goes there.
 
 The connections to the store and to EC2 are TLS, and the run accepts a
-certificate only where one of its trust anchors signs it and it names
-the endpoint. A request that
+certificate only where the chain that the server sends leads from it to
+one of the run's trust anchors, and it names the endpoint. A request that
 takes a kept address makes the same check, since the kept answer
 supplies the address alone. Where the network path answers for the
 endpoint with a certificate of a private authority, as a proxy that
@@ -2032,8 +2032,9 @@ What a failure of the name service or of the path reads as:
     `InvalidData`: the peer answered with something other than TLS, or
     presented a certificate the run refuses for another cause than its
     issuer. `UnexpectedEof`: the peer closed the connection.
-  - `unknown-issuer`: the TLS handshake ended at a certificate that no
-    trust anchor of the build signs. Its `kind` reads `InvalidData`.
+  - `unknown-issuer`: the TLS handshake ended at a certificate whose
+    chain, as the server sent it, leads to no trust anchor of the build.
+    Its `kind` reads `InvalidData`.
 
   A line with `stage: Connect` and no `step` names no part of the setup:
   the call ended before its lookup, or at a setup error that carries no
@@ -2055,13 +2056,16 @@ What a failure of the name service or of the path reads as:
 
 Two reads on the reconciler's host tell these apart from a store that
 fails. Make each a few times, since one answer in many can be the slow
-one, with the shell variable `region` set to the configured `region`:
+one, with the shell variable `region` set to the configured `region`.
+The block is one command: where `region` is unset, the shell prints
+`region: parameter null or not set` and runs neither read.
 
 ```sh
-endpoint="dynamodb.${region:?}.amazonaws.com"
-time getent ahosts "$endpoint"
-openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
-  </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
+endpoint="dynamodb.${region:?}.amazonaws.com" && {
+  time getent ahosts "$endpoint"
+  openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
+    </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
+}
 ```
 
 The first asks the host's name service through the C library, as the
