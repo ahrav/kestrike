@@ -361,10 +361,9 @@ its store reads times one read's time, and the seal and publish of its
 status: at 7 ms a read, 1,000 shards take 21.007 s of store reads, more
 than two tick periods at the default `tick_us`. The figure assumes one
 read at a time and a read that takes 7 ms. This tree holds no measurement
-of a deployed store. A zone's own journal gives an upper reading of its
-mean read time, for a tick whose `complete.store` reads true: the overrun
-line's duration, which also holds the directory read, both listings and the
-seal, divided by that tick's count of store reads.
+of a deployed store. A zone's own journal gives its mean read time on the
+loop's clock for a tick that ran over: the overrun line's store time
+divided by its count of reads, `<s>` by `<k>` below.
 
 The run prints four lines on standard error about a tick's timing. Each
 stands apart from the `status_schema=<n>` line, which a run prints once, on
@@ -373,7 +372,15 @@ standard output, ahead of its first status line.
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: the tick ran over.
   Its `status.json` reads `overran` true and `ended_us - observed_us` reads
   `<d>`. The tick's listings and store reads count as they stand: an
-  overrun voids no evidence.
+  overrun voids no evidence. The line ends with the time of each source's
+  reads on the loop's clock,
+  `: instances <i> us, volumes <v> us, store <s> us in <k> reads`. A
+  read's time runs from the run's clock reading ahead of it to the reading
+  behind it, so `<i>` holds the reads of the directory file and of the
+  hosts' reports, which stand between the tick's start and the instance
+  listing, and `<s>` sums the tick's `<k>` store reads, answered or
+  failed. The three hold the tick's reads and leave out its seal, so `<d>`
+  is their sum or more. No decision of the loop reads them.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`:
   the publish of the tick's status files and the print of its lines, which
   follow the reading `ended_us`, took `<p>`. That time counts as the tick's
@@ -533,21 +540,32 @@ Two readings wait on a tick that leaves a shard unread:
   unread, and `volume-lost` fires on that status too: the row's guard on
   `zones.flags.store` holds only a status that counts no lost volume. A
   volume whose last judgement read lost stays counted through a tick whose
-  volume listing failed, and through the first complete listing behind it
-  where the volume still shows state `error` and reads impaired or has no
-  health, so `volume-lost` keeps one firing across a run of failed
-  listings and the one complete listing behind it for a volume that stays
-  in state `error`. A tick whose directory file the loop refuses reads no
-  shard and no listing: its status counts none lost beside
-  `zones.flags.store` false, which the row's guard skips, and the first
+  volume listing failed, and through each complete listing that shows the
+  volume in state `error` while it reads impaired or has no health: the
+  listing behind a failed one, a listing outside the listing gap and a
+  late listing each start the volume's error run anew
+  ([A tick that runs over](#a-tick-that-runs-over)). So `volume-lost`
+  keeps one firing for a volume that stays in state `error`, across
+  failed listings, across a loop that stood still between two ticks or
+  inside one, and across a tick that read neither the volume's shard nor
+  the volume listing. A tick whose directory file the loop refuses reads
+  no shard and no listing: its status counts none lost beside
+  `zones.flags.store` false, which the row's guard skips, and each
   complete listing behind the refusal counts the kept volume lost while
-  it shows state `error`. The carry covers that one listing: at the
-  default `loss_ticks` of 2 the loop's own judgement reads lost again on
-  the next one, and with a higher `loss_ticks` the row can fire again for
-  the same volume. A failed
-  listing or a refused directory file right behind that complete listing
-  finds no kept volume and counts none lost, so the row can fire again
-  for the same volume. A loss that begins while the directory file stands
+  it shows state `error`. The count alone is carried. The loop's
+  judgement and its plan read the listings as before: on a tick that
+  carries the count the shard reads `VolumeImpaired`, and no replacement
+  starts on a carried count. A loss that begins while every tick starts
+  the error run anew, as under a standstill behind each tick, is judged
+  lost by no tick and raises no page: the shard reads `VolumeImpaired`
+  on each tick, and `shard-blocked` is the sign. A loss that begins while
+  its shard is unread is counted by no status until a tick reads the
+  shard. Behind ticks that read neither the store nor the volume listing
+  the page comes one tick behind the first complete tick, where the error
+  run begins. While the store alone fails the listings carry the error
+  run on, and the page comes on the first tick that reads the shard;
+  `store-unread` is the sign until then, from the sixth such status. A
+  loss that begins while the directory file stands
   refused pages only once the file is admitted again, on the
   `loss_ticks`-th complete listing in a row behind it. The tickets
   `sources-unread`, `instances-unread` and `volumes-unread` each need six
@@ -1476,8 +1494,8 @@ a firing already stood. The columns read this way:
 | `.part.events.alarms.fence` | rises by at least 1 | 1 | - | - | - | `fence-overdue` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no shard | RB-retirement step F1: find the attachment that stops the fence |
 | `.part.events.alarms.foreign` | rises by at least 1 | 1 | - | - | - | `fence-foreign` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no shard | RB-retirement step F1: find the attachment that stops the fence |
 | `.part.events.attaches.failed` | rises by at least 1 | 1 | - | - | - | `attach-failed` (ticket) | the count since the run began. One document shows no rise: see **rises by** | none: the count names no shard, volume or host | RB-attach-slots step 1, whose deviation holds this row: the read that binds the refused request's target is marked TBD - BLOCKS EXECUTION |
-| `.part.events.refused.schema` | rises by at least 1 | 1 | - | - | - | `report-schema` (ticket) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host | decision table of RB-route-deploy: read the count and the gate, then record an observation during a wave that changes the report schema; outside such a wave, name the producer first, and follow the runbook's escalation while it is marked TBD - BLOCKS EXECUTION |
-| `.part.events.refused.tag` | rises by at least 1 | 1 | - | - | - | `report-forged` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host | decision table of RB-route-telemetry: record the count with the tick, then RB-control-plane step F1 (compare the keys) |
+| `.part.events.refused.schema` | rises by at least 1 | 1 | - | - | - | `report-schema` (ticket) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Schema { found: <s> })`, until its closing line for that host | decision table of RB-route-deploy: read the count and the gate, then record an observation during a wave that changes the report schema; outside such a wave, name the host from the journal's line first, and follow the runbook's escalation for the return of a host outside the format set, which is marked TBD - BLOCKS EXECUTION |
+| `.part.events.refused.tag` | rises by at least 1 | 1 | - | - | - | `report-forged` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Tag)`, until its closing line for that host | decision table of RB-route-telemetry: record the count with the tick, then RB-control-plane step F1 (compare the keys), which reads the host from the journal |
 | `.part.flags.instances` | is one of [false] | 6 | - | - | - | `instances-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `complete=<sources>` | the zone's instance listing | decision table of RB-route-control-plane: read complete.instances and verdicts, then RB-control-plane step 1 |
 | `.part.flags.store` | is one of [false] | 6 | - | - | `.part.flags.reports` false; `.part.flags.instances` false; `.part.flags.volumes` false | `sources-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `complete=<sources>` | the zone; `.directory_version` is null on a refused directory file, and `.shards[] \| select(.source == "Directory" or .source == "Succession") \| {shard, source, error}` shows the refusal where the run admitted a directory before; a row with source `Store` shows a failed store read | decision table of RB-route-control-plane: read complete and the rows with source Directory or Succession, then RB-control-plane step 1 |
 | `.part.flags.volumes` | is one of [false] | 6 | - | - | - | `volumes-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `complete=<sources>` | the zone's volume listing | decision table of RB-route-control-plane: read complete.volumes, then RB-control-plane step 1 |
@@ -1547,6 +1565,58 @@ and a failed listing as `Unlisted`, with or without the line. `status.json`
 carries the store's fault in the `error` of each row that reads
 `Unavailable`, where the tick's failed store reads returned one fault
 ([Status output](#status-output)); the sealed status carries no fault.
+
+## Refused reports
+
+The loop asks its report source for each zone host's latest report, by
+host, and checks the bytes it gets under the report key the directory
+holds for that host. Behind a tick's status line the run names on standard
+error each host whose refusal began, changed or ended on that tick:
+
+```text
+kestrike-reconciler: tick 7: report of host 12: refused (Tag), not verified under the report key the directory holds for that host; the loop keeps the last report it accepted from the host
+kestrike-reconciler: tick 9: report of host 12: this tick's read of it refused none
+```
+
+- The first line prints on the tick that first refuses a host's report,
+  and again on a tick that refuses it under another name, as
+  `Schema { found: 6 }` behind `Tag`. A refusal that stands prints once,
+  also where the host seals a new report for every tick. The names are
+  those of `ReportError` in `crates/kestrike/src/failover/report.rs`:
+  `Length`, `Magic`, `Schema { found: <n> }`, `Writer`, `Tag`, `Flag`,
+  `Field` and `Duplicate`.
+- The second line prints on the first tick whose read of that host's
+  report the source answered and the loop did not refuse: the loop
+  accepted a report, read the last report it accepted once more, or the
+  source held none. A read that the source left unanswered and a tick
+  that read no directory print neither line and leave the refusal as it
+  stands, so the second line closes what the first opened.
+- The host is the one the loop asked the source for. `Length`, `Magic`,
+  `Schema`, `Writer` and `Tag` refuse the bytes at or ahead of the tag's
+  check, and the line reads `not verified`: such bytes show nothing of who
+  sealed them, so the line names the directory's host whose read returned
+  them and no sender. `Flag`, `Field` and `Duplicate` refuse bytes whose
+  tag verified under that host's key, and the line reads `verified`.
+- `Duplicate` is a report the loop cannot order behind the ones it
+  accepted from the host: its sequence stands at or below the highest the
+  loop accepted from its boot, as a source that serves an earlier report
+  again gives, or it comes from a boot the loop does not keep and was
+  sealed at or before the earliest seal time of the four boots it keeps
+  (`BOOTS`). A host whose wall clock stepped back behind its kept boots
+  seals such reports from its next boot on, until its clock passes that
+  time. A read that returns the last accepted report once more is no
+  refusal. No count of the status holds a `Duplicate`,
+  `zones.events.refused` counts every other name, so this line is its
+  record.
+- The run holds one refusal for each host of the zone that the directory
+  it last admitted lists. A host that a later directory lists no longer
+  leaves that set with no line; no directory the loop admits drops a
+  listed host (`Directory::succeeds`).
+
+The service's own report source answers `Unreachable` for every host, so
+the service prints neither line until a report source reaches it. A line
+that standard error refuses ends nothing, as the lines of
+[Failed reads](#failed-reads).
 
 ## Verdict output
 

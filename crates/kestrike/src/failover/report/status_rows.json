@@ -56,14 +56,14 @@
   {
     "id": "report-forged",
     "earlier_ticks": null,
-    "names": "none: the document prints the count and no host",
-    "first_act": "decision table of RB-route-telemetry: record the count with the tick, then RB-control-plane step F1 (compare the keys)"
+    "names": "none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Tag)`, until its closing line for that host",
+    "first_act": "decision table of RB-route-telemetry: record the count with the tick, then RB-control-plane step F1 (compare the keys), which reads the host from the journal"
   },
   {
     "id": "report-schema",
     "earlier_ticks": null,
-    "names": "none: the document prints the count and no host",
-    "first_act": "decision table of RB-route-deploy: read the count and the gate, then record an observation during a wave that changes the report schema; outside such a wave, name the producer first, and follow the runbook's escalation while it is marked TBD - BLOCKS EXECUTION"
+    "names": "none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Schema { found: <s> })`, until its closing line for that host",
+    "first_act": "decision table of RB-route-deploy: read the count and the gate, then record an observation during a wave that changes the report schema; outside such a wave, name the host from the journal's line first, and follow the runbook's escalation for the return of a host outside the format set, which is marked TBD - BLOCKS EXECUTION"
   },
   {
     "id": "stale-serving",

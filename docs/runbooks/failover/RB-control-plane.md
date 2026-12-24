@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -14,7 +14,7 @@
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. `status.json` prints those two fields as `part.hosts.silent` and `part.events.refused.tag` ([reading the reconciler status](README.md#reading-the-reconciler-status)); or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
-| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
+| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_store}` for an overrun whose store reads took the tick's time ([a late status](#a-late-status)); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
 | Entry points | `enumeration-unlisted`, `status-absent`, `status-late` (ticket, this slug); the control-plane guide's rows `sources-unread`, `instances-unread` and `volumes-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
@@ -1046,7 +1046,13 @@
     and holds no `watermark`, or the repair would put another `watermark` file in place: keep the unit stopped and
     follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file). Restoring a `watermark`
     file is that step's act, with its two approvals, and no part of this step. Never run `init` over a directory
-    that ran before.
+    that ran before. A line that names the file `watermark` and goes on, behind a colon,
+    `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written`
+    is none of the three: the line rests on the file's first 64 bytes, shows no damage, and the build that
+    wrote the file reads it. It licenses no step W1 and no restore
+    ([a lost watermark file](RB-store-degraded.md#a-lost-watermark-file)): keep the unit stopped, leave the
+    `watermark` and each kept staging entry in place, and escalate to `{escalation_owner}` with the line, for
+    a start of the build that wrote the file, which reads it or names its damage.
   - Any other exit status, or a death by a signal (`systemctl status kestrike-reconciler` reads `code=killed`
     or `code=dumped`; a Rust panic exits 101): record the status and the journal's last lines
     (`journalctl -u kestrike-reconciler -n 50`). The unit restarts by itself after 75 s; when it is stopped,
@@ -1145,9 +1151,14 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 `status_schema=<n>` line, which a run prints once ahead of its first status line.
 
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
-  own length. Its evidence stands, and the loop's dwells and error runs go on across it. The line shows the
-  tick's length and no cause: slow reads and many reads print it, and a tick that stood still prints it beside
-  the line on no progress.
+  own length. Its evidence stands, and the loop's dwells and error runs go on across it. The line ends with
+  the time of each source's reads on the loop's clock,
+  `: instances <i> us, volumes <v> us, store <s> us in <k> reads`
+  ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)): `<i>` holds the instance
+  listing with the reads of the directory file and of the hosts' reports ahead of it, `<v>` the volume
+  listing, and `<s>` the tick's `<k>` store reads. It shows which source took the tick's time and no cause
+  of it; a line that ends at `(<t> us)` is an earlier build's and names no source. A tick that stood still
+  prints the overrun line beside the line on no progress.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`: a slow publish. The
   publish of the tick's status files and the print of its lines took `<p>` behind the tick's reads, and the
   status came late by that time, whatever the reads took. The tick's evidence stands, and the dwells and error
@@ -1175,18 +1186,25 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
 
 - The unit is not active: step 1 routes it. `status-absent` fires 40 s behind this row for the same silence.
 - The unit is active and its last lines of the four are overrun lines: the zone's ticks run long. Record each
-  line's `<d>`, and the document's `ended_us - observed_us`, `overran`, `complete` and count of shard rows.
-  On a document whose `complete.store` reads true and whose rows hold no `Unobserved` state, `<d>` divided by
-  the tick's count of store reads is an upper reading of the mean store read's time, since `<d>` holds the two
-  listings as well. Count one read for the census, one for each shard whose row reads `Initial` and three for
-  each other shard: 1,000 shards with records make 3,001 reads, and 1,000 new shards 1,001
-  ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives the added reads, which this
-  count leaves out, so the tick made at least as many).
+  line whole, and the document's `ended_us - observed_us`, `overran`, `complete` and count of shard rows.
   A document that admitted no directory goes by step 1's Deviation. `complete.store` false, or a `store-unread`
   ticket beside this one: the store fails reads, [RB-store-degraded](RB-store-degraded.md) step 1.
   `complete.instances` or `complete.volumes` false: step 2. `complete.store`, `complete.instances` and
   `complete.volumes` true, whatever `complete.reports` reads, which is false while the directory lists a host in
-  the zone: the reads answer; escalate the measured overrun to `{escalation_owner}` with the readings. The row
+  the zone: the reads answer, and the line's end says which of them took the time.
+  Where `<i>` or `<v>` is the greatest of the three, a zone listing answered slowly. Make the CLI listing of
+  the same action, as step 2's Action runs it, `describe-instance-status` for `<i>` and the two volume
+  listings for `<v>`: where it is slow or fails as well, with no denial or throttle of the read profile,
+  escalate to `{escalation_provider}`, and in every other case to `{escalation_owner}`, each with the lines
+  and the CLI listing's time, as step 2's item on `failed at Exchange` goes.
+  Where `<s>` is the greatest, the store's reads took the time, and `<s>` divided by `<k>` is the mean time
+  of one store read of that tick. Escalate to `{escalation_store}` with the lines and that mean, as
+  [RB-store-degraded](RB-store-degraded.md) step 1 sends a fault of the store that its list does not name,
+  and tell `{escalation_owner}`. `<k>` is the tick's own count: one read for the census, one for each shard
+  whose row reads `Initial` and three for each other shard, so 3,001 for 1,000 shards with records, and the
+  added reads of [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) on top.
+  A line that names no source, an earlier build's: escalate the measured overrun to `{escalation_owner}`
+  with the readings. The row
   fires again on each status while the ticks stay longer than its window: add the repeats to that escalation.
   `status-absent` beside these lines of an active unit: compare each `<d>` with that row's 60 s. A `<d>` above
   it explains the row; a shorter one leaves step 1's reads of the seal and the delivery to do.
@@ -1201,7 +1219,11 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
 - The unit is active and the journal holds a gap line or a line on no progress: the host or the process stood
   still, between two ticks under a gap line alone and inside the tick that printed the line on no progress.
   Record the lines and escalate to `{escalation_owner}`. A volume in state `error` and an instance's dwell count
-  again from the tick that printed the gap line.
+  again from the tick that printed the gap line. The status keeps a volume that it counted lost through that
+  tick while the listing shows the volume in state `error`, so `volume-lost` keeps its firing, and the shard
+  reads `VolumeImpaired` on the tick behind the standstill. A loss that begins while every tick stands still
+  past the bound is judged by no tick and pages nobody: `shard-blocked` is its sign. A restart of the
+  service still pages again for a volume that stays lost ([What the code does](#what-the-code-does)).
 - The unit is active, prints a status line each tick period and none of the four lines: the status does not
   reach the evaluator, step 1's Deviation on a fresh `status.json` beside a row that still fires.
 
@@ -1239,10 +1261,18 @@ directory and the host disagree on, after a key change on one side, or a report 
 
 - **Effect:** READ-ONLY
 - **Precondition:** `zones.events.refused.tag` rose.
-- **Target proof:** the host whose report was refused: `TBD - BLOCKS EXECUTION`. No output names the host of a
-  refused report: the status carries only the count, which `status.json` prints as
-  `part.events.refused.tag`, and the service prints one status line per tick and
-  no line for a refused report (`serve` in `crates/kestrike-reconciler/src/run.rs`).
+- **Target proof:** the host whose report was refused, read from the unit's journal
+  (`journalctl -u kestrike-reconciler --since '{since}'`): the line
+  `tick <n>: report of host <h>: refused (Tag), not verified under the report key the directory holds for that host; ...`,
+  which the run prints on the tick that first refuses that host's report
+  ([the reconciler guide](../../agents/reconciler.md#refused-reports); the loop is `run` in `crates/kestrike-reconciler/src/run.rs`).
+  `<h>` is the host of the directory whose report the loop asked its source for: bytes refused for their tag
+  show nothing of who sealed them, so the line names the host whose key failed and no sender. The refusal
+  stands for that host until the run prints `tick <n>: report of host <h>: this tick's read of it refused none`;
+  a host with a refusal line and no such line behind it in the same run is the target. The status carries
+  only the count, which `status.json` prints as `part.events.refused.tag`, and no host. Where the journal
+  of the run holds no refusal line, as behind a rotation or under a build that prints none, the target is
+  not shown: escalate to `{escalation_owner}` with the alarm record.
 - **Action:** first read the unit's state and journal as step 1's Action does, ahead of any read of
   `status.json` in this step and in step F2: where that Action allows no read of `status.json`, as behind an
   exit 2 or 4 of the unit's last run with no status line of a later run, make none,
@@ -1256,8 +1286,8 @@ directory and the host disagree on, after a key change on one side, or a report 
 - **Deviation:** the keys agree: treat the report as forged; escalate to `{escalation_security}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the directory versions and the alarm record of `report-forged`; the journal holds no line for a
-  refused report.
+- **Evidence:** the directory versions, the alarm record of `report-forged`, and the journal's refusal line
+  for the host with the closing line where the run printed one.
 
 ### Step F2: Correct the directory key
 
