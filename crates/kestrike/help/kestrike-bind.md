@@ -479,14 +479,13 @@ routes, for one route read and the route commands behind it, and then
 reads the routes that owner wrote. So the route commands of two owners
 released at once write over no route the other's wrote, while each
 release runs to its end: a release that is killed while it writes its
-routes frees the lock, as does one whose `ip` passes its bound and
-outlives the kill, and the `ip` it started can still write behind
-another owner's read. A release that cannot take that lock, as where the
-device lock directory no longer passes its checks, fails at its
-`network` step behind its addresses and before its route read, with the
-mappings file kept, and its line names
-`the route-step lock in <directory>` ahead of the error. What it can
-still write over, or fail on: a route
+routes frees the lock, as does one that gives up an `ip` it could not
+reap, and the `ip` it started can still write behind another owner's
+read. A release that cannot take that lock, as where the device lock
+directory no longer passes its checks, fails at its `network` step
+behind its addresses and before its route read, with the mappings file
+kept, and its line names `the route-step lock in <directory>` ahead of
+the error. What it can still write over, or fail on: a route
 gained between that read and a route's command; a route that stood
 through the read while the kernel's listing left it out, as the listing
 of a route table that changes while it is listed can; and the route of a
