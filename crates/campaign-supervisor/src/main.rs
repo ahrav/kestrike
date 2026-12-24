@@ -71,7 +71,12 @@ fn main() -> ExitCode {
     let exit = match campaign_supervisor::output::failure() {
         Some(line) => {
             warn(line);
-            if recorded { exit } else { exit.unwritten() }
+            if recorded {
+                exit
+            } else {
+                campaign_supervisor::output::block_output_signal_through_the_exit_flush();
+                exit.unwritten()
+            }
         }
         None => exit,
     };
@@ -97,13 +102,13 @@ fn admission_probe(args: &[OsString]) -> Sim {
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn sim(args: &[OsString]) -> (Sim, bool) {
-    use launcher::{Command, launcher_args, say};
+    use launcher::{Command, launcher_args};
     match launcher_args(args) {
         Some(Command::Archive { output, cargo }) => (launcher::archive(&output, &cargo), false),
         Some(Command::Launch(input, options)) => {
             let ended = campaign_supervisor::sim::sim(&input, &options);
             match &ended.artifact {
-                Some(artifact) => say(&serde_json::json!({
+                Some(artifact) => campaign_supervisor::output::launch_line(serde_json::json!({
                     "artifact": artifact.to_str(),
                     "class": ended.class.name(),
                     "capabilities": ended.capabilities,

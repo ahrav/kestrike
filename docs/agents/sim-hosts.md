@@ -2247,9 +2247,12 @@ keys its workers failed under, so one read shows each run that ended
 since the last read and is among the 16 a root keeps: a key whose
 `rerun` is set there is new in that run, and a run that reads
 `"record": "absent"` below the newest was killed or ended ahead of its
-record. Where the oldest entry's `run` is above the last read's `next`,
-the runs numbered from that `next` up to that entry are no longer kept
-and went unread. For a merge
+record. A run in flight at a read is numbered one below that read's
+`next`. Where the oldest entry's `run` is at or above the last read's
+`next`, the run that was in flight at that read is no longer kept and
+its ending went unread. Where the oldest entry's `run` is above that
+`next`, the runs numbered from that `next` up to that entry went unread
+as well. For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending
