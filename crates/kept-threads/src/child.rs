@@ -15,6 +15,12 @@
 //! credited one. A signal that ends the parent without unwinding skips this
 //! cleanup, and the child can outlive the parent.
 //!
+//! Cleanup attempts `SIGKILL` if the supervisor is unsettled.
+//! If the supervisor remains unsettled after the `SIGKILL` attempt, cleanup polls for the child's exit until a deadline of [`GRACE`], which it checks between waits.
+//! After a refused `SIGKILL` and a poll that leaves the child unreaped, the handoff to `UNREAPED` makes one more nonblocking reap attempt.
+//! Cleanup moves a child that it leaves unreaped to `UNREAPED`, and
+//! [`ExactChild::finish`] returns [`Outcome::Unreaped`] for that child.
+//!
 //! A start creates its child through a [`Launch`], which takes the child's
 //! process descriptor from the word that `clone3` writes at the child's
 //! creation, so the descriptor names that child whatever its process ID
@@ -48,8 +54,9 @@
 //! that owns the descriptor of a child that
 //! executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
-//! unreaped children where the kernel refuses the kill or where no exit
-//! record comes inside [`GRACE`] behind the kill. If the launch
+//! unreaped children where the kernel refuses the kill or where the
+//! post-kill polling loop checks its [`GRACE`] deadline between waits and
+//! finds it expired before an exit record arrives. If the launch
 //! fails, `start` returns its error. If the first wait for the child
 //! fails, `start` waits for it once more at the handoff to that list,
 //! keeps the child there where that wait returns `Ok(None)` or an error
@@ -98,6 +105,7 @@
 //! dropped before its end, is kept in a list of this module, which joins
 //! it at a later such handle's keeping once its thread has finished.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -168,6 +176,9 @@ static READERS: Kept<()> = Kept::new();
 /// child's exit record exists.
 pub const GRACE: Duration = Duration::from_secs(5);
 
+/// [`UNREAPED`] holds each [`Launched`] that a failed launch, a failed wait
+/// or a cleanup left unreaped, with the process descriptor it owns.
+///
 /// At startup, each supervisor tries to reap exited children from
 /// [`UNREAPED`].
 ///
@@ -178,6 +189,9 @@ static UNREAPED: Mutex<Vec<Launched>> = Mutex::new(Vec::new());
 
 /// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`]. It
 /// calls `Launched::released` outside the [`UNREAPED`] lock.
+/// Each call makes one nonblocking reap attempt per child taken from [`UNREAPED`] and one for the child in `kept`, if present.
+/// [`UNREAPED`] keeps a child that still runs, a traced child at a stop, and a child whose attempt fails with an error other than
+/// `ECHILD`, so a later call repeats the attempt.
 fn reap_unreaped(kept: Option<Launched>) -> bool {
     let mut held = std::mem::take(&mut *UNREAPED.lock().unwrap_or_else(PoisonError::into_inner));
     held.retain_mut(|launched| !launched.released());
@@ -367,7 +381,7 @@ pub struct ExactChild {
     started: Option<Launched>,
     pid: u32,
     /// True once a wait for the child returned its status or failed, a
-    /// signal to the child failed with `ESRCH`, or a cleanup moved the
+    /// signal to the child failed with `ESRCH` and `released` returned `true`, or a cleanup moved the
     /// child to [`UNREAPED`]. The supervisor signals the
     /// child through its process descriptor only while `settled` is false.
     settled: bool,
@@ -378,7 +392,8 @@ pub struct ExactChild {
 
 impl ExactChild {
     /// Starts the current test executable on test `id` alone, with the
-    /// marker naming it and `env` added to the child's command.
+    /// marker naming it and `env` added to the child's command. The selected
+    /// ID takes precedence over a marker entry in `env`.
     ///
     /// # Errors
     ///
@@ -388,7 +403,7 @@ impl ExactChild {
     ///   more at the handoff, and [`UNREAPED`] keeps the child where that
     ///   wait returns `Ok(None)` or an error other than `ECHILD`; a later
     ///   start reaps a kept child once a wait returns its exit record.
-    pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
+    pub fn spawn(id: &str, env: &[(&str, &OsStr)]) -> io::Result<Self> {
         Self::spawn_through(Launch::spawn, id, env)
     }
 
@@ -399,7 +414,7 @@ impl ExactChild {
     ///
     /// As [`Self::spawn`], with `start`'s error for a child that fails to
     /// spawn.
-    pub fn spawn_through(start: Start, id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
+    pub fn spawn_through(start: Start, id: &str, env: &[(&str, &OsStr)]) -> io::Result<Self> {
         let mut launch = Launch::of(std::env::current_exe()?);
         launch.args(["--exact", id, "--test-threads=1", "--nocapture"]);
         Self::start(start, launch, id, env)
@@ -418,7 +433,7 @@ impl ExactChild {
         program: &str,
         leading: &[&str],
         id: &str,
-        env: &[(&str, &str)],
+        env: &[(&str, &OsStr)],
     ) -> io::Result<Self> {
         let mut launch = Launch::of(program);
         launch.args(leading);
@@ -433,11 +448,16 @@ impl ExactChild {
         Self::start(start, launch, id, env)
     }
 
-    fn start(start: Start, mut launch: Launch, id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
-        launch.env(MARKER, id);
+    fn start(
+        start: Start,
+        mut launch: Launch,
+        id: &str,
+        env: &[(&str, &OsStr)],
+    ) -> io::Result<Self> {
         for (key, value) in env {
             launch.env(key, value);
         }
+        launch.env(MARKER, id);
         reap_unreaped(None);
         let mut launched = start(&mut launch)?;
         let pid = launched.id();
@@ -515,10 +535,11 @@ impl ExactChild {
     /// The supervisor attempts to kill and reap a child still running at the
     /// deadline. Where its waits behind the `SIGKILL`, accepted or refused,
     /// end at [`GRACE`] or fail with the child unreaped, `finish`
-    /// returns [`Outcome::Unreaped`] after draining both pipes. If `paused`
+    /// returns [`Outcome::Unreaped`]. If `paused`
     /// fails before `deadline`, the supervisor immediately attempts
     /// `SIGKILL`.
     /// If the clock read for [`GRACE`] fails after the `SIGKILL` attempt, `reaped_within` returns the result of one `released` call.
+    /// For [`Outcome::Unreaped`], `finish` mutes both pipes with a budget of 64 KiB of lines per pipe.
     ///
     /// # Panics
     ///
@@ -628,6 +649,8 @@ impl ExactChild {
     /// returned an error other than `ECHILD`, `paused` returned false, or
     /// a clock read failed,
     /// and the child moved to [`UNREAPED`].
+    /// If a refused kill leaves `self.settled` false and `reaped_within(GRACE)` returns `false`, `reap_unreaped` makes one nonblocking reap attempt for the child in `self.started`, if present.
+    /// For that child, `kill_and_reap` returns the result of `Launched::released`.
     fn kill_and_reap(&mut self) -> bool {
         if self.settled {
             return true;
@@ -649,6 +672,8 @@ impl ExactChild {
         !reap_unreaped(self.started.take())
     }
 
+    /// `signal` settles the supervisor when the kill fails with `ESRCH` and
+    /// `released` confirms that a wait reaped the child or found it released.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
         let gone = sent
@@ -693,6 +718,7 @@ impl Lines {
         Self::queued(mpsc::channel().1)
     }
 
+    /// The caller retains responsibility for feeding `lines`.
     fn queued(lines: Receiver<String>) -> Self {
         Self {
             lines,
@@ -794,6 +820,9 @@ impl Lines {
                 Ok(line) => drained.push(line),
                 Err(RecvTimeoutError::Timeout) => return (drained, true),
                 Err(RecvTimeoutError::Disconnected) => {
+                    // The reader thread's closure owns the channel's `Sender`, so
+                    // `Disconnected` means `state.read` has finished and the closure has dropped `send`, so
+                    // the join waits for the thread's exit alone.
                     if let Some(reader) = self.reader.take() {
                         forget_payload(reader.join());
                     }

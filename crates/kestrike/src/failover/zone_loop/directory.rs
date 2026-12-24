@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use subtle::ConstantTimeEq;
 
 use crate::failover::arbiter::Partition;
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::detect::beat::BeatKey;
 use crate::failover::detect::probe::ProbeKey;
 use crate::failover::planned::RequestKey;
@@ -556,6 +556,15 @@ impl<P> Directory<P> {
         self.hosts
             .iter()
             .filter(|entry| entry.placement.zone == self.zone)
+    }
+
+    /// Peers include retired hosts and follow ascending host order within the directory's zone.
+    pub fn peers(&self) -> Vec<Peer> {
+        let peer = |entry: &HostEntry| Peer {
+            host: entry.host,
+            instance: entry.instance,
+        };
+        self.zone_hosts().map(peer).collect()
     }
 
     /// The most hosts of the directory's zone, retired hosts left out, that share one placement partition.
