@@ -17,11 +17,14 @@
 //! - ONE-SUPERVISOR: [`Record::open`] takes an exclusive lock on the record's file and holds it for the
 //!   record's life, so a second supervisor of the same state directory is refused there, ahead of its first
 //!   child, and the record has one writer.
-//! - LINES-WHOLE: each line goes to the record in one write to a file opened for appending, with its line
+//! - LINES-WHOLE: each line goes to the record in one write at the end its one writer seeks to, with its line
 //!   feed. Behind a write that took a part of a line, the next one opens with a line feed, so the part
 //!   stands on a line of its own.
 //! - OPEN-WHOLE: the open file is replaced through the record writer's staged rename
-//!   (`Mappings::write_private`), so a reader finds the earlier line or the new one, whole.
+//!   (`Mappings::write_private_in`), so a reader finds the earlier line or the new one, whole.
+//! - HELD-STATE: [`Record::open`] holds the state directory by a descriptor: the record's file, the open
+//!   file and its staging name resolve in it, whatever its path names by then, and the record's file is
+//!   opened as each record of a held directory is, pinned and regular (`HeldDirectory::regular_placed`).
 //! - ONE-SPELLING: [`LABELS`] is the one table of the exit labels' words. The record's `label=`, the word a
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
@@ -30,13 +33,13 @@
 //! starter read of a running supervisor, and nothing of it is read back into a start. It grows by its lines
 //! until a reset of the state directory empties it.
 
-use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Ended;
@@ -79,9 +82,10 @@ pub enum Waited {
 /// The supervisor's record and the open file of one state directory (ONE-SUPERVISOR).
 #[derive(Debug)]
 pub(super) struct Record {
-    /// The record's file, open for appending, with the supervisor's lock on it.
+    /// The record's file, open for writing, with the supervisor's lock on it.
     file: File,
-    state: PathBuf,
+    /// The state directory, held by its descriptor (HELD-STATE).
+    state: HeldDirectory,
     volume: VolumeId,
     /// Whether the last write took a part of its line (LINES-WHOLE).
     torn: bool,
@@ -89,33 +93,30 @@ pub(super) struct Record {
 
 impl Record {
     /// The record of `state` for the supervisor of `volume`: the record's file, created where it is absent,
-    /// under an exclusive lock that this value holds for its life.
+    /// under an exclusive lock that this value holds for its life (HELD-STATE).
     ///
     /// # Errors
     ///
-    /// The error of the open, which follows no link at the record's name; `InvalidInput` for an entry there
-    /// that is no regular file; and `WouldBlock` where another process holds the lock, a supervisor of the
-    /// same state directory.
+    /// The error of the directory's open and of the create, other than for an entry that stands; each
+    /// refusal of `HeldDirectory::regular_placed`, as for a link, a directory or a FIFO at the record's
+    /// name; and `WouldBlock` where another process holds the lock, a supervisor of the same directory.
     pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(state.join(RECORD_NAME))?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the supervisor's record is no regular file",
-            ));
+        let state = HeldDirectory::open(state)?;
+        let name = OsStr::new(RECORD_NAME);
+        // The record is made only where none stands, by a create that fails where an entry stands by then.
+        let create = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        match state.entry(name, create, 0o600) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
         }
+        let file = state.regular_placed(name, true)?;
         file.try_lock().map_err(|refused| match refused {
             std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
             std::fs::TryLockError::Error(error) => error,
         })?;
         Ok(Self {
             file,
-            state: state.to_owned(),
+            state,
             volume,
             torn: false,
         })
@@ -127,7 +128,7 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// The error of the write, or `WriteZero` for a write that took a part of the line.
+    /// The error of the seek or of the write, or `WriteZero` for a write that took a part of the line.
     fn append(
         &mut self,
         kind: &str,
@@ -149,6 +150,7 @@ impl Record {
             byte => *byte,
         }));
         line.push(b'\n');
+        self.file.seek(SeekFrom::End(0))?;
         let written = self.file.write(&line);
         self.torn = !matches!(written, Ok(taken) if taken == line.len());
         match written {
@@ -227,16 +229,16 @@ impl Record {
     ///
     /// The error of that removal, other than for a name that links nothing, and of the record write.
     pub(super) fn opened(&mut self, line: &[u8]) -> io::Result<()> {
-        let path = self.state.join(OPEN_NAME);
-        let mut staging = path.clone().into_os_string();
+        let name = OsStr::new(OPEN_NAME);
+        let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
-        match std::fs::remove_file(&staging) {
+        match self.state.unlink(&staging) {
             Ok(()) => {}
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
         let mut whole = line.to_vec();
         whole.push(b'\n');
-        Mappings::write_private(&path, &whole).map(drop)
+        Mappings::write_private_in(&self.state, name, &whole)
     }
 }
