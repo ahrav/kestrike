@@ -801,7 +801,10 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
 - the load confirmed each failure it counts. It judges every unit and block by its first read. It then issues once
   more, whole, each read that the judgment rests on: the window of a failed slot unit, and for a suffix the read of
   its first hole, of a block that verifies under the other block-write encoding, of each block that a failed record
-  check read, and of each block behind a tail up to the suffix's recorded end. It compares the two reads of every
+  check read, and of each block behind a tail up to the suffix's recorded end. A suffix that another session's
+  suffix follows in the shard record is read below its certified end alone, at this start and at every later one:
+  its stop takes no second read, and a block at or above that end holds no start, whether it reads whole, fails a
+  check or cannot be read. A block below that end holds as every other block does. It compares the two reads of every
   unit and block in them, one that passed its checks among them: a block byte for byte, and a unit by the result of
   its checks and a crc32c over all its bytes, which two different images share with odds of one in 2^32. Where all
   agree, the judgment stands. A unit or block whose two reads differ, or whose second read failed or came back
@@ -810,7 +813,14 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   refusal of the guard and a withheld entry rest on images that passed their checks, and no second read confirms
   them. The same wrong bytes on both reads pass the comparison:
   a first hole at or above the certified end that fails alike twice reads as the tail where no later block shows it
-  as damage, and a REPLACE or an eviction in it is lost;
+  as damage, and a REPLACE or an eviction in it is lost. Behind a suffix read below its certified end alone, the
+  records at or above that end stay out at every later start of a build with this rule, an acknowledged fill,
+  REPLACE or eviction among them; a replaced key can answer its earlier publication, and an acknowledged INVALIDATE
+  stays held by its coverage page, the one holder of it there. The load's `WarmReport` counts such a suffix in
+  `suffix_closed`, apart from `suffix_tails`; the host report's `entries.retention` and the recovery line carry
+  `suffix_tails` and no count of closed suffixes. A load near the unit capacity can refuse `Units` and open cold
+  behind the fallback where the REMOVE of a covered entry stands at or above such an end
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load));
 - the tenure's authority neither withdrew nor closed;
 - the device's identity stands: the volume the sequence checked on `ebs`, and on single reach a committed label
   that the valid roots carry;
@@ -972,7 +982,9 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
 
 - A unit of the named slot holds: unit 0, which carries the counts, and each data unit.
 - A suffix block below its suffix's certified end holds. So does a block that a block of its suffix behind it
-  follows with its identity and crc checks passed.
+  follows with its identity and crc checks passed. Both stand for the blocks a start reads: of a suffix that a
+  later suffix of another session follows in the record's ancestry, a start reads the blocks below the certified
+  end and no other.
 - A block of the record's last suffix holds where its read failed: the suffix's first hole and each block behind
   it. There a block that the tenure wrote and the store has not certified and a block that the tenure left
   unwritten read alike. A delta block names no later block, and the shard record holds a suffix's `start`,
@@ -980,11 +992,14 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   hold acknowledged records. A first hole that a completed read returned and that failed its identity or crc
   check is a block the tenure left unwritten or a block that landed and was damaged later, and behind a block
   that landed the tenure may have written the blocks that follow, so a block behind such a hole holds as well.
-- A block of a suffix that a later suffix follows in the record's ancestry holds as well. The later suffix's tenure
-  certified the earlier suffix to the first hole that its own load read, and a block that load read as a failed
-  check on two reads alike can be the last block the earlier tenure wrote, with acknowledged records. No store
-  record says that the block held none, so no load opens warm past it. The start that reads the block applies its
-  records and opens warm.
+- A block of a suffix that a later suffix of another session follows in the record's ancestry holds only below
+  that suffix's certified end. The later suffix's tenure certified the earlier suffix to the first hole that its
+  own load read, ahead of its own reservation, and that end closes the earlier suffix: a start reads it below the
+  end alone, its commands end there, and a block at or above the end takes no read, holds no start and counts in
+  neither `suffix_unread` nor `suffix_missed`. Such a block can be the last block the earlier tenure wrote, with
+  acknowledged records, and no start applies them, also once the block reads whole. The end stands in the shard
+  record the start loads under: a write raises it to the record's cut at most once the later suffix follows. This
+  holds for the starts of a build with this rule; [RB-rollback](RB-rollback.md) states the order of the builds.
 
 The cost of the hold is the shard's warmth and its service together, for the length of a restart where the cause
 was one read. `entries.retention` counts the units and blocks in `unread_units` and `suffix_unread`, and no report
@@ -1188,7 +1203,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   block was read has the class `Limit` and no earlier refusal ended the load, and `Saved` otherwise. So a suffix
   whose first failed block is of the other encoding reads `Limit`, a block of this build's encoding whose first
   failed record is an insert past this build's load limits reads `Limit` as well, and a block whose checksum fails
-  reads `Saved`. A block at or above the certified end that passes every identity and checksum
+  reads `Saved`. A block at or above the certified end that the start reads and that passes every identity and checksum
   check of the other encoding, the sealed sector identities among them, ends the warm load
   `Unloadable(OtherEncoding)` before any install (row `attach-other-encoding`). The attach takes the first
   refusal that applies, in the corruption table's order: the slot's verdict, `Unreadable`, `OtherEncoding`,
@@ -1216,7 +1231,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   unmet or the clear does not commit, the record keeps the checkpoint, and each next incarnation loads warm and
   refuses the same way. A checkpoint of unit 0 alone whose unit 0 was read in full and failed its header or chunk
   check loads warm only where its suffix refuses nothing, since unit 0 holds counts alone and that damage loses no
-  entry (rows `unit-header` and `unit-chunk`); beside a suffix block of the other encoding at or above the
+  entry (rows `unit-header` and `unit-chunk`); beside a suffix block of the other encoding that the start reads at or above the
   certified end the load ends `Unloadable(OtherEncoding)`, and a suffix's other refusals stand as well. A unit 0
   that went unread refuses `Unloadable(Unreadable)` (row `unit-unread`), and a unit 0 that passes its checks and
   contradicts the named unit count or its own counts refuses `Unloadable(StaleWrite)` (rows `unit-count` and
@@ -1415,7 +1430,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   unit, which an empty capture writes, loses no entry to a unit that was read in full and failed its header or
   chunk check. What the load then does follows its suffix, in the stage's order (`stage_warm` in
   `storage/volume/warm.rs`): a suffix block that went unread, or a suffix longer than the region, refuses
-  `Unloadable(Unreadable)`; a suffix block of the other encoding at or above a certified end refuses
+  `Unloadable(Unreadable)`; a suffix block of the other encoding that the start reads at or above a certified end refuses
   `Unloadable(OtherEncoding)`; a missing block below a certified end, or other damaged suffix history, refuses
   `Unloadable(StaleWrite)`; an entry the suffix withheld refuses `Unloadable(Unrestorable)`; the bring-up holds
   in each. Where the suffix refuses nothing the load goes on to the stage's later checks, and each can still end
