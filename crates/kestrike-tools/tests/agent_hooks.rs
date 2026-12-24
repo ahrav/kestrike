@@ -16,6 +16,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_os = "linux")]
 use crate::locale_support::turkish;
 use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
@@ -347,6 +348,7 @@ fn full_scan_rejects_marker() {
     assert_eq!(done.code, Some(1), "{done}");
 }
 
+#[cfg(target_os = "linux")]
 fn turkish_scan(case: &str, mode: &[&str]) -> Option<Run> {
     let repo = Repo::new(case);
     let locale = turkish(&repo.path)?;
@@ -357,6 +359,7 @@ fn turkish_scan(case: &str, mode: &[&str]) -> Option<Run> {
     Some(run(&mut scan))
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_staged_scan_rejects_the_marker_in_capitals_under_a_turkish_locale() {
     let Some(done) = turkish_scan("turkish-staged", &["--staged"]) else {
@@ -366,6 +369,7 @@ fn the_staged_scan_rejects_the_marker_in_capitals_under_a_turkish_locale() {
     assert!(done.stderr.contains("a.rs:1:"), "{done}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_full_scan_rejects_the_marker_in_capitals_under_a_turkish_locale() {
     let Some(done) = turkish_scan("turkish-full", &[]) else {

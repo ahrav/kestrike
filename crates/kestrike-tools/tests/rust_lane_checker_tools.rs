@@ -496,9 +496,7 @@ fn a_tlc_install_under_an_inherited_xtrace_writes_its_token_to_no_evidence_file(
             assert!(logs.iter().any(|found| found == log), "{name}: {logs:?}");
         }
         for log in logs {
-            let path = evidence.join(&log);
-            assert!(kind(&path).is_file(), "{name}: {log} is no regular file");
-            let text = fs::read(&path).unwrap_or_else(|error| panic!("{log}: {error}"));
+            let text = lane.bytes(&evidence.join(&log));
             let text = String::from_utf8_lossy(&text);
             assert!(
                 !text.contains(TOKEN),

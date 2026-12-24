@@ -2132,16 +2132,21 @@ fn late_child() -> bool {
         WALK,
     );
     let stands = state(child).is_some_and(|state| state != b'Z');
-    if next == Some(0) {
-        // SAFETY: `kill` takes the ID of the case's own child and a signal number by value.
-        unsafe { libc::kill(id(child), libc::SIGKILL) };
-    }
-    let resumed = (next.is_some() || tool.halted()) && tool.resumed();
     assert!(
-        ended && runs && resumed,
+        ended && runs,
         "premise: the member {member} ends and its child {child} runs behind the listing: \
-         ended {ended}, runs {runs}, resumed {resumed}"
+         ended {ended}, runs {runs}"
     );
+    assert!(
+        next.is_some(),
+        "the pass reads the child's group or the tool sends the group's SIGKILL inside the \
+         walk's bound: {}",
+        case.logged()
+    );
+    if next == Some(0) {
+        return false;
+    }
+    assert!(tool.resumed(), "premise: the tool's first thread resumes");
     let line = hold.line_within(REAP + PROMPT);
     let gone = finished(child);
     let log = case.logged();
@@ -2150,11 +2155,7 @@ fn late_child() -> bool {
     hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(0), "{log}");
-    assert!(
-        next.is_some(),
-        "premise: the pass reads the child's group or the tool sends the group's SIGKILL: {log}"
-    );
-    next == Some(1) && stands
+    stands
 }
 
 #[test]

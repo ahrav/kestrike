@@ -231,7 +231,7 @@ fn summarized(lane: &Lane, words: &[&str]) -> String {
     cleared(&summary);
     let step = lane_run(lane, top(), words, &[], Duration::from_secs(120));
     assert_eq!(step.code, Some(0), "{words:?}: {step:?}");
-    read_file(&summary)
+    lane.read("summary.md")
 }
 
 /// The planted evidence represents a credited run that precedes the invocation under test.
