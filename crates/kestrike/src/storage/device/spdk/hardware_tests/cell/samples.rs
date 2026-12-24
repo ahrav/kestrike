@@ -1,4 +1,4 @@
-//! The writer emits one header line, then an opening line, rows, and a closing line for each phase. The file limit counts line feeds; [`LINE_LIMIT`] applies to the bytes before each line feed.
+//! The writer starts the file with one header line. [`Samples::begin`] writes a phase's opening line. [`Samples::rows`] writes staged rows and leaves the phase open. [`Samples::end`] or [`Samples::end_compared`] writes the closing line. If the run cuts an open phase, the file ends with that phase's opening line and any rows already written, and [`Samples::whole`] returns `false`.
 
 use std::fmt::Write as _;
 
@@ -69,6 +69,7 @@ fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
         (None, ..) | (Some("load" | "refill"), Op::Get, _) => false,
         (_, Op::Get, Hit | Miss | Refused | Error | Mismatched) => true,
         (_, Op::Fill, Acked | Refused | Error) => true,
+        (Some("steady" | "restart"), Op::Invalidate | Op::Replace, Acked | Refused | Error) => true,
         _ => false,
     }
 }

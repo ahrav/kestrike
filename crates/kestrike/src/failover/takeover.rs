@@ -42,6 +42,7 @@
 //! [`Takeover::nominated`] builds the sequence from the witness this standby's detector minted when it revalidated
 //! a published nomination, while the witness names this shard and `now` lies before its expiry, and
 //! [`Takeover::next`] names the one step after a refusal: this host's same-host restart or nothing.
+//! [`Takeover::at_mark`] builds the sequence for a target whose owner the takeover fence has marked.
 //!
 //! Invariants:
 //!
@@ -388,11 +389,7 @@ impl<'a> Takeover<'a> {
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {
-                recovery: matches!(
-                    error,
-                    StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
-                )
-                .then_some(own_target),
+                recovery: error.may_commit().then_some(own_target),
                 check: Check::TakeOver(error),
             })?;
         let session = Session::activate(taken)

@@ -1,8 +1,7 @@
 # Review policy
 
 Review for correctness, security, performance, simplicity, and coherence, in
-that order. Prefer the smallest change that preserves the contract, not the
-fewest lines.
+that order. Prefer the smallest change that preserves the contract.
 Stay read-only. Review the diff; read callers, contracts, and tests to verify impact.
 Do not turn a PR review into a repository-wide redesign. A review request does
 not authorize fixes, commits, pushes, or tracker changes.
@@ -13,10 +12,10 @@ not authorize fixes, commits, pushes, or tracker changes.
   in full. A gate reviewer also reads its selected skill's whole `SKILL.md` and
   the references that cover the changed mechanism.
 - State the base and head you reviewed, the inputs you loaded, and any input
-  that was missing, truncated, or partly read. A partial input gives a partial
-  review; report it as one.
-- Verify each finding against the code at that head. State missing evidence
-  instead of inventing certainty.
+  that was missing, truncated, or partly read.
+- Report each in-scope defect, minor ones too, as `confirmed` or as `unsettled`
+  with the missing evidence; an unsettled one is a suggestion. Cite the
+  `path:line` you read for a claim about code outside the diff.
 - Do not claim an unrun, skipped, blocked, or timed-out check passed. Separate
   application from infrastructure failures and report verification gaps.
 
@@ -145,7 +144,7 @@ it newly reaches it.
 
 A review covers the whole diff. A follow-up that can identify the commits since
 the last complete review covers them as the change, the open findings, and
-otherwise only blockers. No findings is a valid result. Keep the summary short.
+otherwise only blockers. No findings is a valid result.
 
 A finding closes by a fix commit on the head, a test that shows the claim
 false, or a reply citing code, or upstream source at its pinned revision, that

@@ -147,10 +147,10 @@ impl Kind {
     /// step's `Reconciler` call: `Reserve` and `Release` read the census, the shard record and the volume record and
     /// write the census; `RecordAttach` reads the census for its slot, reads the volume record, the shard record and
     /// the page to find the owner ready, reads all three again to record the attach, writes the volume record and
-    /// checks the tenure once more; `Attach` reads the shard record, the census and the volume record before its
+    /// the shard record before a final page read; `Attach` reads the shard record, the census and the volume record before its
     /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the census and
-    /// the serving tenure, and writes the shard record; `End` reads the shard record, reads and writes the volume
-    /// record and reads the shard record again; `Detach` reads the volume record for its witness; `ReleaseAttach`
+    /// the serving tenure, and writes the shard record; `End` reads and writes the shard record and the volume
+    /// record; `Detach` reads the volume record for its witness; `ReleaseAttach`
     /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
     /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, 21 rounds in a
     /// fleet run (`reconcile::zone_config`): a `ReleaseAttach` step sends none of its row on a tick where it waits
@@ -159,10 +159,10 @@ impl Kind {
         // In order: census, shard record, volume record, receipt, page 0.
         Some(match self {
             Self::Reserve | Self::Release => [(1, 1), (1, 0), (1, 0), (0, 0), (0, 0)],
-            Self::RecordAttach => [(1, 0), (3, 0), (2, 1), (0, 0), (3, 0)],
+            Self::RecordAttach => [(1, 0), (2, 1), (2, 1), (0, 0), (3, 0)],
             Self::Attach => [(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::Designate => [(2, 0), (1, 1), (2, 0), (0, 0), (1, 0)],
-            Self::End => [(0, 0), (2, 0), (1, 1), (0, 0), (0, 0)],
+            Self::End => [(0, 0), (1, 1), (1, 1), (0, 0), (0, 0)],
             Self::Detach => [(0, 0), (0, 0), (1, 0), (0, 0), (0, 0)],
             Self::ReleaseAttach => [(0, 0), (0, 0), (2, 1), (0, 0), (0, 0)],
             Self::Replace => return None,
@@ -171,12 +171,12 @@ impl Kind {
 
     /// [`Tick::allowed`] uses this row, in the order of [`Kind::footprint`], for an `End`, `Detach` or
     /// `ReleaseAttach` whose host is the surveyed shard record's owner. Each step first reads the shard record and
-    /// the volume record for its witness (`Reconciler::deposition`). The `End` then reads the shard record, reads and
-    /// writes the volume record and reads the shard record again (`Reconciler::end_deposed`). The `ReleaseAttach`
+    /// the volume record for its witness (`Reconciler::deposition`). The `End` then runs
+    /// `Reconciler::end_deposed`. The `ReleaseAttach`
     /// then reads the shard record and reads and writes the volume record (`Reconciler::mark_deposed`).
     fn fence_footprint(self) -> Option<[(u64, u64); 5]> {
         Some(match self {
-            Self::End => [(0, 0), (3, 0), (2, 1), (0, 0), (0, 0)],
+            Self::End => [(0, 0), (2, 1), (2, 1), (0, 0), (0, 0)],
             Self::Detach => [(0, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::ReleaseAttach => [(0, 0), (2, 0), (2, 1), (0, 0), (0, 0)],
             _ => return None,

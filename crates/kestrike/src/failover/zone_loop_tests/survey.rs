@@ -75,6 +75,9 @@ pub(super) struct Scene {
     /// The loop time of a host's last report advance; a host absent from the map stamps its advance in the survey
     /// that plans.
     advanced: BTreeMap<u64, Option<u64>>,
+    /// The loop time of a host's last answered report read ahead of that advance; a host absent from the map
+    /// answered in the survey that plans.
+    preceded: BTreeMap<u64, Option<u64>>,
     shards: Vec<ShardRecords>,
     census: Census,
     volumes: Vec<ListedVolume>,
@@ -229,6 +232,7 @@ impl Scene {
             verdicts: numbers.clone().map(|n| (n, HostEvidence::Live)).collect(),
             reports: numbers.map(|n| (n, plenty(n))).collect(),
             advanced: BTreeMap::new(),
+            preceded: BTreeMap::new(),
             listing,
             shards,
             census: Census::empty(ZONE),
@@ -259,7 +263,8 @@ impl Scene {
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
                 advanced_us: (self.advanced.get(&entry.host.get()).copied())
                     .unwrap_or(Some(u64::MAX)),
-                preceded_us: Some(u64::MAX),
+                preceded_us: (self.preceded.get(&entry.host.get()).copied())
+                    .unwrap_or(Some(u64::MAX)),
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
                 held_us: 0,
@@ -284,6 +289,7 @@ impl Scene {
                 directory,
                 hosts,
                 volumes: Ok(self.volumes.clone()),
+                sighted: Vec::new(),
                 census: Ok(self.census.clone()),
                 shards,
                 unnamed: Some(0),
@@ -330,6 +336,9 @@ fn plan_holding(
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -373,6 +382,9 @@ fn plan_at(
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -408,6 +420,9 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -437,6 +452,9 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -724,6 +742,9 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         unissued: &BTreeMap::new(),
         debts,
         moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(&observation, &context)
 }
@@ -1316,6 +1337,9 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             unissued: &BTreeMap::new(),
             debts: &Debts::default(),
             moving: &Moves::NONE,
+            lapsed: &BTreeSet::new(),
+            kept: &BTreeSet::new(),
+            stalled: &BTreeSet::new(),
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -2236,6 +2260,9 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -2923,6 +2950,9 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             unissued: &BTreeMap::new(),
             debts: &Debts::default(),
             moving: &Moves::NONE,
+            lapsed: &BTreeSet::new(),
+            kept: &BTreeSet::new(),
+            stalled: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -4392,6 +4422,9 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
             unissued: &BTreeMap::new(),
             debts: &Debts::default(),
             moving: &Moves::NONE,
+            lapsed: &BTreeSet::new(),
+            kept: &BTreeSet::new(),
+            stalled: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -4631,6 +4664,32 @@ fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_infli
     assert_eq!(state_of(&plan, 1), unconfirmed);
 }
 
+/// `exposure` carries the clocks of the loop's earlier surveys into this plan, and each census slot of the scene
+/// counts as a unit the last survey held.
+fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan {
+    let context = Context {
+        bounds,
+        now_us: START + 10 * S,
+        tick: 2,
+        warming: false,
+        starts: &BTreeMap::new(),
+        exposure,
+        stuck: &BTreeSet::new(),
+        overdue: &BTreeSet::new(),
+        silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
+        units: &counted(&scene.observation()),
+        withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
+        moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
+    };
+    plan(&scene.observation(), &context)
+}
+
 #[test]
 fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_opened_on_an_earlier_survey()
  {
@@ -4643,38 +4702,73 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
     exposure.observe(shard(2), false, START);
     let unowned = exposure.clone();
     exposure.own(shard(1), Target::of(&scene.shards[0].record), START);
-    let planned = |scene: &Scene, exposure: &Exposure| {
-        let context = Context {
-            bounds: &bounds,
-            now_us: START + 10 * S,
-            tick: 2,
-            warming: false,
-            starts: &BTreeMap::new(),
-            exposure,
-            stuck: &BTreeSet::new(),
-            overdue: &BTreeSet::new(),
-            silent: &BTreeSet::new(),
-            silenced: &BTreeSet::new(),
-            units: &counted(&scene.observation()),
-            withheld: &BTreeSet::new(),
-            unissued: &BTreeMap::new(),
-            debts: &Debts::default(),
-            moving: &Moves::NONE,
-        };
-        plan(&scene.observation(), &context)
-    };
     let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
     scene.advanced.insert(12, Some(START));
-    let opening = planned(&scene, &exposure);
+    let opening = plan_exposed(&scene, &bounds, &exposure);
     assert_eq!(opening.shards[0].unit, Unit::Held);
     assert!(reserved(&opening).is_empty(), "{:?}", opening.steps);
-    let changed = planned(&scene, &unowned);
+    let changed = plan_exposed(&scene, &bounds, &unowned);
     assert_eq!(changed.shards[0].unit, Unit::Absent);
     assert_eq!(reserved(&changed), [2]);
     scene.advanced.insert(12, Some(START - 1));
-    let older = planned(&scene, &exposure);
+    let older = plan_exposed(&scene, &bounds, &exposure);
     assert_eq!(older.shards[0].unit, Unit::Absent);
     assert_eq!(reserved(&older), [2]);
+}
+
+#[test]
+fn a_census_slot_reads_its_host_s_report_against_a_clock_that_opened_behind_the_first_read_of_the_tenure()
+ {
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
+    let mut scene = Scene::standby_needs(2);
+    live_attach(&mut scene.shards[0].active, 12, true);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let (read, opened) = (START, START + 5 * S);
+    let mut exposure = Exposure::default();
+    exposure.own(shard(1), Target::of(&scene.shards[0].record), read);
+    exposure.observe(shard(1), false, opened);
+    exposure.observe(shard(2), false, opened);
+    let designate = Step::Designate {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&scene.shards[0].record),
+    };
+    // The steps of a plan that starts the other shard and takes no step of the slot's: one reservation of shard 2.
+    let starts = |plan: &Plan| {
+        let reserved: Vec<u32> = reserves(plan).iter().map(|&(n, _)| n).collect();
+        (reserved, plan.steps.len())
+    };
+    scene.advanced.insert(12, Some(opened));
+    let opening = plan_exposed(&scene, &bounds, &exposure);
+    assert_eq!(
+        (opening.shards[0].unit, &opening.steps[..]),
+        (Unit::Held, &[designate][..]),
+        "an advance stamped in the survey that opened the clock counts: the slot holds its unit and takes its \
+         designation, and the other shard starts nothing"
+    );
+    scene.advanced.insert(12, Some(read + 2 * S));
+    let between = plan_exposed(&scene, &bounds, &exposure);
+    assert_eq!(
+        (between.shards[0].unit, starts(&between)),
+        (Unit::Absent, (vec![2], 1)),
+        "an advance behind the tenure's first read and ahead of the clock's opening is older than the exposure: \
+         the slot holds no unit and takes no step, and the other shard starts"
+    );
+    scene.advanced.insert(12, Some(opened + 2 * S));
+    scene.preceded.insert(12, Some(read + 2 * S));
+    let unanswered = plan_exposed(&scene, &bounds, &exposure);
+    assert_eq!(
+        (unanswered.shards[0].unit, starts(&unanswered)),
+        (Unit::Absent, (vec![2], 1)),
+        "an advance behind the opening whose last answered read lies ahead of the opening is a baseline"
+    );
+    scene.preceded.insert(12, Some(opened));
+    let answered = plan_exposed(&scene, &bounds, &exposure);
+    assert_eq!(
+        (answered.shards[0].unit, &answered.steps[..]),
+        (Unit::Held, &[designate][..]),
+        "the same advance behind a read that answered in the survey that opened the clock counts"
+    );
 }
 
 #[test]
@@ -4757,6 +4851,17 @@ fn a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_n
             assert_eq!(plan.steps, [], "{arm}, {state:?}");
             let held = (enrolling, Some(Blocker::NoEligibleHost));
             assert_eq!(state_of(&plan, 1), held, "{arm}, {state:?}");
+            let rows = std::mem::replace(&mut scene.volumes, vec![listed(volume(2), &[])]);
+            let unlisted = scene.plan();
+            assert_eq!(unlisted.steps, [], "{arm}, {state:?}");
+            let earlier = (enrolling, Some(Blocker::ControlPlaneUnavailable));
+            assert_eq!(
+                state_of(&unlisted, 1),
+                earlier,
+                "{arm}, {state:?}: the blocker of a listing that holds no row of the active volume stands ahead of \
+                 the held-back host's"
+            );
+            scene.volumes = rows;
             scene.reports.get_mut(&12).unwrap().entries.pop();
         }
     }
@@ -6817,6 +6922,9 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -7040,6 +7148,9 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             unissued: &BTreeMap::new(),
             debts: &Debts::default(),
             moving: &Moves::NONE,
+            lapsed: &BTreeSet::new(),
+            kept: &BTreeSet::new(),
+            stalled: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -7729,6 +7840,29 @@ fn replacements_take_inflight_units_for_provider_work_alone() {
         [1, 2],
         "an open receipt of a layout the created rule refuses keeps its alarm step and leaves the unit to shard 2"
     );
+}
+
+#[test]
+fn a_wide_shard_s_issued_receipt_keeps_its_replacement_unit_and_takes_no_step() {
+    use crate::failover::loss::{Phase, Receipt};
+    use crate::storage::store_tests::ending_at;
+    const NARROW_END: u64 = 0xFFFF_FFFF;
+    let at_one = bounds_with(|config| config.replacements_inflight_max = 1);
+    let (stepped, waits): (&[u32], &[u32]) = (&[1], &[]);
+    for (end, replaced) in [(NARROW_END, stepped), (NARROW_END + 1, waits)] {
+        let mut scene = Scene::standby_needs(2);
+        scene.shards[1].judgement.health = Some(Health::Lost);
+        scene.shards[0].receipt = Some(Receipt {
+            phase: Phase::Issued,
+            ..receipt()
+        });
+        scene.shards[0].record = ending_at(scene.shards[0].record, end);
+        assert_eq!(
+            replaced_shards(&scene.plan_under(&at_one)),
+            replaced,
+            "end {end:#x}"
+        );
+    }
 }
 
 /// REPLACE and LAYOUT-LISTED in the plan, at `replacements_inflight_max = 1`: a created receipt whose volume's row
@@ -9135,6 +9269,34 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
     }
 }
 
+#[test]
+fn a_plan_copies_the_record_for_a_first_record_s_check_only_where_it_holds_an_entry_to_bind() {
+    let scene = |bound: bool| {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, volume_record())]);
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        scene.volumes = vec![listed(volume(1), &[OWNER])];
+        let active = &mut scene.shards[0].active;
+        let seq = active.live(host(OWNER)).unwrap();
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = bound.then(|| instance(OWNER));
+        scene
+    };
+    let allocations = |scene: &Scene| {
+        let observation = scene.observation();
+        let bounds = bounds_with(|_| {});
+        let starts = BTreeMap::new();
+        let before = crate::instrument::allocations();
+        let plan = plan_at(&observation, &bounds, START, &starts, false);
+        let made = crate::instrument::allocations() - before;
+        let recording =
+            |step: &Step| matches!(step, Step::RecordAttach { host: h, .. } if *h == host(12));
+        assert!(plan.steps.iter().any(recording), "{:?}", plan.steps);
+        made
+    };
+    let (bound, unbound) = (allocations(&scene(true)), allocations(&scene(false)));
+    assert!(bound < unbound, "{bound} {unbound}");
+}
+
 /// A named standby whose live attach of the active volume holds no enrolled pair cannot take over, since the takeover
 /// refuses `Local::Unenrolled` before its write. Whether the census entry names that standby, names another host or
 /// is absent, the shard reads unprotected and enrolls a standby on the census entry's host, or on the named standby
@@ -9286,6 +9448,9 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
@@ -9744,6 +9909,9 @@ fn plan_stuck_of(
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        lapsed: &BTreeSet::new(),
+        kept: &BTreeSet::new(),
+        stalled: &BTreeSet::new(),
     };
     plan(observation, &context)
 }

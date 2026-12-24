@@ -437,7 +437,7 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         held(default, exact - 1, Arena::Cell),
         Err(format!("{REFUSED}: Envelope"))
     );
-    assert!(include_str!("shape.rs").contains("    held(shape, ENGINE_BUDGET, arena)\n"));
+    assert!(include_str!("shape.rs").contains("    held(shape, shape.attach_budget(), arena)\n"));
     let (whole, _) = shaped(&scratch);
     let unfiled = |population: u64| {
         let from = "\"volume_gib\":1,\"population_objects\":8,";
@@ -825,7 +825,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
         "for this and each other KESTRIKE_CELL variable",
         "Zeroing checks the live driver's grant against the shape's table depth ahead of its first write, a\ngrant below it cut as `table DepthExceedsDevice`, then its own four-command table, the device transfer limit for\nits writes, and the persistence profile and prefix area. Each volume attach checks that depth against the live\ngrant again and checks the plan against the device's transfer and atomic-write geometry, starting with the\nload's first open after zeroing. A\nrefusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open\nends it with exit 1, its cut and that open's entry.",
-        "a dry\ncharge above the 2^28 bytes of a tenure's attach budget (Envelope)",
+        "a dry\ncharge above a tenure's attach budget (Envelope): 2^28 bytes, or composition.attach_budget_bytes where the\nworkload file holds a composition.",
     ];
     for word in words {
         assert!(USAGE.contains(word), "{word}");
@@ -834,7 +834,8 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
     assert!(ENGINE_BUDGET.is_power_of_two());
     let budget = format!("2^{} bytes", ENGINE_BUDGET.trailing_zeros());
     for sentence in [
-        format!("the checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of {budget}, before the stop writes or publishes anything"),
+        format!("a dry charge above a tenure's attach budget (Envelope): {budget}, or composition.attach_budget_bytes where the workload file holds a composition."),
+        "the checkpoint's further units are charged at the clean stop ahead of the restart, against that attach budget, before the stop writes or publishes anything".to_owned(),
         "cuts the run at that stop with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line".to_owned(),
         "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.".to_owned(),
         "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.".to_owned(),
@@ -905,8 +906,16 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
         ),
         (device, "            depth: self.depth,\n"),
         (
+            measure,
+            "        depth: of.shape.values().table_depth,\n        budget: of.shape.attach_budget(),\n",
+        ),
+        (
             device,
-            "            table_depth: self.depth,\n            tick: TICK,\n            budget: ENGINE_BUDGET,\n",
+            "            depth: self.depth,\n            budget: self.budget,\n",
+        ),
+        (
+            device,
+            "            table_depth: self.depth,\n            tick: TICK,\n            budget: self.budget,\n",
         ),
         (
             device,
@@ -1005,9 +1014,22 @@ fn charges_over(
     arena: &crate::storage::BufferArena<TestPlatform>,
     units: &[Option<u32>],
 ) -> Vec<usize> {
+    charges_under(
+        shape,
+        arena,
+        units,
+        &crate::storage::volume_fixture::fenced(&[]),
+    )
+}
+
+fn charges_under(
+    shape: &Shape,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    units: &[Option<u32>],
+    coverage: &crate::storage::cache::coverage::Coverage,
+) -> Vec<usize> {
     use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord};
     use crate::storage::portable::scripted::ScriptedClock;
-    use crate::storage::volume_fixture::fenced;
     use crate::storage::warm_cycle::warmed;
     use crate::storage::{ServingAuthority, Volume, WarmSource};
     let (values, limits) = (shape.values(), super::device::limits().unwrap());
@@ -1028,7 +1050,7 @@ fn charges_over(
                 ..crate::storage::store_tests::record()
             };
             let layout = shape.admitted().unwrap();
-            let source = WarmSource::new(&record, layout, authority.session(), &fenced(&[]));
+            let source = WarmSource::new(&record, layout, authority.session(), coverage);
             authority = warmed(authority, source.unwrap());
         }
         let charge = Volume::attach_charge(
@@ -1181,5 +1203,183 @@ fn a_slot_of_3_to_10_named_units_on_the_ebs_layout_is_charged_within_main_s_figu
             charge <= main,
             "{charge} bytes charged for {units} named units beside {main} on main at ebe317850439"
         );
+    }
+}
+
+const FULL_POPULATION: u64 = 978_469;
+
+fn full(population: u64, composition: Option<(u64, u64)>) -> Shape {
+    let text = super::phases_tests::made_full((64, population), 8, composition);
+    let workload = Workload::parse(text.as_bytes()).unwrap();
+    workload
+        .plan("full", workload.volume_bytes(), u64::MAX)
+        .shape
+}
+
+#[test]
+fn a_composition_s_plan_validates_at_the_placeable_ceiling_and_then_at_the_floor_of_its_fills() {
+    use super::owner::{Composition, watermarked};
+    use crate::storage::{ConfigError, StorageConfig, VolumeWatermarks};
+    let shape = full(FULL_POPULATION, Some((531, 1 << 29)));
+    let bare = Shape {
+        composition: None,
+        ..shape.clone()
+    };
+    let largest = bare.plan(false).unwrap().1.largest_geometry().total_units();
+    assert_eq!(largest, 59);
+    let marks = VolumeWatermarks {
+        low_units: 1 + 8 * largest + 531,
+        min_free_slots: 1,
+        retired_units: 531,
+    };
+    for warm in [false, true] {
+        let (_, marked, _) = shape.plan(warm).unwrap();
+        let (_, unmarked, _) = bare.plan(warm).unwrap();
+        assert_eq!(unmarked.volume().maintenance, None, "{warm}");
+        assert_eq!(marked.volume().maintenance, Some(marks), "{warm}");
+        let mut volume = *marked.volume();
+        volume.maintenance = None;
+        assert_eq!(volume, *unmarked.volume(), "{warm}");
+        assert_eq!(marked.structural_floor(8), Ok(marks.low_units), "{warm}");
+    }
+    let (_, unmarked, _) = bare.plan(false).unwrap();
+    let config = StorageConfig {
+        page_size: 4096,
+        engine_budget: ENGINE_BUDGET,
+        body_cap: 241_011,
+        metadata_cap: Some(48),
+        lease_limit: 32,
+        object_rights: 9,
+        reader_limit: 2,
+        volume: *unmarked.volume(),
+    };
+    let ([ceiling, floor], validated) = watermarked(config, 531, 8).unwrap();
+    assert_eq!(ceiling, unmarked.placeable_ceiling());
+    assert_eq!(floor, marks.low_units);
+    assert!(floor < ceiling, "{floor} {ceiling}");
+    assert_eq!(validated.volume().maintenance, Some(marks));
+    let below = watermarked(config, largest - 1, 8).unwrap_err();
+    assert!(
+        matches!(below, ConfigError::RetiredUnitsBelowLargest { .. }),
+        "{below:?}"
+    );
+    assert!(watermarked(config, largest, 8).is_ok());
+    assert!(watermarked(config, ceiling, 8).is_err());
+    let low = Shape {
+        composition: Some(Composition {
+            retired_units: largest - 1,
+            attach_budget: 1 << 29,
+        }),
+        ..shape
+    };
+    let refused = low.plan(false).unwrap_err();
+    let named = "storage config: RetiredUnitsBelowLargest";
+    assert!(refused.starts_with(named), "{refused}");
+}
+
+fn stop_charge(shape: &Shape, rows: u64, budget: usize) -> Result<usize, String> {
+    use super::owner::OwnerFile;
+    use super::shape::{Planner, planned};
+    use crate::failover::records::{NamedCheckpoint, slot_units};
+    let limits = super::device::limits().unwrap();
+    let disk = Dry::new(shape.bytes, &shape.values(), limits)?;
+    let named = NamedCheckpoint {
+        units: u32::try_from(slot_units(rows)).unwrap(),
+        ..NamedCheckpoint::default()
+    };
+    let file = OwnerFile {
+        serial: String::new(),
+        session: super::binding::session_at(1, 0).get(),
+        captured: crate::storage::warm_cycle::Captured {
+            named,
+            entries: rows as usize,
+        },
+        nonce: 0,
+    };
+    let planner = Planner {
+        table_depth: shape.values().table_depth,
+        tick: super::super::TICK,
+        budget,
+    };
+    let (pools, layout) = (Arena::Cell.pools(shape)?, shape.admitted()?);
+    let session = super::binding::session_at(2, 0);
+    planned((planner, &pools), &disk, (shape, layout), &file, session)
+}
+
+#[test]
+fn a_full_volume_of_978469_objects_is_refused_at_2_to_the_28_and_held_at_the_composition_s_2_to_the_29()
+ {
+    use super::owner::CellRig;
+    let budgets = [1usize << 28, 1 << 29];
+    let [small, large] = budgets.map(|budget| full(FULL_POPULATION, Some((531, budget as u64))));
+    let bare = Shape {
+        composition: None,
+        ..large.clone()
+    };
+    let stated = [&bare, &small, &large].map(Shape::attach_budget);
+    assert_eq!(stated, [ENGINE_BUDGET, 1 << 28, 1 << 29]);
+    let envelope = Err(format!("{REFUSED}: Envelope"));
+    assert_eq!(dry_checked(&bare, Arena::Cell), envelope);
+    assert_eq!(dry_checked(&small, Arena::Cell), envelope);
+    assert_eq!(dry_checked(&large, Arena::Cell), Ok(()));
+    let dry = charged(&large, Arena::Cell).unwrap();
+    assert!(dry > 1 << 28 && dry < 1 << 29, "{dry}");
+    assert_eq!(charged(&bare, Arena::Cell), Ok(dry));
+
+    let stopped = budgets.map(|budget| stop_charge(&large, FULL_POPULATION, budget));
+    assert_eq!(stopped[0], Err("Envelope".to_owned()));
+    let whole = stopped[1].clone().unwrap();
+    assert!(whole > dry && whole < 1 << 29, "{whole}");
+
+    let text = super::phases_tests::made_full((1, 952), 8, Some((531, 1 << 29)));
+    let workload = Workload::parse(text.as_bytes()).unwrap();
+    let made = workload.plan("full", 64 << 20, u64::MAX).shape;
+    let arena = made.cell_arena(TestPlatform::heap(4096));
+    assert_eq!(Sim::shaped(&arena, &made).planner().budget, 1 << 29);
+    let plain = Shape {
+        composition: None,
+        ..made.clone()
+    };
+    assert_eq!(Sim::shaped(&arena, &plain).planner().budget, ENGINE_BUDGET);
+    assert_eq!(Sim::new(&arena, made.bytes).planner().budget, ENGINE_BUDGET);
+}
+
+fn history(entries: u64) -> crate::storage::cache::coverage::Coverage {
+    use crate::storage::CacheVersion;
+    use crate::storage::cache::coverage::{Coverage, Interval, encode_entries};
+    let interval = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
+    let held: Vec<_> = (0..entries)
+        .map(|key| (super::ops::key_bytes(key), interval))
+        .collect();
+    let page = crate::failover::records::CoveragePage {
+        entries: encode_entries(&held),
+        ..Default::default()
+    };
+    Coverage::of_pages(std::num::NonZeroU16::MIN, &[page])
+}
+
+#[test]
+fn a_history_of_one_interval_for_each_key_fits_the_composition_s_budget_beside_the_full_checkpoint()
+{
+    use crate::failover::records::slot_units;
+    let keys = FULL_POPULATION + 18_000;
+    let shape = full(keys, Some((531, 1 << 29)));
+    let units = [Some(u32::try_from(slot_units(keys)).unwrap())];
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let none = crate::storage::volume_fixture::fenced(&[]);
+    let bare = charges_under(&shape, &arena, &units, &none)[0];
+    assert_eq!(stop_charge(&shape, keys, 1 << 29), Ok(bare));
+    let mut sizes = Vec::new();
+    for entries in [3_420, keys] {
+        let history = history(entries);
+        let heap = history.heap_bytes();
+        assert!(heap as u64 >= entries * 48, "{entries}: {heap}");
+        let charge = charges_under(&shape, &arena, &units, &history)[0];
+        assert_eq!(charge - bare, heap - none.heap_bytes(), "{entries}");
+        assert!(charge > 1 << 28 && charge <= 1 << 29, "{entries}: {charge}");
+        sizes.push((heap, charge));
+    }
+    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+        assert_eq!(sizes, [(200_713, 403_942_162), (102_760_457, 506_501_906)]);
     }
 }

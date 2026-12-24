@@ -41,6 +41,7 @@ pub(super) struct Scratch(PathBuf);
 impl Scratch {
     pub(super) fn new() -> Self {
         let base = std::path::absolute(std::env::temp_dir()).expect("a current directory");
+        let base = crate::bind::fixture::disk_base(base);
         Self(crate::scratch::own_dir(&base, "batch", 0o700))
     }
 
@@ -122,6 +123,7 @@ pub(super) fn shape(concurrency: u32) -> Shape {
         concurrency,
         record: None,
         cpus: None,
+        composition: None,
     }
 }
 
