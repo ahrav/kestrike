@@ -609,7 +609,7 @@ fn the_smoke_soak_s_watermark_is_the_structural_floor_of_one_promise() {
 fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_were_written_with() {
     const PLANNED: &str = "a change of this value makes every cached object of every volume unreadable: it is a \
                            planned cold open of each volume, and the row RECORD-FORMAT of \
-                           docs/storage-assumptions.md says how it is done";
+                           docs/storage-assumptions.md states what such a change takes";
     assert_eq!(
         crate::storage::RECORD_HEADER_VERSION,
         3,
@@ -620,10 +620,7 @@ fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_w
     let fixture = crate::storage::test_volume_with(1 << 20, 64, 4);
     let chunks = [
         ("the soak's composition", soak.volume().record.chunk_len),
-        (
-            "the fixture volume, which the measurement cell and the io2 journal open through `volume_on`",
-            fixture.record.chunk_len,
-        ),
+        ("the fixture volume", fixture.record.chunk_len),
     ];
     for (composition, chunk_len) in chunks {
         assert_eq!(
