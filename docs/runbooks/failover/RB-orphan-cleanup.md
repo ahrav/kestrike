@@ -253,9 +253,10 @@
       the loop begins that confirmation again. The receipt
       does not say which. Stop for every volume under the token and escalate to `{escalation_owner}` with the
       receipt, the shard record and a listing of the region's volumes under the token; no step of this runbook
-      chooses among the volumes. The act that ends this stop records one volume through the create step's two
-      writes. The provider's audit record shows which of the token's volumes the reconciler's `CreateVolume`
-      made. Where it ties two or more of them to the reconciler's principal and that token, as after a token
+      chooses among the volumes. The stop ends when the receipt leaves `Issued` at the token: a settling read
+      that returns one volume records it through the create step's two writes, and a confirmed empty read moves
+      the receipt to its next attempt. Read the receipt again. The provider's audit record shows which of the
+      token's volumes the reconciler's `CreateVolume` made. Where it ties two or more of them to the reconciler's principal and that token, as after a token
       EC2 dropped, it singles none of them out, and no record chooses among them: no
       function takes an operator's choice of volume, and the audit read is blocked as in step 5:
       `TBD - BLOCKS EXECUTION`.
