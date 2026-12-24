@@ -7,7 +7,9 @@
 //! an address from the driver's write of it until a reset it takes. The
 //! program reads, at each reset the device takes and at the probe's return,
 //! whether each held address names a reserved memory zone: the driver frees a
-//! zone by releasing its reservation.
+//! zone by releasing its reservation. It keeps the name of each zone the
+//! device held at the last reset it took, and reads at the probe's return
+//! how many of those zones are still reserved.
 //!
 //! The case states the driver's probe as this checkout's patch set leaves it,
 //! so it asserts only over an install built from that patch set.
@@ -42,6 +44,9 @@ struct Reading {
     held_at_the_return: u32,
     /// How many of them name no reserved zone.
     freed_at_the_return: u32,
+    /// How many of the zones the device held at the last reset it took are
+    /// reserved at the probe's return.
+    reserved_behind_the_reset: u32,
 }
 
 /// Runs the program at `binary` over the stand-in `stand_in`, whose device
@@ -71,13 +76,19 @@ fn reading(binary: &Path, stand_in: &str, resets: u32) -> Reading {
         freed_at_a_reset: number("freed-at-a-reset").parse().unwrap(),
         held_at_the_return: number("held-at-the-return").parse().unwrap(),
         freed_at_the_return: number("freed-at-the-return").parse().unwrap(),
+        reserved_behind_the_reset: number("reserved-behind-the-reset").parse().unwrap(),
     }
 }
 
 /// One error path of the probe: the stand-in that takes the probe there, the
 /// error the path returns, and the addresses the device holds at the return
 /// where it took the reset ahead of the frees (`held`) and where it gave
-/// that reset no answer (`kept`).
+/// that reset no answer (`kept`). `held` is also, either way, the count of
+/// the zones the device held at the last reset it took that the path leaves
+/// reserved: the read response's alone, on a path that does not free it. At
+/// the reset that opens the probe the device holds that address and no
+/// other, and where it took the second reset the one address it still holds
+/// is that one.
 struct Row {
     stand_in: &'static str,
     error: i32,
@@ -145,15 +156,18 @@ const ROWS: [Row; 4] = [
 /// the probe, and at that reset every address the device holds names a
 /// reserved zone: the reset stands ahead of the frees. Where the device
 /// takes the reset, it holds no address of freed memory at the probe's
-/// return. Where the device gives the reset no answer, it still holds every
-/// address and the driver has freed none of that memory. Either way the
-/// probe returns the path's own error.
+/// return, and each zone it held at the reset is freed but the read
+/// response's on the two paths that leave it allocated. Where the device
+/// gives the reset no answer, it still holds every address and the driver
+/// has freed none of that memory. Either way the probe returns the path's
+/// own error.
 ///
 /// A driver that writes no reset on a path, or frees ahead of the reset,
 /// reads as freed addresses the device holds. One that frees behind a reset
 /// that got no answer reads so where the reset is refused. One that resets
 /// behind the free of the read response has no buffer for the reset's
-/// register reads.
+/// register reads. One that frees nothing behind a reset the device took
+/// reads as zones still reserved at the return.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
     if INSTALL_PATCHES != Some(COMMIT_PATCHES) {
@@ -176,6 +190,7 @@ fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
                     freed_at_a_reset: 0,
                     held_at_the_return: held,
                     freed_at_the_return: 0,
+                    reserved_behind_the_reset: row.held,
                 },
                 "the stand-in {} whose device takes {resets} of the two resets",
                 row.stand_in

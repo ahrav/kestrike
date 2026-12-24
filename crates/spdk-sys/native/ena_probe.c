@@ -17,8 +17,10 @@
  * the device takes, and lets go of it nowhere else. The program prints, one
  * `name: number` line each: the probe's result, the resets the driver wrote
  * and the device took, how many held addresses named no reserved memory zone
- * at a reset the device took, and how many addresses the device holds, and
- * how many of those name no reserved zone, at the probe's return.
+ * at a reset the device took, how many addresses the device holds, and how
+ * many of those name no reserved zone, at the probe's return, and how many
+ * of the zones the device held at the last reset it took are reserved at the
+ * probe's return.
  *
  * The register offsets and the admin entries' layouts are the device's
  * interface. The exit status is 2 where the program could not start the
@@ -90,6 +92,9 @@ enum admin {
 	ADMIN_NO_RSS,
 };
 
+/* The count of addresses the device can hold, which `held` lists. */
+#define HELD 6
+
 struct device {
 	uint8_t *page;
 	enum admin admin;
@@ -110,6 +115,8 @@ struct device {
 	uint64_t debug_area;
 	/* Held addresses that named no reserved zone at a reset the device took. */
 	unsigned freed_at_reset;
+	/* The names of the zones the device held at the last reset it took. */
+	char let_go[HELD][RTE_MEMZONE_NAMESIZE];
 	atomic_bool stop;
 };
 
@@ -131,7 +138,7 @@ static uint64_t address(const struct device *d, unsigned reg)
 
 struct lookup {
 	uint64_t address;
-	bool reserved;
+	const struct rte_memzone *zone;
 };
 
 static void zone_holds(const struct rte_memzone *zone, void *arg)
@@ -139,17 +146,23 @@ static void zone_holds(const struct rte_memzone *zone, void *arg)
 	struct lookup *lookup = arg;
 
 	if (lookup->address >= zone->iova && lookup->address - zone->iova < zone->len) {
-		lookup->reserved = true;
+		lookup->zone = zone;
 	}
+}
+
+/* The memory zone, reserved now, that `address` lies in, or null where it lies in none. */
+static const struct rte_memzone *zone_of(uint64_t address)
+{
+	struct lookup lookup = {.address = address};
+
+	rte_memzone_walk(zone_holds, &lookup);
+	return lookup.zone;
 }
 
 /* Whether `address` lies in a memory zone that is reserved now. */
 static bool reserved(uint64_t address)
 {
-	struct lookup lookup = {.address = address};
-
-	rte_memzone_walk(zone_holds, &lookup);
-	return lookup.reserved;
+	return zone_of(address) != NULL;
 }
 
 /*
@@ -157,7 +170,6 @@ static bool reserved(uint64_t address)
  * queue's, the completion queue's, the event queue's, the read response's,
  * the host information's and the debug area's.
  */
-#define HELD 6
 static void held(const struct device *d, uint64_t out[HELD])
 {
 	out[0] = address(d, REG_AQ_BASE);
@@ -186,12 +198,46 @@ static unsigned holds(const struct device *d, unsigned *freed)
 }
 
 /*
+ * Keeps, in the device's `let_go`, the name of the zone of each address the
+ * device holds now, and no name for an address that names none. A zone's name
+ * is its identity: the driver gives each zone of a port its own.
+ */
+static void names_held(struct device *d)
+{
+	uint64_t addresses[HELD];
+	unsigned i;
+
+	held(d, addresses);
+	memset(d->let_go, 0, sizeof(d->let_go));
+	for (i = 0; i < HELD; i++) {
+		const struct rte_memzone *zone = addresses[i] != 0 ? zone_of(addresses[i]) : NULL;
+
+		if (zone != NULL) {
+			snprintf(d->let_go[i], sizeof(d->let_go[i]), "%s", zone->name);
+		}
+	}
+}
+
+/* How many of the zones named in the device's `let_go` are reserved now. */
+static unsigned still_reserved(const struct device *d)
+{
+	unsigned i, count = 0;
+
+	for (i = 0; i < HELD; i++) {
+		count += d->let_go[i][0] != '\0' && rte_memzone_lookup(d->let_go[i]) != NULL;
+	}
+	return count;
+}
+
+/*
  * The reset handshake: the driver sets the reset bit, waits for the device
  * to show the reset in progress, clears the bit and waits for the device to
  * show it done. A reset the device takes reads the zones first and shows
  * itself in progress last, so the driver, which waits for that, frees
  * nothing between the two. The device then lets go of every address but the
  * read response's, which the driver writes again behind the reset's write.
+ * It keeps the names of the zones it held at the reset, the read response's
+ * among them: those are the zones a driver frees behind the reset.
  */
 static void reset(struct device *d)
 {
@@ -207,6 +253,7 @@ static void reset(struct device *d)
 		d->resets_taken++;
 		holds(d, &freed);
 		d->freed_at_reset += freed;
+		names_held(d);
 		store(d, REG_AQ_BASE, 0);
 		store(d, REG_AQ_BASE + 4, 0);
 		store(d, REG_ACQ_BASE, 0);
@@ -492,5 +539,6 @@ int main(int argc, char **argv)
 	printf("freed-at-a-reset: %u\n", device.freed_at_reset);
 	printf("held-at-the-return: %u\n", holding);
 	printf("freed-at-the-return: %u\n", freed);
+	printf("reserved-behind-the-reset: %u\n", still_reserved(&device));
 	return 0;
 }
