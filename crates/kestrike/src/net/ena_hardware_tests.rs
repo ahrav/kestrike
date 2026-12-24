@@ -36,12 +36,14 @@
 //! refuses there, against that case's design, the release holds no port
 //! and the process ends with the function probed and never stopped. In
 //! no-IOMMU mode a process's exit is no proof that a function's DMA
-//! stopped, so all three failed-start cases start only on a host whose
-//! kernel lists an IOMMU unit. On a host whose kernel lists none, or whose
-//! class cannot be read, each fails ahead of its record's read and of the
-//! environment's start, with no function probed. Each test process must
-//! then exit with status 0. The recovery test resets the device and runs
-//! only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
+//! stopped, so all three failed-start cases start only where the host
+//! shows the recorded function itself under an IOMMU: its kernel lists an
+//! IOMMU unit, and the function's own VFIO group is that kind's and no
+//! no-IOMMU group. Where the host shows the function under none, or the
+//! reading cannot be made, each fails behind its record's read and ahead
+//! of the environment's start, with no function probed. Each test process
+//! must then exit with status 0. The recovery test resets the device and
+//! runs only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 //!
 //! Every other case on a device starts through the shared runner, which
 //! calls the bring-up itself under a configuration that admits a host with
@@ -50,13 +52,22 @@
 //! start, and where the start ends at or behind its environment's native
 //! initialization with no stop of the port proven, by a refused stage, a
 //! held release or an unwind, it has the function's bus mastering shown
-//! off before the case fails, as a hosted start does. Where that is not
-//! shown, the case's thread parks for good in place of failing, behind its
-//! attempt at one line on standard error, and the process keeps its memory
-//! and its lock until the host is contained from outside.
+//! off before the case fails, as a hosted start does where its bring-up
+//! returns. Where that is not shown, the case's thread parks for good in
+//! place of failing, behind its attempt at one line on standard error, and
+//! the process keeps its memory and its lock until the host is contained
+//! from outside. The runner's claim and its reading are the network
+//! function's alone: a controller beside the port is its role's stage to
+//! stop, and the runner shows nothing of that stop.
+//!
+//! An owner case, which the hardware lane asks to close by SIGTERM, takes
+//! [`IgnoredTerm`] ahead of its start: outside its serving loop the signal
+//! is ignored, so the lane's request ends no owner that drains, tears
+//! down, reads its function's stop or holds.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
+use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -135,11 +146,18 @@ pub(super) fn recovery_watch() -> RecoveryWatch {
     RecoveryWatch::new(recovery_deadline(), Arc::new(Unexpected))
 }
 
-/// Containment the tests never expect: a request fails the run.
-pub(super) struct Unexpected;
+/// Containment the tests never expect: a request fails the run. A request
+/// made while its thread unwinds returns: a second panic there aborts the
+/// process, ahead of the shared runner's reading of the function, and the
+/// unwind in flight fails the run. The port that asks keeps its stop
+/// unproven, so no caller reads a stop from the return.
+pub(crate) struct Unexpected;
 
 impl Supervisor for Unexpected {
     fn contain(&self) {
+        if std::thread::panicking() {
+            return;
+        }
         panic!("containment requested");
     }
 }
@@ -700,16 +718,22 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// by the function's stop. It claims the recorded function ahead of the
 /// bring-up, by the stages' own claim. Where the bring-up's call ends, it
 /// asks whether the function is in reach, by the reading a hosted start
-/// makes ([`in_reach`]): nothing is asked for a start that ended ahead of
-/// its environment's native initialization or whose release shows the
-/// port's stop proven, and every other end gets the stages' checked stop,
-/// once. An unwind out of the bring-up returns no release to read and
-/// tells nothing of where it began, so it is read as one behind the probe
-/// with no stop proven. Where the stop is not shown, the calling thread
-/// parks for good with [`HELD_IN_REACH`] as its notice, and so keeps the
-/// process and what it holds: the device may still write memory that an
-/// exit would hand back. Where it is shown, the start ends as its own
-/// outcome says.
+/// makes where its bring-up returns ([`in_reach`]): nothing is asked for a
+/// start that ended ahead of its environment's native initialization or
+/// whose release shows the port's stop proven, and every other end gets
+/// the stages' checked stop, once. An unwind out of the bring-up returns
+/// no release to read and tells nothing of where it began, so it is read
+/// as one behind the probe with no stop proven. Where the stop is not
+/// shown, the calling thread parks for good with [`HELD_IN_REACH`] as its
+/// notice, and so keeps the process and what it holds: the device may
+/// still write memory that an exit would hand back. Where it is shown, the
+/// start ends as its own outcome says.
+///
+/// The claim and the reading are the network function's alone. A
+/// controller beside the port, as a volume owner's, is its stage's to
+/// stop, and the runner reads nothing of it: where an unwind skips that
+/// stage's stop, or the stop refuses, the start still ends as its outcome
+/// says, with the controller's stop unproven.
 ///
 /// # Panics
 ///
@@ -766,6 +790,126 @@ where
         panic!("the release held: {held:?}");
     }
     value
+}
+
+/// An owner case's SIGTERM outside its serving loop: ignored, from where
+/// the case takes this ahead of its start until this drops, which puts
+/// back the action it found.
+///
+/// The hardware lane asks an owner that printed its readiness to close by
+/// sending it SIGTERM. The body's serving guard ([`Serving`]) holds the
+/// close handler for its loop alone and puts back the action it found at
+/// the loop's end, ahead of the drain and the teardown. With the default
+/// action there, a SIGTERM that arrives behind the loop ends the process
+/// while its port may still run, or while the runner's thread is parked
+/// because the function's stop was not shown. Under this value the action
+/// the serving guard finds and puts back is ignore, so the drain, the
+/// teardown, the runner's reading of the function's stop and a hold all
+/// stand where the signal ends nothing. A runner that parks never returns
+/// to the case's frame, so the value is never dropped there. The lane then
+/// waits out the case's grace and contains the process's group itself.
+///
+/// A client case takes none: its manifest entry declares no close by
+/// SIGTERM, and there the signal is an operator's act.
+pub(super) struct IgnoredTerm {
+    /// The action the value replaced, in the storage `sigaction` filled.
+    found: MaybeUninit<libc::sigaction>,
+}
+
+impl IgnoredTerm {
+    /// Sets SIGTERM's action to ignore, under the serving module's claim,
+    /// which no serving guard holds ahead of the case's start.
+    ///
+    /// # Panics
+    ///
+    /// Where a serving guard or another claim holds SIGTERM, and where the
+    /// kernel refuses the action.
+    pub(super) fn outside_serving() -> Self {
+        let _claim = Serving::claimed().expect("no serving loop runs ahead of the owner's start");
+        let mut found = MaybeUninit::<libc::sigaction>::zeroed();
+        // SAFETY: `action` is a zeroed `sigaction` whose handler and mask are set before the call, and `found` is writable storage for the one `sigaction` the call replaces.
+        let set = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = libc::SIG_IGN;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGTERM, &action, found.as_mut_ptr())
+        };
+        assert_eq!(set, 0, "SIGTERM accepts the ignore action");
+        Self { found }
+    }
+}
+
+impl Drop for IgnoredTerm {
+    /// Puts back the action the value found, under the serving module's
+    /// claim. Where a serving guard still holds the signal, the action is
+    /// that guard's to put back, and nothing is written.
+    fn drop(&mut self) {
+        if let Ok(_claim) = Serving::claimed() {
+            // SAFETY: `found` is the storage `sigaction` filled when the value was made, and a null old action is valid.
+            unsafe { libc::sigaction(libc::SIGTERM, self.found.as_ptr(), std::ptr::null_mut()) };
+        }
+    }
+}
+
+/// The handler of the process's SIGTERM action.
+fn sigterm_handler() -> libc::sighandler_t {
+    // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition and changes nothing.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
+            0
+        );
+        action.sa_sigaction
+    }
+}
+
+const IGNORED_TERM: &str = concat!(
+    "net::ena_hardware_tests::",
+    "an_owner_s_sigterm_ends_nothing_outside_its_serving_loop",
+);
+
+/// An owner case that holds [`IgnoredTerm`] from ahead of its start has
+/// SIGTERM ignored on both sides of its serving loop and the close handler
+/// inside it: the action reads ignore ahead of the loop; inside the loop a
+/// raised SIGTERM sets the close request; behind the serving guard's drop
+/// the action reads ignore again, and a SIGTERM raised there leaves the
+/// process standing; behind the value's own drop the action is the one it
+/// found. The case runs in a process of its own, where it first plants
+/// the default action, the one that ends a process.
+///
+/// The case rejects an owner whose SIGTERM action is the default behind
+/// its serving loop, as it is with no such value: the signal raised there
+/// ends the case's process, and the hardware lane's close request ends an
+/// owner that drains, tears down or holds its function.
+#[test]
+fn an_owner_s_sigterm_ends_nothing_outside_its_serving_loop() {
+    crate::exact_child::run(IGNORED_TERM, Duration::from_secs(30), || {
+        // SAFETY: `SIG_DFL` selects the kernel's default action for SIGTERM alone.
+        let planted = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
+        assert_ne!(planted, libc::SIG_ERR, "SIGTERM accepts the default action");
+        let owner = IgnoredTerm::outside_serving();
+        assert_eq!(sigterm_handler(), libc::SIG_IGN, "ahead of the loop");
+        let mut serving = Serving::start(Duration::from_secs(600));
+        let inside = sigterm_handler();
+        assert!(
+            inside != libc::SIG_IGN && inside != libc::SIG_DFL,
+            "inside the loop the action is the close handler"
+        );
+        // SAFETY: raises SIGTERM on this thread, which the close handler takes.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        assert!(!serving.keep(), "the loop ends on the request");
+        drop(serving);
+        assert_eq!(sigterm_handler(), libc::SIG_IGN, "behind the loop");
+        // SAFETY: raises SIGTERM on this thread, where the action is ignore; the default action would end the process here.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        drop(owner);
+        assert_eq!(
+            sigterm_handler(),
+            libc::SIG_DFL,
+            "behind the value's drop the action is the one it found"
+        );
+    });
 }
 
 /// [`served`] for a role with no device beside the port, under a supervisor
@@ -874,7 +1018,9 @@ const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
 /// A client's start of `config` over `mappings` whose body hands the
 /// transport back, under a supervisor that panics on containment. Nothing
 /// here shows the function's bus mastering off where the start ends, so a
-/// case starts through this only behind [`under_an_iommu`].
+/// case starts through this only behind [`under_an_iommu`], which starts
+/// it only where the host shows the recorded function itself under an
+/// IOMMU.
 fn started<C: CallerStage<TestPlatform>>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
@@ -910,16 +1056,16 @@ fn started<C: CallerStage<TestPlatform>>(
 /// bus mastering on, to the process's end, since the driver's close at an
 /// exit through the C library's exit stops nothing, and in no-IOMMU mode a
 /// process's exit is no proof that a function's DMA stopped. The case
-/// therefore starts through [`view_start`], and so only on a host with an
-/// IOMMU. On a host whose kernel lists none, or whose class cannot be
-/// read, it fails ahead of its record's read and of the environment's
-/// start, with nothing probed, and shows nothing of the release.
+/// therefore starts through [`view_start`], and so only where the host
+/// shows the recorded function under an IOMMU. Where the host shows it
+/// under none, or the reading cannot be made, the case fails behind its
+/// record's read and ahead of the environment's start, with nothing
+/// probed, and shows nothing of the release.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
-    let listed = crate::bind::Host::system().guest_iommu();
-    let Ended { body, release } = view_start(listed, |refused| {
-        let (mappings, lock) = mappings();
+    let (mappings, lock) = mappings();
+    let Ended { body, release } = view_start(protected(&mappings), |refused| {
         started(refused, &mappings, lock, &mut ())
     });
     let error = body.expect_err("the view refuses a reserve of every receive buffer");
@@ -1011,16 +1157,16 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// library's exit frees its queues and stops nothing, and in no-IOMMU mode
 /// a process's exit is no proof that a function's DMA stopped. The case
 /// therefore starts through
-/// [`port_attach_start`], and so only on a host with an IOMMU. On a host
-/// whose kernel lists none, or whose class cannot be read, it fails ahead
-/// of its record's read and of the environment's start, with nothing
-/// probed, and shows nothing of the release.
+/// [`port_attach_start`], and so only where the host shows the recorded
+/// function under an IOMMU. Where the host shows it under none, or the
+/// reading cannot be made, the case fails behind the read of the host's
+/// record and ahead of the environment's start, with nothing probed, and
+/// shows nothing of the release.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
-    let listed = crate::bind::Host::system().guest_iommu();
-    port_attach_start(listed, |config| {
-        let (mut altered, _) = mappings();
+    let (mut altered, _) = mappings();
+    port_attach_start(protected(&altered), |config| {
         let eni = altered.eni.as_mut().expect("the inventory records an ENI");
         let (bdf, recorded) = (eni.eni.bdf.clone(), eni.eni.mac);
         eni.eni.mac[5] ^= 1;
@@ -1108,19 +1254,21 @@ impl CallerStage<TestPlatform> for Unwinds {
 /// refuses stops its port only where the port attached, so a port's
 /// attach that refuses there, against that case's design, leaves it none.
 /// `start` runs with every role's configuration under which a host with no
-/// IOMMU is refused, and only where `listed`, the host's reading of its
-/// kernel's IOMMU class, is a unit. The first case's process ends with its
+/// IOMMU is refused, and only where `protected`, the host's reading of the
+/// recorded function ([`protected`]), shows it under an IOMMU. The first
+/// case's process ends with its
 /// function configured and never stopped, and the second's, as the third's
 /// behind such an attach, with its function probed and never stopped, and
 /// in no-IOMMU mode a process's exit is no proof that the function's DMA
-/// stopped. So where the class lists no unit or cannot be read, nothing
+/// stopped. So where the host shows the function under none, or the
+/// reading cannot be made, nothing
 /// starts: no environment, and so no probe of the function. The
 /// configuration holds the same rule at the arena's registration, which
 /// also reads the VFIO mode and stands ahead of the port's attach; the
 /// arena of the warm cycle's process-kill rig registers only under an
 /// IOMMU for the same reason.
 fn under_an_iommu<R>(
-    listed: Option<bool>,
+    protected: Option<bool>,
     start: impl FnOnce(&DataplaneConfig<'_>) -> R,
 ) -> Option<R> {
     let config = DataplaneConfig {
@@ -1129,27 +1277,47 @@ fn under_an_iommu<R>(
         },
         ..config(CLIENT_PORT, &[])
     };
-    (listed == Some(true)).then(|| start(&config))
+    (protected == Some(true)).then(|| start(&config))
 }
 
-/// The unwind case starts nothing where the kernel lists no IOMMU unit or
-/// the class is unreadable: the gate returns nothing and its start does
-/// not run. Where the kernel lists one the start runs once, with a
-/// configuration that refuses a host with no IOMMU. A gate that ran its
-/// start on a refused host and dropped the result would return nothing
-/// there too, so each row counts the start's runs. The port-attach case
-/// and the view case start through the same gate, so all three
-/// failed-start cases start only on a host whose kernel lists an IOMMU
-/// unit: none of their processes is certain to stop a port ahead of its
-/// exit, and in no-IOMMU mode an exit is no proof that a function's DMA
-/// stopped. The refusal is the gate's own: every role's configuration,
-/// which the file's other cases start from, admits a host with no IOMMU.
+/// Whether the host shows the recorded network function of `mappings`
+/// under an IOMMU, read ahead of the environment's start: the argument of
+/// [`under_an_iommu`]. The rule is the registration's, which admits the
+/// IOMMU posture only where the kernel lists an IOMMU unit and VFIO runs
+/// outside its no-IOMMU mode ([`crate::native::DmaMode`]). That check reads
+/// the environment's I/O address mode and so stands behind the probe, so
+/// the gate reads the same two facts of the function itself, by the bind
+/// module's reading of its group ([`crate::bind::Host::under_iommu`]): a
+/// unit that stands for another device shows nothing of a function in a
+/// no-IOMMU group.
+///
+/// # Panics
+///
+/// Where the record holds no network function.
+fn protected(mappings: &Mappings) -> Option<bool> {
+    let eni = mappings.eni.as_ref().expect("the inventory records an ENI");
+    crate::bind::Host::system().under_iommu(&eni.eni.bdf)
+}
+
+/// The unwind case starts nothing where the host shows its function under
+/// no IOMMU or the reading cannot be made: the gate returns nothing and
+/// its start does not run. Where the host shows the function under one,
+/// the start runs once, with a configuration that refuses a host with
+/// no IOMMU. A gate that ran its start on a refused host and dropped
+/// the result would return nothing there too, so each row counts the
+/// start's runs. The port-attach case and the view case start through the
+/// same gate, so all three failed-start cases start only where the host
+/// shows the recorded function under an IOMMU: none of their processes
+/// is certain to stop a port ahead of its exit, and in no-IOMMU mode an
+/// exit is no proof that a function's DMA stopped. The refusal is the
+/// gate's own: every role's configuration, which the file's other cases
+/// start from, admits a host with no IOMMU.
 #[test]
 fn the_unwind_case_starts_only_under_an_iommu() {
-    for listed in [Some(false), None] {
+    for protected in [Some(false), None] {
         let mut runs = 0;
-        let started = under_an_iommu(listed, |_| runs += 1);
-        assert_eq!((started, runs), (None, 0), "{listed:?}: nothing starts");
+        let started = under_an_iommu(protected, |_| runs += 1);
+        assert_eq!((started, runs), (None, 0), "{protected:?}: nothing starts");
     }
     let mut runs = 0;
     let admits = under_an_iommu(Some(true), |config| {
@@ -1169,20 +1337,23 @@ fn the_unwind_case_starts_only_under_an_iommu() {
 }
 
 /// The start of the case whose port's attach refuses, on a host whose
-/// reading of its kernel's IOMMU class is `listed`: `start` runs through
+/// reading of the recorded function is `protected`: `start` runs through
 /// [`under_an_iommu`], and where that gate starts nothing the case fails
 /// here, with `start` not run.
-fn port_attach_start<R>(listed: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
-    under_an_iommu(listed, start)
-        .expect("the port-attach case starts only on a host whose kernel lists an IOMMU unit")
+fn port_attach_start<R>(
+    protected: Option<bool>,
+    start: impl FnOnce(&DataplaneConfig<'_>) -> R,
+) -> R {
+    under_an_iommu(protected, start)
+        .expect("the port-attach case starts only where the host shows its function under an IOMMU")
 }
 
-/// The port-attach case's start runs once where the kernel lists an IOMMU
-/// unit, with a configuration that refuses a host with no IOMMU. Where the
-/// kernel lists none, or the class is unreadable, the case fails at its
-/// gate and its start does not run. A port-attach case that started from
-/// every role's configuration, which admits such a host, or that started
-/// on any host, fails here.
+/// The port-attach case's start runs once where the host shows its
+/// function under an IOMMU, with a configuration that refuses a host with
+/// no IOMMU. Where the host shows the function under none, or the reading
+/// cannot be made, the case fails at its gate and its start does not
+/// run. A port-attach case that started from every role's configuration,
+/// which admits such a host, or that started on any host, fails here.
 #[test]
 fn the_port_attach_case_starts_only_under_an_iommu() {
     let mut runs = 0;
@@ -1195,38 +1366,38 @@ fn the_port_attach_case_starts_only_under_an_iommu() {
         (false, 1),
         "the start runs once, under a configuration that refuses a host with no IOMMU"
     );
-    for listed in [Some(false), None] {
+    for protected in [Some(false), None] {
         let mut runs = 0;
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            port_attach_start(listed, |_| runs += 1);
+            port_attach_start(protected, |_| runs += 1);
         }));
-        assert!(failed.is_err(), "{listed:?}: the case fails at its gate");
-        assert_eq!(runs, 0, "{listed:?}: nothing starts");
+        assert!(failed.is_err(), "{protected:?}: the case fails at its gate");
+        assert_eq!(runs, 0, "{protected:?}: nothing starts");
     }
 }
 
 /// The start of the case whose view refuses, on a host whose reading of
-/// its kernel's IOMMU class is `listed`: `start` runs through
+/// the recorded function is `protected`: `start` runs through
 /// [`under_an_iommu`], with the gate's configuration and, on it, a reserve
 /// of every receive buffer, which the view's stage refuses. Where that
 /// gate starts nothing the case fails here, with `start` not run.
-fn view_start<R>(listed: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
-    under_an_iommu(listed, |config| {
+fn view_start<R>(protected: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
+    under_an_iommu(protected, |config| {
         start(&DataplaneConfig {
             reserve: RECEIVE,
             ..*config
         })
     })
-    .expect("the view case starts only on a host whose kernel lists an IOMMU unit")
+    .expect("the view case starts only where the host shows its function under an IOMMU")
 }
 
-/// The view case's start runs once where the kernel lists an IOMMU unit,
-/// with a configuration that refuses a host with no IOMMU and reserves
-/// every receive buffer. Where the kernel lists none, or the class is
-/// unreadable, the case fails at its gate and its start does not run. A
-/// view case that started from every role's configuration with its
-/// reserve raised, which admits such a host, or that started on any host,
-/// fails here.
+/// The view case's start runs once where the host shows its function
+/// under an IOMMU, with a configuration that refuses a host with no
+/// IOMMU and reserves every receive buffer. Where the host shows the
+/// function under none, or the reading cannot be made, the case fails
+/// at its gate and its start does not run. A view case that started from
+/// every role's configuration with its reserve raised, which admits such
+/// a host, or that started on any host, fails here.
 #[test]
 fn the_view_case_starts_only_under_an_iommu() {
     let mut runs = 0;
@@ -1240,13 +1411,13 @@ fn the_view_case_starts_only_under_an_iommu() {
         "the start runs once, under a configuration that refuses a host with no IOMMU and \
          reserves every receive buffer"
     );
-    for listed in [Some(false), None] {
+    for protected in [Some(false), None] {
         let mut runs = 0;
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            view_start(listed, |_| runs += 1);
+            view_start(protected, |_| runs += 1);
         }));
-        assert!(failed.is_err(), "{listed:?}: the case fails at its gate");
-        assert_eq!(runs, 0, "{listed:?}: nothing starts");
+        assert!(failed.is_err(), "{protected:?}: the case fails at its gate");
+        assert_eq!(runs, 0, "{protected:?}: nothing starts");
     }
 }
 
@@ -1264,23 +1435,22 @@ fn the_view_case_starts_only_under_an_iommu() {
 /// process group left running and the witnesses that the case's entry in
 /// the hardware manifest declares.
 /// The case starts through [`under_an_iommu`], so it runs to that exit only
-/// on a host with an IOMMU. On a host whose kernel lists none it fails
-/// ahead of the environment's start, with nothing probed, and shows nothing
-/// of the exit.
+/// where the host shows the recorded function under an IOMMU. Where the
+/// host shows it under none, or the reading cannot be made, the case fails
+/// ahead of the environment's start, with nothing probed, and shows
+/// nothing of the exit.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
-    let listed = crate::bind::Host::system().guest_iommu();
+    let (mappings, lock) = mappings();
+    let lock = &*lock;
     let mut caller = Unwinds::default();
-    let (unwound, _mappings) = under_an_iommu(listed, |config| {
-        let (mappings, lock) = mappings();
-        let lock = &*lock;
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = under_an_iommu(protected(&mappings), |config| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             started(config, &mappings, lock, &mut caller)
-        }));
-        (unwound, mappings)
+        }))
     })
-    .expect("the unwind case starts only on a host whose kernel lists an IOMMU unit");
+    .expect("the unwind case starts only where the host shows its function under an IOMMU");
     let panic = unwound.expect_err(
         "the check's panic leaves the call; a start that returns, as one refused at its \
          registration, shows nothing of the exit",
@@ -1654,6 +1824,7 @@ fn the_outstanding_stop_schedule_holds_sources_over_the_mock_port() {
 #[test]
 #[ignore = "needs the host pair's dataplane ENIs bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves() {
+    let _term = IgnoredTerm::outside_serving();
     let (mappings, lock) = mappings();
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(300, |text| text.parse().unwrap());

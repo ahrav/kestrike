@@ -3,7 +3,8 @@
 //! the device's `iommu_group` link still names the group the guard holds. A
 //! link retargeted to another group, removed or made non-numeric during the
 //! status request refuses the guard at the step `group`, with the group
-//! device named `<group>` or `noiommu-<group>`.
+//! device named `<group>` or `noiommu-<group>`. And what a host reads of
+//! a function's own protection by an IOMMU from that name.
 
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -217,4 +218,71 @@ fn a_guard_whose_device_left_its_group_during_the_status_request_is_refused() {
             );
         }
     }
+}
+
+/// What a row's host shows of the fixture volume's controller: whether its
+/// IOMMU class lists a unit, whether the device's `iommu_group` link
+/// stands, and the prefixes of the group devices sysfs names.
+type Shown = (bool, bool, &'static [&'static str]);
+
+/// What [`Host::under_iommu`] reads of the fixture volume's controller on a
+/// host whose IOMMU class lists a unit where `unit` says so, with the
+/// device's `iommu_group` link standing where `linked` says so and a group
+/// device in sysfs for each prefix of `named`.
+///
+/// [`Host::under_iommu`]: super::super::host::Host::under_iommu
+fn protection(unit: bool, linked: bool, named: &[&str]) -> Option<bool> {
+    let fixture = Fixture::new(4096);
+    if unit {
+        fs::create_dir(fixture.host.sys.join("class/iommu/dmar0")).unwrap();
+    }
+    let group = group_of(BDF);
+    for prefix in named {
+        fixture.file(&format!("sys/class/vfio/{prefix}{group}/dev"), "1:3\n");
+    }
+    if !linked {
+        fs::remove_file(fixture.host.pci(BDF).join("iommu_group")).unwrap();
+    }
+    fixture.host.under_iommu(BDF)
+}
+
+/// A function reads as under an IOMMU by its own group alone: where the
+/// kernel's IOMMU class lists a unit and sysfs names the function's group
+/// device `<group>`. A unit that stands for another device shows nothing
+/// of a function whose group device is `noiommu-<group>`, which reads as
+/// under none. A group that cannot be read, or whose device sysfs names
+/// in neither form or in both, reads as unknown. A class that lists no
+/// unit reads as under none.
+///
+/// The case rejects a reading by the IOMMU class alone: it takes a
+/// function in a no-IOMMU group for one under an IOMMU wherever the kernel
+/// lists a unit for any device, and reads an unknown group the same way.
+#[test]
+fn a_function_reads_as_under_an_iommu_by_its_own_group_alone() {
+    let rows: [(&str, Shown, Option<bool>); 6] = [
+        (
+            "a unit, and the function's group device named <group>",
+            (true, true, &[""]),
+            Some(true),
+        ),
+        (
+            "a unit for another device, and the function's group device named noiommu-<group>",
+            (true, true, &["noiommu-"]),
+            Some(false),
+        ),
+        ("a unit, and no group device named", (true, true, &[]), None),
+        (
+            "a unit, and the group device named in both forms",
+            (true, true, &["", "noiommu-"]),
+            None,
+        ),
+        ("a unit, and no group link", (true, false, &[""]), None),
+        (
+            "no unit, and the function's group device named noiommu-<group>",
+            (false, true, &["noiommu-"]),
+            Some(false),
+        ),
+    ];
+    let read = rows.map(|(row, (unit, linked, named), _)| (row, protection(unit, linked, named)));
+    assert_eq!(read, rows.map(|(row, _, protected)| (row, protected)));
 }

@@ -93,8 +93,8 @@ use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, mappings, now_us, peer,
-    recovery_watch, reservations, served, served_alone,
+    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, mappings,
+    now_us, peer, recovery_watch, reservations, served, served_alone,
 };
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::Status;
@@ -419,6 +419,7 @@ fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves_the_volume() {
+    let _term = IgnoredTerm::outside_serving();
     // The word is read and its storage built ahead of the mappings, the tenure's attempt and every device: a word that is no count, a count below the owner's records and a room the fixture cannot build fail here. The volume's attach, behind the devices, has a budget of its own.
     let room = room(std::env::var_os("KESTRIKE_OWNER_KEYS").as_deref());
     let storage = owner_storage(room);
