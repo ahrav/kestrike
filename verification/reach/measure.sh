@@ -157,25 +157,40 @@ stop=
 report=
 status=
 line=
-# A stop trap exits with the last nonempty line that the script or the trap
-# read from the status end. Where that line is `0` or the status end gave
-# none, the trap exits with its signal's code.
+# A stop trap reads the status end up to the tool's line `end` and exits with
+# the last status line that the script or the trap read. Where that line is
+# `0` or no status came, the trap exits with its signal's code. The trap
+# skips empty lines. It exits with 125 on a nonempty line other than `end`
+# that contains a nondigit, and on EOF before `end` when it read a status
+# itself.
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
-while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+while [[ $line != end ]] && IFS= builtin read -r -u "$report" line 2> /dev/null; do
+case $line in "" | end) ;; *[!0-9]*) status=125 line=end ;; *) status=$line+ ;; esac
+done
+[[ $line == end || $status != *+ ]] || status=125
+status=${status%+}
 [[ $status != 0 ]] || status=
 exit "${status:-129}"' HUP
 trap 'trap "" HUP INT TERM
 (builtin printf I >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
-while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+while [[ $line != end ]] && IFS= builtin read -r -u "$report" line 2> /dev/null; do
+case $line in "" | end) ;; *[!0-9]*) status=125 line=end ;; *) status=$line+ ;; esac
+done
+[[ $line == end || $status != *+ ]] || status=125
+status=${status%+}
 [[ $status != 0 ]] || status=
 exit "${status:-130}"' INT
 trap 'trap "" HUP INT TERM
 (builtin printf T >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
-while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+while [[ $line != end ]] && IFS= builtin read -r -u "$report" line 2> /dev/null; do
+case $line in "" | end) ;; *[!0-9]*) status=125 line=end ;; *) status=$line+ ;; esac
+done
+[[ $line == end || $status != *+ ]] || status=125
+status=${status%+}
 [[ $status != 0 ]] || status=
 exit "${status:-143}"' TERM
 trap 'trap : HUP INT TERM
@@ -206,6 +221,9 @@ line=
 # so `2> /dev/null` sends Bash's own error line of a failed read to the null
 # device.
 while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+# The script treats the tool's `end` marker and other lines containing a
+# nondigit as a missing status.
+[[ $status != *[!0-9]* ]] || status=
 # With PIPE and XFSZ ignored, a write of the missing-status line to a pipe
 # whose read ends are closed, or to a file at its size limit, returns an
 # error; `|| :` lets the script continue.
@@ -302,19 +320,31 @@ done > "$scratch/batches.list"
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
-while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+while [[ $line != end ]] && IFS= builtin read -r -u "$report" line 2> /dev/null; do
+case $line in "" | end) ;; *[!0-9]*) status=125 line=end ;; *) status=$line+ ;; esac
+done
+[[ $line == end || $status != *+ ]] || status=125
+status=${status%+}
 [[ $status != 0 ]] || status=
 exit "${status:-129}"' HUP
 trap 'trap "" HUP INT TERM
 (builtin printf I >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
-while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+while [[ $line != end ]] && IFS= builtin read -r -u "$report" line 2> /dev/null; do
+case $line in "" | end) ;; *[!0-9]*) status=125 line=end ;; *) status=$line+ ;; esac
+done
+[[ $line == end || $status != *+ ]] || status=125
+status=${status%+}
 [[ $status != 0 ]] || status=
 exit "${status:-130}"' INT
 trap 'trap "" HUP INT TERM
 (builtin printf T >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
-while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+while [[ $line != end ]] && IFS= builtin read -r -u "$report" line 2> /dev/null; do
+case $line in "" | end) ;; *[!0-9]*) status=125 line=end ;; *) status=$line+ ;; esac
+done
+[[ $line == end || $status != *+ ]] || status=125
+status=${status%+}
 [[ $status != 0 ]] || status=
 exit "${status:-143}"' TERM
 exec {out}>&1
@@ -334,6 +364,7 @@ coproc holder {
 status=
 line=
 while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+[[ $status != *[!0-9]* ]] || status=
 [[ -n $status ]] || trap "" PIPE XFSZ
 [[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
 [[ $status == 0 ]] || trap "" HUP INT TERM
@@ -356,6 +387,7 @@ coproc holder {
 status=
 line=
 while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+[[ $status != *[!0-9]* ]] || status=
 [[ -n $status ]] || trap "" PIPE XFSZ
 [[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
 [[ $status == 0 ]] || trap "" HUP INT TERM

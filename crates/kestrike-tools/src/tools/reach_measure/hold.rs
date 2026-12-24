@@ -19,12 +19,7 @@
 //! for [`ESCALATE`] after them. With `--group`, the tool sends the stop signal and SIGCONT to the
 //! group again when the leader ends.
 //!
-//! The tool writes each status and a line feed to `STATUS` in one nonblocking write. It closes
-//! `STATUS` behind the status of a stop request and behind a write that failed. Behind the status
-//! of a command that ended with no stop request it keeps `STATUS` open, and the first byte `H`,
-//! `I` or `T` on `STOP` gets a second status, 125 or 128 plus that signal's number, and then the
-//! close of `STATUS`. The tool then waits on `STOP` and exits when a read finds its end or a call
-//! of that wait fails, with the last status it wrote, or with 125 if the last write failed. A
+//! The tool writes each status to `STATUS`. A
 //! thread writes each diagnostic line with SIGXFSZ blocked, and the tool waits up to one second
 //! for the thread to finish.
 
@@ -79,24 +74,31 @@ const WAKE: Duration = Duration::from_secs(1);
 
 const ZERO: libc::c_long = 0;
 
-/// `ADOPTED` limits descriptor adoption to one attempt per process.
-static ADOPTED: AtomicBool = AtomicBool::new(false);
+/// `END` marks the end of the status stream.
+const END: &str = "end\n";
+
+/// `CLAIMED` limits a process to one hold.
+static CLAIMED: AtomicBool = AtomicBool::new(false);
 
 /// The caller passes the arguments after `hold` and uses the return value as the exit code.
-/// When `checked` succeeds, `hold` adopts the descriptor named by `STATUS`, so the caller passes
-/// sole ownership of that descriptor with the call.
+/// `hold` leaves open the two descriptors that `args` name.
 pub fn hold(args: &[OsString]) -> u8 {
-    let (group, [stop, status], program, arguments) = match checked(args, &say) {
+    let (group, ends, program, arguments) = match checked(args, &say) {
         Ok(words) => words,
         Err(code) => return code,
     };
-    // SAFETY: The launcher must pass sole ownership of `status` to the tool. `checked` checks
-    // the invocation through `commanded`, `ADOPTED` limits adoption to one attempt per process,
-    // and `end` verified that `status` is open. The returned value takes that ownership.
-    let status = Arc::new(File::from(unsafe { OwnedFd::from_raw_fd(status) }));
+    let copies = copied(ends[0]).and_then(|stop| Ok((stop, copied(ends[1])?)));
+    let (copy, status) = match copies {
+        Ok((stop, status)) => (stop, Arc::new(File::from(status))),
+        Err(reason) => {
+            say(&format!("reach-measure: {reason}"));
+            return 2;
+        }
+    };
+    let stop = copy.as_raw_fd();
     let signal = chosen();
     let code = match &signal {
-        Ok(signal) => held(group, (stop, &status), *signal, program, arguments),
+        Ok(signal) => held(group, ends, (stop, &status), *signal, program, arguments),
         Err(error) => refused(
             &program.to_string_lossy(),
             &format!("the dispositions cannot be read: {error}"),
@@ -135,14 +137,10 @@ pub(super) fn checked<'a>(args: &'a [OsString], say: &dyn Fn(&str)) -> Result<Wo
         say(&format!("reach-measure: {reason}"));
         return Err(2);
     }
-    if !commanded(args) || ADOPTED.swap(true, Ordering::SeqCst) {
+    if !commanded(args) || CLAIMED.swap(true, Ordering::SeqCst) {
         say(&format!(
             "reach-measure: hold takes descriptors {stop} and {status} once, from the command line of its own process"
         ));
-        return Err(2);
-    }
-    if let Err(reason) = closing(stop).and_then(|()| closing(status)) {
-        say(&format!("reach-measure: {reason}"));
         return Err(2);
     }
     Ok((group, [stop, status], program, arguments))
@@ -196,21 +194,21 @@ fn end(number: RawFd, access: libc::c_int) -> Result<(libc::dev_t, libc::ino_t),
     Ok((status.st_dev, status.st_ino))
 }
 
-/// `closing` sets the close-on-exec flag of `number`, so a successful `exec` closes it.
-fn closing(number: RawFd) -> Result<(), String> {
-    let close = libc::c_long::from(libc::FD_CLOEXEC);
-    // SAFETY: `F_SETFD` takes the descriptor number and the flag word by value.
-    if unsafe { libc::fcntl(number, libc::F_SETFD, close) } == -1 {
+fn copied(number: RawFd) -> Result<OwnedFd, String> {
+    let least = libc::c_long::from(3_u8);
+    // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor number and the least new number by value.
+    let copy = unsafe { libc::fcntl(number, libc::F_DUPFD_CLOEXEC, least) };
+    if copy == -1 {
         let error = io::Error::last_os_error();
-        return Err(format!(
-            "descriptor {number} takes no close-on-exec flag: {error}"
-        ));
+        return Err(format!("descriptor {number} cannot be duplicated: {error}"));
     }
-    Ok(())
+    // SAFETY: `fcntl` returned `copy` as a new descriptor, and the returned value alone owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
 fn held(
     group: bool,
+    ends: [RawFd; 2],
     (stop, status): (RawFd, &Arc<File>),
     signal: libc::c_int,
     program: &OsString,
@@ -231,7 +229,6 @@ fn held(
         Ok(ticker) => ticker,
         Err(error) => return refused(&name, &format!("the status end gets no tick: {error}")),
     };
-    let status = status.as_raw_fd();
     match granted(stop, &ticker, &open) {
         Ok(true) => {}
         Ok(false) => return by_signal(INTERRUPT.recorded().unwrap_or(signal)),
@@ -243,12 +240,12 @@ fn held(
         command.process_group(0);
     }
     // SAFETY: the hook runs in the forked child before `exec` and calls the async-signal-safe
-    // `close` on the child's copies of `stop` and `status`. The parent retains `status` for
-    // reporting and `stop` for cleanup.
+    // `close` on the child's copies of the two descriptors of `ends`. The tool's duplicates are
+    // close-on-exec, so `exec` closes both duplicates.
     unsafe {
         command.pre_exec(move || {
-            libc::close(stop);
-            libc::close(status);
+            libc::close(ends[0]);
+            libc::close(ends[1]);
             Ok(())
         });
     }
@@ -1359,8 +1356,10 @@ fn answered(stop: RawFd, status: Arc<File>, code: u8, signal: libc::c_int) -> u8
     } else {
         code
     };
-    let mut delivered = line(&status, last);
-    let mut status = (delivered && !requested).then_some(status);
+    let mut second = !requested;
+    if !line(&status, last, requested) {
+        return UNREAD;
+    }
     if let Ok(open) = waits {
         while !asked.closed {
             match ready(&[stop], &open, None) {
@@ -1370,14 +1369,20 @@ fn answered(stop: RawFd, status: Arc<File>, code: u8, signal: libc::c_int) -> u8
                 Err(_) => break,
             }
             if let Some(named) = asked.named
-                && let Some(end) = status.take()
+                && second
             {
+                second = false;
                 last = stopped(Some(named));
-                delivered = line(&end, last);
+                if !line(&status, last, true) {
+                    return UNREAD;
+                }
             }
         }
     }
-    if delivered { last } else { UNREAD }
+    if second {
+        let _ = put(&status, END);
+    }
+    last
 }
 
 /// `pending` takes one pending signal of `process::SIGNALS` off the calling thread's queue and
@@ -1427,18 +1432,9 @@ fn nonblocking(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-fn line(status: &File, code: u8) -> bool {
-    let text = format!("{code}\n");
-    let written = nonblocking(status.as_raw_fd()).and_then(|()| {
-        let mut end = status;
-        loop {
-            match end.write(text.as_bytes()) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                written => break written,
-            }
-        }
-    });
-    match written {
+fn line(status: &File, code: u8, last: bool) -> bool {
+    let text = format!("{code}\n{}", if last { END } else { "" });
+    match put(status, &text) {
         Ok(count) if count == text.len() => true,
         Ok(count) => {
             say(&format!(
@@ -1451,6 +1447,17 @@ fn line(status: &File, code: u8) -> bool {
                 "reach-measure: the status {code} was not written: {error}"
             ));
             false
+        }
+    }
+}
+
+fn put(status: &File, text: &str) -> io::Result<usize> {
+    nonblocking(status.as_raw_fd())?;
+    let mut end = status;
+    loop {
+        match end.write(text.as_bytes()) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            written => break written,
         }
     }
 }
