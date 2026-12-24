@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. |
@@ -268,6 +268,16 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
   last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
   bind a replacement volume into a new state directory, or escalate.
+- A soak run's line that begins `soak store:` or `soak watermark:` and holds
+  `the file <name> stands on another mount than its directory`,
+  `the kernel reports no mount ID for the file <name> or for its directory` or
+  `the mount of the file <name> or of its directory could not be read` is a placement refusal. The soak opens
+  a record and the watermark only on the mount of the store directory it holds: the first text names a file
+  that a mount covers at that name, as a bind mount of another file there does, and the third also names the
+  state directory or the store directory where its path led to another directory than the one the run holds. A
+  store directory that is itself a mount point is admitted. On a placement refusal keep each file at that
+  name and beneath a mount on it as it stands, restore nothing and start no further run, and escalate to
+  `{escalation_owner}` with the line, the kernel release (`uname -r`) and what `findmnt` prints for that name.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
   controller has shown it. A second start's Register can end the first soak. A run that passed its gate
   leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run whose Acquire the
