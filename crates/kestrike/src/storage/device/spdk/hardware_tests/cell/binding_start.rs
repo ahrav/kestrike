@@ -1286,6 +1286,8 @@ impl<'r, K: Kernel> Restoring<'r, K> {
 
     fn shown(&self) -> Result<(), String> {
         let linked = || self.host.on_kernel(self.record.bdf());
+        // The window opens ahead of the first read, so that read's time counts against the caller's time.
+        self.window();
         let read = shown_by(
             &self.kernel,
             self.bound.get(),

@@ -14340,6 +14340,26 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
         assert_eq!(counted.settles.get(), settles, "{why}");
     }
 
+    let first_us = AtomicU64::new(0);
+    let counted = Settled::new(&|_| {}, &first_us);
+    let moved = Bound::on("vfio-pci");
+    let guard = bound_by(&moved, &counted, BRIEF);
+    let file = moved.host.sys().join("class/nvme/nvme1/serial");
+    std::fs::remove_file(&file).unwrap();
+    fifo(&file);
+    let why = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut writer = writer_of(&file);
+            first_us.store(150_000, Ordering::SeqCst);
+            let read = format!("{THIRD_SERIAL:<20}\n");
+            replaced(&file, &read);
+            writer.write_all(read.as_bytes()).unwrap();
+        });
+        refused(&moved, &guard)
+    });
+    assert_eq!(why, format!("{}150 ms of waiting: {missed}", within(100)));
+    assert_eq!(counted.settles.get(), 0, "{why}");
+
     let geometry = "the last read answered another namespace or geometry";
     for (attribute, other) in [("size", "8\n"), ("queue/logical_block_size", "4096\n")] {
         let counted = Settled::new(&|_| {}, &UNREAD);
@@ -14416,13 +14436,12 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
     for serial in [THIRD_SERIAL, SERIAL] {
         let moved = Bound::on("vfio-pci");
         let link = moved.restored.with_file_name("driver");
-        let parted = || {
+        let shows = |_: u32| {
             std::fs::remove_file(&link).unwrap();
-            AMPLE.remaining()
+            stated(&moved.host, "nvme1", serial);
         };
-        let shows = |_: u32| stated(&moved.host, "nvme1", serial);
         let counted = Settled::new(&shows, &UNREAD);
-        let guard = bound_by(&moved, &counted, &parted);
+        let guard = bound_by(&moved, &counted, AMPLE);
         stated(&moved.host, "nvme1", THIRD_SERIAL);
         assert_eq!(refused(&moved, &guard), unlinked, "{serial}");
         assert_eq!(counted.settles.get(), 1, "{serial}: the second read");
