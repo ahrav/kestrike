@@ -38,25 +38,7 @@ impl Bound {
     }
 
     fn log(self, write: BlockWrite) -> SuffixLog {
-        let (start, blocks, end) = self.start_blocks_end();
-        let layout = Layout {
-            units: FIRST_SLOT_UNIT + blocks,
-            slots: 0,
-            slot_units: 0,
-            entries: 0,
-        };
-        let suffix = Suffix {
-            session: SESSION,
-            start,
-            certified: start,
-            end,
-        };
-        let mut log = SuffixLog::default();
-        log.seals(write);
-        let crc = (Crc32c::detect(), shard());
-        assert!(log.open(crc, (LIMITS, &layout), suffix, FLOOR));
-        assert_eq!(log.block_write(), write);
-        log
+        opened(write, self.start_blocks_end())
     }
 
     fn refusals(self) -> &'static [SuffixRefusal] {
@@ -75,6 +57,27 @@ impl Bound {
             Self::Reserved | Self::ReservedBelowCapacity => log.needs_extension(margin),
         }
     }
+}
+
+fn opened(write: BlockWrite, (start, blocks, end): (u64, u64, u64)) -> SuffixLog {
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + blocks,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let suffix = Suffix {
+        session: SESSION,
+        start,
+        certified: start,
+        end,
+    };
+    let mut log = SuffixLog::default();
+    log.seals(write);
+    let crc = (Crc32c::detect(), shard());
+    assert!(log.open(crc, (LIMITS, &layout), suffix, FLOOR));
+    assert_eq!(log.block_write(), write);
+    log
 }
 
 fn advance(log: &mut SuffixLog, head: u64) {
@@ -121,18 +124,122 @@ fn the_widest_record_ends_four_blocks_past_an_empty_block_and_five_past_a_part_f
 }
 
 #[test]
-fn bounds_are_admitted_from_a_margin_of_five_blocks() {
-    let bounds = |margin| SuffixBounds {
+fn bounds_are_admitted_from_a_margin_of_five_blocks_and_a_step_of_six() {
+    let bounds = |margin, step| SuffixBounds {
         limits: LIMITS,
-        step: 8,
+        step,
         margin,
     };
     for margin in 0..5 {
         let refused = BoundsRefusal::Margin { margin, span: 5 };
-        assert_eq!(bounds(margin).admitted(), Err(refused));
+        for step in [0, 5, 6, 8] {
+            assert_eq!(bounds(margin, step).admitted(), Err(refused));
+        }
     }
     for margin in [5, 6, u64::MAX] {
-        assert_eq!(bounds(margin).admitted(), Ok(()), "margin {margin}");
+        for step in 0..6 {
+            let refused = BoundsRefusal::Step { step, span: 5 };
+            assert_eq!(bounds(margin, step).admitted(), Err(refused));
+        }
+        for step in [6, 7, u64::MAX] {
+            let case = format!("margin {margin} step {step}");
+            assert_eq!(bounds(margin, step).admitted(), Ok(()), "{case}");
+        }
+    }
+    let unbounded = [
+        SuffixLimits {
+            queue_blocks: 0,
+            ..LIMITS
+        },
+        SuffixLimits {
+            uncertified: 0,
+            ..LIMITS
+        },
+        SuffixLimits {
+            oldest_ns: LIMITS.flush_ns,
+            ..LIMITS
+        },
+    ];
+    for limits in unbounded {
+        for (margin, step) in [(5, 6), (4, 6), (5, 5), (0, 0)] {
+            let under = SuffixBounds {
+                limits,
+                step,
+                margin,
+            };
+            assert_eq!(under.admitted(), Err(BoundsRefusal::Limits), "{under:?}");
+            assert_eq!(under.admitted_over(22), Err(BoundsRefusal::Limits));
+        }
+    }
+}
+
+#[test]
+fn over_a_region_bounds_are_admitted_with_a_step_within_it_and_a_margin_below_it() {
+    let bounds = |margin, step| SuffixBounds {
+        limits: LIMITS,
+        step,
+        margin,
+    };
+    let refused = |margin, step, region| {
+        Err(BoundsRefusal::Region {
+            step,
+            margin,
+            region,
+        })
+    };
+    for region in 0..6 {
+        for (margin, step) in [(5, 6), (5, u64::MAX), (u64::MAX, 6)] {
+            let case = format!("margin {margin} step {step} region {region}");
+            let over = bounds(margin, step).admitted_over(region);
+            assert_eq!(over, refused(margin, step, region), "{case}");
+        }
+    }
+    for (margin, step, region, admitted) in [
+        (5, 6, 6, true),
+        (5, 7, 6, false),
+        (6, 6, 6, false),
+        (21, 22, 22, true),
+        (21, 23, 22, false),
+        (22, 22, 22, false),
+        (5, 6, u64::MAX, true),
+    ] {
+        let case = format!("margin {margin} step {step} region {region}");
+        let over = bounds(margin, step).admitted_over(region);
+        match admitted {
+            true => assert_eq!(over, Ok(()), "{case}"),
+            false => assert_eq!(over, refused(margin, step, region), "{case}"),
+        }
+    }
+    let margin = BoundsRefusal::Margin { margin: 4, span: 5 };
+    assert_eq!(bounds(4, 6).admitted_over(3), Err(margin));
+    let step = BoundsRefusal::Step { step: 5, span: 5 };
+    assert_eq!(bounds(5, 5).admitted_over(3), Err(step));
+}
+
+#[test]
+fn a_reserved_end_five_blocks_past_a_part_full_block_refuses_the_widest_record_and_six_admit_it() {
+    let floor_blocks = 60;
+    for write in FORMS {
+        for (step, records, lands) in [(5, 0, true), (5, 30, false), (6, 0, true), (6, 30, true)] {
+            let case = format!("{write:?} step {step} behind {records} records");
+            let start = FLOOR;
+            let mut log = opened(write, (start, floor_blocks, start + step));
+            part_fill(&mut log, records);
+            let extension = (log.head() + step).min(log.capacity());
+            assert_eq!(
+                (log.head(), extension),
+                (start, log.recorded().end),
+                "{case}"
+            );
+            let offered = log.append(0, &widest());
+            if lands {
+                let last = start + 4 + u64::from(records > 0);
+                assert_eq!(offered, Ok(position(last, 0)), "{case}");
+                continue;
+            }
+            assert_eq!(offered, Err(SuffixRefusal::Reserved), "{case}");
+            assert!(log.needs_extension(widest_span()), "{case}");
+        }
     }
 }
 

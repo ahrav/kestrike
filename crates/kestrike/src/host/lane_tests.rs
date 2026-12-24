@@ -184,7 +184,7 @@ pub(crate) fn bounds() -> SuffixBounds {
             oldest_ns: 1 << 40,
             uncertified: 16,
         },
-        step: 2,
+        step: 6,
         margin: 5,
     }
 }

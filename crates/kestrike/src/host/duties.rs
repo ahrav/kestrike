@@ -720,9 +720,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn advance<'a, D: Disk, T: Datagrams<'a>>(&mut self, owner: &Owner<'_, 'a, '_, P, D, T>) {
         if self.open == Open::Due && owner.readiness() == Readiness::Live {
             let own = std::ptr::eq(self.lane.storage(), owner.storage());
-            let bounds = self.bounds.limits.bounded() && self.bounds.step > 0;
-            let bounds = bounds && self.bounds.admitted().is_ok();
-            self.open = match own && bounds {
+            self.open = match own && self.bounds.admitted().is_ok() {
                 true => Open::Viewing,
                 false => Open::Stopped,
             };
@@ -1161,8 +1159,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && record.active == own
             && volume_state(record, volume) == Ok(VolumeState::Active);
         let (_, region) = required_history(record, &layout);
-        let admits = layout.check_floor().is_ok() && self.bounds.step <= region;
-        let admits = admits && self.bounds.margin < region;
+        let admits = layout.check_floor().is_ok() && self.bounds.admitted_over(region).is_ok();
         let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();
         let bound = match &self.possible {
             Set::Here(possible) => *possible.layout() == layout,
