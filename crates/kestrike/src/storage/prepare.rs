@@ -4,7 +4,7 @@
 //! overlap the lookups before it.
 //!
 //! A [`Preparation`] is bound to one storage, its origin, and holds a ring
-//! of [`SLOTS`] entries, the ordinal of the window's first key and two
+//! of [`SLOTS`] entries, the ordinal of the window's first key, a mask of the ring positions written since the last reset and two
 //! cursors: the end of the last group resolved and the next position to
 //! stage. Each entry owns a copy of its key, its ordinal, its unpaid route
 //! and references to the route's base bucket and chain summary in the
@@ -26,30 +26,43 @@
 //! its summary's line hinted. Then position `i + STAGE`'s summary, hinted
 //! `DEPTH - STAGE` lookups earlier, is read. When it excludes the key's tag,
 //! the key's search ends at the summary and so does its lookahead; when it
-//! admits the tag, both lines of its base bucket and the two record lines
-//! of its placement window are hinted, so those misses overlap the `STAGE`
+//! admits the tag, both lines of its base bucket are hinted,
+//! so those misses overlap the `STAGE`
 //! lookups before it. The two bucket lines hold the control word, link and
-//! all fourteen pairs, and the window lines hold the record of every key the
-//! window placed. Last, position `i + PEEK`'s base bucket, hinted
-//! `STAGE - PEEK` lookups earlier, is read for the pair that carries the
-//! key's tag, and the record line of the slot that pair names is hinted for
-//! reading, so that line's miss overlaps the `PEEK` lookups before it. A
-//! key claimed while its window was full has its record outside the
-//! window's lines, where this hint is the only one that reaches it; a
-//! record inside them is asked for a second time, by its own line. An
+//! all fourteen pairs. Last, the lookahead reads position `i + PEEK`'s base
+//! bucket, hinted `STAGE - PEEK` lookups earlier, for the pair that carries
+//! the key's tag, and issues read hints for the three lines a hit loads for
+//! the slot that pair names: the slot's record, record generation and
+//! cache version lines. Those misses overlap the `PEEK` lookups before
+//! position `i + PEEK`. The base bucket's lowest pair of the tag names a candidate slot, inside the key's placement window or outside it: another key's slot where a lower pair shares the tag or the key's own pair stands in an overflow bucket. The guarded lookup decides the result. An
 //! absent key whose summary excludes its tag therefore costs the lookahead
-//! one summary line.
-//! [`prime`](Preparation::prime) derives the first `DEPTH` routes and stages
-//! the first `STAGE`; a caller with work between the derivation and its
+//! one summary line, beside the two bucket hints of a position that `hint_head` covers.
+//! [`prime`](Preparation::prime) derives the first `DEPTH` routes, stages
+//! the first `STAGE` and reads position 0's bucket, so position 0's slot
+//! hints precede the window's first lookup. A caller with work between the
+//! derivation and its
 //! first lookup runs the two halves itself, [`derive_ahead`](Preparation::derive_ahead)
 //! then [`stage_first`](Preparation::stage_first), with
 //! [`hint_head`](Preparation::hint_head) covering the first `HEAD`
 //! positions it looks up before the staged hints could land.
-//! [`advance`](Preparation::advance) at position `i` derives `i + DEPTH`
-//! and, from position 1 on, stages through `i + STAGE` and reads the bucket
-//! of `i + PEEK`, so position 1 stages two entries and each later position
-//! one: the summaries position 0 would stage, and the bucket it would read,
-//! were hinted moments earlier.
+//! [`hint_head`](Preparation::hint_head) issues those positions' bucket
+//! hints before the caller's work, which gives the prefetches time to run
+//! before [`stage_first`](Preparation::stage_first) reads position 0's
+//! bucket and position 0's advance reads position 1's.
+//! [`advance`](Preparation::advance) at position `i` derives `i + DEPTH`,
+//! reads the bucket of `i + PEEK` and, from position 1 on, stages through
+//! `i + STAGE`, so position 1 stages two entries and each later position
+//! one: position 0's lookup gives the summary hint that
+//! [`derive_ahead`](Preparation::derive_ahead) issued for position `STAGE`
+//! time to run before position 1's advance reads that summary.
+//!
+//! A key that arrives alone is a window of one key. Its caller runs
+//! [`derive_ahead`](Preparation::derive_ahead) and
+//! [`hint_head`](Preparation::hint_head) when the key arrives and
+//! [`stage_first`](Preparation::stage_first) partway through its work
+//! before the lookup. The first part of the work gives the summary and
+//! bucket prefetches time to run; the rest gives the slot's prefetches
+//! time to run.
 //!
 //! Keys are hashed in aligned groups of the hasher's lane width. On an
 //! x86_64 CPU that reports `avx512f` and `vpclmulqdq`, the lookahead's first
@@ -96,9 +109,7 @@ pub(crate) const AHEAD: usize = GUARD_STEPS + HASH_CHARGE;
 pub(super) const DEPTH: usize = 8;
 
 /// Distance ahead of the running lookup at which a route is staged:
-/// position `i + STAGE`'s summary is read before position `i` is looked up,
-/// `DEPTH - STAGE` lookups after its hint, and its bucket and window misses
-/// overlap the `STAGE` lookups before it.
+/// position `i + STAGE`'s summary is read before position `i` is looked up.
 pub(super) const STAGE: usize = 4;
 
 /// Window positions whose search lines [`hint_head`](Preparation::hint_head)
@@ -113,7 +124,7 @@ pub(super) const HEAD: usize = 2;
 /// `PEEK` lookups before it.
 pub(super) const PEEK: usize = 1;
 
-const _: () = assert!(STAGE < DEPTH && HEAD <= STAGE && PEEK < STAGE);
+const _: () = assert!(STAGE < DEPTH && HEAD <= STAGE && PEEK == 1 && PEEK < HEAD);
 
 /// One lookup's identity: the storage it is for, the full key it owns, and
 /// the route preparation derived for that key against that storage's
@@ -233,6 +244,7 @@ struct Entry<'s> {
 pub(super) const SLOTS: usize = 2 * LANES;
 
 const _: () = assert!(SLOTS.is_power_of_two() && SLOTS >= DEPTH + LANES - 1);
+const _: () = assert!(SLOTS <= u32::BITS as usize);
 
 /// The reusable lookahead over one storage's index; see the module
 /// documentation for its stages and its reset rule.
@@ -248,6 +260,9 @@ pub(crate) struct Preparation<'s, P: Platform> {
     resolved: usize,
     /// The next position the lookahead stages.
     staged: usize,
+    /// Bit `j` is set once ring position `j` has been written, so a reset
+    /// clears those positions and leaves the ring's other lines untouched.
+    written: u32,
 }
 
 impl<'s, P: Platform> Preparation<'s, P> {
@@ -259,6 +274,7 @@ impl<'s, P: Platform> Preparation<'s, P> {
             base: 0,
             resolved: 0,
             staged: 0,
+            written: 0,
         }
     }
 
@@ -270,7 +286,14 @@ impl<'s, P: Platform> Preparation<'s, P> {
 
     /// Discards every entry and resets the cursors.
     pub(crate) fn reset(&mut self) {
-        *self = Self::new(self.origin);
+        let mut written = std::mem::take(&mut self.written);
+        while written != 0 {
+            self.ring[written.trailing_zeros() as usize % SLOTS] = None;
+            written &= written - 1;
+        }
+        self.base = 0;
+        self.resolved = 0;
+        self.staged = 0;
     }
 
     /// Resets, then starts a window of `keys` whose first key has ordinal
@@ -293,7 +316,7 @@ impl<'s, P: Platform> Preparation<'s, P> {
         let Some(index) = self.origin.index() else {
             return;
         };
-        for position in 0..DEPTH {
+        for position in 0..keys.len().min(DEPTH) {
             self.derive(index, keys, position);
         }
     }
@@ -301,31 +324,35 @@ impl<'s, P: Platform> Preparation<'s, P> {
     /// Hints the search lines of the first [`HEAD`] derived positions
     /// without reading their summaries: these positions are looked up
     /// before the staging that follows the caller's work could fetch their
-    /// lines. An absent key among them costs its bucket and window hints.
+    /// bucket lines.
     pub(crate) fn hint_head(&self) {
-        let pool = self.origin.live_pool();
         for first in self.ring[..HEAD].iter().flatten() {
-            hint_search(pool, first);
+            hint_search(first);
         }
     }
 
     /// The second half of [`prime`](Self::prime): stages the first
-    /// [`STAGE`] derived positions.
+    /// [`STAGE`] derived positions. When the live pool and position 0's
+    /// entry are present, it then calls `peek` on that entry, ahead of the
+    /// window's first lookup.
     pub(crate) fn stage_first(&mut self) {
-        let pool = self.origin.live_pool();
         for first in self.ring[..STAGE].iter().flatten() {
-            stage(pool, first);
+            stage(first);
+        }
+        if let (Some(pool), Some(first)) = (self.origin.live_pool(), &self.ring[0]) {
+            peek(pool, first);
         }
         self.staged = STAGE;
     }
 
-    /// The lookahead before the key at `ordinal` is looked up, once its
-    /// entry was taken: derives the route `DEPTH` positions ahead and, from
-    /// the window's second position on, stages through `STAGE` positions
-    /// ahead and reads the bucket `PEEK` positions ahead for its record
-    /// hint. Called in ascending ordinal order, it hashes each group once.
-    /// `keys` is the window [`prime`](Self::prime) read; an `ordinal` outside
-    /// it leaves the preparation unchanged.
+    /// The caller runs `advance` after taking the entry at `ordinal` and
+    /// before looking up its key. It derives the route `DEPTH` positions
+    /// ahead and, from the window's second position on, stages through
+    /// `STAGE` positions ahead. When both the live pool and the entry
+    /// `PEEK` positions ahead are present, it calls `peek` on that entry.
+    /// Called in ascending ordinal order, it hashes each group once.
+    /// `keys` is the window [`prime`](Self::prime) read; an `ordinal`
+    /// outside it leaves the preparation unchanged.
     #[inline(always)]
     pub(crate) fn advance(&mut self, keys: &[Key], ordinal: usize) {
         let Some(index) = self.origin.index() else {
@@ -337,16 +364,18 @@ impl<'s, P: Platform> Preparation<'s, P> {
         }
         self.derive(index, keys, position + DEPTH);
         if position != 0 {
-            let pool = self.origin.live_pool();
             while self.staged <= position + STAGE {
                 if let Some(next) = &self.ring[self.staged % SLOTS] {
-                    stage(pool, next);
+                    stage(next);
                 }
                 self.staged += 1;
             }
-            if let (Some(pool), Some(next)) = (pool, &self.ring[(position + PEEK) % SLOTS]) {
-                peek(pool, next);
-            }
+        }
+        if let (Some(pool), Some(next)) = (
+            self.origin.live_pool(),
+            &self.ring[(position + PEEK) % SLOTS],
+        ) {
+            peek(pool, next);
         }
     }
 
@@ -399,6 +428,7 @@ impl<'s, P: Platform> Preparation<'s, P> {
                 .hasher
                 .route_unpaid(key, &index.geometry, Prefetch::NONE)
                 .and_then(|route| resolve(index, ordinal, *key, route));
+            self.written |= 1 << at;
         } else if position >= self.resolved {
             debug_assert_eq!(index.hasher.lane_width(), LANES);
             self.resolve_group(index, keys, position - position % LANES);
@@ -428,6 +458,7 @@ impl<'s, P: Platform> Preparation<'s, P> {
                 .hasher
                 .reroute_unpaid(word, &index.geometry)
                 .and_then(|route| resolve(index, self.base.wrapping_add(position), *key, route));
+            self.written |= 1 << (position % SLOTS);
         }
     }
 }
@@ -458,31 +489,16 @@ fn resolve<'s>(
     })
 }
 
-/// Reads `next`'s chain summary, hinted when its route was derived, and,
-/// when the summary admits the route's tag, hints both lines of its base
-/// bucket for reading and the record lines of its placement window in
-/// `pool` for writing. The read runs outside any pin or sequence check: a
-/// stale word skips or wastes hints alone, and the lookup reads its summary
-/// again under its own bracket.
+/// The lookahead uses the speculative summary read only to guide
+/// prefetching.
 #[inline(always)]
-fn stage(pool: Option<&Pool>, next: &Entry<'_>) {
+fn stage(next: &Entry<'_>) {
     if excludes(next.summary.load(Ordering::Relaxed), next.route.tag()) {
         return;
     }
-    hint_search(pool, next);
+    hint_search(next);
 }
 
-/// Reads `next`'s base bucket, hinted when its route was staged, and hints
-/// for reading the record line of the slot that the lowest pair carrying
-/// the route's tag names. A key claimed while its placement window was full
-/// has its record outside the window's lines, and this hint is the one that
-/// reaches it; a record inside the window is asked for again by its own
-/// line. The slot comes from an unpinned read, so the hint asks for the
-/// line without taking it from a core that is writing it; the lookup's
-/// validation asks for it for writing once its own scan names the slot. A
-/// summary that excludes the tag left the bucket unhinted, so the bucket is
-/// not read. Every load is `Relaxed` and outside any pin or sequence check:
-/// a stale slot, bounded by the pool's slot count, wastes a hint alone.
 #[inline(always)]
 fn peek(pool: &Pool, next: &Entry<'_>) {
     let tag = next.route.tag();
@@ -493,18 +509,14 @@ fn peek(pool: &Pool, next: &Entry<'_>) {
         && slot < pool.descriptor().slot_count
     {
         pool.prefetch_record_read(slot);
+        pool.prefetch_columns_read(slot);
     }
 }
 
-/// The hint requests both lines of `next`'s base bucket and its placement
-/// window's record generations for reading, and the window's record lines in
-/// `pool` for writing.
+/// The hint requests both lines of `next`'s base bucket for reading.
 #[inline(always)]
-fn hint_search(pool: Option<&Pool>, next: &Entry<'_>) {
+fn hint_search(next: &Entry<'_>) {
     let first = std::ptr::from_ref(next.start).cast::<u8>();
     hint_read(first);
     hint_read(first.wrapping_add(size_of::<Bucket>() / 2));
-    if let Some(pool) = pool {
-        pool.prefetch_read_window(next.route.fingerprint());
-    }
 }
