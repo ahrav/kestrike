@@ -1893,8 +1893,9 @@ fn refuses(change: impl FnOnce(&Path, &Path), reasons: impl FnOnce(&str, &str) -
 /// Each change of one file behind the run leaves the paired profile uncredited with the first
 /// defect of each receipt that reads the file: a transcript that is gone or is a directory names
 /// the owner's case and the transcript; a log that is gone or holds a line that is no JSON names
-/// the first case of both roles, which share the log; a log without the owner's exit event, and one
-/// with a second exit event of another status, name the owner's case.
+/// the first case of both roles, which share the log; a log without the owner's exit event, one
+/// whose event of the owner's case is of another kind, episode, profile or role, and one with a
+/// second exit event of another status name the owner's case.
 #[test]
 fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
     let owner = |defect: String| vec![uncredited("owner", OWNER_CASE, &defect)];
@@ -1902,6 +1903,7 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
         let client = uncredited("client", CLIENT_CASE, &defect);
         vec![uncredited("owner", OWNER_CASE, &defect), client]
     };
+    let absent = |log: &str| owner(format!("has no exit event in the observer's log '{log}'"));
     let read = |log: &Path| fs::read_to_string(log).expect("the planted log reads");
     let owned = |line: &&str| line.contains(r#""role": "owner""#);
     refuses(
@@ -1938,8 +1940,26 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
             let others: Vec<&str> = events.lines().filter(|line| !owned(line)).collect();
             fs::write(log, others.join("\n") + "\n").expect("the log is written");
         },
-        |_, log| owner(format!("has no exit event in the observer's log '{log}'")),
+        |_, log| absent(log),
     );
+    for (member, recorded, other) in [
+        ("kind", "exit", "end"),
+        ("episode", "e1", "e2"),
+        ("profile", "host-pair", "host-pear"),
+        ("role", "owner", "owner-b"),
+    ] {
+        refuses(
+            |_, log| {
+                let from = format!(r#""{member}": "{recorded}""#);
+                let events = read(log);
+                let exit = events.lines().find(owned).expect("the owner's exit event");
+                let changed = exit.replacen(&from, &format!(r#""{member}": "{other}""#), 1);
+                assert_ne!(changed, exit, "the planted event holds its {member}");
+                fs::write(log, events.replacen(exit, &changed, 1)).expect("the log is written");
+            },
+            |_, log| absent(log),
+        );
+    }
     refuses(
         |_, log| {
             let events = read(log);

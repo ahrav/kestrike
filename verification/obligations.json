@@ -11332,11 +11332,16 @@
     {
       "id": "hardware-lane-judge-credits-a-receipt-only-beside-its-run-files",
       "property": "hardware-lane-run-files-beside-a-receipt",
-      "transition": "one run of the hardware lane's command judge over a receipt that a role of the lane's fixture wrote into its run directory, under a manifest copy whose platform row is supported and whose profile runs there: the read of the manifest and of the receipt by its path, the pass over the receipt's own values, and, where that pass leaves no reason, the reads beside the receipt's path of each recorded case's two transcripts and of the observer's log of the receipt's episode",
+      "transition": "one run of the hardware lane's command judge over a receipt it reads by a path, from the run of a role of the lane's fixture, which writes the receipt into its run directory under a manifest copy whose platform row is supported and whose profile runs there, to the judge's line: the read of the manifest and of the receipt, the pass over the receipt's own values, and, where that pass leaves no reason, the reads beside the receipt's path of each recorded case's two transcripts and of the observer's log of the receipt's episode",
       "invariant": "the hardware lane's command judge credits a profile only where, for each recorded case of each receipt it reads by a path, the case's standard output and standard error transcripts open as regular files in the receipt's own directory under the names the lane gives them, and the observer's log observer/<episode>.jsonl of the directory that holds that directory holds an exit event of the receipt's episode, profile and role for the case and no such event whose status differs from the receipt's exit: a receipt the fixture's role leaves with its transcripts and its exit event is credited; the same receipt with its standard error transcript removed behind the run is refused by a reason that names the case and the transcript; and the same receipt with the status of its exit event changed in the log is refused by a reason that names the case",
       "job": "workspace",
       "tests": [
-        "hardware_run::the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row"
+        "hardware_run::the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row",
+        "hardware_run::run_files::a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused",
+        "hardware_run::run_files::a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused",
+        "hardware_lane::judge::tests::a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt",
+        "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
+        "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited"
       ],
       "controls": [
         {
@@ -11348,7 +11353,7 @@
           "violation": "the exit event's status is changed in the observer's log"
         }
       ],
-      "reference": "the lane's own writer, run by the fixture in a process of its own: the role writes the receipt, each case's two transcripts and the exit event, each control holds the judge to the credit of that whole receipt and then changes one file behind the run; the transcripts are opened and not read, so a transcript that says otherwise than the receipt's counts is still credited; the role's account writes the receipt, the transcripts and the log, so a writer that forges all three alike is not refused; the launch judgment and each caller of judge_profile read a decoded receipt and no file of a run; a receipt of a role that ran with no observer directory, with one named elsewhere than observer under its artifacts directory, or handed to the judge away from its run directory draws no credit"
+      "reference": "the lane's own writer, run by the fixture in a process of its own: the role writes the receipt, each case's two transcripts and the exit event, each control holds the judge to the credit of that whole receipt and then changes one file behind the run, and the cases of the judge's own module change one planted file each; the transcripts are opened and not read, so a transcript that says otherwise than the receipt's counts is still credited; the role's account writes the receipt, the transcripts and the log, so a writer that forges all three alike is not refused; the launch judgment and each caller of judge_profile read a decoded receipt and no file of a run; a receipt of a role that ran with no observer directory, with one named elsewhere than observer under its artifacts directory, or handed to the judge away from its run directory draws no credit, and neither does the later receipt of a role run twice under one episode whose earlier run ended with another status"
     },
     {
       "id": "header-pool-is-refused-while-another-view-holds-the-kind",

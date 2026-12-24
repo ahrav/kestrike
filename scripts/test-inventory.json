@@ -6973,6 +6973,16 @@
         "tools"
       ],
       "required": {
+        "kestrike_tools": {
+          "modules": [
+            "hardware_lane"
+          ],
+          "tests": [
+            "hardware_lane::judge::tests::a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt",
+            "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
+            "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited"
+          ]
+        },
         "tools": {
           "modules": [
             "hardware_run",

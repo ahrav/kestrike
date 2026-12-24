@@ -38,7 +38,9 @@ const ROWS: [&str; 7] = [
 ];
 
 /// The subcommands the lane's starters call, each with the least count of exit statuses its rows
-/// hold: two for each but `judge`, whose one row is a refusal.
+/// hold; each has two rows or more, with two exit statuses, but `judge`, which has one row. No row
+/// of `judge` records a credit: the script credited receipts that stood alone, and the judge
+/// credits a receipt only beside the files of its run.
 const SUBCOMMANDS: [(&str, usize); 4] = [("judge", 1), ("run", 2), ("sweep", 2), ("platform", 2)];
 
 /// The commit of `main` at which the frozen script was recorded.
