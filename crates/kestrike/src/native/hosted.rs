@@ -795,12 +795,13 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
     Some((number(address)?, number(port)?))
 }
 
-/// The step a command line names.
+/// The step a command line names, or [`Step::Help`] for `--help` or `-h` as its one word.
 ///
 /// # Errors
 ///
 /// The first word that is no step, missing, repeated, unknown to its step
-/// or outside its grammar, as a sentence for the program's error stream.
+/// or outside its grammar, or that stands behind `--help` or `-h`, as a
+/// sentence for the program's error stream.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
@@ -2347,7 +2348,7 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 /// Runs the step `args` name, with `notify` as the service manager's notify
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
 /// could not run or ended otherwise, 2 for words the program refuses. A
-/// `check`, a request word, a `check requests` and a call with refused
+/// `check`, a `--help`, a request word, a `check requests` and a call with refused
 /// words leave SIGXFSZ blocked on the
 /// calling thread.
 ///
