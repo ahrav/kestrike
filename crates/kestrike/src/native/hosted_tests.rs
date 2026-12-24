@@ -3975,7 +3975,7 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
 /// the bring-up names an invalid arena, with no stage called either.
-/// Each row changes one word of the cases' words, and the start's line
+/// Each row changes the values of one word of the cases' words, and the start's line
 /// names that word ahead of the typed refusal: `--shard` for the shard
 /// number the library holds in its `slots`, and `--batch`
 /// with `--reserve` for a batch or a reserve of zero, which the library

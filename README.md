@@ -87,8 +87,9 @@ revision's place, names `KESTRIKE_SOURCE_REVISION` on the error stream and
 exits 1. The help of `kestrike-bind`, `crates/kestrike/help/kestrike-bind.md`,
 gives the lines that read the checkout's revision into the shell variable
 `revision`, and its own build command takes it as
-`KESTRIKE_SOURCE_REVISION="$revision"`. The second command above behind those
-lines and that prefix gives five programs that print the revision and exit 0.
+`KESTRIKE_SOURCE_REVISION="$revision"`. Run those lines, then the second
+command above with that prefix: the five programs print the revision and
+exit 0.
 
 ## A first result without a device
 
