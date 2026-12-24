@@ -279,5 +279,7 @@ hold.
 - **Rollback or roll-forward:** step 1 with `false`.
   That is a clear and no undo of this review, which writes no flag and has nothing to return: take it only as
   step 1's own decision, on every condition that step sets for a clear.
-  Where a review stops while this run still needs the hold, leave the hold set.
+  Where a review stops while this run still needs the hold, leave the hold set: that stop is none of the three
+  records that end a run's claim, its completion, its rollback and its abandonment, and any claim of this run
+  stands under it.
 - **Evidence:** the documents.
