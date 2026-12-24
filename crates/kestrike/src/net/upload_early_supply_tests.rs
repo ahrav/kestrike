@@ -403,11 +403,13 @@ fn shown(took: Option<bool>, staged: &[Kind], data: &[u32], base: u32, grant: u3
 
 /// Plays an upload of `fragments` whole fragments, with a source slot for each, under [`SESSION`] and
 /// its window of four: BEGIN sent at [`BEGIN_SENT`], AUTHORITY taken at [`AUTHORITY`], then `prepare`,
-/// with `ahead` the call of `send_ahead`, and a supply of every fragment in order. Returns each supply's
-/// result and what each of `inputs` showed.
+/// with `ahead` the call of `send_ahead`, and a supply of every fragment in order. With `resent` the
+/// BEGIN goes out a second time at its retry and the AUTHORITY comes [`AUTHORITY`] behind that. Returns
+/// each supply's result and what each of `inputs` showed.
 fn sent(
     fragments: u32,
     ahead: bool,
+    resent: bool,
     inputs: &[Input],
 ) -> (Vec<Result<usize, SupplyRefused>>, Vec<Shown>) {
     let object = payload(fragments as usize * FRAGMENT, 31);
@@ -433,9 +435,16 @@ fn sent(
         )
         .unwrap();
     core.poll(&mut requests, BEGIN_SENT, 8, |_, _| true);
+    let authority_at = if resent {
+        core.tick(&mut requests, BEGIN_SENT + RETRY_US);
+        core.poll(&mut requests, BEGIN_SENT + RETRY_US, 8, |_, _| true);
+        BEGIN_SENT + RETRY_US + AUTHORITY
+    } else {
+        AUTHORITY
+    };
     let authority = reply(id, &requests, Kind::PutAuthority, |_| {});
     assert!(
-        core.receive(&mut requests, SESSION, &authority, AUTHORITY),
+        core.receive(&mut requests, SESSION, &authority, authority_at),
         "premise: the AUTHORITY is taken"
     );
     core.prepare(&mut requests, id, 0, object.len() as u32, TTL_MS)
@@ -500,7 +509,7 @@ fn an_upload_that_sends_ahead_sends_its_data_beside_the_prepare_and_one_that_doe
         (RESEND_UNANSWERED, None),
     ];
     let prepare = [Kind::PutPrepare];
-    let (supplied, seen) = sent(3, true, &inputs);
+    let (supplied, seen) = sent(3, true, false, &inputs);
     assert_eq!(supplied, TAKEN, "the fragments below the expected grant");
     assert_eq!(
         seen,
@@ -512,7 +521,7 @@ fn an_upload_that_sends_ahead_sends_its_data_beside_the_prepare_and_one_that_doe
         ],
         "the DATA leaves beside the PREPARE and again beside its resend"
     );
-    let (supplied, seen) = sent(3, false, &inputs);
+    let (supplied, seen) = sent(3, false, false, &inputs);
     assert_eq!(supplied, [Err(SupplyRefused::NotReady); 3]);
     assert_eq!(
         seen,
@@ -531,9 +540,10 @@ fn an_upload_that_sends_ahead_sends_its_data_beside_the_prepare_and_one_that_doe
 /// fragments are due again: an owner whose attempt was not ready when they reached it dropped them, and
 /// its READY says so by the ACK that does not follow. An ACK that passes one of three such fragments
 /// keeps the answer time for the other two, which the owner dropped where they reached it ahead of the
-/// PREPARE. An ACK that passes every fragment sent ahead restores the retry to `retry_us` behind it. A
-/// core that waited `retry_us` behind the lone READY or behind the ACK of one fragment, or that sent
-/// again behind the ACK of all four, fails here.
+/// PREPARE. An ACK that passes every fragment sent ahead restores the retry to `retry_us` behind it.
+/// Behind a BEGIN sent twice, whose AUTHORITY names no one send, the answer time is the PREPARE's. A
+/// core that waited `retry_us` behind the lone READY, behind the ACK of one fragment or behind a BEGIN
+/// sent twice, or that sent again behind the ACK of all four, fails here.
 #[test]
 fn a_fragment_sent_ahead_that_no_receipt_passed_is_sent_again_one_answer_time_later() {
     let answer_us = AUTHORITY - BEGIN_SENT;
@@ -545,7 +555,7 @@ fn a_fragment_sent_ahead_that_no_receipt_passed_is_sent_again_one_answer_time_la
         (at + answer_us - 1, None),
         (at + answer_us, None),
     ];
-    let (_, seen) = sent(3, true, &lone);
+    let (_, seen) = sent(3, true, false, &lone);
     assert_eq!(
         seen[1..],
         [
@@ -562,7 +572,7 @@ fn a_fragment_sent_ahead_that_no_receipt_passed_is_sent_again_one_answer_time_la
         (at + answer_us, None),
         (at + 1 + answer_us, None),
     ];
-    let (_, seen) = sent(3, true, &passed_one);
+    let (_, seen) = sent(3, true, false, &passed_one);
     assert_eq!(
         seen[1..],
         [
@@ -581,7 +591,7 @@ fn a_fragment_sent_ahead_that_no_receipt_passed_is_sent_again_one_answer_time_la
         (at + RETRY_US, None),
         (at + 1 + RETRY_US, None),
     ];
-    let (_, seen) = sent(6, true, &passed_all);
+    let (_, seen) = sent(6, true, false, &passed_all);
     assert_eq!(
         seen[1..],
         [
@@ -592,6 +602,26 @@ fn a_fragment_sent_ahead_that_no_receipt_passed_is_sent_again_one_answer_time_la
             shown(None, &prepare, &[], 4, 6),
         ],
         "an ACK that passes every fragment sent ahead restores the retry to `retry_us` behind it"
+    );
+    // A BEGIN sent twice gives no answer time, and the PREPARE's own stands in: it leaves at `at` and
+    // its READY comes seven microseconds later.
+    let at = BEGIN_SENT + RETRY_US + AUTHORITY + 10;
+    let late = [
+        (at, None),
+        (at + 7, ready),
+        (at + 13, None),
+        (at + 14, None),
+    ];
+    let (_, seen) = sent(3, true, true, &late);
+    assert_eq!(
+        seen,
+        [
+            shown(None, &prepare, &[0, 1, 2], 0, 3),
+            shown(Some(true), &[], &[], 0, 3),
+            shown(None, &[], &[], 0, 3),
+            shown(None, &prepare, &[0, 1, 2], 0, 3),
+        ],
+        "behind a BEGIN sent twice the answer time is the PREPARE's, seven microseconds"
     );
 }
 
@@ -607,7 +637,7 @@ fn the_expected_grant_is_the_session_s_window_and_a_narrower_ready_holds_the_res
         (at, Some((Kind::PutReady, 0, 2))),
         (at + 1, Some((Kind::PutAck, 2, 4))),
     ];
-    let (supplied, seen) = sent(6, true, &inputs);
+    let (supplied, seen) = sent(6, true, false, &inputs);
     let refused = Err(SupplyRefused::NotReady);
     assert_eq!(
         supplied,
@@ -635,13 +665,13 @@ fn an_ack_ahead_of_the_ready_stands_for_it_where_the_upload_sent_ahead() {
         (PREPARE_SENT, None),
         (PREPARE_UNANSWERED, Some((Kind::PutAck, 4, 6))),
     ];
-    let (_, seen) = sent(6, true, &inputs);
+    let (_, seen) = sent(6, true, false, &inputs);
     assert_eq!(
         seen[1],
         shown(Some(true), &[], &[], 4, 6),
         "the ACK passes the four fragments sent ahead and grants the rest"
     );
-    let (_, seen) = sent(6, false, &inputs);
+    let (_, seen) = sent(6, false, false, &inputs);
     assert_eq!(
         seen[1],
         shown(Some(false), &[], &[], 0, 0),

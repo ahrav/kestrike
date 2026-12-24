@@ -23,8 +23,10 @@
 //!   READY and leaves once an ACK grants it, and where a READY comes with a
 //!   fragment below its grant sent and no receipt past it, the first retry
 //!   behind that READY falls due one answer time later, in place of
-//!   `retry_us`: the time from the upload's one BEGIN to its AUTHORITY, at
-//!   most `retry_us`, which stands where a BEGIN was sent twice. An ACK that
+//!   `retry_us`: the time from the upload's one BEGIN to its AUTHORITY, or,
+//!   where a BEGIN was sent twice, from its one PREPARE to the READY or the
+//!   ACK that answers it, at most `retry_us`, which stands where each was
+//!   sent twice. An ACK that
 //!   passes every fragment sent ahead restores `retry_us`; one that passes
 //!   some of them keeps the answer time for the rest, which the owner dropped
 //!   where they reached it ahead of the PREPARE, until that retry sent them
@@ -188,7 +190,7 @@ pub struct Upload {
     grant: u32,
     /// The session's window cap at admission, which bounds the grant `send_ahead` expects.
     window: u32,
-    /// Microseconds from the upload's one BEGIN send to its AUTHORITY, the answer time of a frame the owner answers in the turn that reads it; zero where a BEGIN was sent again, since the AUTHORITY then names no one send.
+    /// Microseconds from the upload's one send of a control frame to the reply that answered it: of its BEGIN to its AUTHORITY, or, where the BEGIN was sent again, of its PREPARE to the READY or the ACK that answered it. Zero while no reply answered a frame sent once, since a reply to a frame sent twice names no one send.
     answer_us: u64,
     /// One past the highest fragment the upload had sent ahead of its READY, below the READY's grant, that no receipt had passed there, while none of them was sent again: a fragment below it that no receipt has passed may have reached the owner ahead of the PREPARE and been dropped. Zero for an upload that sent nothing ahead, and from the first retry behind its READY.
     ahead: u32,
@@ -269,6 +271,14 @@ impl Upload {
     fn takes_data(&self) -> bool {
         let ahead = self.phase == Phase::Prepared && self.grant > 0;
         self.undecided() && !self.cancelled && (self.phase == Phase::Ready || ahead)
+    }
+
+    /// Records the upload's answer time where it holds none, at a reply read at `now_us` to the control frame it waits on: the time since its one send of that frame, which left `retry_us` before the upload's retry time. A frame sent twice names no one send, and one due again is not out.
+    fn answered(&mut self, now_us: u64, retry_us: u64) {
+        if self.answer_us == 0 && self.sends == 1 && !self.due {
+            let sent_us = self.retry_us.saturating_sub(retry_us);
+            self.answer_us = now_us.saturating_sub(sent_us);
+        }
     }
 
     /// The wait behind a READY that found a fragment below its grant sent and not passed: the upload's answer time, at most `retry_us`, and `retry_us` where no answer time was measured.
@@ -1123,15 +1133,11 @@ impl<'a> UploadCore<'a> {
                 return false;
             }
             (Kind::PutAuthority, Phase::Begin) => {
+                upload.answered(now_us, retry_us);
                 upload.serial = header.allocation;
                 upload.phase = Phase::Authority;
                 upload.due = upload.cancelled;
                 upload.handed = true;
-                // The one BEGIN the transport took left `retry_us` before the upload's retry time. A BEGIN sent twice names no one send, and one due again is not out.
-                if upload.sends == 1 && !upload.due {
-                    let sent_us = upload.retry_us.saturating_sub(retry_us);
-                    upload.answer_us = now_us.saturating_sub(sent_us);
-                }
             }
             // The READY, ACK and RESULT arms below require the shape fixed by PREPARE. Canonical frames bound their receipt index and grant by their fragment count, so matching shapes bound both by the prepared count.
             (Kind::PutReady, Phase::Ready) if upload.fits(header) => {
@@ -1139,6 +1145,7 @@ impl<'a> UploadCore<'a> {
                 upload.grant = upload.grant.max(header.grant);
             }
             (Kind::PutReady, Phase::Prepared) if upload.fits(header) => {
+                upload.answered(now_us, retry_us);
                 upload.phase = Phase::Ready;
                 upload.sends = 0;
                 upload.grant = header.grant;
@@ -1155,6 +1162,7 @@ impl<'a> UploadCore<'a> {
             {
                 // The owner acknowledges only DATA that a ready attempt took, so an ACK that reaches an upload that sent ahead and stands in `Prepared` stands for the READY ahead of it, which the network lost or delivers behind it, and its grant is the owner's. An upload that sent nothing ahead drops an ACK in `Prepared`.
                 if upload.phase == Phase::Prepared {
+                    upload.answered(now_us, retry_us);
                     upload.phase = Phase::Ready;
                     upload.grant = header.grant;
                     upload.retry_us = now_us.saturating_add(retry_us);
