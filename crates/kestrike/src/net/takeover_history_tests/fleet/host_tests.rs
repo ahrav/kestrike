@@ -14871,7 +14871,7 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
 }
 
 #[test]
-fn a_bump_released_behind_a_mark_with_no_write_back_leaves_the_takeover_to_the_next_nomination() {
+fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_next_role_read() {
     use crate::failover::records::{EventKind, Record};
     use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
     use crate::failover::zone_loop::evidence::InstanceState;
@@ -14977,10 +14977,7 @@ fn a_bump_released_behind_a_mark_with_no_write_back_leaves_the_takeover_to_the_n
     tenures.dedup();
     let next = |more: u32| before.attempts + more;
     assert_eq!(tenures, [(H3, next(0)), (H3, next(1)), (H0, next(2))]);
-    let stale: Vec<(u64, u32)> = (report.hosts.stale_refusals.iter())
-        .map(|&(_, host, shard)| (host, shard))
-        .collect();
-    assert_eq!(stale, [(H0, shard.get())]);
+    assert_eq!(report.hosts.stale_refusals, []);
     assert_eq!(taken(&report), [(shard.get(), H0)]);
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(*verdict, Verdict::Pass, "{name}: {}", report.summary());

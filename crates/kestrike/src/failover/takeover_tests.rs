@@ -179,13 +179,14 @@ pub(crate) fn with_c_and_b() -> VolumeRecord {
 
 /// The fixture uses the production takeover fence.
 pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
-    use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
+    end_of(store, shard);
+    mark_of(store, shard);
+}
+
+pub(crate) fn end_of(store: &Shared, shard: crate::net::ownership::Shard) {
+    use crate::failover::reconcile::{Reconciler, StandbyGate};
     let gate = StandbyGate::qualified();
-    let client = crate::storage::store::Client::open(
-        crate::storage::store::sim::AsReconciler(store.clone()),
-        crate::storage::store::sim::MemLog::default(),
-    );
-    let mut steps = Reconciler::new(client.unwrap());
+    let mut steps = Reconciler::new(reconciler_of(store));
     let record = restart_tests::shard_now_of(store, shard);
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
@@ -206,6 +207,15 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     steps
         .end_deposed(&gate, &witness, lookup, &peers, &shown)
         .unwrap();
+}
+
+pub(crate) fn mark_of(store: &Shared, shard: crate::net::ownership::Shard) {
+    use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
+    let gate = StandbyGate::qualified();
+    let mut steps = Reconciler::new(reconciler_of(store));
+    let record = restart_tests::shard_now_of(store, shard);
+    let standby = record.standby.expect("the fenced shard names a standby");
+    let target = Target::of(&record);
     let witness = steps
         .deposition(&gate, shard, target, standby, &[])
         .unwrap();
@@ -217,6 +227,19 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     steps
         .mark_deposed(&gate, &witness, &[], &listings, timing)
         .unwrap();
+}
+
+fn reconciler_of(
+    store: &Shared,
+) -> crate::storage::store::Client<
+    crate::storage::store::sim::AsReconciler<Shared>,
+    crate::storage::store::sim::MemLog,
+> {
+    crate::storage::store::Client::open(
+        crate::storage::store::sim::AsReconciler(store.clone()),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .unwrap()
 }
 
 pub(crate) fn fence_owner(store: &Shared) {
@@ -1343,7 +1366,8 @@ impl Store for RacedBump {
 }
 
 #[test]
-fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_one_nomination() {
+fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuses_the_earlier_target()
+ {
     use crate::failover::reconcile::{Listing, ReconcileError, Reconciler, Settle, StandbyGate};
     use crate::storage::store::sim::{AsReconciler, MemLog};
     let store = restart_tests::store(shard_record(), with_c());

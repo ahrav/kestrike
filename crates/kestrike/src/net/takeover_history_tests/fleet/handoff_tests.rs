@@ -823,14 +823,23 @@ pub(super) fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_tak
     let config = Config::handoff_ended(root);
     let report = run_shared(&config).expect("a run inside the limits");
     assert_eq!(replay(&config, &report.recording()).as_ref(), Ok(&report));
+    the_designated_host_took_the_ended_target_s_shard_over(&report, true);
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let report = super::run(&config).expect("a run inside the limits");
+    the_designated_host_took_the_ended_target_s_shard_over(&report, false);
+}
+
+/// The outcome of the ended-target handoff `report` logs: with `at_mark`, H4's takeover starts at the mark of H1's
+/// ended attach; without it, at the nomination behind the drop of H1's health bit.
+fn the_designated_host_took_the_ended_target_s_shard_over(report: &Report, at_mark: bool) {
     assert_eq!(
         report.credit(),
         Verdict::Pass,
         "{}",
         report.lines().join("\n")
     );
-    assert!(handed(&report).ended);
-    let versions = from_transfer(&report);
+    assert!(handed(report).ended);
+    let versions = from_transfer(report);
     assert_eq!(
         (versions[1].owner.get(), versions[1].standby),
         (H1, None),
@@ -860,15 +869,18 @@ pub(super) fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_tak
     assert_eq!(exit, Some(Exit::Rerun(Rerun::RoleChanged)));
     assert!(park.periods > 1 && left > park.round, "{park:?}");
     assert!(
-        !held(&report).contains(&(H1, S6)),
+        !held(report).contains(&(H1, S6)),
         "{:?}",
         report.hosts.held
     );
     assert!(report.hosts.parked_published.is_empty());
+    let exempt = match at_mark {
+        true => std::collections::BTreeSet::new(),
+        false => std::collections::BTreeSet::from([S6]),
+    };
     assert_eq!(
-        report.hosts.exempt,
-        std::collections::BTreeSet::from([S6]),
-        "H1's health bit drops once its silence passes the scaled grace"
+        report.hosts.exempt, exempt,
+        "H1's health bit drops only where its silence passes the scaled grace"
     );
     let fresh = crate::failover::standbys::Need::Fresh;
     let designated = (report.recon.designations.iter())
@@ -878,7 +890,8 @@ pub(super) fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_tak
         designated.host, H4,
         "the fresh need prefers the host with a live attach, the outgoing owner"
     );
-    assert!(report.hosts.nominations > 0);
+    assert_eq!(report.hosts.nominations == 0, at_mark);
+    assert!(hosts::marked(report, S6, H1));
     let taken: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
         .filter(|attempt| attempt.refused.is_none())
         .map(|attempt| (attempt.shard, attempt.host))
@@ -1087,10 +1100,12 @@ fn an_ended_handoff_report_whose_shard_ends_unserved_with_no_blocker_fails_f5_un
     );
 }
 
-/// The live control on `root`: a parked target whose health bit never drops leaves its shard unsettled.
+/// The live control on `root`: a parked target whose health bit never drops leaves its shard unsettled where the
+/// designated host starts no takeover at the mark.
 pub(super) fn unscaled_grace_on(root: u64) {
     let config = Config::handoff_ended(root).hostile(Plant::UnscaledGrace, HANDOFF_CELL as u32);
-    let report = run_shared(&config).expect("a run inside the limits");
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let report = super::run(&config).expect("a run inside the limits");
     assert!(report.planted);
     assert!(handed(&report).ended);
     let fresh = crate::failover::standbys::Need::Fresh;
@@ -1367,7 +1382,7 @@ fn each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing() {
         ),
         (
             &ended,
-            |r| r.hosts.nominations = 0,
+            |r| r.recon.reclaims.retain(|&(_, _, host)| host != H1),
             hosts::DESIGNATED_RECOVERED,
         ),
         (
