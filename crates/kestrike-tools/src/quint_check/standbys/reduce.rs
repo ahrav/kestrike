@@ -130,9 +130,7 @@ fn table<'t>(text: &'t str, case: &str) -> Result<Vec<&'t str>, Refusal> {
     let mut lines = Vec::new();
     for line in text.split('\n') {
         if lines.len() == LINES {
-            return Err(refused(&format!(
-                "the model holds more than {LINES} lines"
-            )));
+            return Err(refused(&format!("the model holds more than {LINES} lines")));
         }
         let reserved = lines.try_reserve(1);
         reserved.map_err(|_| refused("out of memory for the model's lines"))?;
