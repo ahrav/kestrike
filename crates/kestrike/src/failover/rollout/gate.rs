@@ -1343,7 +1343,7 @@ pub struct Gate {
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
-    kept: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
+    kept: BTreeSet<Shard>,
     recovered: Option<Members>,
     began: Began,
     dispatched: BTreeSet<[u8; 16]>,
@@ -1502,7 +1502,7 @@ impl Gate {
             halt: None,
             held_us: None,
             owners: BTreeMap::new(),
-            kept: BTreeMap::new(),
+            kept: BTreeSet::new(),
             recovered: None,
             began: Began::default(),
             dispatched: BTreeSet::new(),
@@ -1641,16 +1641,9 @@ impl Gate {
                     self.moves.values_mut().for_each(Move::lapse);
                 }
                 for (shard, (before, marked)) in kept {
-                    let replaced = self.owners.insert(shard, before) != Some(before);
-                    if let Some(read) = self
-                        .kept
-                        .get_mut(&shard)
-                        .filter(|_| replaced || !self.seeded)
-                    {
-                        *read = before;
-                    }
+                    self.owners.insert(shard, before);
                     if marked {
-                        self.kept.entry(shard).or_insert(before);
+                        self.kept.insert(shard);
                     }
                 }
                 for (host, id) in moves {
@@ -2238,13 +2231,11 @@ impl Gate {
 
     /// Marks the recorded owner of each shard the view omits as a kept baseline.
     fn mark(&mut self, observation: &Observation<'_>) {
-        for (&shard, &before) in &self.owners {
-            if observation.shard(shard).is_none() {
-                self.kept.entry(shard).or_insert(before);
-            }
-        }
+        let (owners, kept) = (&self.owners, &mut self.kept);
+        kept.extend((owners.keys()).filter(|shard| observation.shard(**shard).is_none()));
     }
 
+    /// A kept shard retains its baseline when `self.began.taken` is `None` or contains the shard.
     fn remember(&mut self, observation: &Observation<'_>) {
         self.mark(observation);
         let taken = self.began.taken.as_ref();
@@ -2252,16 +2243,11 @@ impl Gate {
             let Some(record) = fact.record else {
                 continue;
             };
-            let tenure = (record.owner, record.generation, record.attempts);
-            match self.kept.get_mut(&fact.shard) {
-                Some(read) => {
-                    if taken.is_some_and(|taken| !taken.contains(&fact.shard)) {
-                        *read = tenure;
-                    }
-                }
-                None => {
-                    self.owners.insert(fact.shard, tenure);
-                }
+            let stays = self.kept.contains(&fact.shard)
+                && taken.is_none_or(|taken| taken.contains(&fact.shard));
+            if !stays {
+                let tenure = (record.owner, record.generation, record.attempts);
+                self.owners.insert(fact.shard, tenure);
             }
         }
     }
@@ -2501,7 +2487,7 @@ impl Gate {
             owner,
             generation,
             attempts,
-            marked: self.kept.contains_key(&shard),
+            marked: self.kept.contains(&shard),
         })
     }
 
@@ -2572,8 +2558,8 @@ impl Gate {
                 continue;
             };
             let source = (action.host, generation, attempts);
-            let known = (self.held(shard))
-                .is_none_or(|before| before.0 == record.owner || before == source);
+            let known = (self.owners.get(&shard))
+                .is_none_or(|&before| before.0 == record.owner || before == source);
             if known {
                 self.consume(shard);
                 let tenure = (record.owner, record.generation, record.attempts);
@@ -2625,7 +2611,7 @@ impl Gate {
     }
 
     fn consume(&mut self, shard: Shard) -> bool {
-        self.kept.remove(&shard).is_some()
+        self.kept.remove(&shard)
     }
 
     /// `Gate::note` sets `changed` on the first qualifying takeover reading during a halt for a reason other than
@@ -2644,7 +2630,7 @@ impl Gate {
                 let shown = self.watched(observation).any(graded);
                 !taken.is_empty() || shown || self.ended_taken(observation)
             }
-            false => taken.iter().any(|shard| self.kept.contains_key(shard)),
+            false => taken.iter().any(|shard| self.kept.contains(shard)),
         };
     }
 
@@ -2671,7 +2657,7 @@ impl Gate {
         observation: &Observation<'_>,
         taken: &BTreeSet<Shard>,
     ) -> (usize, Option<Reason>) {
-        let marked = |fact: &ShardFact<'_>| self.kept.contains_key(&fact.shard);
+        let marked = |fact: &ShardFact<'_>| self.kept.contains(&fact.shard);
         let taken = (observation.shards.iter())
             .position(|fact| marked(fact) && taken.contains(&fact.shard));
         match taken {
@@ -2681,21 +2667,16 @@ impl Gate {
     }
 
     fn taken(&self, fact: &ShardFact<'_>) -> bool {
-        let read = (fact.record).zip(self.held(fact.shard));
-        read.is_some_and(|(record, before)| {
+        let read = (fact.record).zip(self.owners.get(&fact.shard));
+        read.is_some_and(|(record, &before)| {
             before.0 != record.owner && !self.explains(fact.shard, before, record)
         })
-    }
-
-    fn held(&self, shard: Shard) -> Option<(Host, ShardGeneration, u32)> {
-        let read = (self.kept.get(&shard)).or_else(|| self.owners.get(&shard));
-        read.copied()
     }
 
     fn sent_to_owner(&self, action: &Action) -> bool {
         let (shard, generation, attempts) = action.shard;
         self.dispatched.contains(&action.id.bytes())
-            && self.held(shard).is_some_and(|(owner, at, count)| {
+            && (self.owners.get(&shard)).is_some_and(|&(owner, at, count)| {
                 Some(owner) == target(action) && at == generation && count > attempts
             })
     }
