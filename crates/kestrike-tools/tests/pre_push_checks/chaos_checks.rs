@@ -629,6 +629,35 @@ fn a_plain_cargo_row_that_prints_past_the_soft_file_size_limit_passes() {
     assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_s_output_to_a_standard_output_opened_for_reading_exits_120() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let passed = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", passed)]);
+    let mut child = fx
+        .tool()
+        .stdin(Stdio::piped())
+        .stdout(fs::File::open("/dev/null").expect("the null device opens for reading"))
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tool starts");
+    child
+        .stdin
+        .take()
+        .expect("standard input is piped")
+        .write_all(Fixture::input(&[(&tip, &held)]).as_bytes())
+        .expect("the ref lines are written");
+    let run = finished(child.into());
+    assert_eq!(run.code, Some(120), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
+}
+
 /// `root_reads` pushes `tip` over `base` and checks the exit status against `code`. It returns the
 /// number of built-in Git trace lines that contain `root` and the lines the stand-in
 /// `cargo` logged. The trace holds the tool's other Git commands, which the helper asserts.

@@ -965,10 +965,16 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
     let waitable = |leader: &Child| super::ended(leader).map_err(|error| error.raw_os_error());
     let (mut passed, mut failed) = (leader("exit 0"), leader("exit 3"));
     let reads = Cell::new(0);
-    let read = || reads.set(reads.get() + 1);
-    assert!(matches!(super::kept(&mut passed, read), Ok(true)));
+    let read = || {
+        reads.set(reads.get() + 1);
+        Ok(())
+    };
+    assert!(matches!(super::kept(&mut passed, read, || true), Ok(true)));
     assert!(reads.get() > 0, "the wait reads the leader's output");
-    assert!(matches!(super::kept(&mut failed, || ()), Ok(false)));
+    assert!(matches!(
+        super::kept(&mut failed, || Ok(()), || true),
+        Ok(false)
+    ));
     let mut running = leader("exec sleep 600");
     let readings = Cell::new(0);
     let pauses = RefCell::new(Vec::new());
@@ -981,7 +987,7 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
         state(child)
     };
     RECORD.store(libc::SIGTERM, Ordering::SeqCst);
-    let cancelled = kept_by(&mut running, probe, killed, || Paced::new(&pauses));
+    let cancelled = kept_by(&mut running, probe, || true, killed, || Paced::new(&pauses));
     RECORD.store(0, Ordering::SeqCst);
     assert!(matches!(cancelled, Err(Unwaited::Cancelled(143))));
     assert_eq!(
@@ -1006,6 +1012,67 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
         assert!(gone(leader));
         assert_eq!(waitable(leader), Err(Some(libc::ECHILD)));
     }
+}
+
+/// `kept` asks `done` once its leader has ended. A SIGTERM recorded while `done` returns `false`
+/// cancels the wait and sends the leader's group SIGKILL. With `done` returning `true`, `kept`
+/// returns the leader's exit status and leaves the sleeper running.
+#[test]
+fn a_signal_recorded_while_a_kept_leader_s_output_drains_stops_its_group() {
+    let _serial = serial();
+    let (mut child, sleeper) = pair();
+    end(&mut child);
+    let asked = Cell::new(0);
+    let done = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 2 {
+            RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+        }
+        false
+    };
+    let cancelled = super::kept(&mut child, || Ok(()), done);
+    RECORD.store(0, Ordering::SeqCst);
+    assert!(matches!(cancelled, Err(Unwaited::Cancelled(143))));
+    assert_eq!(asked.get(), 2, "the wait asks until the signal is recorded");
+    assert_eq!(
+        stopped(sleeper),
+        Some(libc::SIGKILL),
+        "the sleeper the leader left ends"
+    );
+    let (mut child, sleeper) = pair();
+    end(&mut child);
+    assert!(matches!(
+        super::kept(&mut child, || Ok(()), || true),
+        Ok(true)
+    ));
+    assert_eq!(
+        terminated(sleeper),
+        Some(libc::SIGTERM),
+        "kept sent the group no signal"
+    );
+}
+
+#[test]
+fn a_failed_read_of_a_kept_leader_s_output_ends_the_wait_and_stops_its_group() {
+    let _serial = serial();
+    let (mut child, sleeper) = pair();
+    let _stdin = child.stdin.take();
+    let failed = Cell::new(false);
+    let read = || match failed.replace(true) {
+        false => Err(std::io::Error::other("the pipe gave no byte")),
+        true => Ok(()),
+    };
+    let failed = super::kept(&mut child, read, || true);
+    assert!(
+        matches!(&failed, Err(Unwaited::Failed(error)) if error.to_string() == "the pipe gave no byte"),
+        "the wait ends on the read's error"
+    );
+    assert_eq!(
+        stopped(sleeper),
+        Some(libc::SIGKILL),
+        "the running leader's sleeper ends"
+    );
+    assert!(gone(&mut child));
 }
 
 /// A comparison leader of a row that holds the lock stays this process's unreaped child behind
@@ -1999,7 +2066,7 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
         let mut groups = Vec::new();
         RECORD.store(libc::SIGTERM, Ordering::SeqCst);
         let unwaited = tracked(&mut groups, leader, path.clone(), |leader| {
-            kept_by(leader, probe, kill, clock)
+            kept_by(leader, probe, || true, kill, clock)
         })
         .expect_err("a recorded signal ends the wait");
         let ended_as = named(&unwaited);
@@ -2246,7 +2313,7 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
             }
         };
         RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
-        let unwaited = kept_by(&mut leader, probe, kill, || Paced::new(&pauses))
+        let unwaited = kept_by(&mut leader, probe, || true, kill, || Paced::new(&pauses))
             .expect_err("the wait ends without a status");
         RECORD.store(0, Ordering::SeqCst);
         let has_ended = super::ended(&leader).map_err(|error| error.kind());
