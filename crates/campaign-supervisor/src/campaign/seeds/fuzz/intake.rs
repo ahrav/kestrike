@@ -52,6 +52,9 @@ use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
 use crate::store::{Found, HeldDir, Identity, ListFile, Name, Opened, Unreadable};
 
+#[cfg(test)]
+mod report;
+
 /// How long a rerun, and the control worker, may run.
 pub(super) const RERUN: Duration = Duration::from_secs(600);
 

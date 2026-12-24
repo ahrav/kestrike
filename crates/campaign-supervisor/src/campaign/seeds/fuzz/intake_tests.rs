@@ -151,6 +151,27 @@ fn count(root: &Path, key: &str) -> Option<u64> {
     read(root).unwrap().unwrap().keys.get(key).copied()
 }
 
+pub(super) fn reported(error: &str, frames: &[&str]) -> String {
+    let trace = |frames: &[&str]| -> String {
+        let lines = frames.iter().enumerate();
+        lines
+            .map(|(number, frame)| format!("    #{number} 0xaaaae43c{number:04x} {frame}\n"))
+            .collect()
+    };
+    let allocated = [
+        "in malloc (/worker+0x1b89658) (BuildId: dcb18639)",
+        "in kestrike::elsewhere::allocated /src/elsewhere.rs:604:21",
+    ];
+    format!(
+        "INFO: Seed: 3093582233\n==160606==ERROR: {error}\nREAD of size 1 at 0xfc1f86414499 \
+         thread T0\n{}\n0xfc1f86414499 is located 1 bytes after 8-byte region\nallocated by \
+         thread T0 here:\n{}\nSUMMARY: AddressSanitizer\n==160606==ABORTING\nMS: 0 ; base unit: \
+         adc83b19\nartifact_prefix='./'; Test unit written to ./crash-b567\nBase64: UEw=\n",
+        trace(frames),
+        trace(&allocated),
+    )
+}
+
 /// Claims a root and starts a run with a passing worker. `session!`
 /// acquires the [`processes`] guard before creating the root because the
 /// seed writer inherits the test process's descriptors until exec.
