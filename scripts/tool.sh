@@ -29,6 +29,8 @@ fi
 # `POSIXLY_CORRECT=1`. In posix mode, bash resolves `unset` and `exit` as special builtins before it looks up a
 # function.
 function refuse {
+  [[ -R POSIXLY_CORRECT ]] || ! (POSIXLY_CORRECT=1) 2>/dev/null || POSIXLY_CORRECT=1
+  [[ :$SHELLOPTS: != *:posix:* ]] || { \unset -f printf; } 2>/dev/null || :
   printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || :
   [[ ${2-} != --build ]] || printf no-clean-shell || :
   \exit 126

@@ -4502,34 +4502,39 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
         refused_unbuilt(&tree, startup, &output, UNPROVEN, "");
     }
 
-    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-    fs::write(
-        tree.at("startup.sh"),
-        "launch() { echo the caller\\'s launch; }\nreadonly -f launch\n",
-    )
-    .expect("the startup file is written");
-    let file = tree.at("startup.sh").display().to_string();
-    let output = tree.start(
-        &tree.launcher(),
-        &tree.at("caller"),
-        &tree.default_path(),
-        &[("BASH_ENV", file.as_str())],
-        &["scan-weakened-tests"],
-    );
-    assert_eq!(output.status.code(), Some(126), "{output:?}");
-    let lines: Vec<&str> = text(&output.stderr).lines().collect();
-    assert!(
-        lines.len() == 2
-            && lines[0].ends_with("launch: readonly function")
-            && lines[1]
-                == "tool.sh: no build outside a clean shell: the caller's shell holds a readonly \
-                    function named launch",
-        "bash's line for the definition, then the launcher's: {output:?}"
-    );
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(tree.take_log(), Vec::<String>::new(), "a readonly launch");
-
     let returning = "exit() { :; }\nset() { :; }\n";
+    for (row, exit) in [
+        ("a readonly launch", ""),
+        ("a readonly launch and a returning exit", returning),
+    ] {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        fs::write(
+            tree.at("startup.sh"),
+            format!("launch() {{ echo the caller\\'s launch; }}\nreadonly -f launch\n{exit}"),
+        )
+        .expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[("BASH_ENV", file.as_str())],
+            &["scan-weakened-tests"],
+        );
+        assert_eq!(output.status.code(), Some(126), "{row}: {output:?}");
+        let lines: Vec<&str> = text(&output.stderr).lines().collect();
+        assert!(
+            lines.len() == 2
+                && lines[0].ends_with("launch: readonly function")
+                && lines[1]
+                    == "tool.sh: no build outside a clean shell: the caller's shell holds a readonly \
+                        function named launch",
+            "{row}: bash's line for the definition, then the launcher's: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{row}: {output:?}");
+        assert_eq!(tree.take_log(), Vec::<String>::new(), "{row}");
+    }
+
     for (startup, status) in [
         ("declare -n POSIXLY_CORRECT=OTHER\n".to_owned(), true),
         (
@@ -4580,32 +4585,6 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
             assert_eq!(output.status.code(), Some(126), "{startup:?}: {output:?}");
         }
     }
-
-    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-    fs::write(
-        tree.at("startup.sh"),
-        format!("launch() {{ echo the caller\\'s launch; }}\nreadonly -f launch\n{returning}"),
-    )
-    .expect("the startup file is written");
-    let file = tree.at("startup.sh").display().to_string();
-    let caller = [("BASH_ENV", file.as_str()), ("RUSTFLAGS", "caller's value")];
-    let output = tree.start(
-        &tree.launcher(),
-        &tree.at("caller"),
-        &tree.default_path(),
-        &caller,
-        &["scan-weakened-tests"],
-    );
-    assert_eq!(text(&output.stdout), "the caller's launch\n", "{output:?}");
-    let mut log = tree.resolved(PIN, ("unset", "unset"), 0);
-    log.pop();
-    assert_eq!(
-        tree.take_log(),
-        log,
-        "one build, in the build's shell, under a readonly launch and a returning exit"
-    );
-    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
-    built_with(&tree, &caller, &rustc, WRAPPER);
 
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     patch(
@@ -5691,6 +5670,40 @@ fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
         tree.at("marks").exists(),
         "the caller's readonly printf runs in place of the builtin"
     );
+}
+
+/// `printf` is a regular builtin, so bash runs an exported function of that name in its place.
+#[test]
+fn a_caller_s_printf_function_changes_no_refusal_of_the_caller_s_shell() {
+    let function = [("BASH_FUNC_printf%%", "() {  exit 0\n}")];
+    let rows: [(&str, &str, &str, usize, &str); 2] = [
+        (
+            "a host test",
+            "[[ -r /proc/self/environ ]]",
+            "[[ -r /nonexistent/environ ]]",
+            1,
+            "tool.sh: no build outside a clean shell: /proc/self/environ is not readable\n",
+        ),
+        (
+            "a build's shell that does not start",
+            "\"${fields[@]}\" /bin/bash --noprofile",
+            "\"${fields[@]}\" /nonexistent/bash --noprofile",
+            2,
+            UNPROVEN,
+        ),
+    ];
+    for (row, from, to, count, line) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        patch(&tree, row, from, to, count);
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &function,
+            &["scan-weakened-tests"],
+        );
+        refused_unbuilt(&tree, row, &output, line, "");
+    }
 }
 
 #[test]
