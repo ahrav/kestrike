@@ -1,21 +1,16 @@
-//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`). It holds six such functions, `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, and `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, and `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. Three more build values of the cell whose members differ between the two trees: `rig`, the device rig of a stand's stretch, and `bench`, the cell's bench of the stand, each with the attach budget `ENGINE_BUDGET` that this tree's cell holds in them, and `shape`, the shape of the module's cases, with no composition. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, and the macro, for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
+//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`). It holds six such functions, `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, and `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, and `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, and the macro, for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
 
-use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::MutexGuard;
 
-use serde_json::Value;
-
-use super::super::cell::binding::{Host, OwnerLock, Recorded};
-use super::super::cell::device::{Bound, Queued, Sessions, Spdk};
+use super::super::cell::binding::Recorded;
 use super::super::cell::measure::{self, Steps, Tenures};
-use super::super::cell::ops::{Class, Outcome};
-use super::super::cell::owner::{ENGINE_BUDGET, Refused, Shape};
+use super::super::cell::ops::Outcome;
+use super::super::cell::owner::Shape;
 use super::super::cell::record::Unjudged;
 use super::super::cell::state;
-use crate::native::{DmaReport, Environment};
+use crate::storage::Storage;
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, Storage};
 
 /// The refusal of a judge run whose samples file was not published, in the words the start commit's cell states for it.
 const UNPUBLISHED: &str = "the samples file was not published";
@@ -166,74 +161,4 @@ mod located_tests {
 /// The serial that the kernel shows at `path`, an attribute below the sysfs root `sys`, as the cell's `shown_identity` reads it: one final line feed and the trailing ASCII spaces are taken off and every other byte stays, a leading space, a tab and a second line feed among them, so a caller compares the text whole with a probed serial. The start form of this file states the same read itself, since the start commit's cell has no such item.
 pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
     measure::shown_identity(sys, path)
-}
-
-pub(super) fn rig<'a, 'l>(
-    (lock, env, arena): (
-        &'l OwnerLock,
-        &'a Environment,
-        &'a BufferArena<TestPlatform>,
-    ),
-    authorities: VecDeque<Result<Queued, Refused>>,
-    (serial, run): (String, String),
-    (cycle, bytes, depth): (u64, u64, u16),
-    started: Vec<DmaReport>,
-) -> Spdk<'a, 'l> {
-    Spdk {
-        lock,
-        host: Host::system(),
-        env,
-        arena,
-        registration: None,
-        authorities,
-        pair: crate::storage::gate_fixture::own(),
-        records: None,
-        failed: None,
-        closed: 0,
-        serial,
-        run,
-        cycle,
-        bytes,
-        depth,
-        budget: ENGINE_BUDGET,
-        unstopped: false,
-        io: None,
-        started,
-        limits: None,
-    }
-}
-
-pub(super) fn bench<'a, 'b>(
-    sessions: Sessions<'b>,
-    (env, arena): (&'a Environment, &'a BufferArena<TestPlatform>),
-    (serial, run): (String, String),
-    (cycle, bytes, depth): (u64, u64, u16),
-    (unstopped, io, started): (bool, Option<Value>, Vec<DmaReport>),
-) -> Bound<'a, 'b> {
-    Bound {
-        sessions,
-        env,
-        arena,
-        serial,
-        run,
-        cycle,
-        bytes,
-        depth,
-        budget: ENGINE_BUDGET,
-        unstopped,
-        io,
-        started,
-    }
-}
-
-pub(super) fn shape(bytes: u64, keys: u64, classes: Vec<Class>, concurrency: u32) -> Shape {
-    Shape {
-        bytes,
-        keys,
-        classes,
-        concurrency,
-        record: None,
-        cpus: None,
-        composition: None,
-    }
 }
