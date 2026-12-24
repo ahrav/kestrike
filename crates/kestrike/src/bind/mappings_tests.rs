@@ -417,7 +417,9 @@ fn read_by_both(
 /// in the encoder's text of a client's and of an owner's record, and the read by the file's path and the read
 /// under the owner lock answer alike over the same bytes. `0.0.0.0` lies in `0.0.0.0/24` and is unspecified,
 /// `233.252.0.1` lies in `233.252.0.0/24` and is multicast, and `198.51.100.5` is neither and lies outside
-/// `192.0.2.0/24`: each is refused naming the field. `192.0.2.5` in `192.0.2.0/24` is read as written, and so
+/// `192.0.2.0/24`: each is refused naming the field. So are `127.0.0.1` in `127.0.0.0/8`, a loopback address,
+/// and `255.255.255.255` in `255.255.255.0/24`, the limited broadcast address, each inside its subnet and
+/// neither unspecified nor multicast. `192.0.2.5` in `192.0.2.0/24` is read as written, and so
 /// are that subnet's network address `192.0.2.0` and its broadcast address `192.0.2.255`, which the rule does
 /// not refuse for being one of the two. A decode that holds the address to its subnet alone admits the first
 /// two rows, one that holds it to the two classes alone admits the third, and one that also refused a subnet's
@@ -429,6 +431,8 @@ fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_i
         ("0.0.0.0", "0.0.0.0/24", None),
         ("233.252.0.1", "233.252.0.0/24", None),
         ("198.51.100.5", "192.0.2.0/24", None),
+        ("127.0.0.1", "127.0.0.0/8", None),
+        ("255.255.255.255", "255.255.255.0/24", None),
         ("192.0.2.5", "192.0.2.0/24", Some([192, 0, 2, 5])),
         ("192.0.2.0", "192.0.2.0/24", Some([192, 0, 2, 0])),
         ("192.0.2.255", "192.0.2.0/24", Some([192, 0, 2, 255])),
@@ -1247,30 +1251,38 @@ fn not_refused_over(
 /// stood at the path byte for byte, a client's and an owner's alike: the encoder reads each record back
 /// through the read ahead of its install. The standing record holds `192.0.2.5` in `192.0.2.0/24`, which the
 /// writer admits and the read returns as written. Each refused record differs from it in the address and its
-/// subnet alone: `0.0.0.0` in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, and `198.51.100.5` beside
-/// `192.0.2.0/24`.
+/// subnet alone: `0.0.0.0` in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, `198.51.100.5` beside
+/// `192.0.2.0/24`, `127.0.0.1` in `127.0.0.0/8`, and `255.255.255.255` in `255.255.255.0/24`.
 #[test]
 fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_record_stays() {
     let mut wrong = Vec::new();
     for (layout, record) in layouts() {
-        let addressed = |ipv4: [u8; 4], network: [u8; 4]| {
+        let addressed = |ipv4: [u8; 4], network: [u8; 4], prefix: u8| {
             let mut mappings = record.clone();
             let eni = &mut mappings.eni.as_mut().unwrap().eni;
             eni.ipv4 = ipv4.into();
-            eni.cidr = (network.into(), 24);
+            eni.cidr = (network.into(), prefix);
             mappings
         };
         let written = not_refused_over(
-            &addressed([192, 0, 2, 5], [192, 0, 2, 0]),
+            &addressed([192, 0, 2, 5], [192, 0, 2, 0], 24),
             vec![
-                ("0.0.0.0 in 0.0.0.0/24", addressed([0; 4], [0; 4])),
+                ("0.0.0.0 in 0.0.0.0/24", addressed([0; 4], [0; 4], 24)),
                 (
                     "233.252.0.1 in 233.252.0.0/24",
-                    addressed([233, 252, 0, 1], [233, 252, 0, 0]),
+                    addressed([233, 252, 0, 1], [233, 252, 0, 0], 24),
                 ),
                 (
                     "198.51.100.5 beside 192.0.2.0/24",
-                    addressed([198, 51, 100, 5], [192, 0, 2, 0]),
+                    addressed([198, 51, 100, 5], [192, 0, 2, 0], 24),
+                ),
+                (
+                    "127.0.0.1 in 127.0.0.0/8",
+                    addressed([127, 0, 0, 1], [127, 0, 0, 0], 8),
+                ),
+                (
+                    "255.255.255.255 in 255.255.255.0/24",
+                    addressed([255; 4], [255, 255, 255, 0], 24),
                 ),
             ],
         );
