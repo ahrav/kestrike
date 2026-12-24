@@ -122,6 +122,15 @@ impl From<Error> for RunFailure {
     }
 }
 
+impl From<crate::ownership::PathError> for RunFailure {
+    fn from(error: crate::ownership::PathError) -> Self {
+        Self::IoAt {
+            path: error.path().to_owned(),
+            error: error.into_error(),
+        }
+    }
+}
+
 fn shown(path: &Path) -> Text {
     Text::from_os(path.as_os_str())
 }

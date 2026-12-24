@@ -477,12 +477,19 @@ fn holds(name: &str) -> Ran {
                 "{name}: the mode"
             );
         }
-        Value::Null => assert!(
-            !recorded_output
-                .as_deref()
-                .is_some_and(|output| output.contains("kestrike-quint-{random}")),
-            "{name}: a made scratch directory records its mode"
-        ),
+        Value::Null => {
+            assert!(
+                !recorded_output
+                    .as_deref()
+                    .is_some_and(|output| output.contains("kestrike-quint-{random}")),
+                "{name}: a made scratch directory records its mode"
+            );
+            if let Some(made) = &made {
+                let masked = 0o777 & !crate::plants::umask().unwrap();
+                let found = fs::metadata(made).unwrap().permissions().mode() & 0o7777;
+                assert_eq!(found, masked, "{name}: an explicit output's mode");
+            }
+        }
         other => panic!("{name}: the mode {other:?} is a string or null"),
     }
     let results = made

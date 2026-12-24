@@ -2217,10 +2217,77 @@ fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent
         "{none:?}"
     );
     let none = unmade(none);
+    assert!(matches!(none, RunFailure::Io(_)), "{none:?}");
     assert_eq!(
         (none.class(), none.to_string().as_str()),
-        ("OSError", "temporary output: no usable temporary directory")
+        (
+            "OSError",
+            "No usable temporary directory found in ['/first', '/second']"
+        )
     );
+}
+
+fn deep(root: &Path, levels: usize) -> PathBuf {
+    (0..levels).fold(root.to_path_buf(), |path, _| path.join("d"))
+}
+
+#[test]
+fn an_output_behind_nineteen_hundred_absent_ancestors_is_made_on_a_small_stack() {
+    let scratch = Scratch::new("tlc-deep");
+    let output = deep(&scratch.0, 1900);
+    assert!(output.as_os_str().len() < 4096);
+    let asked = output.clone();
+    let made = std::thread::Builder::new()
+        .stack_size(128 << 10)
+        .spawn(move || created(&asked, 0o700))
+        .unwrap()
+        .join();
+    assert!(matches!(made, Ok(Ok(()))), "{made:?}");
+    assert!(output.is_dir());
+    let mut emptied = output.as_path();
+    while emptied != scratch.0 {
+        fs::remove_dir(emptied).unwrap();
+        emptied = emptied.parent().unwrap();
+    }
+}
+
+#[test]
+fn an_occupied_output_is_refused_at_each_mode() {
+    let scratch = Scratch::new("tlc-occupied");
+    let file = scratch.0.join("file");
+    new_file(&file, b"").unwrap();
+    for mode in [0o700, 0o777] {
+        for taken in [scratch.0.as_path(), file.as_path()] {
+            let refused = created(taken, mode).unwrap_err();
+            assert_eq!(refused.path(), taken, "{mode:o}");
+            assert_eq!(refused.error().kind(), io::ErrorKind::AlreadyExists);
+        }
+    }
+}
+
+#[test]
+fn an_ancestor_that_stands_as_a_directory_is_accepted_and_a_failed_status_read_is_reported() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("tlc-standing");
+    let top = &scratch.0;
+    let (file, dangling, looped) = (top.join("file"), top.join("dangling"), top.join("loop"));
+    new_file(&file, b"").unwrap();
+    symlink(top.join("gone"), &dangling).unwrap();
+    symlink(&looped, &looped).unwrap();
+    let exists = || Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    let code = |parent: &Path, made| {
+        let refused: PathError = standing(parent, made).unwrap_err();
+        assert_eq!(refused.path(), parent);
+        refused.error().raw_os_error()
+    };
+    assert!(standing(top, exists()).is_ok());
+    assert!(standing(&file, Ok(())).is_ok());
+    assert_eq!(code(&file, exists()), None);
+    assert_eq!(code(&dangling, exists()), None);
+    assert_eq!(code(&looped, exists()), Some(libc::ELOOP));
+    let denied = Err(io::Error::from_raw_os_error(libc::EACCES));
+    assert_eq!(code(top, denied), Some(libc::EACCES));
 }
 
 thread_local! {

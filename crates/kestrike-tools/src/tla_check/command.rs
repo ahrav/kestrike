@@ -23,6 +23,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::ownership::PathError;
 use crate::stream::{Unbuffered, writable};
 use crate::temp_dir::{self, TempDirError};
+use crate::text::Text;
 use crate::{process, python};
 
 const JAR_BOUND: u64 = 256 * 1024 * 1024;
@@ -96,7 +97,7 @@ fn jar(values: &Values, environ: &Environ) -> Result<PathBuf, Unselected> {
     match crate::ownership::is_file(&jar) {
         Ok(true) => {}
         Ok(false) => return Err(absent()),
-        Err(error) => return Err(Unselected::Lookup(at(&jar)(error.into_error()))),
+        Err(error) => return Err(Unselected::Lookup(error.into())),
     }
     let resolved =
         crate::paths::resolve(&jar).map_err(|error| Unselected::Lookup(at(&jar)(error)))?;
@@ -162,16 +163,10 @@ fn select<'a>(
 
 fn output(path: Option<&Path>, environ: &Environ) -> Result<PathBuf, RunFailure> {
     if let Some(path) = path {
-        created(path, DirBuilder::new().mode(0o700)).map_err(|error| {
-            let failed = error.path().to_path_buf();
-            at(&failed)(error.into_error())
-        })?;
+        created(path, 0o700)?;
         return path.canonicalize().map_err(at(path));
     }
-    let temporary = first_made(scratch_parents(environ), |parent| {
-        temp_dir::make_temp_dir("kestrike-tlc-", parent)
-    })
-    .map_err(unmade)?;
+    let temporary = temporary("kestrike-tlc-", environ).map_err(unmade)?;
     temporary.canonicalize().map_err(at(&temporary))
 }
 
@@ -185,20 +180,31 @@ fn unmade(untaken: Untaken) -> RunFailure {
             io::ErrorKind::AlreadyExists,
             TempDirError::Exhausted.to_string(),
         )),
-        Untaken::Refused(_) => at(Path::new("temporary output"))(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no usable temporary directory",
-        )),
+        Untaken::Refused(parents) => {
+            let parents = parents
+                .iter()
+                .map(|parent| Text::from_os(parent.as_os_str()));
+            RunFailure::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "No usable temporary directory found in {}",
+                    python::repr(&strings(parents))
+                ),
+            ))
+        }
     }
 }
 
-/// `leaf` controls the creation of `path`. Missing ancestors use the default directory mode, and
-/// `created` accepts existing ancestor directories.
+/// `created` creates `path` with `mode` filtered by the umask. An existing entry at `path` causes an
+/// error. Missing ancestors use the default directory mode, and `created` accepts existing ancestor
+/// directories.
 ///
 /// # Errors
 ///
 /// The error holds the path whose creation failed: `path` or one of its ancestors.
-pub(crate) fn created(path: &Path, leaf: &DirBuilder) -> Result<(), PathError> {
+pub(crate) fn created(path: &Path, mode: u32) -> Result<(), PathError> {
+    let mut leaf = DirBuilder::new();
+    leaf.mode(mode);
     let made = match leaf.create(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             made_parents(path)?;
@@ -209,24 +215,50 @@ pub(crate) fn created(path: &Path, leaf: &DirBuilder) -> Result<(), PathError> {
     made.map_err(|error| PathError::new(path, error))
 }
 
-fn made_parents(path: &Path) -> Result<(), PathError> {
-    let Some(parent) = path
-        .parent()
+fn above(path: &Path) -> Option<&Path> {
+    path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-    else {
-        return Ok(());
-    };
-    let made = match fs::create_dir(parent) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            made_parents(parent)?;
-            fs::create_dir(parent)
+}
+
+/// `made_parents` retries ancestors whose creation returned `NotFound`, shallowest first, so
+/// call-stack depth stays constant.
+fn made_parents(path: &Path) -> Result<(), PathError> {
+    let mut missing = Vec::new();
+    let mut next = above(path);
+    while let Some(parent) = next {
+        match fs::create_dir(parent) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing.push(parent);
+                next = above(parent);
+            }
+            made => {
+                standing(parent, made)?;
+                break;
+            }
         }
-        first => first,
-    };
-    match made {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && parent.is_dir() => Ok(()),
-        made => made.map_err(|error| PathError::new(parent, error)),
     }
+    missing
+        .into_iter()
+        .rev()
+        .try_for_each(|parent| standing(parent, fs::create_dir(parent)))
+}
+
+/// `standing` accepts `AlreadyExists` for a `parent` that is a directory.
+///
+/// # Errors
+///
+/// The error names `parent`. It holds the status read's error when that read fails with a kind
+/// other than `NotFound`, and the error of `made` otherwise.
+fn standing(parent: &Path, made: io::Result<()>) -> Result<(), PathError> {
+    let made = match made {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => match fs::metadata(parent) {
+            Ok(status) if status.is_dir() => Ok(()),
+            Err(unread) if unread.kind() != io::ErrorKind::NotFound => Err(unread),
+            _ => Err(error),
+        },
+        made => made,
+    };
+    made.map_err(|error| PathError::new(parent, error))
 }
 
 /// The reason [`first_made`] returns no directory.
@@ -297,6 +329,12 @@ pub(crate) fn first_made(
         }
     }
     Err(Untaken::Refused(refused))
+}
+
+pub(crate) fn temporary(prefix: &str, environ: &Environ) -> Result<PathBuf, Untaken> {
+    first_made(scratch_parents(environ), |parent| {
+        temp_dir::make_temp_dir(prefix, parent)
+    })
 }
 
 fn timestamp(now: SystemTime) -> Result<String, RunFailure> {
