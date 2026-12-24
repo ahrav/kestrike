@@ -632,12 +632,13 @@ impl Watermark {
             match read_slot(index, bytes)? {
                 None => free = true,
                 Some(_) if free => return Err(CodecError::Flag),
-                Some((entry, held)) => {
+                Some((entry, mut held)) => {
+                    match indexed {
+                        true => drop(indices.insert(entry, index)),
+                        false => held.seen = Presence::default(),
+                    }
                     if mark.marks.insert(entry, held).is_some() {
                         return Err(CodecError::Field);
-                    }
-                    if indexed {
-                        indices.insert(entry, index);
                     }
                 }
             }
@@ -732,14 +733,14 @@ fn read_slot<const N: usize>(
         (None, None) => None,
         (None, Some(_)) => return Err(CodecError::Flag),
     };
-    // This build writes format 2, which holds no presence: it checks a format 3 slot's presence whole and loads
-    // the mark without it.
-    let _unkept = observation(entry, observed)?;
+    // `observation` validates format 3 presence data for both sweeps and loads. The sweep uses `Mark::seen` to
+    // check the staged layout.
+    let seen = Presence(observation(entry, observed)?);
     let mark = Mark {
         version,
         value,
         adopted,
-        seen: Presence::default(),
+        seen,
     };
     Ok(Some((entry, mark)))
 }
@@ -828,7 +829,8 @@ struct Table {
 ///
 /// For [`FORMAT`], the sweep checks that the staged bytes equal [`Watermark::encoded`] for the decoded marks and
 /// slot count. For each other format in [`READS`], the sweep requires successful decoding and marks in key
-/// order starting at slot 0.
+/// order starting at slot 0. If the table's slot count differs from the count returned by [`Watermark::doubled`],
+/// the sweep also requires `None` for every observation because a conversion writes `None` for each one.
 enum Staged {
     /// The bytes fail to decode, or they hold marks outside the layouts that a writer stages: marks out of key
     /// order, or, in format `FORMAT`, bytes that differ from [`Watermark::encoded`] over the table's slot count.
@@ -856,11 +858,20 @@ impl Staged {
             return Self::Unmarked;
         }
         let ordered = indices.values().copied().eq(0..indices.len());
-        let laid = version != FORMAT || staged.encodes(slots, bytes);
-        if !ordered || !laid {
+        if !ordered {
             return Self::Unproved;
         }
-        match slots == staged.doubled() {
+        let recorded = slots == staged.doubled();
+        let observed = staged.marks.values().any(|mark| mark.seen.0.is_some());
+        // A conversion writes `None` for every observation.
+        let laid = match version == FORMAT {
+            true => staged.encodes(slots, bytes),
+            false => recorded || !observed,
+        };
+        if !laid {
+            return Self::Unproved;
+        }
+        match recorded {
             true => Self::Recorded,
             false => Self::Converted(staged, slots),
         }

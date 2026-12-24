@@ -2104,7 +2104,12 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
     let marks: Vec<_> = (1..=40).map(numbered).collect();
     let earlier = &marks[..38];
     let reversed: Vec<_> = marks.iter().rev().cloned().collect();
-    let (recorded, converted) = (encoded3(&marks, 80), encoded3(&marks, 70));
+    let unobserved: Vec<_> = marks
+        .iter()
+        .map(|(entry, mark, _)| (*entry, mark.clone(), Observed::No))
+        .collect();
+    let (recorded, converted) = (encoded3(&marks, 80), encoded3(&unobserved, 70));
+    let observed = encoded3(&marks, 70);
     let mut torn = recorded.clone();
     torn[WIDE + 20] ^= 1;
     let mut later = recorded.clone();
@@ -2127,6 +2132,12 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
             converted.clone(),
             watermark(&marks).encoded(70),
             true,
+        ),
+        (
+            "seventy slots that hold observations beside the format 2 log of these marks in seventy slots",
+            observed,
+            watermark(&marks).encoded(70),
+            false,
         ),
         (
             "seventy slots beside a format 2 log of other marks in seventy slots",
