@@ -3166,10 +3166,9 @@ fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_b
     );
     for (what, tenure) in tenures.into_iter().zip([&second, &third]) {
         let allocation = match tenure.refused.as_slice() {
-            [(n, ReadStatus::HeaderMismatch(mismatch), 0)] if *n == evicted => match mismatch {
-                HeaderMismatch::Allocation { expected, found } => expected != found,
-                _ => false,
-            },
+            [
+                (n, ReadStatus::HeaderMismatch(HeaderMismatch::Allocation { expected, found }), 0),
+            ] => *n == evicted && expected != found,
             _ => false,
         };
         assert!(
