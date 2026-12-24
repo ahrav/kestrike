@@ -5973,7 +5973,13 @@ pull request that cites a mutation report, follow
   build holds and that fails under the lane's variables alone, and
   `rejected input` for a case that only a lane's cfg compiles, as
   `--cfg protocol_contract` and `--cfg loom` do; neither is evidence about
-  the failure. `--target` takes `lib` or an
+  the failure. A case that failed in the workspace lane's suite,
+  `cargo test --locked --workspace`, is run with `--workspace`: the tool then
+  builds the target over every package of the workspace, so the case's
+  package has the features that the workspace's members ask of it, as the
+  suite built it. A case that failed in a step or a lane that tests one
+  package, as `cargo test -p` does, is run without the option, in the build
+  of that one package. `--target` takes `lib` or an
   integration test. A case of a binary's own unit tests, which the inventory
   lists under a target such as `campaign`, `source_anchors` or
   `kestrike_bind`, reads `build failure: the build exited 101` there; run it
