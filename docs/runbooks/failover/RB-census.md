@@ -9,7 +9,7 @@
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would remove a census entry by hand or edit the census record. |
-| Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}` and `{directory_file}`, its modification time and its `version` for the target proof; `{store_read_role}` (the census read of step 1 and the shard and volume records of step 2); `{report_viewer}` (the owner entries of step 2); for step 3's read of the planner's other checks, what the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) reads: the content of `{directory_file}`, `{store_read_role}` for the shard, volume and census records and the replacement receipts, `{report_viewer}` for the candidates' reports, and `{ec2_read_role}` for its instance and attachment reads; for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it, and of the installed release's color order and its colors done: `TBD - BLOCKS EXECUTION`; and where that check passes on a non-null `gate`, the controller's stop of the zone's deploy dispatch, `{controller_stop}`, and its resume, and the read of whether that dispatch is already stopped and of the procedure that stopped it: `TBD - BLOCKS EXECUTION`; and on a non-null `gate` the read of the controller's action log for each `Abandon` it sent for the zone, as [RB-emergency-stop](RB-emergency-stop.md) step 1 reads it: `TBD - BLOCKS EXECUTION`; for the running-file record that step 3 takes behind a start, the read of the executable of the unit's running process, `sha256sum /proc/PID/exe` with the unit's `MainPID` for `PID`, as root or as the service's user: where that read is refused, record the refusal's line and that the running file's digest is unread, and take no running-file record. |
+| Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}`, write access to `{hold_file}`, the unit's lock and the record of its holds, and `{directory_file}`, its modification time and its `version` for the target proof; `{store_read_role}` (the census read of step 1 and the shard and volume records of step 2); `{report_viewer}` (the owner entries of step 2); for step 3's read of the planner's other checks, what the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) reads: the content of `{directory_file}`, `{store_read_role}` for the shard, volume and census records and the replacement receipts, `{report_viewer}` for the candidates' reports, and `{ec2_read_role}` for its instance and attachment reads; for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it, and of the installed release's color order and its colors done: `TBD - BLOCKS EXECUTION`; and where that check passes on a non-null `gate`, the controller's stop of the zone's deploy dispatch, `{controller_stop}`, and its resume, and the read of whether that dispatch is already stopped and of the procedure that stopped it: `TBD - BLOCKS EXECUTION`; and on a non-null `gate` the read of the controller's action log for each `Abandon` it sent for the zone, as [RB-emergency-stop](RB-emergency-stop.md) step 1 reads it: `TBD - BLOCKS EXECUTION`; for the running-file record that step 3 takes behind a start, the read of the executable of the unit's running process, `sha256sum /proc/PID/exe` with the unit's `MainPID` for `PID`, as root or as the service's user: where that read is refused, record the refusal's line and that the running file's digest is unread, and take no running-file record. |
 | Decision authority | `{oncall}` reads; `{oncall}` and `{approver}` change the cap. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3) |
 | Execution ownership | `{oncall}` executes. |
@@ -326,11 +326,11 @@
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
   gates an install and holds no start. The same holds for each further start that this step issues, the start
   behind an exit 2 with the previous file restored and the restart that returns the previous value among them.
-  Read the evidence of [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1
-  immediately ahead of the restart and of each of those starts, as
-  [RB-control-plane](RB-control-plane.md) step 3 reads it ahead of its own. Where a record of step R1 holds the
-  unit, or the read does not show the unit free of such a hold, restore the previous file where one is owed,
-  restart nothing and start nothing, and escalate a unit whose disposition is unknown to `{escalation_owner}`.
+  Take the unit's lock and read its holds, by the rule of
+  [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1,
+  immediately ahead of the restart and of each of those starts, and keep the lock through that act. Where a
+  hold stands by that rule, or the lock is not taken, restore the previous file where one is owed,
+  restart nothing and start nothing, and escalate a unit whose file cannot be read to `{escalation_owner}`.
   No restart is made there, so no first document follows one: behind the restore of the previous file, or at
   once where none is owed, `{oncall}` releases `{directory_lock}` and resumes the deploy dispatch from the stop
   that this step set, as each stop of this step ahead of the restart does (the Deviation), and records both
@@ -430,7 +430,7 @@
   no read of `status.json` or of any other name in `{state_dir}` behind that exit, as
   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) rules. An exit
   2 is the refusal of any check of the load, so restore the previous `{config}`, and start
-  it behind the Action's read of step R1's evidence alone, only where the
+  it under the Action's lock and read of the unit's holds alone, only where the
   line names a check that this edit failed: `zone configuration refused: Zero(PopulationCap)`, a cap of 0 or
   a removed `population_cap` over a directory file that lists no shard;
   `zone configuration refused: PopulationCap`, a cap above 4096; a `configuration file: ...` line that names
@@ -467,9 +467,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. While a record of
-  [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
-  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. It makes no
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. While a hold of
+  [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 stands for
+  the unit, read under the unit's lock by that step's rule, this undo restores the file and starts nothing. It makes no
   restart, so no first document follows one: where the undo holds `{directory_lock}` or a stop of the deploy
   dispatch that this step set, `{oncall}` releases the lock and resumes the dispatch behind the restore of the
   file, and records both with their times. The restored value takes effect at the unit's next start, which

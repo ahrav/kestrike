@@ -9,7 +9,7 @@
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the read of the executable of the unit's running process, `sha256sum /proc/PID/exe` with the unit's `MainPID` for `PID`, as root or as `{reconciler_user}`: where that read is refused, record the refusal's line and that the running file's digest is unread, and take no running-file record. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the read of the executable of the unit's running process, `sha256sum /proc/PID/exe` with the unit's `MainPID` for `PID`, as root or as `{reconciler_user}`: where that read is refused, record the refusal's line and that the running file's digest is unread, and take no running-file record. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
@@ -609,41 +609,24 @@
   that a stop ended; for a unit that runs, one whose loop refuses the directory file and one that prints no
   line, the reply of `systemctl show` that step 1 took, which reads `active` under one `InvocationID`: such a
   unit has no exit to show.
-- **Action:** first read whether
-  [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) recorded this
-  unit and still holds it. Its target is every unit whose configuration names the store table of a restore: a
-  unit that step stopped, one it stopped between two runs, and one it found stopped and left as it was. Each of
-  them is held stopped until one of two ends: the reopen step, which no runbook has on this tree, or step R1's
-  rollback, which returns the units before a planned restore that did not take place. For a unit under the hold
-  this step starts nothing and repairs nothing, whatever the exit status reads; the hold is
-  [the restore section's](RB-store-degraded.md#store-restore). Read the hold and its end from step R1's evidence,
-  which names each unit, its state before the stop and, where the rollback ran, its time and what it did with
-  each unit. A rollback's record ends the hold of its own run of step R1 alone: a unit that the rollback returned
-  or left as it was is held no longer by that run, this step applies to it only where no record of another run
-  of step R1 still holds it, and a unit that such a record still holds stays held. The
-  unit's own fields show neither the hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
-  `client` reads `Admitted`, and a unit stopped between two runs or found stopped keeps the exit status of its
-  last run. Read step R1's evidence again immediately ahead of each repair, among which the rules for making,
-  acting on and recording this read count each removal of a second name of the watermark file, and of each start
+- **Action:** first read whether a hold of
+  [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) stands for
+  this unit, under the unit's lock and by the rule in that step's Action, which states the lock, when a hold
+  stands, when it has ended and what a file that cannot be read shows:
+  `exec 9>>{hold_file} && flock --nonblock 9 && echo locked`, then `cat -- {hold_file}`, then `exec 9>&-`. The
+  unit's own fields show neither a hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
+  `client` reads `Admitted`. Take the lock and read the file again immediately ahead of each repair, among
+  which this rule counts each removal of a second name of the watermark file, and of each start
   that a responder
   issues in this step, by whatever road the responder reached the step: each repair that this step gives, the
   start for exit 1 or a stop, each start behind a repair, the start of a retry and the `Log` start of exit 3 are
-  among them. Where a record of step R1 holds the unit at that read, start
-  nothing and repair nothing: a repair that this step made ahead of the read stays as it was made, and no start
-  follows it. Where no record that was read holds the unit, but the read does not show the unit free of the
-  hold, because step R1's evidence cannot be read, at the first read or at that read, or its records do not
-  show that none of them holds the unit: start nothing and repair nothing; a repair that this step made ahead
-  of the read stays as it was made, and no start follows it; record that step R1's disposition of the unit is
-  unknown, and never that none was recorded, with the unit's exit status and each record of step R1 that was
-  read, and escalate to `{escalation_owner}`. That read shows the records of
-  step R1 that it finds for the unit and none that is written later: a record that is written between the read
-  and the repair or the start that it stands ahead of is not seen, and that repair or that start then stands
-  behind that record. The run of step R1 that wrote the
-  record reads the unit's state once more behind its stops, and that later read, the Action's last read of the
-  unit in that run, shows a start only where that run left the unit stopped and the unit reads `active`,
-  `activating`, `reloading` or `deactivating` then. A start that lands between the record and that later read
-  and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
-  by no read of this step ahead of that start and by no read of that run's Action. For every
+  among them. Make that one repair or that one start under the lock and release the lock behind it. Where a
+  hold stands at that read, or the lock is not taken, start
+  nothing and repair nothing, whatever the exit status reads: a repair that this step made earlier stays as it
+  was made, and no start follows it. Where the file stands as a hold because it cannot be read, also record
+  that step R1's disposition of the unit is
+  unknown, and never that none was recorded, with the unit's exit status and what was
+  read, and escalate to `{escalation_owner}`. For every
   unit not under the hold, by exit status:
   - The exit status is read by the unit's state (`systemctl status kestrike-reconciler`):
     - `Unit kestrike-reconciler.service could not be found`: no unit is installed on this host, and this step
@@ -1096,9 +1079,8 @@
 - **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
   outside 2 to 4 or by a signal, whether or not the two match: stop the unit
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`.
-- **Retry or reconcile:** at most one start per repair, and no repair and no start without the Action's read of
-  step R1's evidence immediately ahead of it: where a record of step R1 holds the unit at that read, or the read
-  does not show that none does, start nothing and repair nothing.
+- **Retry or reconcile:** at most one start per repair, each under the Action's lock and read of the unit's
+  holds.
   Each start that this step issues, the start of a stopped unit and the one further start behind a failed run
   among them, starts the file that the unit's `ExecStart=` names as it stands on disk, and it waits for no
   reader check: the status reader entry of
@@ -1129,11 +1111,11 @@
   file found readable by its group or others, the report to
   `{escalation_security}` and `{key_custodian}` with its request to replace the keys. For a removed name of the
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
-  count after. For each intended repair and each intended start, the time of the Action's read of step R1's
-  evidence immediately ahead of it; where that read found the unit held, the record of step R1 that holds it,
-  each repair that this step made ahead of the read and the words that neither a repair nor a start followed;
-  where no record that was read holds the unit but a read did not show the unit free of the hold, the words that
-  step R1's disposition of the unit is unknown, each record of step R1 that was read and the escalation.
+  count after. For each intended repair and each intended start, the time the Action took the unit's lock
+  immediately ahead of it and the content of `{hold_file}` read under it; where a hold stood or the lock was
+  not taken, each repair that this step made earlier and the words that neither a repair nor a start followed;
+  where the file could not be read, the words that step R1's disposition of the unit is unknown and the
+  escalation.
 
 ### Step 4: Reconcile provider operations left unknown
 

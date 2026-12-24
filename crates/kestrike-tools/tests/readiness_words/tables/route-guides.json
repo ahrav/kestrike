@@ -78,7 +78,7 @@
   {"case": "the_committed_store_guide_takes_the_label_of_a_regression_from_a_firing_that_names_what_matched",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}],
-   "in": ["first read whether [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) recorded this unit and still holds it."]},
+   "in": ["first read whether a hold of [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) stands for this unit, under the unit's lock"]},
   {"case": "the_committed_store_guide_takes_the_label_of_a_regression_from_a_firing_that_names_what_matched",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "R1", "field": "Evidence"}],
