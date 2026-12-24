@@ -37,6 +37,7 @@ use sha2::{Digest, Sha256};
 pub(crate) mod controls;
 mod emitters;
 mod flat;
+mod late;
 mod matched;
 mod owner_states;
 
@@ -1804,7 +1805,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 77);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 78);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }

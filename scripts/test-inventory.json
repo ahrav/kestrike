@@ -967,6 +967,10 @@
             "failover::report::alarm_tests::flat::a_rise_inside_the_window_ends_the_run",
             "failover::report::alarm_tests::flat::an_unavailable_count_follows_the_missing_policy",
             "failover::report::alarm_tests::flat::the_validator_holds_a_flat_row_to_a_counter_and_a_window_in_reports",
+            "failover::report::alarm_tests::late::the_window_is_two_default_tick_periods_and_ends_ahead_of_the_absence_window",
+            "failover::report::alarm_tests::late::a_zone_at_a_tick_period_of_30_s_reads_late_on_each_status_until_the_window_is_twice_its_period",
+            "failover::report::alarm_tests::late::a_store_fault_neither_raises_nor_silences_the_row_and_a_guard_on_it_is_refused",
+            "failover::report::alarm_tests::late::one_long_silence_reads_late_first_and_absent_behind_it",
             "failover::report::alarm_tests::interleaved_boots_and_tenures_keep_their_own_baselines",
             "failover::report::alarm_tests::matched::the_clock_row_fires_once_over_an_entry_of_each_class_and_the_record_reads_the_class",
             "failover::report::alarm_tests::no_row_with_an_assumed_number_is_evaluated_above_ticket",
@@ -1923,6 +1927,18 @@
             "failover::zone_loop::tests::held::a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome",
             "failover::zone_loop::tests::held::every_reader_of_an_entry_s_tenure_reads_the_held_restart_entry_as_a_diagnostic_at_e_and_e_plus_one",
             "failover::zone_loop::tests::held::the_control_that_matches_the_record_s_tenure_alone_misses_the_committed_bump",
+            "failover::zone_loop::tests::long_tick::a_tick_that_ran_over_keeps_its_listing_inside_the_gap_for_one_tick_period_behind_its_end",
+            "failover::zone_loop::tests::long_tick::a_tick_that_ended_inside_its_period_keeps_the_bound_of_two_tick_periods",
+            "failover::zone_loop::tests::long_tick::a_listing_read_ahead_of_the_previous_one_restarts_behind_a_reported_end",
+            "failover::zone_loop::tests::long_tick::a_failed_or_two_form_listing_behind_a_reported_end_restarts_the_run_and_the_count",
+            "failover::zone_loop::tests::long_tick::a_dwell_over_ticks_that_ran_over_grows_by_two_tick_periods_a_pair_of_listings",
+            "failover::zone_loop::tests::long_tick::a_zone_of_1000_shards_at_7_ms_a_read_reads_its_error_volume_lost_on_the_second_listing",
+            "failover::zone_loop::tests::long_tick::two_shards_at_400_ms_a_read_read_their_error_volume_lost_on_the_second_listing",
+            "failover::zone_loop::tests::long_tick::under_ticks_that_ran_over_a_host_s_absence_count_grows_and_its_answered_window_restarts",
+            "failover::zone_loop::tests::long_tick::a_loop_that_stood_still_past_the_bound_between_ticks_restarts_the_error_run",
+            "failover::zone_loop::tests::long_tick::the_end_of_a_tick_whose_listing_failed_leaves_the_next_listing_the_first_of_its_run",
+            "failover::zone_loop::tests::long_tick::an_end_for_another_tick_or_a_second_end_that_differs_changes_nothing",
+            "failover::zone_loop::tests::long_tick::a_late_listing_starts_its_own_run_or_dwell_anew_and_leaves_the_other_listing_s_as_it_stands",
             "failover::zone_loop::tests::loss::a_call_without_lookups_earns_no_credit",
             "failover::zone_loop::tests::loss::a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume",
             "failover::zone_loop::tests::loss::a_census_slot_without_its_shard_record_breaks_the_run",
@@ -7030,6 +7046,7 @@
         "service": {
           "modules": [
             "init",
+            "long_ticks",
             "runs",
             "verdicts"
           ],
@@ -7040,7 +7057,10 @@
             "runs::run_on_an_uninitialized_state_directory_exits_4",
             "runs::a_run_that_ends_publishes_no_later_status_and_a_running_one_publishes_each_tick",
             "verdicts::a_complete_read_prints_its_lines_on_standard_output_alone_exits_0_and_leaves_no_entry",
-            "verdicts::an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5"
+            "verdicts::an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5",
+            "long_ticks::ticks_longer_than_two_tick_periods_read_an_error_volume_lost_on_its_second_listing",
+            "long_ticks::a_tick_of_3_001_reads_of_7_ms_continues_the_error_run",
+            "long_ticks::a_tick_that_stood_still_between_two_reads_restarts_the_error_run"
           ]
         }
       }
