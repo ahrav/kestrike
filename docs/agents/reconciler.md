@@ -676,7 +676,9 @@ again on the first one that admits the binding. A slot that still needs its
 first record takes its unit only on a survey that reads the volume's
 listing, finds the slot host's instance omitted and admits the record, and
 a slot whose host's instance an attach or ended entry already binds is
-parked the same way. The end of an unbound
+parked the same way. A slot whose host the directory lists in no row keeps
+its unit with no check of the listing (`Zone::records_next`): no row gives
+that host an instance to look for. The end of an unbound
 entry is a separate write under the same rule: where such an entry of a
 host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
@@ -708,7 +710,11 @@ The end of an unbound entry is refused in two cases (`end_refused`):
    host, or the host of an older ended or format-2 entry. One of the two
    rows is then wrong. The same holds where a gone entry of another host
    binds the instance and the listing shows it: the listed attachment is
-   then that host's, which the loop detaches again.
+   then that host's. The loop detaches such an instance again only where no
+   row gives it to a live host whose newest entry names no instance
+   (`relist_ready`). The row of the entry that ends gives it to such a host
+   here, so the loop detaches nothing, and the end stays refused until that
+   row is corrected or the instance leaves the listing.
 
 Where another attach or ended entry already binds the row's instance, the end
 returns `Conflict` and writes nothing, as it did before the listing's check,
@@ -726,8 +732,14 @@ attachment of an unknown machine, which is an instance that no attach or
 ended entry binds and that no row gives a host whose newest entry is an
 attach or ended entry that names no instance, no end and no first record is
 refused. A gone entry binds no instance for this rule, so the listed
-instance of a gone entry holds both writes until the loop has detached it
-again. Where
+instance of a gone entry holds both writes until it leaves the listing. The
+loop detaches it again (DETACH-RELISTED) unless a row gives it to a live
+host whose newest entry names no instance. Under such a row both writes and
+that detach wait on each other. The refused step names the host, by
+`Alarm(Binding)` on its `End` or by the record step's `RowUnlisted` wait:
+read that host's row against the source that verifies its instance. A wrong
+row takes a corrected directory, as the paragraph on one below states, and
+under a true row the hold stands until the instance leaves the listing. Where
 exactly one row is wrong, no end and no first record binds an entry by it
 while the listing can show the row wrong: the row names another entry's
 instance, or the listing shows the host's own. A wrong row that names an
