@@ -442,6 +442,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     listing_at: u64,
     /// The last listing with its adoption time and stamp.
     listed: Option<(Vec<String>, u64, u64)>,
+    listed_on_serving_clock: u64,
     /// The sequence stamp, advanced at each listing adoption and each view submission.
     stamp: u64,
     /// A listing call completed.
@@ -566,6 +567,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             peers: None,
             listing_at: 0,
             listed: None,
+            listed_on_serving_clock: 0,
             stamp: 0,
             listing_returned: false,
             unlisted: false,
@@ -781,7 +783,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let listed = (self.listed.as_ref())
             .filter(|(_, at, _)| now.saturating_sub(*at) <= self.periods.listing_us)
-            .cloned();
+            .map(|(listed, _, stamp)| (listed.clone(), self.listed_on_serving_clock, *stamp));
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
         let snapshot = (owner.poll_report(), listed, stamp);
@@ -917,6 +919,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.plane = Some(plane);
                 self.listing_returned = true;
                 self.stamp += 1;
+                self.listed_on_serving_clock = owner.serving_now(now);
                 self.listed = listed
                     .ok()
                     .filter(|_| now.saturating_sub(sent_at) <= self.periods.listing_deadline_us)
@@ -1017,15 +1020,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let mut pairs = Vec::new();
         if let Some((polled, listed, stamp)) = snapshot {
-            let hold_us = self.periods.hold_us();
-            let listed = listed
-                .filter(|(_, adopted_at, _)| now.saturating_sub(*adopted_at) < hold_us)
-                .map(|(listed, _, adopted)| (listed, adopted));
             // A deadline sample records a clock fault. The snapshot's Report is evidence for the poll, the reclaim
             // step and the withdrawal cause when it was submitted after the last fault recorded before this filter;
             // `act` applies the verdict and the cause judged here, also through an event whose own sample records a
             // later fault.
             let polled = owner.polled_since_fault(polled);
+            let hold_us = self.periods.hold_us();
+            let behind_the_volume_read = owner.serving_now(now);
+            let within_hold = |adopted: u64| {
+                let age = behind_the_volume_read.checked_sub(adopted);
+                age.is_some_and(|age| age < hold_us)
+            };
+            let carried = listed.is_some();
+            let listed = listed
+                .filter(|(_, adopted, _)| within_hold(*adopted))
+                .map(|(listed, _, stamp)| (listed, stamp));
+            let aged = carried && listed.is_none();
             // A view that read its volume record judges with the peers its lookup binds, since the record's entries
             // admit the instances they bind. The binding it leaves for a view without the record holds both.
             let lookup = volume.as_ref().and_then(|read| {
@@ -1074,7 +1084,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     Enumeration::Unavailable
                 }
                 Some(checked) => Enumeration::from(&checked),
-                None if self.unlisted => Enumeration::Unlisted,
+                None if self.unlisted || aged => Enumeration::Unlisted,
                 None => Enumeration::Unavailable,
             };
             if let Some(exit) = self.act(owner, verdict, (names, &polled), now) {

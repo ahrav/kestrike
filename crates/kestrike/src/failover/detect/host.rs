@@ -84,6 +84,17 @@ use crate::net::ownership::Shard;
 /// The most probe votes one suspect keeps, one per prober.
 pub const MAX_PROBERS: usize = 8;
 
+const RETURN_EMPTY_WINDOWS: u32 = 2;
+
+pub(crate) struct Outside {
+    pub(crate) host: Host,
+    pub(crate) boot: [u8; 16],
+    pub(crate) booted_at_us: u64,
+    pub(crate) sequence: u64,
+    pub(crate) acks_recent_heartbeat: bool,
+    pub(crate) read_at: Option<u64>,
+}
+
 /// The detector's validated inputs.
 #[derive(Debug, Clone, Copy)]
 pub struct WatchBounds {
@@ -271,6 +282,7 @@ struct Watched {
     idle: u64,
     /// Set by `sync` for a peer whose evidence the sync invalidates.
     changed: bool,
+    returned_at: Option<u64>,
 }
 
 impl Watched {
@@ -335,6 +347,7 @@ pub struct Watch {
     last_tick: Option<u64>,
     cursor: usize,
     peer_read_at: Option<u64>,
+    return_empty_windows: u32,
     suspect_until: Option<u64>,
     /// The nominations the observer published since it started, saturating at `u64::MAX`; nothing reads it but
     /// [`Watch::census`].
@@ -390,9 +403,13 @@ impl Watch {
             return Err(WatchRefusal::Beat(BeatError::Field));
         }
         let bounds = bounds.validate()?;
+        let detect = &bounds.detect;
+        let longest_gap = (detect.h.saturating_add(detect.jitter)).saturating_add(detect.tau);
+        let gap_windows = longest_gap.div_ceil(detect.h).min(u64::from(detect.d)) as u32;
         Ok(Self {
             own,
             boot,
+            return_empty_windows: RETURN_EMPTY_WINDOWS.max(gap_windows),
             detector: Detector::new(bounds.detect).map_err(WatchRefusal::Detect)?,
             peers: reserve(bounds.detect.hosts)?,
             placement: reserve(bounds.detect.hosts)?,
@@ -454,17 +471,25 @@ impl Watch {
     /// The send time of the observer heartbeat `header` acknowledges, when it is one of the last `D` of this boot
     /// and was sent at or before `now`.
     fn acked(&self, header: &beat::Header, now: u64) -> Option<u64> {
-        let sent = self.sent.iter().find(|(s, _)| *s == header.ack);
-        #[cfg(test)]
-        let sent = match super::tests::plant("read-by-last-sent") {
-            true => self.sent.last(),
-            false => sent,
-        };
         (header.ack_boot == self.boot)
-            .then_some(sent)
+            .then(|| self.sent.iter().find(|(s, _)| *s == header.ack))
             .flatten()
             .map(|&(_, at)| at)
             .filter(|&at| at <= now)
+    }
+
+    fn read_of(
+        &self,
+        sent_at: Option<u64>,
+        entries: impl Iterator<Item = beat::Entry>,
+    ) -> Option<u64> {
+        #[cfg(test)]
+        let sent_at = match super::tests::plant("read-by-last-sent") {
+            true => sent_at.and(self.sent.last().map(|&(_, at)| at)),
+            false => sent_at,
+        };
+        let least = entries.filter_map(|e| e.read_age_us).min();
+        least.and_then(|age| sent_at?.checked_sub(age))
     }
 
     /// A refused `sync` preserves detector state.
@@ -606,6 +631,7 @@ impl Watch {
                 observed_at: now,
                 idle: 0,
                 changed: false,
+                returned_at: None,
             });
         }
         for i in 0..self.peers.len() {
@@ -622,6 +648,7 @@ impl Watch {
                 .expect("check bounded the time and the generation is newer");
             p.liveness = Liveness::Alive;
             p.vetoed = false;
+            p.returned_at = None;
             p.restart(Phase::Idle);
         }
         Ok(())
@@ -667,18 +694,29 @@ impl Watch {
     /// # Errors
     ///
     /// Codec errors take precedence and yield `WatchRefusal::Beat`. A sender outside the table yields
-    /// `WatchRefusal::Beat(BeatError::Sender)` with `Some(header)`, the header the codec authenticated. A tracked
+    /// `WatchRefusal::Beat(BeatError::Sender)` with `Some(outside)`. A tracked
     /// sender yields `Replay` and `Time` as [`Watch::heartbeat`] returns them, each with `None`.
     pub(crate) fn admit(
         &mut self,
         bytes: &[u8],
         key: impl FnOnce(Host) -> Option<BeatKey>,
         now: u64,
-    ) -> Result<beat::Header, (WatchRefusal, Option<beat::Header>)> {
+    ) -> Result<beat::Header, (WatchRefusal, Option<Outside>)> {
         let (header, entries) = beat::decode(bytes, self.own, key)
             .map_err(|refusal| (WatchRefusal::Beat(refusal), None))?;
         let tracked = self.peers.iter().position(|p| p.host == header.host);
-        let i = tracked.ok_or((WatchRefusal::Beat(beat::BeatError::Sender), Some(header)))?;
+        let Some(i) = tracked else {
+            let sent_at = self.acked(&header, now);
+            let outside = Outside {
+                host: header.host,
+                boot: header.boot,
+                booted_at_us: header.booted_at_us,
+                sequence: header.sequence,
+                acks_recent_heartbeat: sent_at.is_some(),
+                read_at: self.read_of(sent_at, entries),
+            };
+            return Err((WatchRefusal::Beat(beat::BeatError::Sender), Some(outside)));
+        };
         self.observe(i, header, entries, now)
             .map_err(|refusal| (refusal, None))?;
         Ok(header)
@@ -730,6 +768,7 @@ impl Watch {
             p.liveness = Liveness::Alive;
             p.idle = 0;
             p.vetoed = false;
+            p.returned_at = None;
             p.restart(Phase::Idle);
         }
         p.boot = Some(boot);
@@ -744,6 +783,9 @@ impl Watch {
             };
             (generation, at)
         });
+        if header.healthy && peer_of(&self.detector, p.slot).suspicion().is_some() {
+            p.returned_at.get_or_insert(now);
+        }
         if header.healthy && header.pending == 0 {
             p.idle = p.idle.saturating_add(1);
         }
@@ -758,12 +800,7 @@ impl Watch {
         self.detector
             .heartbeat(p.slot, header.sequence, progress, header.healthy)
             .expect("watched peers stay tracked");
-        if let Some(sent_at) = acked {
-            // The least reported age gives the latest read; when it exceeds the send time, every age does.
-            let least = entries.filter_map(|e| e.read_age_us).min();
-            let read = least.and_then(|age| sent_at.checked_sub(age));
-            self.peer_read_at = self.peer_read_at.max(read);
-        }
+        self.peer_read_at = self.peer_read_at.max(self.read_of(acked, entries));
         Ok(())
     }
 
@@ -948,6 +985,10 @@ impl Watch {
             p.liveness = closed
                 .expect("watched peers stay tracked")
                 .expect("due windows close");
+            let peer = peer_of(&self.detector, p.slot);
+            if peer.suspicion().is_none() || peer.empty() >= self.bounds.detect.d {
+                p.returned_at = None;
+            }
             if observed {
                 p.observed_at = due;
             }
@@ -1008,16 +1049,30 @@ impl Watch {
         }
     }
 
-    fn heard_again(&self, p: &Watched) -> bool {
+    fn return_span(&self) -> u64 {
+        let detect = &self.bounds.detect;
+        let exit = u64::from(detect.exit_windows).saturating_mul(detect.h);
+        detect.dwell.saturating_add(exit)
+    }
+
+    fn heard_within_return(&self, p: &Watched) -> bool {
         let peer = peer_of(&self.detector, p.slot);
-        let silent = matches!(self.evidence(p), Liveness::Dead(s) if s.failure == Failure::Silent);
         let heard = p
             .heard
             .is_some_and(|(generation, _)| generation == peer.generation());
-        let returning = silent && heard && peer.empty() < 2;
+        let heard = heard && peer.empty() < self.return_empty_windows;
         #[cfg(test)]
-        let returning = returning && !super::tests::plant("returning-reads-dead");
-        returning
+        let heard = heard && !super::tests::plant("returning-reads-dead");
+        heard
+    }
+
+    fn heard_again(&self, p: &Watched, now: u64) -> bool {
+        let silent = matches!(self.evidence(p), Liveness::Dead(s) if s.failure == Failure::Silent);
+        let span = self.return_span();
+        let within_span = p
+            .returned_at
+            .is_some_and(|at| now < at.saturating_add(span));
+        silent && within_span && self.heard_within_return(p)
     }
 
     fn declares(&self, p: &Watched) -> bool {
@@ -1050,7 +1105,7 @@ impl Watch {
         let Liveness::Dead(mut suspicion) = self.evidence(p) else {
             return Err(Decline::StaleSuspicion);
         };
-        if self.heard_again(p) {
+        if self.heard_again(p, now) {
             return Err(Decline::StaleSuspicion);
         }
         let brake = |failure: Failure| match failure {
@@ -1165,7 +1220,10 @@ impl Watch {
                 let declares = declares && !super::tests::plant("declared-counts");
                 #[cfg(test)]
                 let recovers = recovers && !super::tests::plant("recovering-counts");
-                !p.vetoed && peer.suspicion().is_some() && !declares && !recovers
+                let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
+                    || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent);
+                let returns = silent && self.heard_within_return(p);
+                !p.vetoed && peer.suspicion().is_some() && !declares && !recovers && !returns
             })
             .count()
     }
@@ -1271,9 +1329,9 @@ impl Watch {
             .map(|p| self.evidence(p))
     }
 
-    pub fn returning(&self, host: Host) -> bool {
+    pub fn returning(&self, host: Host, now: u64) -> bool {
         let tracked = self.peers.iter().find(|p| p.host == host);
-        tracked.is_some_and(|p| self.heard_again(p))
+        tracked.is_some_and(|p| self.heard_again(p, now))
     }
 
     /// Whether an ALIVE reading of `host` rests on a recent healthy heartbeat at `now`: the newest heartbeat the

@@ -1230,6 +1230,124 @@ fn a_silent_suspects_healthy_heartbeat_ends_revalidation_of_its_nomination() {
 }
 
 #[test]
+fn an_unhealthy_heartbeat_behind_a_healthy_one_ends_the_returning_state() {
+    let mut w = suspect();
+    answer(&mut w, 30, SILENT);
+    tick(&mut w, 40);
+    let first = w.published().to_vec();
+    assert_eq!(first.len(), 1);
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 42).unwrap();
+    assert!(!valid(&w, &first[0], 43));
+    let unhealthy = Header {
+        healthy: false,
+        ..header(11, 7, 2)
+    };
+    w.heartbeat(&sealed(&unhealthy, &[], OWN), key, 44).unwrap();
+    assert!(valid(&w, &first[0], 45));
+}
+
+#[test]
+fn a_silent_suspect_heard_in_one_window_of_two_revalidates_once_its_return_is_the_dwell_and_the_exit_windows_old()
+ {
+    let mut w = suspect();
+    answer(&mut w, 30, SILENT);
+    tick(&mut w, 40);
+    let first = w.published().to_vec();
+    assert_eq!(first.len(), 1);
+    let span = bounds().detect.dwell + u64::from(bounds().detect.exit_windows) * H;
+    assert_eq!(span, 50);
+    for (seq, heard) in [(1, 42), (2, 62), (3, 82)] {
+        w.heartbeat(&beat(11, 7, seq, &[]), key, heard).unwrap();
+        assert!(!valid(&w, &first[0], heard + 1), "{heard}");
+        let close = heard + 8;
+        tick(&mut w, close);
+        answer(&mut w, close, SILENT);
+        assert!(!valid(&w, &first[0], (close + 1).min(42 + span - 1)));
+        if close + H < 42 + span {
+            tick(&mut w, close + H);
+            answer(&mut w, close + H, SILENT);
+        }
+    }
+    assert!(!valid(&w, &first[0], 42 + span - 1));
+    assert!(
+        valid(&w, &first[0], 42 + span),
+        "the first heartbeat of the return arrived at 42"
+    );
+}
+
+#[test]
+fn a_silent_suspect_stays_returning_through_the_empty_windows_its_delivery_bound_allows() {
+    let mut b = bounds();
+    (b.detect.d, b.detect.jitter) = (5, 20);
+    let mut w = watch_with(&[record(1, 11, 2)], b);
+    for t in [10, 20, 30, 40, 50] {
+        tick(&mut w, t);
+    }
+    assert!(dead(&w, 11));
+    answer(&mut w, 50, SILENT);
+    tick(&mut w, 60);
+    let first = w.published().to_vec();
+    assert_eq!(first.len(), 1);
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 61).unwrap();
+    for t in [70, 80, 90] {
+        tick(&mut w, t);
+        answer(&mut w, t, SILENT);
+    }
+    assert!(
+        !valid(&w, &first[0], 91),
+        "a heartbeat sent h + jitter behind the one taken at 61 is due by 91"
+    );
+    tick(&mut w, 100);
+    answer(&mut w, 100, SILENT);
+    assert!(valid(&w, &first[0], 101), "three windows closed empty");
+}
+
+fn two_owners_heard_in_one_window_of_two_and_a_third_that_stops() -> (Vec<u32>, Option<RepairDemand>)
+{
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
+    let mut w = watch(&records);
+    let (mut shards, mut repair) = (Vec::new(), None);
+    for n in 1..=11 {
+        let t = n * H;
+        if n <= 4 {
+            w.heartbeat(&beat(14, 7, n, &[]), key, t - 5).unwrap();
+        }
+        if n >= 4 && n % 2 == 0 {
+            for owner in [11, 12] {
+                w.heartbeat(&beat(owner, 7, n, &[]), key, t - 5).unwrap();
+            }
+        }
+        answer(&mut w, t - H, SILENT);
+        repair = tick(&mut w, t).or(repair);
+        shards.extend(w.published().iter().map(|n| n.shard.get()));
+    }
+    (shards, repair)
+}
+
+#[test]
+fn two_silent_suspects_heard_in_one_window_of_two_leave_the_self_suspicion_count() {
+    let (shards, repair) = two_owners_heard_in_one_window_of_two_and_a_third_that_stops();
+    assert_eq!(
+        repair, None,
+        "owners 11 and 12 are heard at 35, 55, 75 and 95, and owner 14 alone is silent from 70"
+    );
+    assert!(
+        shards.contains(&3),
+        "owner 14 stopped behind its heartbeat at 35: {shards:?}"
+    );
+    let (shards, repair) = planted(
+        "returning-reads-dead",
+        two_owners_heard_in_one_window_of_two_and_a_third_that_stops,
+    );
+    assert_eq!(
+        repair.map(|repair| repair.suspects),
+        Some(3),
+        "with the returning rule off, owners 11 and 12 count beside owner 14 at 70"
+    );
+    assert!(!shards.contains(&3), "{shards:?}");
+}
+
+#[test]
 fn record_read_age_admitted_and_exported() {
     let records = [record(1, 11, 2), record(2, 12, 2)];
     let mut w = watch(&records);

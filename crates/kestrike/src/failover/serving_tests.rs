@@ -1278,6 +1278,29 @@ fn missing_peer_age_is_no_evidence() {
     assert_eq!(machine.admit_at(Operation::Get, token, now), Ok(token));
 }
 
+#[test]
+fn an_earlier_peer_read_delivered_behind_a_later_one_leaves_the_tenure_withholding() {
+    let (token, mut machine) = serving_unbounded();
+    machine.step(Event::Refresh { at: 0 });
+    machine.step(Event::ReadFailed { sent_at: S });
+    let now = 10 * S;
+    machine.step(Event::Peer {
+        read_at: Some(9 * S),
+    });
+    assert_eq!(
+        machine.admit_at(Operation::Get, token, now),
+        Err(Denial::Withheld)
+    );
+    machine.step(Event::Peer { read_at: Some(S) });
+    assert_eq!(
+        machine.admit_at(Operation::Get, token, now),
+        Err(Denial::Withheld),
+        "a peer read at 9 s stays known behind the delivery of one at 1 s"
+    );
+    machine.step(Event::Peer { read_at: None });
+    assert_eq!(machine.admit_at(Operation::Get, token, now), Ok(token));
+}
+
 fn guest_stop(in_flight: bool) -> Option<u64> {
     let (token, mut machine) = serving_unbounded();
     for read in 0..=3 {

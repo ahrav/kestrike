@@ -92,7 +92,7 @@ use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::detect::Liveness;
-use crate::failover::detect::beat::{self, BeatKey, Entry, Header};
+use crate::failover::detect::beat::{self, BeatError, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
     MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch, WatchBounds,
     WatchRefusal,
@@ -277,12 +277,12 @@ type Peered = (
     Option<(ShardGeneration, ActivatedEpoch)>,
 );
 
-/// `Acked` holds a placed host's kept boot, by nonce and stamp, and the greatest sequence verified for that boot.
+/// `Acked` holds a placed host's kept boot and the greatest sequence verified for that boot.
 #[derive(Debug, Clone, Copy)]
 struct Acked {
     host: Host,
     boot: [u8; 16],
-    stamp: u64,
+    highest_stamp: u64,
     sequence: u64,
 }
 
@@ -334,6 +334,7 @@ pub struct Agent {
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
     peer_read_at: Option<u64>,
+    placed_read_at: Option<u64>,
     /// The fresh serving processes sent the current peer read time, each by its volume, incarnation and tenure, so a
     /// process that restarts on the same volume, or a process that opens another tenure, is sent it again.
     peered: Vec<Peered>,
@@ -422,6 +423,7 @@ impl Agent {
             progress: (0, 0),
             baselines: Vec::new(),
             peer_read_at: None,
+            placed_read_at: None,
             peered: Vec::new(),
             serving: Vec::new(),
             asked: BTreeMap::new(),
@@ -575,7 +577,7 @@ impl Agent {
         let degraded = !healthy || self.suspecting;
         let reading = match reading(liveness) {
             Reading::Dead(_) if degraded => Reading::Unknown,
-            Reading::Dead(_) if self.watch.returning(request.suspect) => Reading::Unknown,
+            Reading::Dead(_) if self.watch.returning(request.suspect, now) => Reading::Unknown,
             Reading::Alive if !self.watch.hears(request.suspect, now) => Reading::Unknown,
             reading => reading,
         };
@@ -984,34 +986,54 @@ impl Agent {
             let at = peers.binary_search_by_key(&host, |(peer, _)| *peer);
             at.ok().map(|at| peers[at].1)
         };
-        let (header, refusal) = match self.watch.admit(bytes, key, now) {
-            Ok(header) => (header, None),
-            Err((refusal, Some(header))) if self.placed.binary_search(&header.host).is_ok() => {
-                (header, Some(refusal))
+        let kept = |host, boot, highest_stamp, sequence| Acked {
+            host,
+            boot,
+            highest_stamp,
+            sequence,
+        };
+        let (acked, outside) = match self.watch.admit(bytes, key, now) {
+            Ok(h) => (kept(h.host, h.boot, h.booted_at_us, h.sequence), None),
+            Err((_, Some(o))) if self.placed.binary_search(&o.host).is_ok() => {
+                (kept(o.host, o.boot, o.booted_at_us, o.sequence), Some(o))
             }
             Err((refusal, _)) => return Err(refusal),
         };
-        let acked = Acked {
-            host: header.host,
-            boot: header.boot,
-            stamp: header.booted_at_us,
-            sequence: header.sequence,
-        };
-        match self
+        let admitted_by_table = outside.is_none();
+        let acks_recent_heartbeat = (outside.as_ref()).is_some_and(|o| o.acks_recent_heartbeat);
+        let advanced = match self
             .acked
-            .binary_search_by_key(&header.host, |kept| kept.host)
+            .binary_search_by_key(&acked.host, |kept| kept.host)
         {
             Ok(at) => {
                 let kept = &mut self.acked[at];
+                let later_boot = acked.highest_stamp > kept.highest_stamp;
                 if kept.boot == acked.boot {
+                    let raised = acked.sequence > kept.sequence;
                     kept.sequence = kept.sequence.max(acked.sequence);
-                } else if refusal.is_none() || acked.stamp > kept.stamp {
-                    *kept = acked;
+                    raised
+                } else if admitted_by_table || later_boot || acks_recent_heartbeat {
+                    *kept = Acked {
+                        highest_stamp: kept.highest_stamp.max(acked.highest_stamp),
+                        ..acked
+                    };
+                    true
+                } else {
+                    false
                 }
             }
-            Err(at) => self.acked.insert(at, acked),
+            Err(at) => {
+                self.acked.insert(at, acked);
+                true
+            }
+        };
+        let Some(outside) = outside else {
+            return Ok(());
+        };
+        if advanced {
+            self.placed_read_at = self.placed_read_at.max(outside.read_at);
         }
-        refusal.map_or(Ok(()), Err)
+        Err(WatchRefusal::Beat(BeatError::Sender))
     }
 
     fn fresh(&self, now: u64) -> impl Iterator<Item = &Status> + '_ {
@@ -1218,7 +1240,7 @@ impl Agent {
     /// read time changes. A process is its status's volume, incarnation and tenure, and the agent remembers only the
     /// processes whose fresh status shows them serving.
     fn peer(&mut self, now: u64, messages: &mut Vec<(VolumeId, Inbound)>) {
-        let read_at = self.watch.peer_read_at();
+        let read_at = self.watch.peer_read_at().max(self.placed_read_at);
         if read_at != self.peer_read_at {
             self.peer_read_at = read_at;
             self.peered.clear();

@@ -1647,6 +1647,116 @@ fn a_placed_host_reads_its_greatest_verified_sequence_whether_or_not_a_record_na
     assert_eq!((to_31.ack, to_31.ack_boot), (0, [0; 16]));
 }
 
+#[test]
+fn a_placed_sender_outside_the_table_dates_a_peer_read_and_an_unplaced_one_dates_none() {
+    let records = [record(1, OWN, Some(11))];
+    let statuses = [status(1, Phase::Serving)];
+    let entry = beat::Entry {
+        shard: Shard::new(9).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        epoch: ActivatedEpoch::new(2).unwrap(),
+        volume: VolumeState::Active,
+        report_age_us: 0,
+        read_age_us: Some(3),
+    };
+    let header = Header {
+        ack: 2,
+        ack_boot: BOOT,
+        ..header(14, 1, 1)
+    };
+    let acking = sealed(&header, &[entry], OWN);
+    let dated = |agent: &mut Agent| {
+        let second = at(agent, H, &[]);
+        assert_eq!(beat_to(&second, 11).0.sequence, 2);
+        let out = agent.turn(
+            H + 2,
+            Inputs {
+                heartbeats: &[&acking],
+                clock: clock(H + 2),
+                ..Inputs::NONE
+            },
+        );
+        assert_eq!(out.refused, [WatchRefusal::Beat(BeatError::Sender)]);
+        assert_eq!(agent.watch().peer_read_at(), None);
+        peers(&out)
+    };
+    let mut placed = synced(&records, &statuses);
+    let read = Inbound::Peer {
+        read_at: Some(H - 3),
+    };
+    assert_eq!(dated(&mut placed), [(statuses[0].volume, read)]);
+    let without: Vec<_> = (placement().into_iter())
+        .filter(|(listed, _)| *listed != host(14))
+        .collect();
+    let mut unplaced = agent();
+    let sync = Some(Synced {
+        records: &records,
+        placement: &without,
+    });
+    let synced = unplaced.turn(
+        0,
+        Inputs {
+            statuses: &statuses,
+            sync,
+            clock: clock(0),
+            ..Inputs::NONE
+        },
+    );
+    assert_eq!(synced.refused, []);
+    assert_eq!(dated(&mut unplaced), []);
+}
+
+#[test]
+fn a_placed_host_outside_the_table_changes_boot_on_a_later_stamp_or_on_an_acknowledgment_of_a_recent_heartbeat()
+ {
+    let records = [record(1, OWN, Some(11))];
+    let mut agent = synced(&records, &[]);
+    let from = |boot: u8, sequence: u64| sealed(&header(14, boot, sequence), &[], OWN);
+    let sender = WatchRefusal::Beat(BeatError::Sender);
+    let turn = |agent: &mut Agent, t: u64, beat: Vec<u8>| {
+        let inputs = Inputs {
+            heartbeats: &[&beat],
+            clock: clock(t),
+            ..Inputs::NONE
+        };
+        assert_eq!(agent.turn(t, inputs).refused, [sender]);
+        let out = at(agent, t.next_multiple_of(H), &[]);
+        let (to_14, _) = beat_to(&out, 14);
+        (to_14.ack, to_14.ack_boot)
+    };
+    assert_eq!(turn(&mut agent, 5, from(5, 7)), (7, [5; 16]));
+    let kept = (7, [5; 16]);
+    assert_eq!(
+        turn(&mut agent, H + 1, from(4, 9)),
+        kept,
+        "an earlier stamp"
+    );
+    let twin = Header {
+        boot: [0x55; 16],
+        ..header(14, 5, 3)
+    };
+    let twin = sealed(&twin, &[], OWN);
+    assert_eq!(turn(&mut agent, 2 * H + 1, twin), kept, "an equal stamp");
+    let acking = Header {
+        ack: 4,
+        ack_boot: BOOT,
+        ..header(14, 4, 10)
+    };
+    let acking = sealed(&acking, &[], OWN);
+    let live = (10, [4; 16]);
+    assert_eq!(
+        turn(&mut agent, 3 * H + 1, acking),
+        live,
+        "an earlier stamp that acknowledges this agent's heartbeat 4, sent at 3H"
+    );
+    assert_eq!(
+        turn(&mut agent, 4 * H + 1, from(5, 8)),
+        live,
+        "the earlier boot's stamp is the highest one taken, and no later one"
+    );
+    assert_eq!(turn(&mut agent, 5 * H + 1, from(6, 1)), (1, [6; 16]));
+}
+
 /// A second sync replaces the role lists of the first: the lists hold the roles of the second sync's records and
 /// none of the first's.
 #[test]

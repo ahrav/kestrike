@@ -3952,6 +3952,15 @@ fn each_successive_cell_has_its_own_identity_and_name() {
     // A recording of the stale-view cell under the tag `fleet-v59-witnesses`, whose deposed log holds no count of the
     // owner's Reports around the offer, is refused by its identity before its tape is read, an unreadable tape
     // included.
+    let earlier = Recording {
+        identity: returning.identity_tagged(
+            b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+        ),
+        tape: vec![0xff; 3],
+    };
+    assert_ne!(earlier.identity, returning.identity());
+    let stopped = replay(&returning, &earlier).unwrap_err();
+    assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
     let stale = Config::successive(1, Cell::StaleView);
     let earlier = Recording {
         identity: stale.identity_tagged(b"fleet-v59-witnesses"),

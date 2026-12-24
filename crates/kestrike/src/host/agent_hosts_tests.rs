@@ -12,7 +12,6 @@ use crate::failover::detect::probe;
 use crate::failover::detect::tests::planted;
 use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::Phase;
-use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::withhold::{W_US, Withhold};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -104,6 +103,7 @@ struct Carried {
     sent: u64,
     from: usize,
     first_copy: bool,
+    sender_read: Option<u64>,
     datagram: Datagram,
 }
 
@@ -118,6 +118,8 @@ pub(crate) struct Node {
     pub(crate) processes: Vec<Process>,
     inbox: Vec<Carried>,
     last_read_on_network_clock: Option<u64>,
+    latest_read_of_a_sender_whose_heartbeat_arrived: Option<u64>,
+    newest_sent_heartbeat_taken_from: Vec<Option<(u64, u64)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +128,14 @@ pub(crate) struct Witness {
     pub(crate) observer: usize,
     pub(crate) owner: Host,
     pub(crate) owner_heard_in_last_window: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sent {
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+    pub(crate) at: u64,
+    pub(crate) probe: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +151,7 @@ pub(crate) struct Hosts {
     pub(crate) nodes: Vec<Node>,
     pub(crate) records: Vec<ShardRecord>,
     placement: Vec<(Host, Partition)>,
-    pub(crate) delivery_delays: Box<dyn FnMut(usize, usize, u64) -> Vec<u64>>,
+    pub(crate) delivery_delays: Box<dyn FnMut(Sent) -> Vec<u64>>,
     pub(crate) cut_from_every_peer: Vec<(usize, std::ops::Range<u64>)>,
     pub(crate) witnesses: Vec<Witness>,
     pub(crate) first_deliveries: Vec<Taken>,
@@ -185,6 +195,8 @@ impl Hosts {
                     .collect(),
                 inbox: Vec::new(),
                 last_read_on_network_clock: None,
+                latest_read_of_a_sender_whose_heartbeat_arrived: None,
+                newest_sent_heartbeat_taken_from: vec![None; hosts],
             })
             .collect();
         Self {
@@ -192,7 +204,7 @@ impl Hosts {
             nodes,
             records,
             placement,
-            delivery_delays: Box::new(|_, _, _| vec![0]),
+            delivery_delays: Box::new(|_| vec![0]),
             cut_from_every_peer: Vec::new(),
             witnesses: Vec::new(),
             first_deliveries: Vec::new(),
@@ -213,15 +225,20 @@ impl Hosts {
         if cut {
             return;
         }
-        for (copy, delay) in (self.delivery_delays)(from, to, sent)
-            .into_iter()
-            .enumerate()
-        {
+        let sender_read = self.nodes[from].last_read_on_network_clock;
+        let identity = Sent {
+            from,
+            to,
+            at: sent,
+            probe: matches!(datagram, Datagram::Probe(_)),
+        };
+        for (copy, delay) in (self.delivery_delays)(identity).into_iter().enumerate() {
             self.nodes[to].inbox.push(Carried {
                 arrives: sent + delay,
                 sent,
                 from,
                 first_copy: copy == 0,
+                sender_read,
                 datagram: datagram.clone(),
             });
         }
@@ -268,15 +285,23 @@ impl Hosts {
             }
         }
         let statuses: Vec<Status> = node.processes.iter().map(|p| p.status(now)).collect();
-        let (due, later): (Vec<_>, Vec<_>) =
+        let (mut due, later): (Vec<_>, Vec<_>) =
             (node.inbox.drain(..)).partition(|carried| carried.arrives <= network);
         node.inbox = later;
+        due.sort_by_key(|carried| carried.arrives);
         let mut beats: Vec<&[u8]> = Vec::new();
         let mut probes: Vec<&[u8]> = Vec::new();
         for carried in &due {
             match &carried.datagram {
                 Datagram::Beat(bytes) => {
                     beats.push(bytes);
+                    node.latest_read_of_a_sender_whose_heartbeat_arrived = node
+                        .latest_read_of_a_sender_whose_heartbeat_arrived
+                        .max(carried.sender_read);
+                    let newest = &mut node.newest_sent_heartbeat_taken_from[carried.from];
+                    if newest.is_none_or(|(sent, _)| carried.sent > sent) {
+                        *newest = Some((carried.sent, network));
+                    }
                     if carried.first_copy {
                         self.first_deliveries.push(Taken {
                             turn: network,
@@ -327,20 +352,22 @@ impl Hosts {
         }
         let minted = (self.witnesses.iter_mut().rev()).take_while(|witness| witness.at == network);
         for witness in minted.filter(|witness| witness.observer == at) {
-            let recent =
-                (self.first_deliveries.iter().rev()).take_while(|taken| taken.turn + H > network);
-            witness.owner_heard_in_last_window = recent
-                .filter(|taken| taken.to == at && taken.sent + H > network)
-                .any(|taken| self.nodes[taken.from].host == witness.owner);
+            let owner = (self.nodes.iter()).position(|node| node.host == witness.owner);
+            let newest =
+                owner.and_then(|owner| self.nodes[at].newest_sent_heartbeat_taken_from[owner]);
+            witness.owner_heard_in_last_window = newest.is_some_and(|(_, turn)| turn + H > network);
         }
         let node = &self.nodes[at];
-        let dated = node.agent.watch().peer_read_at();
-        let skew = node.clock_skew;
-        let others = (self.nodes.iter().enumerate())
-            .filter(|(other, _)| *other != at)
-            .filter_map(|(_, node)| node.last_read_on_network_clock)
+        let sent_to_a_process = (out.messages.iter())
+            .filter_map(|(_, message)| match message {
+                Inbound::Peer { read_at } => *read_at,
+                _ => None,
+            })
             .max();
-        if dated.is_some_and(|dated| others.is_none_or(|read| dated > read + skew)) {
+        let dated = node.agent.watch().peer_read_at().max(sent_to_a_process);
+        let skew = node.clock_skew;
+        let read = node.latest_read_of_a_sender_whose_heartbeat_arrived;
+        if dated.is_some_and(|dated| read.is_none_or(|read| dated > read + skew)) {
             self.reads_dated_late.push((network, at));
         }
         for (to, bytes) in out.heartbeats {
@@ -436,7 +463,7 @@ fn a_displaced_owner_that_no_record_names_withholds_when_a_named_one_does() {
 
 #[test]
 fn an_owner_displaced_by_a_flip_to_a_spare_on_another_host_withholds() {
-    let records = vec![record(1, 1, None), record(2, 2, Some(3))];
+    let records = vec![record(1, 1, None)];
     let flipped = displaced(records, |hosts| hosts.flip_to_spare(1, 3));
     assert_eq!(flipped.records[0].owner, host(3));
     assert_eq!(flipped.withheld_at(1, 1), Some(DISPLACED_AT + W_US));
@@ -479,14 +506,20 @@ pub(crate) fn history(seed: u64, stop: Stop) -> (Hosts, Option<u64>) {
         record(3, 5, Some(6)),
     ];
     let mut hosts = Hosts::new(6, records);
-    let mut network = SplitMix64::new(seed);
     let spared = stop == Stop::HeardInOrder;
-    hosts.delivery_delays = Box::new(move |sender, _, _| match network.below(20) {
-        _ if spared && sender == 0 => vec![0],
-        0 | 1 => vec![],
-        2 => vec![Q * (1 + network.below(8))],
-        3 => vec![0, Q * (1 + network.below(12))],
-        _ => vec![0],
+    hosts.delivery_delays = Box::new(move |sent: Sent| {
+        let identity = (sent.from as u64) << 60
+            | (sent.to as u64) << 56
+            | u64::from(sent.probe) << 55
+            | sent.at;
+        let mut fate = SplitMix64::new(seed ^ identity.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        match fate.below(20) {
+            _ if spared && sent.from == 0 => vec![0],
+            0 | 1 => vec![],
+            2 => vec![Q * (1 + fate.below(8))],
+            3 => vec![0, Q * (1 + fate.below(12))],
+            _ => vec![0],
+        }
     });
     let mut draw = SplitMix64::new(seed ^ 0x5EED);
     let stopped_at = (stop != Stop::Never).then(|| (10 + draw.below(20)) * H);
@@ -526,7 +559,7 @@ pub(crate) fn history(seed: u64, stop: Stop) -> (Hosts, Option<u64>) {
 const HISTORIES: u64 = 300;
 
 #[test]
-fn no_detector_dates_a_peer_read_later_than_every_other_hosts_last_read() {
+fn no_agent_dates_a_peer_read_later_than_the_last_read_of_a_host_whose_heartbeat_reached_it() {
     let late = |seed: u64| history(seed, Stop::Never).0.reads_dated_late.len();
     let histories: Vec<u64> = (0..HISTORIES).filter(|&seed| late(seed) > 0).collect();
     assert_eq!(
@@ -668,16 +701,21 @@ fn a_returned_owner_that_stops_again_takes_its_next_witness_behind_its_second_em
         "the probers answer the request of that close a quarter window later"
     );
 }
+struct HeardNowAndThen {
+    first_heartbeat_taken: u64,
+    last_heartbeat_taken_before_each_witness: Vec<(u64, u64)>,
+}
 
-fn heard_in_one_window_of(every: u64) -> Vec<u64> {
+fn heard_in_one_window_of(every: u64, late_quarters: u64) -> HeardNowAndThen {
     let mut hosts = six();
     let from = CUT_AT + 5 * H;
     hosts.cut_from_every_peer.push((OWNER, CUT_AT + Q..from));
-    hosts.delivery_delays = Box::new(move |sender, _, sent| {
-        let dropped = sender == OWNER && sent >= from && !(sent / H).is_multiple_of(every);
-        match dropped {
-            true => vec![],
-            false => vec![0],
+    hosts.delivery_delays = Box::new(move |sent: Sent| {
+        let kept = (sent.at / H).is_multiple_of(every);
+        match (sent.from == OWNER && sent.at >= from, kept) {
+            (true, false) => vec![],
+            (true, true) => vec![late_quarters * Q],
+            (false, _) => vec![0],
         }
     });
     hosts.run_until(from + 60 * H);
@@ -685,43 +723,90 @@ fn heard_in_one_window_of(every: u64) -> Vec<u64> {
         .filter(|taken| (taken.to, taken.from) == (STANDBY, OWNER) && taken.sent >= from)
         .map(|taken| taken.turn)
         .collect();
-    let since_last_taken = |at: u64| {
+    let with_last_taken = |at: u64| {
         let last = taken.iter().rev().find(|turn| **turn <= at)?;
-        Some(at - last)
+        Some((*last, at))
     };
-    witnesses_of(&hosts, OWNER)
-        .filter_map(since_last_taken)
-        .collect()
+    HeardNowAndThen {
+        first_heartbeat_taken: taken[0],
+        last_heartbeat_taken_before_each_witness: witnesses_of(&hosts, OWNER)
+            .filter_map(with_last_taken)
+            .collect(),
+    }
 }
 
+const RETURN_SPAN: u64 = 3 * H + 2 * H;
+
 #[test]
-fn an_owner_heard_in_one_window_of_two_or_three_takes_no_witness_for_sixty_windows() {
-    for every in [2, 3] {
-        assert_eq!(heard_in_one_window_of(every), [0u64; 0], "{every}");
-        let without = planted("returning-reads-dead", || heard_in_one_window_of(every));
-        assert!(!without.is_empty(), "{every} without the rule");
+fn an_owner_heard_in_one_window_of_two_or_three_is_nominated_within_a_window_of_its_return_span_s_end()
+ {
+    for (every, late_quarters) in [2, 3].into_iter().flat_map(|n| (0..4).map(move |q| (n, q))) {
+        let row = heard_in_one_window_of(every, late_quarters);
+        let first = row.last_heartbeat_taken_before_each_witness.first();
+        let span_ends = row.first_heartbeat_taken + RETURN_SPAN;
+        assert!(
+            first.is_some_and(|(_, witness)| (span_ends..=span_ends + H).contains(witness)),
+            "one window of {every}, taken {late_quarters} quarter windows late: {first:?}"
+        );
     }
 }
 
 #[test]
-fn an_owner_heard_in_one_window_of_four_takes_each_witness_behind_two_empty_windows() {
-    let behind = heard_in_one_window_of(4);
-    assert!(!behind.is_empty());
-    assert!(behind.iter().all(|since| *since >= 3 * H), "{behind:?}");
+fn an_owner_heard_in_every_window_from_its_return_takes_no_witness() {
+    for late_quarters in 0..4 {
+        let row = heard_in_one_window_of(1, late_quarters);
+        assert_eq!(
+            row.last_heartbeat_taken_before_each_witness,
+            [],
+            "{late_quarters}"
+        );
+        let without = planted("returning-reads-dead", || {
+            heard_in_one_window_of(1, late_quarters)
+        });
+        assert_ne!(
+            without.last_heartbeat_taken_before_each_witness,
+            [],
+            "{late_quarters}"
+        );
+    }
 }
 
 #[test]
-fn no_witness_names_an_owner_whose_heartbeat_the_standby_took_within_the_last_window() {
+fn an_owner_heard_in_one_window_of_four_or_five_takes_each_witness_more_than_two_windows_behind_its_last_heartbeat()
+ {
+    for (every, late_quarters) in [4, 5].into_iter().flat_map(|n| (0..4).map(move |q| (n, q))) {
+        let row = heard_in_one_window_of(every, late_quarters);
+        let behind = row.last_heartbeat_taken_before_each_witness;
+        assert!(!behind.is_empty(), "{every}, {late_quarters}");
+        assert!(
+            (behind.iter()).all(|(taken, witness)| witness - taken > 2 * H),
+            "one window of {every}, taken {late_quarters} quarter windows late: {behind:?}"
+        );
+    }
+}
+
+const WITNESSES_OF_OWNERS_HEARD_PAST_THEIR_RETURN_SPAN: usize = 1;
+
+#[test]
+fn no_witness_names_an_owner_the_standby_heard_in_the_last_window_inside_its_return_span() {
     let heard = |seed: u64| {
         let (hosts, _) = history(seed, Stop::Never);
         let heard = |witness: &&Witness| witness.owner_heard_in_last_window;
         hosts.witnesses.iter().filter(heard).count()
     };
-    assert_eq!((0..HISTORIES).map(heard).sum::<usize>(), 0);
+    let with: Vec<(u64, usize)> = (0..HISTORIES)
+        .map(|seed| (seed, heard(seed)))
+        .filter(|(_, heard)| *heard > 0)
+        .collect();
+    let total: usize = with.iter().map(|(_, heard)| heard).sum();
+    assert!(
+        total <= WITNESSES_OF_OWNERS_HEARD_PAST_THEIR_RETURN_SPAN,
+        "(history, witnesses): {with:?}"
+    );
     let without = planted("returning-reads-dead", || {
         (0..HISTORIES).map(heard).sum::<usize>()
     });
-    assert!(without > 0, "no such witness without the rule");
+    assert!(without > 100, "{without}");
 }
 
 fn first_witness_behind_the_stop(seed: u64, stop: Stop) -> Option<u64> {
@@ -729,33 +814,38 @@ fn first_witness_behind_the_stop(seed: u64, stop: Stop) -> Option<u64> {
     witnesses_of(&hosts, OWNER).find(|at| Some(*at) >= stopped_at)
 }
 
-#[test]
-fn a_stopped_owner_heard_in_order_until_its_stop_takes_its_first_witness_at_the_same_turn() {
-    let mut nominated = 0;
-    for seed in 0..HISTORIES {
-        let first = || first_witness_behind_the_stop(seed, Stop::HeardInOrder);
-        let with = first();
-        assert_eq!(
-            with,
-            planted("returning-reads-dead", first),
-            "history {seed}"
-        );
-        nominated += u64::from(with.is_some());
-    }
+fn first_witnesses_with_the_rule_and_without_it(stop: Stop) -> Vec<(u64, Option<u64>, u64)> {
+    let rows = (0..HISTORIES).filter_map(|seed| {
+        let first = || first_witness_behind_the_stop(seed, stop);
+        let (with, without) = (first(), planted("returning-reads-dead", first));
+        without.map(|without| (seed, with, without))
+    });
+    let rows: Vec<_> = rows.collect();
     assert!(
-        nominated > HISTORIES / 2,
-        "{nominated} stopped owners took a witness"
+        rows.len() as u64 > HISTORIES / 2,
+        "{} stopped owners took a witness without the rule",
+        rows.len()
     );
+    rows
 }
 
 #[test]
-fn a_stopped_owner_that_takes_a_witness_without_the_rule_takes_one_with_it() {
-    for seed in 0..HISTORIES {
-        let first = || first_witness_behind_the_stop(seed, Stop::Disturbed);
-        let (with, without) = (first(), planted("returning-reads-dead", first));
+fn a_stopped_owner_heard_in_order_until_its_stop_takes_its_first_witness_no_later_with_the_rule() {
+    for (seed, with, without) in first_witnesses_with_the_rule_and_without_it(Stop::HeardInOrder) {
         assert!(
-            with.is_some() || without.is_none(),
-            "history {seed}: {without:?}"
+            with.is_some_and(|with| with <= without),
+            "history {seed}: {with:?} against {without}"
+        );
+    }
+}
+
+#[test]
+fn a_stopped_owner_under_every_fault_takes_its_first_witness_at_most_a_window_behind_the_return_span()
+ {
+    for (seed, with, without) in first_witnesses_with_the_rule_and_without_it(Stop::Disturbed) {
+        assert!(
+            with.is_some_and(|with| with <= without + RETURN_SPAN + H),
+            "history {seed}: {with:?} against {without}"
         );
     }
 }

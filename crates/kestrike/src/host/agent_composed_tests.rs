@@ -780,7 +780,7 @@ const DISPLACED_READ_US: u64 = 12_000_000;
 struct Displaced {
     exit: Exit,
     named: (Host, Option<Host>),
-    gets: Vec<(u64, bool)>,
+    gets: Vec<(u64, Fetched, usize)>,
 }
 
 fn displaced_with_failing_store_reads() -> Displaced {
@@ -805,7 +805,7 @@ fn displaced_with_failing_store_reads() -> Displaced {
         let taken_at = Cell::new(None::<u64>);
         let mut serving = None::<Status>;
         let mut to_owner = Vec::<Vec<u8>>::new();
-        let gets = RefCell::new(Vec::<(u64, bool)>::new());
+        let gets = RefCell::new(Vec::<(u64, Fetched, usize)>::new());
         let pending = RefCell::new(None::<(u64, RequestId, Vec<u8>)>);
         let (served, _) = stage.serve_until(
             |rounds, turn, stop| {
@@ -820,12 +820,14 @@ fn displaced_with_failing_store_reads() -> Displaced {
                 if let Some((sent, id, bytes)) = pending.as_mut()
                     && let Some(outcome) = rounds.fetched(*id, bytes)
                 {
-                    let served = outcome == Fetched::Complete && !bytes.is_empty();
-                    gets.borrow_mut().push((*sent - taken, served));
+                    gets.borrow_mut()
+                        .push((*sent - taken, outcome, bytes.len()));
                     *pending = None;
                 }
                 if now >= taken + DISPLACED_READ_US {
-                    stop.store(true, Ordering::Release);
+                    if pending.is_none() {
+                        stop.store(true, Ordering::Release);
+                    }
                 } else if pending.is_none()
                     && let Ok(id) = rounds.try_get(1)
                 {
@@ -903,20 +905,27 @@ fn a_displaced_owner_that_no_record_names_answers_misses_once_its_read_is_older_
     assert_eq!(row.exit, Exit::Stopped);
     assert_eq!(row.named, (c_host(), None), "the record names A nowhere");
     let bytes = |from: u64, to: u64| {
-        let sent = (row.gets.iter()).filter(|(sent, _)| (from..to).contains(sent));
-        sent.filter(|(_, served)| *served).count()
+        let sent = (row.gets.iter()).filter(|(sent, ..)| (from..to).contains(sent));
+        sent.filter(|(_, outcome, bytes)| *outcome == Fetched::Complete && *bytes > 0)
+            .count()
     };
     assert!(
         bytes(W_US / 2, W_US) > 0,
         "A serves its hits behind the takeover"
     );
-    assert_eq!(
-        bytes(W_US, u64::MAX),
-        0,
-        "no GET sent the withhold's age behind the takeover returns bytes"
+    let later: Vec<_> = (row.gets.iter())
+        .filter(|(sent, ..)| *sent >= W_US)
+        .collect();
+    assert!(
+        (later.iter()).all(|(_, outcome, bytes)| {
+            *bytes == 0 && matches!(outcome, Fetched::Missing | Fetched::Failed(_))
+        }),
+        "each GET sent the withhold's age behind the takeover hands out no byte: {later:?}"
     );
-    let later = row.gets.iter().filter(|(sent, _)| *sent >= W_US).count();
-    assert!(later > 0, "GETs sent behind that age had their outcome");
+    assert!(
+        !later.is_empty(),
+        "GETs sent behind that age had their outcome"
+    );
 }
 
 /// One turn of `agent` at `now` that syncs the shard record `store` holds.

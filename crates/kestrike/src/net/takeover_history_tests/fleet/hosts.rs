@@ -5163,6 +5163,7 @@ impl<'c> Fleet<'c> {
             // the hold with it, which stalls the run's first witness alone.
             if (self.held_witness).is_some_and(|((of, ..), _)| of == member) {
                 (self.held_witness, self.witness_hold) = (None, None);
+                self.held_read = None;
             }
             self.list_instance(member, InstanceState::Stopped);
         }
@@ -5356,6 +5357,7 @@ impl<'c> Fleet<'c> {
                 let (member, volume, witness, at) = held;
                 let taken = self.take_over(live, slots, member, (volume, witness, at));
                 (self.held_witness, self.witness_hold) = (None, None);
+                self.held_read = None;
                 taken?;
                 continue;
             }
@@ -6001,8 +6003,11 @@ impl<'c> Fleet<'c> {
         // work reads a round later for each round it waited.
         let held =
             (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == (member, volume));
-        let consumed = (self.held_read.take().filter(|_| held))
-            .unwrap_or_else(|| self.witness_read(member, received));
+        let held_read = match held {
+            true => self.held_read.take(),
+            false => None,
+        };
+        let consumed = held_read.unwrap_or_else(|| self.witness_read(member, received));
         // The lapse reads the witness's own deadline at the consumption time, apart from the takeover's acceptance.
         let fresh = consumed < witness.until_us;
         if !self.addressed(member, volume, witness.shard) {
