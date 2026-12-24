@@ -3846,13 +3846,14 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
             1,
             "the owner refused the put at its publication"
         );
-        // The one PUT BEGIN the driver sent so far carries the refused put's request field; the frames read below name that request and the put's key.
+        // The one PUT BEGIN the driver sent so far carries the refused put's request field. The frames read below name that request and the put's key, and the PUT ACK and the PUT ERROR name the session and the fill serial of the PUT READY.
         let request = scene.begins.first().copied();
         assert_eq!(scene.begins.len(), 1, "the driver began one put");
         let of_put =
             |frame: &super::frame::Header| (Some(frame.request), frame.key) == (request, key(2));
         let at = |kind: Kind| (seen.iter()).position(|frame| frame.kind == kind && of_put(frame));
         let (ready, ack, error) = (at(Kind::PutReady), at(Kind::PutAck), at(Kind::PutError));
+        let attempt = |at: usize| (seen[at].epoch, seen[at].allocation);
         // A failure prints each frame's kind, status, manifest total, index and fragment count; a PUT ACK's index is its receipt base.
         let shown: Vec<_> = (seen.iter())
             .map(|note| (note.kind, note.status, note.total, note.index, note.count))
@@ -3861,17 +3862,28 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
             matches!((ready, ack, error), (Some(ready), Some(ack), Some(error)) if ready < ack && ack < error),
             "the owner reserved and took the upload ahead of its refusal: {shown:?}"
         );
-        // A PUT ACK of this put, with the put's own lengths, whose receipt base is its fragment count.
-        let lengths = (sent.len() as u64, 0, sent.len() as u32);
+        // A PUT ACK of this upload's manifest, between its PUT READY and its PUT ERROR, whose receipt base is its fragment count: it names the put, the PUT READY's session and fill serial, and the put's own two lengths, as the PUT READY does.
+        let lengths = |frame: &super::frame::Header| {
+            (frame.total, frame.metadata_len, frame.body_len)
+                == (sent.len() as u64, 0, sent.len() as u32)
+        };
         let whole = |frame: &super::frame::Header| {
             frame.kind == Kind::PutAck
                 && of_put(frame)
-                && (frame.total, frame.metadata_len, frame.body_len) == lengths
+                && ready.is_some_and(|ready| (frame.epoch, frame.allocation) == attempt(ready))
+                && lengths(frame)
                 && frame.index == frame.count
         };
         assert!(
-            error.is_some_and(|error| seen[..error].iter().any(whole)),
+            (ready.zip(error)).is_some_and(|(ready, error)| {
+                lengths(&seen[ready]) && seen[ready..error].iter().any(whole)
+            }),
             "a PUT ACK ahead of the refusal acknowledges every fragment: {shown:?}"
+        );
+        assert_eq!(
+            error.map(attempt),
+            ready.map(attempt),
+            "the refusal names the session and the fill serial of the PUT READY"
         );
         assert!(
             error.is_some_and(|error| seen[..error].iter().all(|frame| frame.status == 0)),
