@@ -356,10 +356,16 @@ impl<C: Chunk> Serve<C> {
     /// Drops every chunk the receipt passed, or every chunk once the request ended, whose last device reference returned, keeping the rest in payload order; returns whether such a chunk stays because a device reads it, which the caller stores as the request's holding bit.
     #[inline(always)]
     fn reap(&mut self) -> bool {
+        debug_assert!(
+            (self.chunks.iter().skip(usize::from(self.held))).all(Option::is_none),
+            "slot {:?} holds a chunk at or past the held count {}",
+            self.chunks.iter().rposition(Option::is_some),
+            self.held
+        );
         let horizon = self.horizon();
         let (mut kept, mut holding) = (0, false);
         // A kept chunk swaps down past the dropped ones before it, which keeps payload order; with none dropped, every chunk stays in place.
-        for at in 0..HELD_CHUNKS {
+        for at in 0..usize::from(self.held).min(HELD_CHUNKS) {
             let retain = Self::retain(&self.chunks[at], horizon);
             holding |= retain.holding;
             if retain.keep {

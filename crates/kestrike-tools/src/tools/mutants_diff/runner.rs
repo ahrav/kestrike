@@ -632,7 +632,7 @@ impl Run {
 /// `run` is the tool's entry: it catches SIGXFSZ, so a write past the soft file size limit returns
 /// `EFBIG` to the write's caller, reads the command line, refuses a start with SIGCHLD ignored, runs step
 /// 1, then the run with the handlers installed, the hand-off and the finish.
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         let reason = text!("SIGXFSZ cannot be caught: ", error.to_string());
         return Streams::default().refuse(&Stop::fatal(reason));
@@ -655,7 +655,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(refusal) = refuse_ignored_sigchld() {
         return Streams::default().refuse(&Stop::rejected(Text::from(refusal)));
     }
-    let prepared = match preflight(options) {
+    let prepared = match preflight(top, options) {
         Ok(prepared) => prepared,
         Err(stop) => return Streams::default().refuse(&stop),
     };

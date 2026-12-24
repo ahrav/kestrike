@@ -816,6 +816,91 @@ mod runs {
         );
     }
 
+    /// `sha256sum` prints these digests for the first 32 bytes of a 64-slot watermark header under versions 1
+    /// and 4: `WMRK`, the version and the slot count as big-endian integers, and 22 zero bytes.
+    const UNREAD_HEADERS: [(u16, &str); 2] = [
+        (
+            1,
+            "59590de13b9084dffd05e2007199afc610e78db9128e79f306f083154bd07f11",
+        ),
+        (
+            4,
+            "23e922103897cf5e4d46eebadbbbb7305370013ddb553a9828dc9d6c4c8c15d6",
+        ),
+    ];
+
+    #[test]
+    fn run_over_a_watermark_of_an_unread_version_exits_4_naming_the_version_and_its_writer() {
+        let mut rows: Vec<(String, Vec<u8>, String, String)> = UNREAD_HEADERS
+            .iter()
+            .map(|(version, digest)| {
+                let mut file = MARKED.to_vec();
+                file[4..6].copy_from_slice(&version.to_be_bytes());
+                for (byte, pair) in file[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
+                    *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+                }
+                let cause =
+                    format!("format version {version}, this build reads versions 2 and 3");
+                let line = format!(
+                    "the file `watermark`: {cause}; run the binary that wrote it; the file stands as it was \
+                     written\n"
+                );
+                (format!("version {version}"), file, line, cause)
+            })
+            .collect();
+        let mut torn = MARKED.to_vec();
+        torn[70] ^= 1;
+        let damaged = "the file `watermark` does not decode as a watermark\n".to_owned();
+        let case = "a changed byte in a slot".to_owned();
+        rows.push((case, torn, damaged, "invalid data".to_owned()));
+        for (case, file, line, cause) in rows {
+            let scratch = Scratch::new("unread-watermark");
+            let config = scratch.config(|_| {});
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+            let state = scratch.path().join("state");
+            let watermark = state.join("watermark");
+            fs::write(&watermark, &file).unwrap();
+            let run = command("run", &config);
+            let stands = fs::read(&watermark).unwrap() == file;
+            let line = format!(
+                "kestrike-reconciler: state directory {}: {line}",
+                state.display()
+            );
+            assert_eq!(
+                (run.status.code(), stderr(&run), stands),
+                (Some(4), line, true),
+                "(the exit, standard error, the watermark holds its bytes): {case}"
+            );
+            stage_marked(&state);
+            let staged = command("run", &config);
+            let said = stderr(&staged);
+            let beside = format!(
+                "the log \"watermark\" beside it does not load: {cause}; with the service stopped"
+            );
+            let writer_first = "keep the `watermark` and each kept staging entry in place and run the binary \
+                                that wrote the `watermark`";
+            let aside_first = "move each kept staging entry aside by hand";
+            let unread = cause.starts_with("format version");
+            let stand = (
+                fs::read(&watermark).unwrap() == file,
+                fs::read(state.join("watermark.tmp")).unwrap() == MARKED,
+            );
+            assert_eq!(
+                (
+                    staged.status.code(),
+                    said.contains(&beside),
+                    (said.contains(writer_first), said.contains(aside_first)),
+                    stand
+                ),
+                (Some(4), true, (unread, !unread), (true, true)),
+                "(the exit, the kept line names the cause, (its step sends an unread version to its writer \
+                 with the stage in place, its step moves the stage aside), both files hold their bytes): \
+                 {case}: {said}"
+            );
+        }
+    }
+
     /// The child process: runs the scenario [`SCENARIO`] names over the scratch directory [`CHILD`] names and
     /// exits with the run's code. Without [`CHILD`] it returns at once.
     #[test]
