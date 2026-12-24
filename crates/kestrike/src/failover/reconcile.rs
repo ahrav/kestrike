@@ -4410,7 +4410,9 @@ pub(crate) fn standby_listed(
                 && event.instance == Some(*instance)
         };
         let names = |peer: &Peer| peer.host != standby && peer.instance == *instance;
-        entries.any(binds) || peers.iter().any(names)
+        entries.any(binds)
+            || peers.iter().any(names)
+            || of_another(held, peers, listing, standby, *instance)
     };
     let looked_up = || row_of(peers, standby).filter(|instance| !of_other(instance));
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());

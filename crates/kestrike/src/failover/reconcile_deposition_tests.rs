@@ -2020,7 +2020,8 @@ fn a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_list
     let of_third = row(d_host(), third);
     let (attach, ended) = (Some(EventKind::Attach), Some(EventKind::Ended));
     let pair = [own, third];
-    let cases: [(&str, _, Vec<Peer>, Vec<InstanceId>, bool); 7] = [
+    let gone = Some(EventKind::Gone);
+    let cases: [(&str, _, Vec<Peer>, Vec<InstanceId>, bool); 9] = [
         (
             "an attach entry binds it",
             bind(attach, true),
@@ -2041,6 +2042,20 @@ fn a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_list
             vec![owner_row, wrong, of_third],
             pair.to_vec(),
             false,
+        ),
+        (
+            "a gone entry binds it, relisted",
+            bind(gone, true),
+            vec![owner_row, wrong],
+            pair.to_vec(),
+            false,
+        ),
+        (
+            "a gone entry binds another instance",
+            bind(gone, true),
+            vec![owner_row, right],
+            vec![own, standby],
+            true,
         ),
         (
             "both hosts unlisted",

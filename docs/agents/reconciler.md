@@ -750,6 +750,10 @@ lookup names for the owner, on the volume record it reads and the listing
 it is given. It returns `RowUnlisted` and writes nothing. The plan asks the
 same function of the survey's record (`Zone::fences`) and names that end in
 `Plan::refused`, and the loop reads `Alarm(Binding)` on it either way.
+That end asks case 2 of the unbound standby's row as well
+(`reconcile::standby_listed`). An instance that case 2 gives another host is
+not the standby's: the end returns `Stale` while the listing shows the
+owner's instance, and the plan keeps the end back.
 
 Where another attach or ended entry already binds the row's instance, the end
 returns `Conflict` and writes nothing, as it did before the listing's check,
