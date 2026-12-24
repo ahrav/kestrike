@@ -197,13 +197,17 @@ pub(crate) struct Damage {
     pub digest: [u8; 32],
 }
 
-/// A driver call that unwinds instead of returning, before it queues or takes anything.
+/// The kind of driver call that [`SimControl::unwind_next`] makes unwind at its next call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unwind {
     Submit,
     Pick,
+    Pushed,
     /// [`Disk::lost`]. The device counts the query, then unwinds.
     LossQuery,
+    Quiesce,
+    Service,
+    Drained,
 }
 
 /// A pick that delivers a device completion arms the act scripted by [`SimControl::at_sample`] for the next call to [`SimControl::sampled_now`].
@@ -878,14 +882,14 @@ pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     assert_eq!(
         Rc::strong_count(media),
         1 + devices.len(),
-        "every device over the substituted medium is named"
+        "the substituted medium has one strong reference for the caller and one for each named device"
     );
     assert!(
         devices.iter().all(|device| {
             let core = device.0.borrow();
             core.pending.is_empty() && core.posted.is_empty()
         }),
-        "every named device has delivered each command it accepted"
+        "every named device has empty pending and posted queues"
     );
     media.borrow_mut().copy_from_slice(&with.borrow());
     for device in devices {
@@ -1943,7 +1947,7 @@ impl Core {
     }
 }
 
-// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted unwind happens before a submit queues its command or a pick takes a completion, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce`, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion.
+// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted submit unwind happens before the submit queues its command, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce` that gets past its scripted unwind, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. I12 a scripted pick unwind happens before the pick takes a completion or after its delivery loop, and the loop removes each completion from the posted queue right behind its push, so a pushed completion is its token's one report and every other one stays posted for a later pick. A scripted quiesce or service unwind fires behind the call's count and before the call changes the device, and a scripted `drained` unwind changes nothing but its own script. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion.
 unsafe impl Disk for SimDisk {
     fn geometry(&self) -> DeviceGeometry {
         let core = self.0.borrow();
@@ -2021,16 +2025,21 @@ unsafe impl Disk for SimDisk {
                 core.turn_gone();
             }
         }
+        core.unwind_at(Unwind::Pushed);
         core.drained = !left;
     }
 
     /// Returns `true` if the last pick delivered every open posted completion, even where closed completions remain posted.
     fn drained(&self) -> bool {
-        self.0.borrow().drained
+        let mut core = self.0.borrow_mut();
+        core.unwind_at(Unwind::Drained);
+        core.drained
     }
 
     fn service(&mut self) {
-        self.0.borrow_mut().calls += 1;
+        let mut core = self.0.borrow_mut();
+        core.calls += 1;
+        core.unwind_at(Unwind::Service);
     }
 
     fn lost(&self) -> bool {
@@ -2073,6 +2082,7 @@ unsafe impl Disk for SimDisk {
     fn quiesce(&mut self) -> QuiesceStatus {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
+        core.unwind_at(Unwind::Quiesce);
         core.reach = match core.reach {
             Reach::Withheld(..) | Reach::Lapsed => Reach::Lapsed,
             Reach::Unstated | Reach::Admitted(..) => Reach::Unstated,
@@ -2112,6 +2122,22 @@ impl SimControl {
             accepted: core.ordinals,
             ..core.capture.clone()
         }
+    }
+
+    pub(crate) fn delivered_status(&self, token: CommandToken) -> Option<DeviceStatus> {
+        let core = self.0.borrow();
+        assert!(
+            !core.capture.overflow,
+            "the capture holds every device event"
+        );
+        core.capture
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match *event {
+                Captured::Delivered { token: of, status } if of == token => Some(status),
+                _ => None,
+            })
     }
 
     /// `lost_at` returns the captured event count at the device's first loss latch since the capture was last emptied.

@@ -190,6 +190,7 @@ pub(crate) fn settle(decode: &mut SlotDecode, job: Option<Work>) {
 pub(crate) struct Fed {
     pub(crate) decode: SlotDecode,
     fed: Vec<bool>,
+    blocks: Vec<u8>,
 }
 
 impl Fed {
@@ -268,6 +269,7 @@ impl Fed {
         Self {
             decode,
             fed: vec![false; units],
+            blocks: Vec::new(),
         }
     }
 
@@ -300,17 +302,32 @@ impl Fed {
             (prefix, 0, &ancestry),
         )
         .unwrap();
-        decode.blocks(
-            0,
-            count,
-            blocks
-                .iter()
-                .flat_map(|unit| unit.iter().copied())
-                .collect(),
-        );
+        let blocks: Vec<u8> = blocks
+            .iter()
+            .flat_map(|unit| unit.iter().copied())
+            .collect();
+        decode.blocks(0, count, blocks.clone());
         Self {
             decode,
             fed: vec![false; units],
+            blocks,
+        }
+    }
+
+    fn confirm(&mut self, bytes: &[u8]) {
+        while let Some(reread) = self.decode.take_reread(|_, _| true) {
+            let job = match reread {
+                Reread::Units { first, count } => {
+                    Some(self.decode.window(first, count, bytes.to_vec()))
+                }
+                Reread::Blocks { lsn, count } => {
+                    let at = lsn as usize * UNIT_LEN;
+                    let again = self.blocks[at..at + count as usize * UNIT_LEN].to_vec();
+                    self.decode.blocks(lsn, count, again);
+                    None
+                }
+            };
+            settle(&mut self.decode, job);
         }
     }
 
@@ -319,6 +336,7 @@ impl Fed {
         self.fed[unit] = true;
         let job = self.decode.window(unit as u32, 1, bytes.to_vec());
         settle(&mut self.decode, Some(job));
+        self.confirm(bytes);
     }
 
     /// Lands `units` as one window from unit `first`.
@@ -329,9 +347,12 @@ impl Fed {
     /// When `units.len() < count`, the decoder treats units in `first + units.len()..first + count` as unread.
     pub(crate) fn land_short(&mut self, first: usize, count: usize, units: &[Box<[u8; UNIT_LEN]>]) {
         self.fed[first..first + count].fill(true);
-        let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
-        let job = self.decode.window(first as u32, count as u32, bytes);
+        let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.iter().copied()).collect();
+        let job = self
+            .decode
+            .window(first as u32, count as u32, bytes.clone());
         settle(&mut self.decode, Some(job));
+        self.confirm(&bytes);
     }
 
     /// `land_unapplied` stops after landing the window of `units` that begins at unit `first`; the destination jobs

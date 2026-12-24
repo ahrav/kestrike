@@ -1352,7 +1352,13 @@ fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
     }
     let held = Scratch::new();
     let ended = |env: &[(&str, &str)]| {
-        let env = [&[(HELD, held.path().to_str().unwrap())], env].concat();
+        let env: Vec<_> = [(HELD, held.path().as_os_str())]
+            .into_iter()
+            .chain(
+                env.iter()
+                    .map(|&(key, value)| (key, std::ffi::OsStr::new(value))),
+            )
+            .collect();
         let ended = super::tools_tests::ended_by(CASE, &env, limit);
         let left = std::fs::read_dir(held.path()).map_err(|error| error.kind());
         (ended, left.map(Iterator::count))
