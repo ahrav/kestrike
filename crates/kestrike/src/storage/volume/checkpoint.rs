@@ -460,9 +460,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         #[cfg(test)]
         DELTA_TRIES.with(|tries| tries.set(tries.get() + 1));
         // The one test of the log's pair, ahead of every use of the log, the cleanup of a poisoned mutex included.
-        // A log opened under another pair, or over a layout the volume does not admit, maps its blocks for another
-        // volume. A log with no pair never opened, so it holds no record; one that holds a record maps it for no
-        // tenure. The metadata ends before the log is closed, a block's result reaches it or a block is taken.
         let of_another = found.suffix.of_another(self.tenure_pair());
         let layout = found.suffix.layout();
         if of_another || layout.is_some_and(|layout| !self.admits_layout(&layout)) {
