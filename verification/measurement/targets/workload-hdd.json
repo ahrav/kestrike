@@ -206,6 +206,10 @@
    "sha256": "11a9c1f1e43e28075c1154b9fd7f613ee867473d1de36159c508ab9ae3da53b0"
   },
   {
+   "path": "verification/measurement/targets/shape-records.md",
+   "sha256": "ffc7da26126251b1f433dabb850979b92e19063189b86e598906352a1d2dd5c1"
+  },
+  {
    "path": "verification/measurement/targets/value-rules-raw.md",
    "sha256": "f84d095d2f2bc300503a8cb011be0798201b82d1328ed00fa13370195cd9e58e"
   },
