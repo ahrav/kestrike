@@ -961,3 +961,29 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
         "(the entry, a write open, a data open of the entry, each reader's answer)"
     );
 }
+
+#[test]
+fn a_path_descriptor_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
+    use std::os::fd::AsRawFd;
+
+    use super::held_directory::path_descriptor;
+    let dir = scratch("path-descriptor");
+    std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+    let held = |opened: std::io::Result<fs::File>| {
+        opened.map_err(|error| error.raw_os_error()).map(|file| {
+            // SAFETY: `F_GETFL` takes no argument and reads the status flags of a descriptor this test owns.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let link = file.metadata().unwrap().file_type().is_symlink();
+            (flags & libc::O_PATH != 0, link)
+        })
+    };
+    let directory = held(path_descriptor(&dir, libc::O_DIRECTORY));
+    let link = held(path_descriptor(&dir.join("link"), libc::O_NOFOLLOW));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (directory, link),
+        (Ok((true, false)), Ok((true, true))),
+        "(the descriptor's status flags hold `O_PATH`, it holds a symbolic link) for [a directory under \
+         `O_DIRECTORY`, a link to it under `O_NOFOLLOW`]: an open that lost `O_PATH` fails on the link with `ELOOP`"
+    );
+}

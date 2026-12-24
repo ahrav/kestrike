@@ -5,11 +5,11 @@
 //!   directory.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::behind_open::Opened;
@@ -155,18 +155,13 @@ fn component(name: &OsStr) -> io::Result<CString> {
 pub(crate) const OPEN_RETRIES: u32 = 8;
 
 impl HeldDirectory {
-    /// `open` follows a final symbolic link and holds the resulting directory. `read(true)` meets the access
-    /// mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
+    /// `open` follows a final symbolic link and holds the resulting directory.
     ///
     /// # Errors
     ///
     /// `open` propagates the open error, including `ENOTDIR` when `path` resolves to a non-directory.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-            .open(path)
-            .map(Self)
+        path_descriptor(path, libc::O_DIRECTORY).map(Self)
     }
 
     /// `containing` holds the directory of `path`'s last component and returns that component. A bare file name
@@ -674,15 +669,31 @@ fn pin(directory: Option<BorrowedFd<'_>>, name: &CStr) -> io::Result<File> {
     Ok(pinned)
 }
 
+/// `path_descriptor` uses `openat` to preserve `O_PATH` on musl, where `O_ACCMODE` includes the `O_PATH` bit.
+///
+/// # Errors
+///
+/// `path_descriptor` returns `InvalidInput` for a path that holds a NUL byte and `Interrupted` when `EINTR` ends
+/// the first open attempt and each of its [`OPEN_RETRIES`] retries. It propagates all other open errors.
+pub(crate) fn path_descriptor(path: &Path, flags: libc::c_int) -> io::Result<File> {
+    let named = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    retried(|| opened(None, &named, libc::O_PATH | flags, 0))
+}
+
 fn opened_at(
     directory: Option<BorrowedFd<'_>>,
     name: &CStr,
     flags: libc::c_int,
     mode: libc::mode_t,
 ) -> io::Result<File> {
+    retried(|| attempt(directory, name, flags, mode))
+}
+
+fn retried(mut open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
     let mut retries = OPEN_RETRIES;
     loop {
-        match attempt(directory, name, flags, mode) {
+        match open() {
             Err(error) if error.kind() == io::ErrorKind::Interrupted && retries > 0 => {
                 retries -= 1;
             }
@@ -704,6 +715,15 @@ fn attempt(
     }
     #[cfg(test)]
     CALLS.set(CALLS.get() + 1);
+    opened(directory, name, flags, mode)
+}
+
+fn opened(
+    directory: Option<BorrowedFd<'_>>,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: libc::mode_t,
+) -> io::Result<File> {
     let above = directory.map_or(libc::AT_FDCWD, |directory| directory.as_raw_fd());
     // SAFETY: `name` is NUL-terminated and outlives the `openat` call. `openat` reads its variadic `mode`
     // argument only when `flags` include `O_CREAT` or `O_TMPFILE`; the caller always supplies `mode`.
