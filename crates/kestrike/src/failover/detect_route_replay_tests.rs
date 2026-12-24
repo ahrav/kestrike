@@ -393,8 +393,7 @@ fn replay_detect(json: &str) -> Result<usize, String> {
             "reattempt" => {
                 let p = field(state, "detect", "peer");
                 let generation = ObservationGeneration(n(p, "generation"));
-                peer.reattempt(&super::detect_tests::bounds(), generation, now + 20)
-                    .unwrap();
+                peer.reattempt(generation, now + 20).unwrap();
                 liveness = Liveness::Alive;
                 "Reattempted".into()
             }

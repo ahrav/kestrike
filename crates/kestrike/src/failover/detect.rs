@@ -173,9 +173,11 @@ pub struct Peer {
     declares: bool,
     /// A heartbeat reporting the peer healthy turned the held suspicion from declared to gray.
     demoted: bool,
-    /// [`Peer::reattempt`] carries a standing declaration into the new observation. Closing a window that admitted a
-    /// healthy heartbeat clears `carried`.
+    /// [`Peer::reattempt`] sets `carried` when the peer holds a declared suspicion or `carried` and the open window
+    /// admitted no healthy heartbeat. Closing a window that admitted a healthy heartbeat clears `carried`.
     carried: bool,
+    /// Consecutive observed windows that closed with no heartbeat. [`Peer::reattempt`] preserves `unheard`.
+    unheard: u32,
     exit: u32,
     suspicion: Option<Suspicion>,
 }
@@ -198,6 +200,7 @@ impl Peer {
             declares: false,
             demoted: false,
             carried: false,
+            unheard: 0,
             exit: 0,
             suspicion: None,
         }
@@ -222,18 +225,19 @@ impl Peer {
 
     pub fn reattempt(
         &mut self,
-        b: &DetectBounds,
         generation: ObservationGeneration,
         now: u64,
     ) -> Result<(), DetectRefusal> {
         let tracked_since = self.tracked_since;
         let declared = if self.affirmed { 0 } else { self.declared };
-        let carried = self.stands_declared(b);
+        let carried = (self.holds_declared() || self.carried) && !self.affirmed;
+        let unheard = self.unheard;
         self.retrack(generation, now)?;
         *self = Self {
             tracked_since,
             declared,
             carried,
+            unheard,
             ..*self
         };
         Ok(())
@@ -289,10 +293,12 @@ impl Peer {
     /// misses, where [`Peer::declares`] is false. A heartbeat reporting the peer healthy ends it. `D` consecutive
     /// observed windows with no heartbeat suspend it until the peer's next heartbeat.
     pub fn stands_declared(&self, b: &DetectBounds) -> bool {
-        let declared = self
-            .suspicion
-            .is_some_and(|s| s.failure == Failure::Declared);
-        (declared || self.carried) && !self.affirmed && self.empty < b.d
+        (self.holds_declared() || self.carried) && !self.affirmed && self.unheard < b.d
+    }
+
+    fn holds_declared(&self) -> bool {
+        self.suspicion
+            .is_some_and(|s| s.failure == Failure::Declared)
     }
 
     /// Whether the peer is leaving a declared hold on healthy heartbeats that progress: its declared suspicion
@@ -332,6 +338,7 @@ impl Peer {
         let healthy = healthy && !tests::plant("stale-declared");
         self.declares &= !healthy;
         self.empty = 0;
+        self.unheard = 0;
         if self.progress.is_none_or(|old| progress > old) {
             self.progress = Some(progress);
             self.progressed = true;
@@ -386,6 +393,11 @@ impl Peer {
                 0
             } else {
                 self.empty.saturating_add(1)
+            };
+            self.unheard = if self.seen {
+                0
+            } else {
+                self.unheard.saturating_add(1)
             };
             self.stalled = if self.progressed {
                 0
@@ -582,13 +594,8 @@ impl Detector {
         generation: ObservationGeneration,
         now: u64,
     ) -> Option<Result<(), DetectRefusal>> {
-        let bounds = &self.bounds;
-        self.slots
-            .get_mut(handle.index)
-            .filter(|slot| slot.incarnation == handle.incarnation)?
-            .peer
-            .as_mut()
-            .map(|peer| peer.reattempt(bounds, generation, now))
+        self.tracked(handle)
+            .map(|peer| peer.reattempt(generation, now))
     }
     pub fn reboot(
         &mut self,
