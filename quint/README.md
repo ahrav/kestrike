@@ -5341,7 +5341,7 @@ Abstractions:
   containment that unwinds are omitted. A latching `disarm` counts in its own
   step the containment request its reading leads to. `Rearmable::disarm`
   then joins the expired worker and returns once that containment has
-  returned, a wait the model omits.
+  returned or unwound, a wait the model omits.
 - `Rearmable::due`, the owner's reading of the clock under the lock between
   two stages, has no action. At or past the deadline it latches the expiry
   as the model's `disarm` does and leaves the stamp in place, and the

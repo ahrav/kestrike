@@ -17,7 +17,8 @@
 //! model's.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -246,12 +247,20 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                             !due
                         ));
                     }
+                    if due && entries == 0 {
+                        react()?;
+                    }
                 }
-                if watchdog.disarm() {
-                    "Expired"
-                } else {
-                    "Running"
-                }
+                let (done, returned) = mpsc::channel();
+                thread::spawn(move || {
+                    let expired = watchdog.disarm();
+                    let _ = done.send((watchdog, expired));
+                });
+                let (owner, expired) = returned
+                    .recv_timeout(BOUND)
+                    .map_err(|_| format!("disarm at {i}: no return within the bound"))?;
+                watchdog = owner;
+                if expired { "Expired" } else { "Running" }
             }
             "pass" => {
                 if driver != Driver::PassDropped {
