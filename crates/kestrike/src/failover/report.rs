@@ -1535,19 +1535,6 @@ impl VolumeEntry {
         (self.load_cause == Some(LoadCause::Clock)) == self.clock_class.is_some()
     }
 
-    /// A report carries the entry if encoding succeeds. Otherwise it carries the reduced form if that encodes.
-    /// The reduced form clears `load_cause` and `clock_class` and preserves all other fields.
-    pub fn carried(&self) -> Option<Self> {
-        let reduced = Self {
-            load_cause: None,
-            clock_class: None,
-            ..*self
-        };
-        [*self, reduced]
-            .into_iter()
-            .find(|entry| entry.encode().is_ok())
-    }
-
     /// Returns `true` when `tenure` identifies a waiting standby's takeover target (WAITING-TARGET).
     pub fn waiting_takeover(&self) -> bool {
         let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
