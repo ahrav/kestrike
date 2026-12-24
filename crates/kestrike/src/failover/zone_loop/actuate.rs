@@ -869,7 +869,8 @@ impl Tick<'_> {
 impl Plan {
     /// For each reporting-only step, [`ZoneLoop::actuate`] maps `Some(reason)` to `Verdict::Alarm(reason)` and `None`
     /// to the verdict of `ZoneLoop::failed` for [`ReconcileError::Conflict`]. The order is `Plan::refused`,
-    /// `Plan::capped`, then `Plan::relisted`, each list in its own order. An enrollment step in `Plan::refused`
+    /// `Plan::capped`, `Plan::relisted`, `Plan::mismatched`, then `Plan::parked`, each list in its own order. An
+    /// enrollment step in `Plan::refused`
     /// carries `None`. A step in two lists yields one pair for each. `ZoneLoop::actuate` returns one outcome per
     /// pair, in iterator order, after the outcomes for `Plan::steps`.
     pub(crate) fn unrun(&self) -> impl Iterator<Item = (Step, Option<Reason>)> + '_ {
@@ -880,7 +881,8 @@ impl Plan {
         let capped = (self.capped.iter()).map(|&step| (step, Some(Reason::EntryCap)));
         let relisted = (self.relisted.iter()).map(|&step| (step, Some(Reason::Fence)));
         let mismatched = (self.mismatched.iter()).map(|&step| (step, Some(Reason::RowMismatch)));
-        refused.chain(capped).chain(relisted).chain(mismatched)
+        let parked = (self.parked.iter()).map(|&step| (step, Some(Reason::Binding)));
+        (refused.chain(capped).chain(relisted).chain(mismatched)).chain(parked)
     }
 }
 
@@ -888,7 +890,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(Fence)` for each
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(RowMismatch)` for each step
+    /// in `Plan::mismatched`, an `Alarm(Binding)` for each `RecordAttach` in `Plan::parked`, an `Alarm(Fence)` for each
     /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`), and an
     /// `Alarm(Fence)` for each owner in `Plan::nominated` whose held `End` reaches or exceeds its fence deadline
     /// (`ZoneLoop::held_ends`).

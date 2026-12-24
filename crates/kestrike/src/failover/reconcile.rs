@@ -1635,8 +1635,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     {
                         return Err(ReconcileError::Conflict);
                     }
-                    let another =
-                        |lookup| of_another(held, fenced.peers, fenced.listing, host, lookup);
+                    let another = |lookup| {
+                        let (rows, listing) = (fenced.peers, fenced.listing);
+                        of_another(held, rows, listing, fenced.stated, host, lookup)
+                    };
                     if event.instance.is_none() && lookup.is_some_and(another) {
                         return Err(ReconcileError::RowUnlisted);
                     }
@@ -1658,7 +1660,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     {
                         return Err(ReconcileError::Conflict);
                     }
-                    if end_refused(held, rows, listing, host) {
+                    if end_refused(held, rows, listing, stated, host) {
                         return Err(ReconcileError::RowUnlisted);
                     }
                     if end_misstated(held, rows, listing, stated, host) {
@@ -1756,12 +1758,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
         host: Host,
         peers: &[Peer],
+        stated: &[Peer],
     ) -> Result<Relisted, ReconcileError> {
         reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         nameable(read.value(), record.shard)?;
         let (seq, instance) =
-            relist_ready(read.value(), host, peers).ok_or(ReconcileError::Conflict)?;
+            relist_ready(read.value(), host, peers, stated).ok_or(ReconcileError::Conflict)?;
         Ok(Relisted {
             volume,
             host,
@@ -3657,6 +3660,7 @@ pub(crate) fn bind_listed(
     held: &VolumeRecord,
     rows: &[Peer],
     listing: Option<&[String]>,
+    stated: &[Peer],
 ) -> Result<VolumeRecord, ReconcileError> {
     let listed = listing.unwrap_or_default();
     let mut filled = held.clone();
@@ -3666,7 +3670,8 @@ pub(crate) fn bind_listed(
         let entry = entry.ok_or(CONFLICT)?;
         if entry.instance.is_none() {
             let given = row_of(rows, live);
-            collides |= given.is_some_and(|given| of_another(held, rows, listed, live, given));
+            let another = |given| of_another(held, rows, listed, stated, live, given);
+            collides |= given.is_some_and(another);
             entry.instance = given;
             binds = true;
         }
@@ -3695,13 +3700,13 @@ pub(crate) fn end_refused(
     held: &VolumeRecord,
     rows: &[Peer],
     listing: &[String],
+    stated: &[Peer],
     host: Host,
 ) -> bool {
     let accounted = |row: InstanceId| bound(held, row) || looked_up(held, rows, row);
     let stray = |id: &String| InstanceId::new(id).is_none_or(|row| !accounted(row));
-    let shared =
-        || row_of(rows, host).is_some_and(|own| of_another(held, rows, listing, host, own));
-    listing.iter().any(stray) || shared()
+    let another = |own| of_another(held, rows, listing, stated, host, own);
+    listing.iter().any(stray) || row_of(rows, host).is_some_and(another)
 }
 
 pub(crate) fn bind_stated(
@@ -3709,12 +3714,13 @@ pub(crate) fn bind_stated(
     host: Host,
     binding: &Binding<'_>,
 ) -> Result<VolumeRecord, ReconcileError> {
-    let filled = bind_listed(held, binding.unbound, binding.listing)?;
+    let filled = bind_listed(held, binding.unbound, binding.listing, binding.stated)?;
     if bind_misstated(held, host, binding) {
         return Err(ReconcileError::RowMismatch);
     }
     let rows = uncontradicted(binding.unbound, binding.stated);
-    if rows.len() < binding.unbound.len() && bind_listed(held, &rows, binding.listing).is_err() {
+    let trusted = || bind_listed(held, &rows, binding.listing, binding.stated);
+    if rows.len() < binding.unbound.len() && trusted().is_err() {
         return Err(ReconcileError::RowMismatch);
     }
     Ok(filled)
@@ -3743,7 +3749,7 @@ pub(crate) fn end_misstated(
 ) -> bool {
     let own = row_of(rows, host).is_some_and(|row| misstated(stated, host, row));
     let trusted = uncontradicted(rows, stated);
-    own || (trusted.len() < rows.len() && end_refused(held, &trusted, listing, host))
+    own || (trusted.len() < rows.len() && end_refused(held, &trusted, listing, stated, host))
 }
 
 fn uncontradicted(rows: &[Peer], stated: &[Peer]) -> Vec<Peer> {
@@ -3780,6 +3786,7 @@ pub(crate) fn of_another(
     held: &VolumeRecord,
     rows: &[Peer],
     listing: &[String],
+    stated: &[Peer],
     host: Host,
     instance: InstanceId,
 ) -> bool {
@@ -3787,7 +3794,14 @@ pub(crate) fn of_another(
         event.kind == EventKind::Gone && event.host != host && event.instance == Some(instance)
     };
     let relisted = || listing.iter().any(|id| id == instance.as_str());
-    lookup_of_another(held, rows, host, instance) || (held.events.iter().any(gone) && relisted())
+    let own = || states(stated, host) == Some(instance);
+    lookup_of_another(held, rows, host, instance)
+        || (held.events.iter().any(gone) && relisted() && !own())
+}
+
+/// `states` returns `Some(instance)` when the reports for `host` in `stated` name exactly one distinct instance.
+fn states(stated: &[Peer], host: Host) -> Option<InstanceId> {
+    row_of(stated, host)
 }
 
 fn lookup_of_another(held: &VolumeRecord, rows: &[Peer], host: Host, instance: InstanceId) -> bool {
@@ -4168,7 +4182,7 @@ fn held_elsewhere(
     (host, seq): (Host, u32),
     instance: InstanceId,
 ) -> bool {
-    shares_instance(held, seq, instance) || lookup_holds(held, peers, host, instance)
+    shares_instance(held, seq, instance) || lookup_holds(held, peers, &[], host, instance)
 }
 
 /// A detach of `instance` would also remove an attachment another entry of `held` holds.
@@ -4196,13 +4210,21 @@ pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[P
 /// that satisfies `VolumeRecord::bound_by_lookup` and is live or satisfies `VolumeRecord::records_pair_of`, a
 /// detach guard treats every instance that host's rows name as held, so it reads an ambiguous lookup as a
 /// binding.
-fn lookup_holds(held: &VolumeRecord, peers: &[Peer], except: Host, instance: InstanceId) -> bool {
+fn lookup_holds(
+    held: &VolumeRecord,
+    peers: &[Peer],
+    stated: &[Peer],
+    except: Host,
+    instance: InstanceId,
+) -> bool {
     let protected = |host: Host| held.live(host).is_some() || held.records_pair_of(host);
+    let disowned = |host: Host| states(stated, host).is_some_and(|own| own != instance);
     peers.iter().any(|peer| {
         peer.host != except
             && peer.instance == instance
             && held.bound_by_lookup(peer.host)
             && protected(peer.host)
+            && !disowned(peer.host)
     })
 }
 
@@ -4213,10 +4235,12 @@ pub(crate) fn relist_ready(
     held: &VolumeRecord,
     host: Host,
     peers: &[Peer],
+    stated: &[Peer],
 ) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest_entry(host)?;
     let instance = event.instance?;
-    let held_by_other = || bound(held, instance) || lookup_holds(held, peers, host, instance);
+    let held_by_other =
+        || bound(held, instance) || lookup_holds(held, peers, stated, host, instance);
     (event.kind == EventKind::Gone && !held_by_other()).then_some((seq, instance))
 }
 

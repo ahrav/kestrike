@@ -482,6 +482,8 @@ pub struct Plan {
     pub capped: Vec<Step>,
     pub relisted: Vec<Step>,
     pub mismatched: Vec<Step>,
+    /// `Plan::parked` contains `RecordAttach` steps classified as `Parked::Listed`.
+    pub parked: Vec<Step>,
     pub unlisted: Vec<Step>,
     pub nominated: Vec<(Shard, Host)>,
     pub shards: Vec<ShardPlan>,
@@ -617,6 +619,14 @@ enum Work<'a> {
     Idle,
     InFlight(Need, Step),
     Start(Start<'a>),
+    /// The plan retains the `RecordAttach` step and its binding conflict.
+    Parked(Step, Parked),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parked {
+    Listed,
+    Stated,
 }
 
 /// What a census slot that can hold an in-flight unit reads of the units (UNITS).
@@ -1186,29 +1196,27 @@ impl<'a> Zone<'a> {
         };
         let listing = self.view.listing(records.record.active);
         let omits = |ids: &[String]| ids.iter().all(|id| id != row.instance.as_str());
-        listing.is_some_and(omits) && !self.unlisted(records, host)
+        listing.is_some_and(omits) && self.unlisted(records, host).is_none()
     }
 
-    fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
+    fn unlisted(&self, records: &ShardRecords, host: Host) -> Option<Parked> {
         let volume = &records.active;
         let reported = (self.hosts.get(&host)).is_some_and(|view| view.report.is_some());
         if !reported || volume.live(host).is_some() {
-            return false;
+            return None;
         }
-        let Some(row) = self.view.directory.host(host) else {
-            return false;
-        };
-        let Some(listing) = self.view.listing(volume.volume) else {
-            return false;
-        };
+        let row = self.view.directory.host(host)?;
+        let listing = self.view.listing(volume.volume)?;
         if listing.iter().any(|id| id == row.instance.as_str()) {
-            return false;
+            return None;
         }
         let unbound = |(seq, _): (u32, Host)| {
             (volume.event(seq)).is_some_and(|event| event.instance.is_none())
         };
+        let taken = |held: &VolumeRecord| bound(held, row.instance).then_some(Parked::Listed);
         if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
-            return bound(volume, row.instance) || self.stated.misstates(host, row.instance);
+            let misstated = self.stated.misstates(host, row.instance);
+            return taken(volume).or(misstated.then_some(Parked::Stated));
         }
         let rows = peers(self.view.directory.hosts().iter());
         let binding = Binding {
@@ -1218,11 +1226,13 @@ impl<'a> Zone<'a> {
             stated: self.stated.rows(),
         };
         match bind_stated(volume, host, &binding) {
-            Ok(filled) => bound(&filled, row.instance),
-            Err(ReconcileError::RowUnlisted | ReconcileError::RowMismatch) => true,
+            Ok(filled) => taken(&filled),
+            Err(ReconcileError::RowUnlisted) => Some(Parked::Listed),
+            Err(ReconcileError::RowMismatch) => Some(Parked::Stated),
             Err(_) => {
                 let owner = records.record.owner;
-                Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none()
+                let open = Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none();
+                open.then_some(Parked::Listed)
             }
         }
     }
@@ -1242,7 +1252,8 @@ impl<'a> Zone<'a> {
     fn end_unlisted(&self, volume: &VolumeRecord, host: Host) -> bool {
         let rows = || peers(self.view.directory.hosts().iter());
         let listing = self.view.listing(volume.volume);
-        listing.is_some_and(|listing| end_refused(volume, &rows(), listing, host))
+        listing
+            .is_some_and(|listing| end_refused(volume, &rows(), listing, self.stated.rows(), host))
     }
 
     fn end_waits(&self, volume: &VolumeRecord, host: Host) -> bool {
@@ -1707,7 +1718,7 @@ impl<'a> Zone<'a> {
             return done(state, Some(blocker));
         }
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
-            (state, blocker, Work::InFlight(..) | Work::Start(_), closed)
+            (state, blocker, Work::InFlight(..) | Work::Start(_) | Work::Parked(..), closed)
                 if judged.health.is_none() =>
             {
                 let blocker = blocker.or(Some(Blocker::ControlPlaneUnavailable));
@@ -1796,6 +1807,7 @@ impl<'a> Zone<'a> {
         }
         if let Some(slot) = slot.filter(|slot| slot.target == target && !failed(slot.host)) {
             let host = slot.host;
+            let parked = core::cell::Cell::new(None);
             let (phase, blocker, step) = if volume.enrolled(host).is_some() {
                 let step = Step::Designate {
                     shard,
@@ -1833,7 +1845,10 @@ impl<'a> Zone<'a> {
             {
                 // The host `choose` passes over for a new attach takes no attach record.
                 (EnrollPhase::Reserved, Some(Blocker::NoEligibleHost), None)
-            } else if self.unlisted(records, host) {
+            } else if (self.unlisted(records, host))
+                .inspect(|&cause| parked.set(Some(cause)))
+                .is_some()
+            {
                 (EnrollPhase::Reserved, None, None)
             } else {
                 let step = Step::RecordAttach {
@@ -1867,7 +1882,17 @@ impl<'a> Zone<'a> {
                 .or(refused)
                 .or(unopened.then_some(Blocker::NoEligibleHost));
             let step = step.filter(|_| !held && refused.is_none());
-            let work = step.map_or(Work::Idle, |step| Work::InFlight(need, step));
+            let parked = parked.get().filter(|_| !held && refused.is_none());
+            let record = Step::RecordAttach {
+                shard,
+                host,
+                target,
+            };
+            let work = match (step, parked) {
+                (Some(step), _) => Work::InFlight(need, step),
+                (None, Some(cause)) => Work::Parked(record, cause),
+                (None, None) => Work::Idle,
+            };
             return (
                 ShardState::Enrolling { need, phase, host },
                 blocker,
@@ -2206,7 +2231,7 @@ impl<'a> Zone<'a> {
         let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
         let free = |row: InstanceId| {
             !reconcile::bound(volume, row)
-                && !reconcile::of_another(volume, peers, listing, owner, row)
+                && !reconcile::of_another(volume, peers, listing, stated.rows(), owner, row)
         };
         let binds = event.instance.is_some() || listed().is_some_and(|row| free(row.instance));
         let own = event.instance.or_else(|| listed().map(|row| row.instance));
@@ -2299,7 +2324,7 @@ impl<'a> Zone<'a> {
         }
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
-            if let Some((_, instance)) = relist_ready(volume, host, peers) {
+            if let Some((_, instance)) = relist_ready(volume, host, peers, self.stated.rows()) {
                 if self.shows(records, instance) == Some(true) {
                     steps.push(Step::Detach { shard, host });
                 }
@@ -3170,6 +3195,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         steps: Vec::new(),
         refused: Vec::new(),
         mismatched: Vec::new(),
+        parked: Vec::new(),
         capped: Vec::new(),
         relisted: Vec::new(),
         unlisted: Vec::new(),
@@ -3285,7 +3311,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let work = match work {
                     Work::Idle => Work::Idle,
                     work if !foreign(&records.active, records.record.shard) => work,
-                    Work::InFlight(_, step) => {
+                    Work::InFlight(_, step) | Work::Parked(step, _) => {
                         conflicted.push(step);
                         Work::Idle
                     }
@@ -3361,6 +3387,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut steps = Vec::new();
     let mut flight = Vec::new();
     let mut queue = Vec::new();
+    let mut parked = Vec::new();
     for (at, work) in works {
         let withheld = context.withheld.contains(&shards[at].shard);
         match work {
@@ -3370,6 +3397,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 if shards[at].unit == Unit::Waiting => {}
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
+            Work::Parked(step, Parked::Listed) => parked.push(step),
+            Work::Parked(step, Parked::Stated) => zone.mismatched.push(step),
             Work::Idle => {}
         }
     }
@@ -3483,6 +3512,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             refused
         },
         mismatched: std::mem::take(&mut zone.mismatched),
+        parked,
         capped: std::mem::take(&mut zone.capped),
         relisted: std::mem::take(&mut zone.relisted),
         unlisted: std::mem::take(&mut zone.unlisted),

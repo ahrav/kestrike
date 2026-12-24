@@ -942,7 +942,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
 
             let recorder = Recorder::new(&store);
             let relist =
-                recorded(&recorder).relisted(&shard_held(&store), active, host(SPARE), &[]);
+                recorded(&recorder).relisted(&shard_held(&store), active, host(SPARE), &[], &[]);
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Ok(()),

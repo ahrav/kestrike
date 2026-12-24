@@ -26,7 +26,7 @@ use super::actuate::{
 use super::config::config_of;
 use super::directory::instance;
 use super::first_binding::{
-    bound, holder_poll, name, parked, records_of as recorded, run_stray, slot,
+    PARKED, bound, holder_poll, name, parked, records_of as recorded, run_stray, slot,
 };
 use super::observe::{S, START, ZONE, volume};
 use super::slot_host::tight_tick;
@@ -2434,7 +2434,7 @@ fn reserve_beside(refused: Refused, writes: u32) {
             "{refused:?}: {:?}",
             survey.plan().shards
         );
-        assert_eq!(recorded(&outcomes, 1), [], "{refused:?}");
+        assert_eq!(recorded(&outcomes, 1), PARKED, "{refused:?}");
     }
     assert_eq!(cell.volume(1), before, "{refused:?}");
 }
@@ -2484,7 +2484,7 @@ fn one_survey_refuses_or_runs_an_end_and_a_first_record_of_one_volume() {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
         assert_eq!(survey.plan().refused, [end]);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), PARKED);
         let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
         assert_eq!(named(&seen, at, end), REFUSED);
     }
@@ -2550,7 +2550,7 @@ fn a_stuck_peer_whose_row_names_the_owner_s_listed_instance_is_refused_its_end()
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), PARKED);
     }
     assert_eq!(
         (bound(&cell, 1, first), bound(&cell, 1, peer)),

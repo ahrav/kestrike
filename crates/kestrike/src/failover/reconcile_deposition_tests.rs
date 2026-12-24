@@ -1313,21 +1313,67 @@ fn a_mark_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts() {
 #[test]
 fn a_fenced_end_binds_no_relisted_instance_of_another_host_s_gone_entry() {
     let owner = shard_record().owner;
-    let cases = [
-        ("D's gone entry, relisted", d_host(), false, true, false),
-        ("D's gone entry, omitted", d_host(), false, false, true),
-        ("A's own gone entry, relisted", owner, false, true, true),
+    let instance = instance_of(d_host());
+    let another = instance_of(b_host());
+    let (owns, moved, theirs) = (
+        [row(owner, instance)],
+        [row(owner, another)],
+        [row(d_host(), instance)],
+    );
+    type Fenced<'a> = (&'a str, Host, bool, bool, &'a [Peer], bool);
+    let cases: [Fenced<'_>; 7] = [
+        (
+            "D's gone entry, relisted",
+            d_host(),
+            false,
+            true,
+            &[],
+            false,
+        ),
+        ("D's gone entry, omitted", d_host(), false, false, &[], true),
+        (
+            "A's own gone entry, relisted",
+            owner,
+            false,
+            true,
+            &[],
+            true,
+        ),
         (
             "D's gone entry, relisted, A bound",
             d_host(),
             true,
             true,
+            &[],
             true,
         ),
+        (
+            "D's gone entry, relisted, A states the instance",
+            d_host(),
+            false,
+            true,
+            &owns,
+            true,
+        ),
+        (
+            "D's gone entry, relisted, A states another instance",
+            d_host(),
+            false,
+            true,
+            &moved,
+            false,
+        ),
+        (
+            "D's gone entry, relisted, D states the instance",
+            d_host(),
+            false,
+            true,
+            &theirs,
+            false,
+        ),
     ];
-    for (case, gone_host, bound, relisted, ends) in cases {
+    for (case, gone_host, bound, relisted, stated, ends) in cases {
         let store = world();
-        let instance = instance_of(d_host());
         rewrite_volume(&store, |volume| {
             let live = volume.live(owner).unwrap();
             if gone_host == owner {
@@ -1370,7 +1416,7 @@ fn a_fenced_end_binds_no_relisted_instance_of_another_host_s_gone_entry() {
             listing.push(instance.as_str().to_owned());
         }
         let gate = StandbyGate::qualified();
-        let ended = steps.end_deposed(&gate, &read, Some(instance), &rows, &listing, &[]);
+        let ended = steps.end_deposed(&gate, &read, Some(instance), &rows, &listing, stated);
         let after = volume_now(&store);
         let detach = steps.detachable(&shard_now(&store), before.volume, owner, &rows);
         if ends {

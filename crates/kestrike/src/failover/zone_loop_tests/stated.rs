@@ -1,5 +1,8 @@
 use super::*;
 
+/// What each tick reads for the first standby record of a slot that the plan parks under BIND-STATED.
+const STATED: [Verdict; 1] = [Verdict::Alarm(Reason::RowMismatch)];
+
 const MISMATCHED: Option<(Verdict, Option<Reclaim>)> =
     Some((Verdict::Alarm(Reason::RowMismatch), None));
 
@@ -28,8 +31,14 @@ fn one_survey_refuses_an_end_and_a_first_record_by_a_fresh_report_and_runs_both_
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
         assert_eq!(survey.plan().refused, []);
-        assert_eq!(survey.plan().mismatched, [end]);
-        assert_eq!(recorded(&outcomes, 1), []);
+        let record = Step::RecordAttach {
+            shard: shard(1),
+            host: fresh,
+            target: Target::of(&cell.shard(1)),
+        };
+        assert_eq!(survey.plan().mismatched, [end, record]);
+        assert_eq!(survey.plan().parked, []);
+        assert_eq!(recorded(&outcomes, 1), STATED);
         assert_eq!(named(&seen_at(at, outcomes), at, end), MISMATCHED);
     }
     assert_eq!(cell.volume(1), before);
@@ -85,7 +94,8 @@ fn the_owner_s_fresh_report_refuses_the_two_wrong_facts_that_the_listing_cannot_
             let at = cell.now_us;
             let (survey, outcomes) = cell.tick();
             assert!(!survey.plan().steps.contains(&end), "{owner_bound} {at}");
-            assert_eq!(recorded(&outcomes, 1), [], "{owner_bound} {at}");
+            let parked = recorded(&outcomes, 1);
+            assert!(parked.is_empty() || parked == STATED, "{owner_bound} {at}");
             let refused = named(&seen_at(at, outcomes), at, end);
             assert!(
                 refused.is_none() || refused == MISMATCHED,
@@ -250,7 +260,8 @@ fn the_owner_s_statement_holds_the_two_wrong_facts_while_its_report_reads_fail()
         let (survey, outcomes) = cell.tick();
         assert_eq!(stated_by(&survey, first), Some(attached), "{at}");
         assert!(!survey.plan().steps.contains(&end), "{at}");
-        assert_eq!(recorded(&outcomes, 1), [], "{at}");
+        let parked = recorded(&outcomes, 1);
+        assert!(parked.is_empty() || parked == STATED, "{at}");
         let refused = named(&seen_at(at, outcomes), at, end);
         assert!(refused.is_none() || refused == MISMATCHED, "{at}");
         alarms += usize::from(refused.is_some());
@@ -445,4 +456,72 @@ fn no_capacity_end_serves_a_first_record_that_the_listing_refuses_ahead_of_the_s
         .insert(first.get(), instance(first.get()));
     let seen = run(&mut cell, 100, |cell| cell.volume(1).live(third).is_none());
     assert_eq!(kinds(&reclaims_of(&seen, third))[0], Reclaim::Ended);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stating {
+    Nothing,
+    ItsRow,
+    Another,
+}
+
+/// The owner's entry binds no instance and its row names the instance that the listing shows. A gone entry of
+/// another host binds that instance, so BIND-LISTED reads it as that host's and refuses the first standby
+/// record, while the owner's row holds the detach of the relisted instance. The owner's own fresh report
+/// decides. Where it states the row's instance, the record goes out and binds the owner's entry. Where it
+/// states another instance, the detach of the gone entry's instance goes out. Where it states nothing, both
+/// refusals stand and each tick names the parked record with `Alarm(Binding)`. A loop that reads no statement
+/// here writes nothing, requests nothing and names nothing in all three.
+#[test]
+fn the_owner_s_statement_decides_a_relisted_instance_that_its_row_and_a_gone_entry_both_name() {
+    let decided = |states: Stating| {
+        let mut cell = Cell::new(6, 1);
+        let owner = cell.shard(1).owner;
+        let own = instance(owner.get());
+        let stray = run_stray(&mut cell);
+        let earlier = (1..=6).map(host).find(|host| *host != owner).unwrap();
+        rebind(&cell, owner, None);
+        plant_volume(&cell, 1, |held| {
+            let seq = held.push(EventKind::Attach, earlier, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|event| event.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Gone, Some(own));
+        });
+        match states {
+            Stating::Nothing => {}
+            Stating::ItsRow => drop(cell.fixture.stated.insert(owner.get(), own)),
+            Stating::Another => drop(cell.fixture.stated.insert(owner.get(), stray)),
+        }
+        let mut alarms = BTreeSet::new();
+        let mut recorded = false;
+        for _ in 0..60 {
+            let (_, outcomes) = cell.tick();
+            for outcome in outcomes {
+                let Step::RecordAttach { shard: of, .. } = outcome.step else {
+                    continue;
+                };
+                assert_eq!(of, shard(1));
+                match outcome.verdict {
+                    Verdict::Advance => recorded = true,
+                    Verdict::Alarm(Reason::Binding) => drop(alarms.insert("Binding")),
+                    Verdict::Alarm(Reason::RowMismatch) => drop(alarms.insert("RowMismatch")),
+                    other => panic!("{states:?}: {other:?}"),
+                }
+            }
+        }
+        let held = cell.volume(1);
+        let bound = held.event(held.live(owner).unwrap()).unwrap().instance;
+        let detached = detaches(&cell).contains(&own);
+        let named = cell.shard(1).standby.is_some();
+        (recorded, bound, detached, named, alarms)
+    };
+    let alarms = |named: &[&'static str]| named.iter().copied().collect::<BTreeSet<_>>();
+    let own = instance(Cell::new(6, 1).shard(1).owner.get());
+    let read = [Stating::Nothing, Stating::ItsRow, Stating::Another].map(decided);
+    let held = [
+        (false, None, false, false, alarms(&["Binding"])),
+        (true, Some(own), false, true, alarms(&[])),
+        (false, None, true, false, alarms(&["RowMismatch"])),
+    ];
+    assert_eq!(read, held);
 }

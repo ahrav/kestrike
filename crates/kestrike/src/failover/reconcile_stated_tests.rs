@@ -320,3 +320,128 @@ fn a_contradicted_row_of_an_older_ended_entry_accounts_for_no_listed_instance_at
         binds
     );
 }
+
+/// BIND-LISTED reads a listed instance that a gone entry of another host binds as that host's, so a row that
+/// names it binds no entry. The fresh report of the row's own host lifts that one clause: where it states the
+/// row's instance, the first record and the end bind it. Every other refusal stands under that statement: an
+/// instance the listing shows and nothing accounts for, a second live entry whose row names the same instance,
+/// and a statement of the gone entry's host for the same instance. A writer that reads no statement in the
+/// clause refuses the first record and the end under the host's own statement as well.
+#[test]
+fn a_host_s_own_statement_lifts_the_gone_entry_s_claim_on_its_row_s_instance_and_no_other_refusal()
+{
+    let (earlier, third) = (SPARE + 5, SPARE + 1);
+    let (own, other) = (owner_peer()[0].instance, id(OLDER));
+    let gone = |held: &VolumeRecord| {
+        let mut next = held.clone();
+        next.push(EventKind::Attach, host(earlier), ERA);
+        let entry = next.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(own));
+        next
+    };
+    let rows = [peer(OWNER, own)];
+    let shown: &[InstanceId] = &[own];
+    let unlisted = (Err(ReconcileError::RowUnlisted), None, true);
+    let mismatch = (Err(ReconcileError::RowMismatch), None, true);
+    let binds = (Ok(()), Some(own), false);
+    let first = |listing: &[InstanceId], stated: &[Peer]| {
+        first_record_over(&gone, &rows, Some(listing), stated)
+    };
+    assert_eq!(first(shown, &[]), unlisted);
+    assert_eq!(first(shown, &[peer(OWNER, own)]), binds);
+    assert_eq!(first(shown, &[peer(OWNER, other)]), unlisted);
+    assert_eq!(first(shown, &[peer(earlier, own)]), unlisted);
+    assert_eq!(first(shown, &[peer(third, own)]), unlisted);
+    let both = [peer(OWNER, own), peer(earlier, own)];
+    assert_eq!(first(shown, &both), mismatch);
+    assert_eq!(first(&[], &[]), binds);
+    assert_eq!(first(&[own, other], &[peer(OWNER, own)]), unlisted);
+    let beside = |held: &VolumeRecord| {
+        let mut next = gone(held);
+        next.push(EventKind::Attach, host(third), ERA);
+        next
+    };
+    let doubled = [peer(OWNER, own), peer(third, own)];
+    let twice = first_record_over(&beside, &doubled, Some(shown), &[peer(OWNER, own)]);
+    assert_eq!(twice, unlisted);
+
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let (owner, standby, stuck) = (
+        instance_of_host(host(OWNER)),
+        instance_of_host(host(SPARE)),
+        instance_of_host(host(third)),
+    );
+    let end = |stated: &[Peer]| {
+        let mut held = stored_volume(&standby_world(&[SPARE, third], &[SPARE]), active);
+        let entry = held.live(host(third)).unwrap();
+        let live = held.events.iter_mut().find(|event| event.seq == entry);
+        live.unwrap().instance = None;
+        held.push(EventKind::Attach, host(earlier), ERA);
+        let last = held.events.last_mut().unwrap();
+        (last.kind, last.instance) = (EventKind::Gone, Some(stuck));
+        let store = seeded_with(held.clone());
+        let listing = ids(&[owner, standby, stuck]);
+        let rows = [peer(third, stuck)];
+        let ended = reconciler(&store)
+            .end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(third),
+                entry,
+                &rows,
+                &listing,
+                stated,
+            )
+            .map(drop);
+        let stored = stored_volume(&store, active);
+        let event = *stored.event(entry).unwrap();
+        (ended, event.kind, event.instance, stored == held)
+    };
+    let refused = (
+        Err(ReconcileError::RowUnlisted),
+        EventKind::Attach,
+        None,
+        true,
+    );
+    assert_eq!(end(&[]), refused);
+    let ended = (Ok(()), EventKind::Ended, Some(stuck), false);
+    assert_eq!(end(&[peer(third, stuck)]), ended);
+    assert_eq!(end(&[peer(third, other)]), refused);
+    assert_eq!(end(&[peer(earlier, stuck)]), refused);
+}
+
+/// DETACH-RELISTED beside a statement. A live host whose entry binds no instance holds, through its row, the
+/// relisted instance of another host's gone entry, so that instance takes no detach. The host's own fresh
+/// report of another instance than its row takes the hold away, and the witness names the gone entry and its
+/// instance. No other statement moves the hold: the host's statement of its row's instance, the gone entry's
+/// host's statement, and a third host's. A witness that passes over every row a statement contradicts is
+/// given under the gone entry's host's statement as well.
+#[test]
+fn a_host_that_states_another_instance_than_its_row_holds_no_relisted_instance_through_that_row() {
+    let active = record().active;
+    let earlier = SPARE + 5;
+    let (own, other) = (owner_peer()[0].instance, id(OLDER));
+    let mut held = stored_volume(&activated(), active);
+    held.push(EventKind::Attach, host(earlier), ERA);
+    let entry = held.events.last_mut().unwrap();
+    (entry.kind, entry.instance) = (EventKind::Gone, Some(own));
+    let seq = entry.seq;
+    assert_eq!(bound(&held, OWNER), None);
+    let store = seeded_with(held);
+    let rows = [peer(OWNER, own)];
+    let witness = |stated: &[Peer]| {
+        reconciler(&store)
+            .relisted(&shard_held(&store), active, host(earlier), &rows, stated)
+            .map(|relisted| (relisted.seq(), relisted.instance()))
+    };
+    let held_by_row = Err(ReconcileError::Conflict);
+    assert_eq!(witness(&[]), held_by_row);
+    assert_eq!(witness(&[peer(OWNER, own)]), held_by_row);
+    assert_eq!(witness(&[peer(OWNER, other)]), Ok((seq, own)));
+    assert_eq!(witness(&[peer(earlier, own)]), held_by_row);
+    assert_eq!(witness(&[peer(SPARE, other)]), held_by_row);
+    let both = [peer(earlier, own), peer(OWNER, other)];
+    assert_eq!(witness(&both), Ok((seq, own)));
+}

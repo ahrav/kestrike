@@ -464,7 +464,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (ended, relisted) = if owner {
             (None, None)
         } else if gone {
-            match self.reconciler.relisted(&record, volume, host, &peers) {
+            let stated = stated(&tick.view.hosts);
+            match self
+                .reconciler
+                .relisted(&record, volume, host, &peers, &stated)
+            {
                 Ok(witness) if surveyed(witness.seq(), witness.instance()) => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
