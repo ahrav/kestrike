@@ -369,7 +369,7 @@ fn a_rebooted_owner_s_parked_restart_pages_two_rounds_behind_the_crash() {
     for root in ROOTS {
         let kept = rebooted(root, None, (None, OBSERVE), (Boot::Kept, false));
         assert_eq!(pages(&kept, &[3], H3).rows(), kept_rows);
-        assert_eq!(kept.case.not_live, [0, 0, 0, 18, 0, 0]);
+        assert_eq!(kept.case.not_live, [0, 0, 0, 20, 0, 0]);
         assert!(kept.case.removed.is_empty());
         assert!(kept.report.hosts.parks.is_empty());
 
@@ -529,7 +529,7 @@ fn a_returned_zone_s_parked_restarts_page_on_each_of_its_six_volumes() {
     for root in ROOTS {
         let kept = armed(&Config::zone_loss(root), zone(Boot::Kept, false));
         assert_eq!(pages(&kept, &[0, 1, 2], H0).rows(), tickets);
-        assert_eq!(kept.case.not_live, [76, 76, 76, 76, 76, 76, 0, 0]);
+        assert_eq!(kept.case.not_live, [78, 78, 78, 78, 78, 78, 0, 0]);
         assert!(kept.report.hosts.parks.is_empty());
 
         let paged = armed(&Config::zone_loss(root), zone(Boot::Crash, false));

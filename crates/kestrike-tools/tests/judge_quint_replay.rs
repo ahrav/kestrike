@@ -155,6 +155,8 @@ const RUN_VARIABLES: [&str; 4] = [
 /// finds the `git` executable on `PATH`, and Git reads its user configuration under `HOME`.
 const KEPT: [&str; 2] = ["PATH", "HOME"];
 
+const PROFILE: &str = "LLVM_PROFILE_FILE";
+
 /// Time allowed to run one row or list the cases, including capture of both streams.
 const WITHIN: Duration = Duration::from_secs(1800);
 
@@ -169,6 +171,8 @@ const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
 const REGISTRY_SHA256: &str = "40dc1ab461b4965f9b1bcaed5abe9c22decf4cd0c814ef9d9251f4f746999e60";
+/// `QUINT_INSTALL` is the registry's `quint.install` digest for the recorded rows.
+const QUINT_INSTALL: &str = "7e5d51b424ed8be7f29b2d930374c3b55a530a6869efca9b1f8ddec9a2fb6754";
 const ENTRIES_SHA256: &str = "a05f6b318c58407dc861f7381b6d45106c0174e182599c4f13b86f2e8a0e911c";
 const AGAIN_PROGRAMS: [(&str, &str, &str); 2] = [
     (
@@ -448,7 +452,8 @@ fn row_of(value: &Value, shared: &[String]) -> Result<Row, String> {
     let stdout = held_of(member(row, "stdout", &of)?, shared, &of)?;
     let model = model_of(row, &word, &arguments, &stdout, &of)?;
     let environment = pairs_of(member(row, "environment", &of)?, &of)?;
-    if let Some((name, _)) = environment.iter().find(|(name, _)| name.starts_with(START)) {
+    let own = |name: &str| name.starts_with(START) || name == PROFILE || KEPT.contains(&name);
+    if let Some((name, _)) = environment.iter().find(|(name, _)| own(name)) {
         return Err(format!(
             "{of} sets {name}, a variable of the replay's own start"
         ));
@@ -914,12 +919,37 @@ fn checkout_digest(path: &str) -> String {
     digest
 }
 
-/// [`Declaration`] pairs the registry text from [`narrowed`] with its SHA-256 digest and uses its
-/// `tests` names as the roster.
+/// [`Declaration`] pairs the registry text from [`recorded_tree`] and [`narrowed`] with its SHA-256
+/// digest and uses its `tests` names as the roster.
 struct Declaration {
     registry: String,
     digest: String,
     names: Vec<String>,
+}
+
+/// `recorded_tree` returns the registry `text` with [`QUINT_INSTALL`] as `quint.install` and every
+/// other byte unchanged.
+///
+/// # Panics
+///
+/// `recorded_tree` panics unless `text` is a JSON object with a text `quint.install` that `text`
+/// contains exactly once in the literal form `"install": "<value>"`.
+fn recorded_tree(text: &str) -> String {
+    let install = json::parse_unique(text)
+        .map_err(|error| format!("the registry is no JSON: {error:?}"))
+        .and_then(|parsed| {
+            let of = "the registry";
+            let quint = object_of(member(object_of(&parsed, of)?, "quint", of)?, "quint")?;
+            text_of(member(quint, "install", "quint")?, "quint.install")
+        })
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let declared = format!("\"install\": \"{install}\"");
+    assert_eq!(
+        text.matches(&declared).count(),
+        1,
+        "the registry spells quint.install other than once"
+    );
+    text.replacen(&declared, &format!("\"install\": \"{QUINT_INSTALL}\""), 1)
 }
 
 /// `narrowed` returns the registry `text` as [`json::line`] writes it, with each of `names`
@@ -980,7 +1010,7 @@ fn declaration() -> &'static Declaration {
     DECLARATION.get_or_init(|| {
         let whole = fs::read_to_string(top().join(REGISTRY))
             .unwrap_or_else(|error| panic!("{REGISTRY}: {error}"));
-        let registry = narrowed(&whole, &crate::quint_cases::added());
+        let registry = narrowed(&recorded_tree(&whole), &crate::quint_cases::added());
         let names = tests_of(&registry);
         Declaration {
             digest: hexdigest(registry.as_bytes()),
@@ -1051,7 +1081,7 @@ fn quint_check_command() -> Command {
             KEPT.iter()
                 .filter_map(|name| Some((name, std::env::var_os(name)?))),
         )
-        .env("LLVM_PROFILE_FILE", "/dev/null");
+        .env(PROFILE, "/dev/null");
     command
 }
 
@@ -1072,7 +1102,7 @@ fn judge_command(directory: Option<&Path>, laid: &Path, arguments: &[String]) ->
             KEPT.iter()
                 .filter_map(|name| Some((name, std::env::var_os(name)?))),
         )
-        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .env(PROFILE, "/dev/null")
         .env(format!("{START}DECLARED"), laid)
         .env(format!("{START}ARGC"), arguments.len().to_string());
     for (at, argument) in arguments.iter().enumerate() {
@@ -2288,38 +2318,40 @@ struct Declared {
 /// All callers in a process share one case selection computed under the judge's declaration and
 /// sharding rules.
 fn declared() -> &'static Declared {
-    use kestrike_tools::judge_quint::{Pinned, SHARDS, declared_cases, shard_cases};
     static DECLARED: OnceLock<Declared> = OnceLock::new();
     DECLARED.get_or_init(|| {
-        let loaded = DISPATCH
-            .load_cases(&top().join("quint"))
-            .unwrap_or_else(|refusal| panic!("{refusal}"));
-        let laid = declaration();
-        let Ok(Value::Object(registry)) = json::parse_unique(&laid.registry) else {
-            panic!("the narrowed registry is no JSON object");
-        };
-        let admitted = admitted(loaded.cases(), &crate::quint_cases::added());
-        let cases = declared_cases(&registry, &admitted, Pinned::Checked)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let shards = SHARDS
-            .iter()
-            .map(|index| {
-                shard_cases(&cases, *index as u64)
-                    .unwrap_or_else(|error| panic!("{error}"))
-                    .into_iter()
-                    .map(|case| case.fields().name.clone())
-                    .collect()
-            })
-            .collect();
-        let Some(Value::Object(pins)) = registry.get("cases") else {
-            panic!("the registry's cases are no object");
-        };
-        Declared {
-            loaded,
-            admitted,
-            pins: pins.clone(),
-            shards,
-        }
+        let declared = declared_under(runner_cases(), &declaration().registry);
+        declared.unwrap_or_else(|refusal| panic!("{refusal}"))
+    })
+}
+
+fn runner_cases() -> LoadedCases<'static> {
+    let loaded = DISPATCH.load_cases(&top().join("quint"));
+    loaded.unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+fn declared_under(loaded: LoadedCases<'static>, registry: &str) -> Result<Declared, String> {
+    use kestrike_tools::judge_quint::{Pinned, SHARDS, declared_cases, shard_cases};
+    let Ok(Value::Object(registry)) = json::parse_unique(registry) else {
+        return Err("the narrowed registry is no JSON object".to_owned());
+    };
+    let admitted = admitted(loaded.cases(), &crate::quint_cases::added());
+    let cases = declared_cases(&registry, &admitted, Pinned::Checked);
+    let cases = cases.map_err(|error| error.to_string())?;
+    let mut shards = Vec::new();
+    for index in SHARDS {
+        let selected = shard_cases(&cases, index as u64).map_err(|error| error.to_string())?;
+        let names = selected.into_iter().map(|case| case.fields().name.clone());
+        shards.push(names.collect());
+    }
+    let Some(Value::Object(pins)) = registry.get("cases") else {
+        return Err("the registry's cases are no object".to_owned());
+    };
+    Ok(Declared {
+        loaded,
+        admitted,
+        pins: pins.clone(),
+        shards,
     })
 }
 
@@ -4018,15 +4050,24 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_ref
             .insert("tree", word(&other))),
         "the head's over holds other members than its six"
     );
-    let mut moved = Object::new();
-    for (key, value) in sweep.iter() {
-        moved.insert(key.clone(), value.clone());
-    }
+    let mut moved = sweep.clone();
     nested(&mut moved, "blobs").insert(joins, word(&other));
     assert_eq!(
         refused(&moved, &|_| ()),
         "over.blobs is not the sweep recording's"
     );
+    for (key, value) in [
+        ("commit", word(&other)),
+        ("paths", Value::Array(vec![word(model)])),
+        ("changed", Value::Array(vec![word(model)])),
+    ] {
+        let mut moved = sweep.clone();
+        moved.insert(key, value);
+        assert_eq!(
+            refused(&moved, &|_| ()),
+            format!("over.{key} is not the sweep recording's")
+        );
+    }
     let wired = document(&text.replace(STEP, "step 4 of command"))
         .expect_err("the document's reader holds the head to its overlay");
     assert!(wired.starts_with("over.step reads "), "{wired}");
@@ -4079,8 +4120,18 @@ fn a_row_that_sets_a_variable_of_the_start_is_refused() {
     let ordinary = "GITHUB_RUN_ID".to_owned();
     let read = with(std::slice::from_ref(&ordinary)).expect("a run's variable reads");
     assert_eq!(read.environment, [(ordinary.clone(), "1".to_owned())]);
-    for part in ["ARGC", "ARG1", "DECLARED", "ROLE"] {
-        let reserved = format!("{START}{part}");
+    let prefixed =
+        ["ARGC", "ARG1", "DECLARED", "ROLE", "UNUSED"].map(|part| format!("{START}{part}"));
+    let kept = ["PATH", "HOME", "LLVM_PROFILE_FILE"].map(str::to_owned);
+    let (start, _) = judge_command(None, Path::new("laid"), &["shard".to_owned()]);
+    let set = start
+        .get_envs()
+        .map(|(name, _)| name.to_str().expect("a UTF-8 name").to_owned());
+    let mut reserved: Vec<String> = prefixed.into_iter().chain(kept).chain(set).collect();
+    reserved.sort_unstable();
+    reserved.dedup();
+    assert!(reserved.contains(&format!("{START}ARG1")), "{reserved:?}");
+    for reserved in reserved {
         let refusal = with(&[ordinary.clone(), reserved.clone()])
             .expect_err("a row that sets a variable of the start is refused");
         let sentence = format!("sets {reserved}, a variable of the replay's own start");
@@ -4567,15 +4618,25 @@ fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
 }
 
 #[test]
-fn the_registry_without_the_listed_cases_is_the_recorded_registry() {
+fn the_registry_under_the_recorded_tree_and_without_the_listed_cases_is_the_recorded_registry() {
     let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
     let listed = born().cases.iter().map(|case| case.name.as_str());
     let made = made_cases().iter().map(String::as_str);
     let added = crate::quint_cases::added();
     let added = added.iter().map(String::as_str);
     let beside: Vec<&str> = listed.chain(made).chain(added).collect();
-    let mut text = whole.clone();
+    let Ok(Value::Object(gated)) = json::parse_unique(&whole) else {
+        panic!("the registry is no JSON object");
+    };
+    let Some(Value::Object(gated)) = gated.get("blocked") else {
+        panic!("the registry holds no blocked map");
+    };
+    let mut text = recorded_tree(&whole);
     for name in &beside {
+        assert!(
+            gated.get(name).is_none(),
+            "{name} stands in `blocked`, which the removal by text leaves in place"
+        );
         let declared = format!(", \"{name}\"");
         assert_eq!(text.matches(&declared).count(), 1, "{name}");
         text = text.replacen(&declared, "", 1);
@@ -5026,7 +5087,7 @@ fn a_row_with_an_altered_verdict_fails_the_replay() {
 }
 
 #[test]
-fn the_declaration_is_the_checkout_s_registry_without_the_added_cases() {
+fn the_declaration_is_the_checkout_s_registry_under_the_recorded_tree_without_the_added_cases() {
     let added = crate::quint_cases::added();
     let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
     let Ok(Value::Object(whole)) = json::parse_unique(&whole) else {
@@ -5063,10 +5124,22 @@ fn the_declaration_is_the_checkout_s_registry_without_the_added_cases() {
     }
     for (member, value) in whole.iter() {
         let member = member.to_str().expect("a UTF-8 member");
-        if !["tests", "cases", "blocked"].contains(&member) {
+        if !["tests", "cases", "blocked", "quint"].contains(&member) {
             assert_eq!(narrowed.get(member), Some(value), "{member}");
         }
     }
+    let tree = |registry: &Object| match registry.get("quint") {
+        Some(Value::Object(tree)) => tree.clone(),
+        _ => panic!("the registry pins the Quint tree"),
+    };
+    let (mut pinned, mut laid) = (tree(&whole), tree(&narrowed));
+    let install = |tree: &mut Object| {
+        let digest = tree.remove("install").expect("the tree's digest");
+        text_of(&digest, "quint.install")
+    };
+    assert!(install(&mut pinned).is_ok());
+    assert_eq!(install(&mut laid), Ok(QUINT_INSTALL.to_owned()));
+    assert_eq!(laid, pinned);
     assert_eq!(narrowed.len(), whole.len());
     let mut gates = whole.get("blocked").cloned();
     if let Some(Value::Object(gates)) = &mut gates {
@@ -5079,25 +5152,17 @@ fn the_declaration_is_the_checkout_s_registry_without_the_added_cases() {
 
 #[test]
 fn a_registry_that_omits_a_runner_case_outside_the_added_cases_is_refused() {
-    use kestrike_tools::judge_quint::{Pinned, declared_cases};
     let (declared, declaration) = (declared(), declaration());
     let added = crate::quint_cases::added();
     let listed = declared.loaded.cases();
-    let kept = admitted(listed, &added);
-    assert_eq!(kept.len() + added.len(), listed.len());
-    let registry = |text: &str| match json::parse_unique(text) {
-        Ok(Value::Object(registry)) => registry,
-        _ => panic!("the registry is a JSON object"),
-    };
-    assert!(declared_cases(&registry(&declaration.registry), &kept, Pinned::Checked).is_ok());
+    assert_eq!(declared.admitted.len() + added.len(), listed.len());
     let first = declaration.names[0].clone();
     let omitting = narrowed(&declaration.registry, std::slice::from_ref(&first));
-    let refusal = match declared_cases(&registry(&omitting), &kept, Pinned::Checked) {
-        Err(refusal) => refusal.to_string(),
-        Ok(_) => panic!("a registry without {first} is held to the runner's cases"),
-    };
     let sentence = format!("the declaration names [] the runner lacks and omits ['{first}']");
-    assert!(refusal.contains(&sentence), "{refusal}");
+    let Err(refused) = declared_under(runner_cases(), &omitting) else {
+        panic!("the replay's declaration admits a registry without {first}");
+    };
+    assert!(refused.contains(&sentence), "{refused}");
 }
 
 #[test]
@@ -5138,6 +5203,28 @@ fn a_narrowed_registry_refuses_a_name_its_cases_lack() {
 }
 
 #[test]
+fn the_recorded_tree_replaces_the_quint_install_and_no_other_byte() {
+    let text = r#"{"node": {"install": "aa"},
+        "quint": {"version": "1", "install": "bb"}, "cases": {"install": {}}}"#;
+    let recorded = text.replace("\"bb\"", &format!("\"{QUINT_INSTALL}\""));
+    assert_ne!(recorded, text);
+    assert_eq!(recorded_tree(text), recorded);
+    assert_eq!(recorded_tree(&recorded), recorded);
+}
+
+#[test]
+#[should_panic(expected = "the registry spells quint.install other than once")]
+fn the_recorded_tree_refuses_a_registry_that_spells_the_quint_install_twice() {
+    recorded_tree(r#"{"node": {"install": "aa"}, "quint": {"install": "aa"}}"#);
+}
+
+#[test]
+#[should_panic(expected = "quint holds no install")]
+fn the_recorded_tree_refuses_a_registry_whose_quint_holds_no_install() {
+    recorded_tree(r#"{"node": {"install": "aa"}, "quint": {"version": "1"}}"#);
+}
+
+#[test]
 fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
     apart(
         stringify!(a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it),
@@ -5159,20 +5246,47 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
                 assert_eq!(given.status, Some(status), "{given:?}");
                 assert_eq!(given.other, Vec::<String>::new(), "{given:?}");
                 assert!(given.stderr.contains(reason), "{reason}: {given:?}");
+                given
+            };
+            let uncredited = |given: Given| {
+                let files: Vec<&str> = given.written.keys().map(String::as_str).collect();
+                assert_eq!(files, ["evidence/receipt.json", "evidence/report.json"]);
+                let read = |file: &str| match json::parse_unique(&given.written[file]) {
+                    Ok(Value::Object(held)) => held,
+                    other => panic!("{file} is no JSON object: {other:?}"),
+                };
+                let (report, receipt) =
+                    (read("evidence/report.json"), read("evidence/receipt.json"));
+                assert_eq!(report.get("credited"), Some(&Value::Bool(false)));
+                let Some(Value::Object(selection)) = receipt.get("selection") else {
+                    panic!("the receipt holds no selection: {receipt:?}");
+                };
+                assert_eq!(selection.get("credited"), Some(&Value::Bool(false)));
+                let none = Value::Integer(Integer::from(0u64));
+                assert_eq!(receipt.get("executions"), Some(&none));
+                assert_eq!(receipt.get("executed"), Some(&Value::Array(Vec::new())));
+                for text in given.written.values() {
+                    assert!(!text.contains("\"credited\": true"), "{text}");
+                }
             };
             let fewer = Laid::new(&declared.registry, &declared.names[1..]);
             let lacks = format!("the declaration names ['{first}'] the runner lacks and omits []");
-            ended(&fewer, 2, &lacks);
+            uncredited(ended(&fewer, 2, &lacks));
             let text = narrowed(&declared.registry, &[first.to_owned()]);
             let narrower = Laid::new(&text, &declared.names);
             let omits = format!("the declaration names [] the runner lacks and omits ['{first}']");
-            ended(&narrower, 2, &omits);
+            uncredited(ended(&narrower, 2, &omits));
             let both = Laid::new(&text, &declared.names[1..]);
             let adds = format!("the results miss [], add ['{first}'] or repeat a case");
-            ended(&both, 2, &adds);
+            uncredited(ended(&both, 2, &adds));
             let unlisted = Laid::new(&declared.registry, &declared.names);
             fs::remove_file(unlisted.path().join("roster")).expect("the roster is removed");
-            ended(&unlisted, 101, "the laid roster reads");
+            let unstarted = ended(&unlisted, 101, "the laid roster reads");
+            assert_eq!(
+                unstarted.written,
+                BTreeMap::new(),
+                "a start with no roster writes"
+            );
             let mut added = crate::quint_cases::added();
             if added.is_empty() {
                 return;
@@ -5180,12 +5294,13 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
             added.sort_unstable();
             let missing: Vec<String> = added.iter().map(|name| format!("'{name}'")).collect();
             let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
+            let whole = recorded_tree(&whole);
             let unnarrowed = Laid::new(&whole, &tests_of(&whole));
             let misses = format!(
                 "the results miss [{}], add [] or repeat a case",
                 missing.join(", ")
             );
-            ended(&unnarrowed, 2, &misses);
+            uncredited(ended(&unnarrowed, 2, &misses));
         },
     );
 }
@@ -5312,7 +5427,7 @@ fn at_declared_length(
         let Some(at) = fixture.cases.iter().position(|made| made.name == f.name) else {
             assert!(
                 floor || born().made(&f.name).is_some(),
-                "the fixture holds {}",
+                "the fixture holds no entry of {}, an admitted case with a trace",
                 f.name
             );
             continue;
@@ -5441,7 +5556,6 @@ fn a_case_outside_the_admitted_cases_moves_no_log_to_its_declared_length() {
 }
 
 #[test]
-#[should_panic(expected = "the fixture holds ")]
 fn an_admitted_case_with_a_trace_and_no_fixture_entry_is_refused() {
     let mut frozen = recorded();
     let admitted = &declared().admitted;
@@ -5449,7 +5563,12 @@ fn an_admitted_case_with_a_trace_and_no_fixture_entry_is_refused() {
     let twin = |(name, ..): &&(String, usize, usize)| !name.starts_with("reach-");
     let (name, _, _) = moved.iter().find(twin).expect("a twin's log moves");
     frozen.fixture.cases.retain(|made| made.name != *name);
-    at_declared_length(&frozen, admitted);
+    let moving = std::panic::AssertUnwindSafe(|| at_declared_length(&frozen, admitted));
+    let Err(refused) = std::panic::catch_unwind(moving) else {
+        panic!("a fixture without {name} moves to the declared lengths");
+    };
+    let sentence = format!("the fixture holds no entry of {name}, an admitted case with a trace");
+    assert_eq!(refused.downcast_ref::<String>(), Some(&sentence));
 }
 
 #[test]

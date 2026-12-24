@@ -112,6 +112,54 @@ pub(crate) fn seed_shard(store: &Shared, shard: ShardRecord) {
     assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
 }
 
+pub(crate) fn ending_at(record: ShardRecord, end: u64) -> ShardRecord {
+    let session = crate::net::ownership::session_of(record.generation.get() as u32, 2);
+    let named = NamedCheckpoint {
+        slot: 0,
+        session,
+        capture: 1,
+        units: 1,
+    };
+    let cut = match record.attempts {
+        0 => end,
+        _ => crate::storage::LSN_LIMIT - 7,
+    };
+    let suffix = Suffix {
+        session,
+        start: cut,
+        certified: cut,
+        end,
+    };
+    let chain = &[suffix][..usize::from(record.attempts != 0)];
+    ShardRecord {
+        checkpoint: Some(named),
+        cut,
+        ancestry: Ancestry::new(chain).unwrap(),
+        ..record
+    }
+}
+
+pub(crate) fn plant_chain(store: &Shared, record: &ShardRecord) {
+    let bytes = record.encode();
+    assert_eq!(
+        ShardRecord::decode(&bytes),
+        Ok(*record),
+        "premise: the planted bytes decode"
+    );
+    let key = Key::Shard(record.shard);
+    let mut raw = store.clone();
+    let held = raw.read(&key).expect("premise: the store answers");
+    let expect = held.expect("premise: a stored shard record").version;
+    let planted = raw.write(
+        &key,
+        &Write::Exact {
+            expect,
+            value: bytes,
+        },
+    );
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+}
+
 pub(crate) fn record_under(session: &crate::storage::Session) -> ShardRecord {
     ShardRecord {
         generation: session.generation(),
@@ -812,6 +860,58 @@ fn flip_clears_named_checkpoint() {
         (flipped.shard(), flipped.generation()),
         (shard(), after.generation)
     );
+}
+
+#[test]
+fn a_write_over_a_stored_wide_record_refuses_before_any_request_and_a_flip_stores_format_2() {
+    let key = Key::Shard(shard());
+    let store = seeded();
+    attempt(&mut client(&store), OWNER).unwrap();
+    let past = ending_at(stored(&store).1, crate::storage::LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let version = || {
+        let value = store.0.borrow().current(&key).unwrap().value.clone();
+        u16::from_be_bytes([value[4], value[5]])
+    };
+    assert_eq!(version(), 5, "premise: the stored record is in format 5");
+    let mut writer = client(&store);
+    let read = writer.read::<ShardRecord>(key).unwrap();
+    assert_eq!(*read.value(), past);
+    let asked = store.0.borrow().asked();
+    let unwritten = Err(StoreError::Codec(CodecError::Field));
+    let target = crate::failover::retire::Target::of(read.value());
+    let standby = Host::new(13).unwrap();
+    assert_eq!(writer.bump(&read).map(drop), unwritten, "the bump");
+    assert_eq!(
+        writer.replace(&read, *read.value()).map(drop),
+        unwritten,
+        "a replace that keeps every field"
+    );
+    assert_eq!(
+        writer.designate(&read, target, standby).map(drop),
+        unwritten,
+        "the designation"
+    );
+    assert_eq!(
+        (store.0.borrow().asked(), version()),
+        (asked, 5),
+        "no request reached the store"
+    );
+    let empty = Shared::new();
+    let created = client(&empty).create_shard(past).map(drop);
+    assert_eq!(
+        (created, empty.0.borrow().asked()),
+        (unwritten, 0),
+        "a create of the wide record sends no request"
+    );
+    writer.flip(&read).unwrap();
+    let after = stored(&store).1;
+    assert_eq!(
+        (version(), after.generation.get(), after.cut),
+        (2, 4, 0),
+        "the flip's record holds no cut and no suffix, and is stored in format 2"
+    );
+    assert_eq!(after.ancestry, Ancestry::default());
 }
 
 /// A client that creates a shard record naming a checkpoint adopts that checkpoint at the record's generation: a
@@ -2929,7 +3029,7 @@ fn immutable_manifest_fields_refuse_before_any_request() {
     for (next, rule) in refused {
         refuses_by_rule(&store, &mut owner, &read, next, rule, Client::replace);
     }
-    let unencodable = ShardRecord {
+    let unstorable = ShardRecord {
         ancestry: Ancestry::new(&[
             suffix(&current, 2, 10, 14, 14),
             suffix(&current, 4, 14, 15, crate::storage::LSN_LIMIT + 2),
@@ -2937,12 +3037,20 @@ fn immutable_manifest_fields_refuse_before_any_request() {
         .unwrap(),
         ..current
     };
+    let asked = store.0.borrow().asked();
     assert_eq!(
-        owner.replace(&read, unencodable).map(drop),
+        owner.replace(&read, unstorable).map(drop),
         Err(StoreError::Codec(CodecError::Field)),
-        "an end past LSN_LIMIT + 1 encodes bytes that refuse"
+        "the client refuses a successor whose suffix ends past LSN_LIMIT + 1"
     );
-    assert_eq!(store.0.borrow().commit_count(&key), commits);
+    assert_eq!(
+        (
+            store.0.borrow().asked(),
+            store.0.borrow().commit_count(&key)
+        ),
+        (asked, commits),
+        "no request reached the store"
+    );
     attempt(&mut owner, OWNER).unwrap();
     let bumped = owner.read::<ShardRecord>(key).unwrap();
     let commits = store.0.borrow().commit_count(&key);
@@ -3438,6 +3546,84 @@ fn a_failed_log_write_fails_every_result_of_a_raised_key_in_the_batch() {
     assert_eq!(log.held(), held);
     log.fail.set(false);
     withdrawn(&mut owner);
+}
+
+/// [`Client::read_until`] ends its reads at the result its caller refuses. The caller refuses the third of four
+/// pages: the fourth receives no request, the results of the three keys read return, and one log write records the
+/// marks the second and third reads raised, the first page's mark being held from an earlier read (the first row).
+/// Where that one log write fails, each result of a raised key answers the log's error, the refused one among them,
+/// the held page's result returns its value, the log keeps what it held and the client is withdrawn (the second
+/// row). A read that returns no value is shown to the caller as any result is: the caller refuses it, the two keys
+/// behind it receive no request, the error returns in its place, and with no mark raised no log write is made (the
+/// third row).
+#[test]
+fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_log_write() {
+    let log_error = Err(StoreError::Log);
+    let unavailable = Err(StoreError::Unavailable);
+    for (row, fails, faulted, answered, writes) in [
+        ("the log records", false, false, &[Ok(()); 3][..], 1),
+        (
+            "the log fails",
+            true,
+            false,
+            &[Ok(()), log_error, log_error],
+            1,
+        ),
+        (
+            "an error is refused",
+            false,
+            true,
+            &[Ok(()), unavailable],
+            0,
+        ),
+    ] {
+        let store = Shared::new();
+        let keys = paged(&store, 4);
+        let log = Counted::default();
+        let mut owner = Client::open(store.clone(), log.clone()).unwrap();
+        owner.read::<CoveragePage>(keys[0]).unwrap();
+        let (opened, held) = (log.writes.get(), log.log.held());
+        let asked = |key: &Key| store.0.borrow().requests(key);
+        let unread: Vec<u64> = keys.iter().map(asked).collect();
+        if faulted {
+            store.schedule(Arm::Pass);
+            store.schedule(Arm::Unavailable);
+        }
+        log.log.fail.set(fails);
+        let mut shown = 0;
+        let results = owner.read_until::<CoveragePage>(&keys, |read| {
+            shown += 1;
+            read.is_err() || shown == 3
+        });
+        log.log.fail.set(false);
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.as_ref().map(|_| ()).map_err(|&error| error))
+                .collect::<Vec<_>>(),
+            answered,
+            "{row}: the results of the keys read"
+        );
+        assert_eq!(
+            shown,
+            answered.len(),
+            "{row}: the results shown to the caller"
+        );
+        for at in shown..keys.len() {
+            assert_eq!(
+                asked(&keys[at]),
+                unread[at],
+                "{row}: key {at}, behind the refusal, receives no request"
+            );
+        }
+        assert_eq!(log.writes.get(), opened + writes, "{row}: the log writes");
+        if fails {
+            assert_eq!(log.log.held(), held, "{row}: the log keeps what it held");
+            withdrawn(&mut owner);
+        } else {
+            assert_eq!(&log.log.held(), owner.watermark(), "{row}");
+        }
+    }
 }
 
 /// A regression in the middle of a batched write withdraws the client: the earlier write returns with its mark
@@ -4604,6 +4790,48 @@ fn a_batch_read_that_unwinds_after_a_raise_withdraws_the_client() {
             later,
             Err(StoreError::Withdrawn),
             "the log does not hold the mark the unwound batch raised"
+        );
+    }
+}
+
+/// The step as the batch read above (WATERMARK): its first read raised a mark in memory and the caller it shows that
+/// result to unwinds, ahead of the log write, so once the unwind is caught the client is withdrawn and no later call
+/// returns the key's value. The sibling is shown the same results with no unwind: the log holds the raised marks and
+/// the later read returns the value.
+#[test]
+fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
+    for unwinds in [false, true] {
+        let store = Shared::new();
+        let keys = paged(&store, 2);
+        let log = MemLog::default();
+        let mut reader = Client::open(store.clone(), log.clone()).unwrap();
+        let held = log.held();
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let shown = |read: Result<&CoveragePage, StoreError>| {
+                assert!(read.is_ok() && !unwinds, "the caller unwinds");
+                false
+            };
+            reader.read_until(&keys, shown).len()
+        }));
+        let later = reader.read::<CoveragePage>(keys[0]).map(drop);
+        if !unwinds {
+            assert_eq!(step.ok(), Some(2), "the step returned");
+            assert_ne!(log.held(), held, "the log holds the raised marks");
+            assert_eq!(later, Ok(()));
+            assert_eq!(reader.alarm(), super::store::Alarm::Clear);
+            continue;
+        }
+        assert!(step.is_err(), "the caller unwound on the first result");
+        assert_eq!(log.held(), held, "the unwound step recorded nothing");
+        assert_eq!(
+            reader.alarm(),
+            super::store::Alarm::Log,
+            "the unwound step withdraws the client"
+        );
+        assert_eq!(
+            later,
+            Err(StoreError::Withdrawn),
+            "the log does not hold the mark the unwound step raised"
         );
     }
 }

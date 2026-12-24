@@ -38,6 +38,12 @@ use workflow::{
 /// Kilo's review service loads at most this many characters of `REVIEW.md`.
 const KILO_GUIDANCE_LIMIT: usize = 10_000;
 
+/// The limit models a loader that reads the first 32 KiB of `AGENTS.md`.
+const AGENTS_SIZE_LIMIT: usize = 32 * 1024;
+
+/// The limit models a loader that keeps the first 2,000 UTF-16 code units of each line.
+const AGENTS_LINE_LIMIT: usize = 2_000;
+
 const POLICY_POSTING_BANS: [&str; 2] = [
     "Stay read-only.",
     "Return review findings without posting comments or mutating issues.",
@@ -1926,6 +1932,115 @@ fn review_policy_fits_the_kilo_guidance_limit() {
 fn length_counts_utf16_units() {
     assert_eq!(guidance_length("ab"), 2);
     assert_eq!(guidance_length("\u{1F600}"), 2);
+}
+
+/// `agent_rules` returns `AGENTS.md` of the checkout with its line endings as stored.
+///
+/// # Panics
+///
+/// `agent_rules` panics on a read error or invalid UTF-8.
+fn agent_rules() -> String {
+    let path = root().join("AGENTS.md");
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// `rules` returns each list item at the left margin of `text` as its size in bytes and its first
+/// words, the longest first and equal sizes in the text's order. An item is a line that starts with
+/// `- ` and the following lines that start with a space or a tab. Its first words are at most eight
+/// words of its first line behind the marker.
+fn rules(text: &str) -> Vec<(usize, String)> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    let mut open = false;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("- ") {
+            let words: Vec<&str> = line.split_whitespace().skip(1).take(8).collect();
+            found.push((line.len(), words.join(" ")));
+            open = true;
+        } else if let (true, Some((size, _))) =
+            (open && line.starts_with([' ', '\t']), found.last_mut())
+        {
+            // An item's lines are lines of `text`, so the sum stays at or below `text.len()`.
+            *size += line.len();
+        } else {
+            open = false;
+        }
+    }
+    found.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    found
+}
+
+/// `oversize` returns `None` when `text.len() <= limit` and a report otherwise. The report gives the
+/// size, the bytes over `limit`, up to five items of [`rules`] in descending size, each with its size
+/// and first words, and the guide that states how a change makes room.
+fn oversize(text: &str, limit: usize) -> Option<String> {
+    let over = text.len().checked_sub(limit).filter(|&over| over > 0)?;
+    let longest: Vec<String> = rules(text)
+        .iter()
+        .take(5)
+        .map(|(size, words)| format!("  {size} bytes: {words}"))
+        .collect();
+    Some(format!(
+        "AGENTS.md holds {} bytes, {over} over the {limit} bytes a loader reads. Its longest rules:\n{}\n\
+         docs/agents/writing.md states under \"Agent instructions\" how a change makes room.",
+        text.len(),
+        longest.join("\n")
+    ))
+}
+
+/// `long_lines` returns the number and length of each line of `text` longer than `limit` UTF-16 code
+/// units. Line feeds separate lines, and `long_lines` also measures the final unterminated line.
+/// `long_lines` strips one trailing carriage return, if present, before calling [`guidance_length`].
+fn long_lines(text: &str, limit: usize) -> Vec<(usize, usize)> {
+    text.split('\n')
+        .map(|line| guidance_length(line.strip_suffix('\r').unwrap_or(line)))
+        .zip(1..)
+        .filter(|(length, _)| *length > limit)
+        .map(|(length, number)| (number, length))
+        .collect()
+}
+
+/// The loader reads the first 32 KiB of `AGENTS.md`.
+#[test]
+fn the_agent_rules_fit_the_32_kib_a_loader_reads() {
+    let planted =
+        "# T\n\n- a\n- bb\n- ccc two\n  caf\u{e9}\n\tfour\n- dddd\n- eeeee\n- ffffff\n\ntail\n";
+    assert_eq!(planted.len(), 68);
+    assert_eq!(planted.chars().count(), 67);
+    assert_eq!(oversize(planted, 68), None);
+    assert_eq!(
+        oversize(planted, 67).as_deref(),
+        Some(
+            "AGENTS.md holds 68 bytes, 1 over the 67 bytes a loader reads. Its longest rules:\n  \
+             24 bytes: ccc two\n  9 bytes: ffffff\n  8 bytes: eeeee\n  7 bytes: dddd\n  5 bytes: bb\n\
+             docs/agents/writing.md states under \"Agent instructions\" how a change makes room."
+        )
+    );
+    if let Some(report) = oversize(&agent_rules(), AGENTS_SIZE_LIMIT) {
+        panic!("{report}");
+    }
+}
+
+/// The loader keeps the first 2,000 UTF-16 code units of each line of `AGENTS.md`.
+#[test]
+fn each_line_of_the_agent_rules_fits_the_2000_characters_a_loader_keeps() {
+    let at_bound = "\u{e9}".repeat(AGENTS_LINE_LIMIT);
+    assert_eq!(at_bound.len(), 2 * AGENTS_LINE_LIMIT);
+    let kept = format!("first\n{at_bound}\r\n{at_bound}\n{at_bound}");
+    assert_eq!(long_lines(&kept, AGENTS_LINE_LIMIT), []);
+    let cut = format!(
+        "first\n{at_bound}x\n{at_bound}\n\u{1F600}{}",
+        &at_bound[2..]
+    );
+    assert_eq!(
+        long_lines(&cut, AGENTS_LINE_LIMIT),
+        [(2, AGENTS_LINE_LIMIT + 1), (4, AGENTS_LINE_LIMIT + 1)]
+    );
+    let long = long_lines(&agent_rules(), AGENTS_LINE_LIMIT);
+    assert!(
+        long.is_empty(),
+        "AGENTS.md holds lines of more than {AGENTS_LINE_LIMIT} characters, counted as UTF-16 code \
+         units, each as (line, length): {long:?}. Break each at the end of a sentence."
+    );
 }
 
 #[test]

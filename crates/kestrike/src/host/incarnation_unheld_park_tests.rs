@@ -93,7 +93,7 @@ fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
 }
 
 /// `unheld_parked` defines the expected status independently of the builder under test.
-fn unheld_parked(holder: &Holder, run: Run) -> Status {
+pub(super) fn unheld_parked(holder: &Holder, run: Run) -> Status {
     let shard = inputs().shard();
     let recovery = Part {
         kind: Some(RecoveryKind::Restart),
