@@ -1731,6 +1731,22 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
             Refusal::Options(name.to_owned()),
             "{name}: a desc of another text"
         );
+        let mut longer = OUTPUT.to_owned();
+        longer.replace_range(desc.end..desc.end, "0");
+        assert_eq!(
+            refused(&longer),
+            Refusal::Options(name.to_owned()),
+            "{name}: a desc that begins with the description"
+        );
+        let mut cased = OUTPUT.to_owned();
+        let upper = OUTPUT[desc.clone()].to_ascii_uppercase();
+        assert_ne!(upper, OUTPUT[desc.clone()]);
+        cased.replace_range(desc.clone(), &upper);
+        assert_eq!(
+            refused(&cased),
+            Refusal::Options(name.to_owned()),
+            "{name}: a desc in capital letters"
+        );
         let opening = ",\n      \"desc\" : \"";
         let mut bare = OUTPUT.to_owned();
         bare.replace_range(desc.start - opening.len()..desc.end + 1, "");
