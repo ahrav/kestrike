@@ -324,7 +324,8 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
 }
 
 /// The vetting step passes a volume record that holds the plan's layout and refuses one of another layout
-/// with both layouts, the recorded one first. It takes no store client, so no case counts its reads.
+/// with both layouts, the recorded one first: a layout of another prefix, and one of the same prefix and slot
+/// width whose entry cap differs. It takes no store client, so no case counts its reads.
 #[test]
 fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
     let plan = planned(&configured()).unwrap();
@@ -345,4 +346,34 @@ fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
         Layout { units: 721, slots: 3, slot_units: 151, entries: 6144 } against \
         Layout { units: 720, slots: 3, slot_units: 151, entries: 6144 }";
     assert_eq!(plan.vet(&other), Err(words.to_owned()));
+
+    // A plan of 1,023 keys lays out the same prefix and the same slot width as the plan of 1,024: 6,138 entries
+    // take 150 units of 41 entries and the slot's first, as 6,144 do. Its entry cap differs, so each of the two
+    // plans refuses the other's layout, and the step compares the whole layout and not the prefix alone.
+    let fewer = Config {
+        keys_max: 1023,
+        ..configured()
+    };
+    let fewer = planned(&fewer).unwrap();
+    let (wide, narrow) = (plan.layout(), fewer.layout());
+    assert_eq!(
+        (narrow.units, narrow.slot_units, narrow.entries),
+        (720, 151, 6138)
+    );
+    assert_eq!(
+        (wide.units, wide.slot_units, wide.entries),
+        (720, 151, 6144)
+    );
+    let recorded = |layout| VolumeRecord {
+        layout,
+        ..volume_record()
+    };
+    let words = "the volume record holds another layout than the plan's: \
+        Layout { units: 720, slots: 3, slot_units: 151, entries: 6138 } against \
+        Layout { units: 720, slots: 3, slot_units: 151, entries: 6144 }";
+    assert_eq!(plan.vet(&recorded(narrow)), Err(words.to_owned()));
+    let words = "the volume record holds another layout than the plan's: \
+        Layout { units: 720, slots: 3, slot_units: 151, entries: 6144 } against \
+        Layout { units: 720, slots: 3, slot_units: 151, entries: 6138 }";
+    assert_eq!(fewer.vet(&recorded(wide)), Err(words.to_owned()));
 }
