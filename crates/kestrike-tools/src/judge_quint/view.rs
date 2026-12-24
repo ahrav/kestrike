@@ -13,6 +13,7 @@ use crate::text::Text;
 
 pub(super) struct NativeView {
     source: PathBuf,
+    model: PathBuf,
     loaded: Result<LoadedCases<'static>, Refusal>,
     session: SessionModel,
     constants: Value,
@@ -39,6 +40,7 @@ impl NativeView {
         let constants = Value::Object(object(session::CONSTANTS.iter().copied()));
         Ok(Self {
             source,
+            model: path,
             loaded,
             session,
             constants,
@@ -57,6 +59,22 @@ impl NativeView {
 
     pub(super) fn runner_constants(&self) -> &Value {
         &self.constants
+    }
+
+    fn held(&self, what: &str, names: &[String]) -> Result<Vec<String>, Error> {
+        let refused = |_| {
+            let path = self.model.display();
+            Error::Value(format!("{path}: out of memory for the model's {what}"))
+        };
+        let mut held = Vec::new();
+        held.try_reserve_exact(names.len()).map_err(refused)?;
+        for name in names {
+            let mut copy = String::new();
+            copy.try_reserve_exact(name.len()).map_err(refused)?;
+            copy.push_str(name);
+            held.push(copy);
+        }
+        Ok(held)
     }
 }
 
@@ -120,15 +138,15 @@ impl RunnerView for NativeView {
         REPLAY_TRACES
     }
 
-    fn replay_actions(&self) -> Vec<String> {
-        self.session.actions().to_vec()
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
+        self.held("actions", self.session.actions())
     }
 
     fn samples(&self) -> String {
         session_argv::SAMPLES.into()
     }
 
-    fn witnesses(&self) -> Vec<String> {
-        self.session.witnesses().to_vec()
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
+        self.held("witnesses", self.session.witnesses())
     }
 }

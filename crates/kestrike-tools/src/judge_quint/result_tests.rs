@@ -358,7 +358,7 @@ impl RunnerView for Recorded<'_> {
         panic!("{}: replay_traces is called", self.label)
     }
 
-    fn replay_actions(&self) -> Vec<String> {
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
         panic!("{}: replay_actions is called", self.label)
     }
 
@@ -366,7 +366,7 @@ impl RunnerView for Recorded<'_> {
         panic!("{}: samples is called", self.label)
     }
 
-    fn witnesses(&self) -> Vec<String> {
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
         panic!("{}: witnesses is called", self.label)
     }
 }
@@ -703,7 +703,7 @@ impl RunnerView for Bare {
         panic!("replay_traces is called")
     }
 
-    fn replay_actions(&self) -> Vec<String> {
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
         panic!("replay_actions is called")
     }
 
@@ -711,7 +711,7 @@ impl RunnerView for Bare {
         panic!("samples is called")
     }
 
-    fn witnesses(&self) -> Vec<String> {
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
         panic!("witnesses is called")
     }
 }
@@ -931,16 +931,16 @@ impl RunnerView for Kind<'_> {
         traces.parse().expect("a count of traces")
     }
 
-    fn replay_actions(&self) -> Vec<String> {
-        strings(self.runner("REPLAY_ACTIONS"))
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
+        Ok(strings(self.runner("REPLAY_ACTIONS")))
     }
 
     fn samples(&self) -> String {
         string(self.runner("SAMPLES")).to_owned()
     }
 
-    fn witnesses(&self) -> Vec<String> {
-        strings(self.runner("WITNESSES"))
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
+        Ok(strings(self.runner("WITNESSES")))
     }
 }
 

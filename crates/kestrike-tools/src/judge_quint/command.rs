@@ -491,16 +491,16 @@ impl RunnerView for Unloaded<'_> {
         0
     }
 
-    fn replay_actions(&self) -> Vec<String> {
-        Vec::new()
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
     }
 
     fn samples(&self) -> String {
         String::new()
     }
 
-    fn witnesses(&self) -> Vec<String> {
-        Vec::new()
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
     }
 }
 

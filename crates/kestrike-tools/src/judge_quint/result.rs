@@ -57,13 +57,13 @@ pub trait RunnerView {
     fn replay_traces(&self) -> u64;
 
     /// Returns the actions every Connect replay reaches.
-    fn replay_actions(&self) -> Vec<String>;
+    fn replay_actions(&self) -> Result<Vec<String>, Error>;
 
     /// Returns the number of traces a simulation samples, in the runner's decimal text.
     fn samples(&self) -> String;
 
     /// Returns the witnesses a simulation reports.
-    fn witnesses(&self) -> Vec<String>;
+    fn witnesses(&self) -> Result<Vec<String>, Error>;
 }
 
 /// On success, [`common_checks`] returns the log's facts, the recorded `seconds` and the lowercase
@@ -431,7 +431,7 @@ fn connect_replay(
         if below || equal(actions, &count) {
             return Ok(true);
         }
-        for action in view.replay_actions() {
+        for action in view.replay_actions()? {
             if equal(lookup(per_action, &action)?.unwrap_or(&zero), &zero) {
                 return Ok(true);
             }
@@ -468,7 +468,7 @@ fn simulation(
         .map_err(Error::Value)?;
     let names = || -> Result<bool, Error> {
         let found = listed(witnessed, "witnessed")?;
-        let mut declared = view.witnesses();
+        let mut declared = view.witnesses()?;
         declared.sort_unstable();
         let texts: Option<Vec<&Text>> = found
             .iter()
