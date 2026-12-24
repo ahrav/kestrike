@@ -16507,7 +16507,7 @@ fn a_sweep_get_cut_behind_its_whole_bytes_is_unserved_and_a_stale_hit_of_a_cover
             }
             let events = fleet.cells[AT].world.events.len();
             let (hits, unserved) = (fleet.log.stale_hits, fleet.cells[AT].unserved.len());
-            fleet.cut_sweeps = vec![(n, CUT_WAIT_US)];
+            fleet.sweep_waits = vec![(n, CUT_WAIT_US)];
             fleet.recovered(live, AT, tenure, 0, (false, false))?;
             let whole = content(n, first(n));
             let cuts = fleet.cells[AT].world.events[events..].iter();
@@ -16531,44 +16531,114 @@ fn a_sweep_get_cut_behind_its_whole_bytes_is_unserved_and_a_stale_hit_of_a_cover
 }
 
 #[test]
-fn a_sweep_before_a_volume_loss_sends_an_unanswered_get_again_and_stalls_past_its_bound() {
+fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls_past_its_bound() {
     use super::super::{Answer, Event};
     use super::volumes::Device;
+    use crate::net::fetch::Decider;
     const AT: usize = 1;
+    const LOST: &str = "unanswered";
+    const HIT: &str = "hit";
+    const CUT: &str = "cut";
+    const SENT_US: u64 = ROUND_US;
+    const CUT_US: u64 = 3 * ROUND_US;
     let config = Config::lost_alone(10);
-    let n = 6;
-    for (unanswered, stalls) in [(1, false), (3, false), (4, true)] {
-        let mut met = false;
+    let (filled_at_boot, beside) = (9, 10);
+    type Arm = (
+        &'static [(u8, u64)],
+        Option<u8>,
+        [&'static [&'static str]; 2],
+        bool,
+    );
+    let arms: [Arm; 7] = [
+        (&[], None, [&[HIT], &[HIT]], false),
+        (&[], Some(9), [&[], &[HIT]], true),
+        (&[(9, SENT_US)], None, [&[LOST, HIT], &[HIT]], false),
+        (&[(9, CUT_US)], None, [&[CUT], &[HIT]], false),
+        (
+            &[(9, 0); 3],
+            None,
+            [&[LOST, LOST, LOST, HIT], &[HIT]],
+            false,
+        ),
+        (&[(9, 0); 4], None, [&[LOST; 4], &[HIT]], true),
+        (
+            &[(9, 0), (10, 0), (9, 0), (10, 0)],
+            None,
+            [&[LOST, LOST, HIT], &[LOST, LOST]],
+            true,
+        ),
+    ];
+    for (waits, refused, rows, stalls) in arms {
+        let arm = format!("{waits:?}, refused {refused:?}");
         let ran = settled_fleet(&config, |fleet, live, slots| {
-            let events = fleet.cells[AT].world.events.len();
-            fleet.cut_sweeps = vec![(n, 0); unanswered];
-            let failed = fleet.fail_volume(live, slots, AT, Device::Lost);
-            let world = &fleet.cells[AT].world;
-            let rows = &world.events[events..];
-            let of_n = |event: &Event| match event {
-                Event::Read { n: of, answer, .. } if *of == n => {
-                    Some(matches!(answer, Answer::Hit(..)))
-                }
-                _ => None,
+            let serving = live[AT].as_mut().expect("the boot tenure");
+            let tenure = serving.tenure;
+            let world = &mut fleet.cells[AT].world;
+            let published = filled(world, serving, beside, &mut actors::duties_alone);
+            let listed = |n: u8| world.objects.iter().any(|of| of.n == n);
+            assert!(published && listed(filled_at_boot) && listed(beside));
+            let read = |n: u8| {
+                world
+                    .events
+                    .iter()
+                    .any(|of| of.answered() == Some((tenure, n)))
             };
-            let asked: Vec<bool> = rows.iter().filter_map(of_n).collect();
-            let mut expected = vec![false; unanswered];
-            expected.extend((!stalls).then_some(true));
-            assert_eq!(asked, expected, "the rows of the object's GETs");
-            let lost = rows.iter().any(|event| matches!(event, Event::VolumeLost));
-            assert_eq!(lost, !stalls);
+            assert!(
+                read(6) && !read(filled_at_boot) && !read(beside),
+                "premise: the tenure read a seeded object and neither published one"
+            );
+            let frames = serving.owner.report().get_frames;
+            fleet.sweep_waits = vec![(filled_at_boot, SENT_US)];
+            fleet.send(live, AT, filled_at_boot, Purpose::Sweep);
+            fleet.drain(live)?;
+            let serving = live[AT].as_ref().expect("the boot tenure");
+            let ended = matches!(
+                fleet.cells[AT].world.events.last(),
+                Some(Event::Read {
+                    answer: Answer::Unanswered(Decider::Wait),
+                    ..
+                })
+            );
+            assert_eq!(
+                (serving.owner.report().get_frames, ended),
+                (frames + 1, true),
+                "premise: the owner took a GET of that wait, whose client admitted no reply"
+            );
+            let events = fleet.cells[AT].world.events.len();
+            fleet.sweep_waits = waits.to_vec();
+            fleet.refuse_sweep = refused;
+            let failed = fleet.fail_volume(live, slots, AT, Device::Lost);
+            fleet.refuse_sweep = None;
+            let world = &fleet.cells[AT].world;
+            let joined = &world.events[events..];
+            let of = |n: u8| -> Vec<&str> {
+                let answers = joined.iter().filter_map(|event| match event {
+                    Event::Read { n: of, answer, .. } if *of == n => Some(answer),
+                    _ => None,
+                });
+                let kinds = answers.map(|answer| match answer {
+                    Answer::Hit(..) => HIT,
+                    Answer::Cut(..) => CUT,
+                    Answer::Unanswered(Decider::Wait) => LOST,
+                    _ => "another answer",
+                });
+                kinds.collect()
+            };
+            assert_eq!([of(filled_at_boot), of(beside)], rows, "{arm}");
+            let dropped = joined
+                .iter()
+                .any(|event| matches!(event, Event::VolumeLost));
+            assert_eq!(dropped, !stalls, "{arm}");
             match (stalls, failed) {
                 (false, Ok(())) => world.damage_outside_reads(),
                 (true, Err(Stopped::Stalled(stall))) => {
                     assert_eq!(stall.waited, "an answered GET ahead of the volume's loss");
                 }
-                (_, failed) => panic!("{unanswered} unanswered: {failed:?}"),
+                (_, failed) => panic!("{arm}: {failed:?}"),
             }
-            met = true;
             Ok(())
         });
-        ran.expect("a run inside the limits");
-        assert!(met, "{unanswered} unanswered: the sweep ended");
+        ran.unwrap_or_else(|stopped| panic!("{arm}: {stopped:?}"));
     }
 }
 

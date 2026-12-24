@@ -2265,7 +2265,7 @@ pub(crate) struct Recording {
     pub(crate) tape: Vec<u8>,
 }
 
-/// A wait that spent its turn budget with its condition still false.
+/// A wait or a pre-loss sweep that spent its budget with its condition still false.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stall {
     pub(crate) identity: String,
@@ -4085,7 +4085,7 @@ struct Fleet<'c> {
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
-    cut_sweeps: Vec<(u8, u64)>,
+    sweep_waits: Vec<(u8, u64)>,
     /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
     clock_clear: Option<usize>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
@@ -4375,7 +4375,7 @@ impl<'c> Fleet<'c> {
             drops: Vec::new(),
             attempts: Vec::new(),
             refuse_sweep: None,
-            cut_sweeps: Vec::new(),
+            sweep_waits: Vec::new(),
             clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
@@ -5263,9 +5263,9 @@ impl<'c> Fleet<'c> {
         if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
             return self.settle(at, (purpose, self.watching), Got::default());
         }
-        let cut = (self.cut_sweeps.iter())
+        let next = (self.sweep_waits.iter())
             .position(|&(of, _)| of == n && matches!(purpose, Purpose::Sweep));
-        let wait_us = cut.map_or(30_000_000, |cut| self.cut_sweeps.remove(cut).1);
+        let wait_us = next.map_or(30_000_000, |next| self.sweep_waits.remove(next).1);
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
         let now = serving.turn * ROUND_US;

@@ -36,7 +36,7 @@ use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, V
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
-use super::super::{Answer, Event};
+use super::super::Event;
 use super::hosts::Up;
 use super::reconcile::{Aim, Ending};
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
@@ -461,30 +461,10 @@ impl Fleet<'_> {
         device: Device,
     ) -> Result<(), Stopped> {
         self.drain(live)?;
-        if device == Device::Lost && live[at].is_some() {
+        if device == Device::Lost {
             // The history's grouped judgement needs a tenure that read before a damage row to have read every object,
             // those published during the sweep's own turns included.
-            let mut read = std::collections::BTreeSet::new();
-            let mut resends = SWEEP_RESENDS;
-            while let Some(n) = (self.cells[at].world.objects.iter())
-                .map(|o| o.n)
-                .find(|n| !read.contains(n))
-            {
-                let events = self.cells[at].world.events.len();
-                self.send(live, at, n, super::Purpose::Sweep);
-                self.drain(live)?;
-                let joined = &self.cells[at].world.events[events..];
-                let unanswered = |event: &Event| matches!(event, Event::Read { n: of, answer: Answer::Unanswered(_), .. } if *of == n);
-                if !joined.iter().any(unanswered) {
-                    read.insert(n);
-                } else if resends == 0 {
-                    return Err(
-                        self.stalled(Some(at), "an answered GET ahead of the volume's loss")
-                    );
-                } else {
-                    resends -= 1;
-                }
-            }
+            self.sweep_before_loss(live, at)?;
         }
         if let Some(serving) = live[at].take() {
             let counted = !self.rising_at(at);
@@ -565,6 +545,37 @@ impl Fleet<'_> {
             }
         }
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)
+    }
+
+    fn sweep_before_loss(&mut self, live: &mut Live<'_>, at: usize) -> Result<(), Stopped> {
+        let mut asked = std::collections::BTreeSet::new();
+        let mut resends = SWEEP_RESENDS;
+        let tenure = live[at].as_ref().map(|serving| serving.tenure);
+        while let Some(tenure) = tenure
+            && live[at].as_ref().map(|serving| serving.tenure) == Some(tenure)
+        {
+            let world = &self.cells[at].world;
+            let answered = (world.events.iter()).filter_map(Event::answered);
+            let read: Vec<u8> = (answered.filter(|&(by, _)| by == tenure))
+                .map(|(_, n)| n)
+                .collect();
+            let mut listed = world.objects.iter().map(|object| object.n);
+            let unasked = listed.clone().find(|n| !asked.contains(n));
+            let unread = listed.find(|n| !read.is_empty() && !read.contains(n));
+            let Some(n) = unasked.or(unread) else {
+                break;
+            };
+            if !asked.insert(n) {
+                if resends == 0 {
+                    let waited = "an answered GET ahead of the volume's loss";
+                    return Err(self.stalled(Some(at), waited));
+                }
+                resends -= 1;
+            }
+            self.send(live, at, n, super::Purpose::Sweep);
+            self.drain(live)?;
+        }
+        Ok(())
     }
 
     /// Closes the open stall window of `shard` at the versions its shard record holds now.
