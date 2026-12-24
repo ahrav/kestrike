@@ -241,29 +241,31 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
     assert_eq!(refusal(&crowded), (vec!["client"], words));
 }
 
-/// A registrant bound whose report passes one 2 MiB hugepage is refused by the arena's own constructor with
-/// the key the reservation pool is sized from: a report of 32,767 registrants takes 64 * 32,769 = 2,097,216
-/// bytes, which rounds up to a 4 MiB buffer; one of 32,766 registrants takes 2 MiB to the byte and is planned.
+/// A registrant bound whose report passes the storage driver's largest command is refused in the plan's
+/// words, with the key the reservation pool is sized from and ahead of the arena. A report takes 64 bytes for
+/// each registrant and two rows more: 4,094 registrants take 262,144 bytes, the driver's 256 KiB to the byte,
+/// and are planned with a buffer of that length; 4,095 take 262,208 bytes and are refused.
 #[test]
-fn a_report_the_arena_refuses_is_refused_with_the_registrant_key() {
+fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key() {
     let limits = |registrants| {
         ReservationLimits::new(registrants, RESERVATION_COMMANDS, 100_000, 200_000).unwrap()
     };
     let fits = Config {
-        limits: limits(32_766),
+        limits: limits(4_094),
         ..configured()
     };
-    let plan = planned(&fits).expect("a report of 2 MiB is planned");
+    let plan = planned(&fits).expect("a report of 256 KiB is planned");
     let arena = plan.dataplane().expect("node 0").arena.validate();
     let reports = arena
         .expect("the arena validates")
         .pool(PoolKind::Reservation);
-    assert_eq!(reports.buffer_len, 2_097_152);
+    assert_eq!(reports.buffer_len, 262_144);
     let past = Config {
-        limits: limits(32_767),
+        limits: limits(4_095),
         ..configured()
     };
-    let words = "arena config: MisalignedBufferLen { kind: Reservation, buffer_len: 4194304 }";
+    let words = "the reservation report of 262208 bytes passes the storage driver's largest command of \
+        262144 bytes";
     assert_eq!(refusal(&past), (vec!["registrant_max"], words.to_owned()));
 }
 

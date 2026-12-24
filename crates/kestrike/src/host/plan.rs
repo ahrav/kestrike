@@ -14,13 +14,15 @@
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan's own joining
 //!   arithmetic refuses, the words are the plan's: a value that passes its type, a prefix that leaves the volume
-//!   no payload unit for the allocator's bound, and a warm load's guard above the plan's own limit.
+//!   no payload unit for the allocator's bound, a warm load's guard above the plan's own limit, and a
+//!   reservation report above the storage driver's largest command.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`] and the prefix floor of the records'
-//!   layout. The plan adds the arithmetic that joins them, each step checked, and restates no range. What has no
-//!   body ahead of the attach stays where it is judged: the endpoint's start judges its PUT shares against the
-//!   attached volume's write share, and the attach refuses an empty recovery CPU set, which [`recovery_cpus`]
-//!   never returns.
+//!   layout. The plan adds the arithmetic that joins them, each step checked, and restates no range. The storage
+//!   driver's largest command is a constant with no constructor ahead of the device, and the plan holds the
+//!   reservation report to that constant by its name. What has no body ahead of the attach stays where it is
+//!   judged: the endpoint's start judges its PUT shares against the attached volume's write share, and the
+//!   attach refuses an empty recovery CPU set, which [`recovery_cpus`] never returns.
 //! - VET-COMPARES-LAYOUT: [`Plan::vet`] compares the volume record's layout with the plan's, reads no page and
 //!   writes nothing. A shard's coverage pages are the fence's to judge, with the recovery sequences' own ends
 //!   behind it.
@@ -46,10 +48,9 @@
 //! be the storage configuration's own constructor's, which holds an object to its ceiling and to no extent
 //! count.
 //!
-//! The reservation pool's buffers are held to the arena's hugepage alone, so the plan admits up to 32,766
-//! registrants. The storage driver issues no command above 256 KiB or above the device's grant, and an attach
-//! that reserves refuses a report above that transfer: the report passes 262,144 bytes from 4,095 registrants
-//! on. That ceiling is the driver's and the device's, judged at the attach.
+//! The plan refuses a reservation report above the storage driver's largest command, by the driver's own
+//! constant: such a report can be issued on no device. A device that grants less than that command refuses,
+//! at its attach, a report the plan admits; that ceiling is the device's.
 //!
 //! The plan sets no maintenance watermarks and the owner's caps fund no maintenance work, so nothing services
 //! a fill's record behind its fill. An owner started from these caps takes four PUT BEGINs a tenure, one for
@@ -73,6 +74,7 @@ use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
+use crate::storage::device::MAX_COMMAND;
 
 use crate::storage::{
     AttachShape, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EXTENT_PAYLOAD,
@@ -336,10 +338,11 @@ impl Plan {
     /// # Errors
     ///
     /// In this order, each with the keys it names (KEYS-NAMED): the sizing keys for a layout, a storage
-    /// configuration, an index or an engine charge its constructor refuses; the reservation pool's key for arena
-    /// pools [`BufferConfig::validate`] refuses; the clients' key for an endpoint shape
-    /// [`EndpointConfig::validate`] refuses; and the wire's keys for a port or a client address [`Wire::new`]
-    /// refuses.
+    /// configuration, an index or an engine charge its constructor refuses; the reservation pool's key for a
+    /// report above the storage driver's largest command, in the plan's words, and for arena pools
+    /// [`BufferConfig::validate`] refuses, which no value of that key reaches behind the first; the clients' key
+    /// for an endpoint shape [`EndpointConfig::validate`] refuses; and the wire's keys for a port or a client
+    /// address [`Wire::new`] refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
         let sizing = refused(&SIZING);
         let words = |words: &str| sizing(words.to_owned());
@@ -417,6 +420,15 @@ impl Plan {
             owner: owner(config.endpoint),
         };
         let reservations = refused(&RESERVATIONS);
+        // A report above the driver's largest command can be issued on no device, whatever that device grants,
+        // and the driver's constant needs none, so the plan refuses it here, ahead of the arena.
+        let report = config.limits.report_bytes();
+        if report > MAX_COMMAND {
+            return Err(reservations(format!(
+                "the reservation report of {report} bytes passes the storage driver's largest command of \
+                 {MAX_COMMAND} bytes"
+            )));
+        }
         let arena = (planned
             .arena(node_zero().map_err(&reservations)?)
             .validate())
