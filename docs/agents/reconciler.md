@@ -54,10 +54,12 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   aside by hand only where `watermark` is the file the service last wrote
   and holds every mark the service raised. Where that is not shown, since a
   file another party put at `watermark` can stand there with the
-  conversion's file beside it, the operator keeps both files and leaves the
-  service stopped: the case is a `watermark` the service did not last write,
-  which [RB-store-degraded](../runbooks/failover/RB-store-degraded.md)
-  treats under "A lost watermark file", in the precondition of its step W1.
+  conversion's file beside it, the operator keeps both files, leaves the
+  service stopped and escalates. Step W1 of
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md), under
+  "A lost watermark file", applies only where it is established apart from
+  this entry that the service did not last write `watermark`: that the file
+  was lost or replaced.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
