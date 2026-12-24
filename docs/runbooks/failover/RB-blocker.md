@@ -65,15 +65,19 @@ status), in either case built from the same process's recovery status for this v
   counted for the shard, so the list names every shard that tick counted as blocked, not only the one an entry
   point named. Hold the document's time and the alarm's time as counts of whole seconds since the Unix epoch,
   which read the same in every time zone, and record each count with its time in UTC. `observed_at_us` counts
-  microseconds since that epoch, and `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'`, on that one
-  read of the document, prints the document's `tick`, its whole seconds and its time in UTC, a line each. The
-  alarm's time is the time its alarm record names, the evaluator's receive time for what it fired on, read on
-  the evaluator's receive clock: the reference firing (`Fired` of the reference evaluator in
-  `failover/report/alarm_tests/mod.rs`) holds it as `at_us`, a count of microseconds. What a deployed pager
-  shows for that time, and from which epoch its evaluator counts, is unconfirmed: bring the time the page
-  prints to whole seconds since the Unix epoch first, with the time zone it was printed in, and where the page
-  prints no time or none that can be brought to that count, record that the alarm's time is unread and label
-  nothing. Where the document's whole seconds read above the alarm's, label
+  microseconds since that epoch, and `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a
+  document's `tick`, its whole seconds and its time in UTC, a line each. Take those lines from the one read
+  that gives the list, by giving that read's kept output to the `jq` line, since a second read can meet a
+  later tick's document. The alarm's time is the evaluator's receive time for what the alarm fired on, read
+  on the evaluator's receive clock: the reference firing (`Fired` of the reference evaluator in
+  `failover/report/alarm_tests/mod.rs`) holds it as `at_us`, a count of microseconds. What a deployed pager or
+  ticket shows for that time, and from which epoch its evaluator counts, is unconfirmed. Take a time the page
+  or the ticket prints as the alarm's only where the alarm record names it as the evaluator's receive time,
+  with its unit and epoch or with its date, its second and its offset from UTC, and bring it to whole seconds
+  since the Unix epoch. A time of another event, as a ticket's creation or a page's delivery, a time that
+  names no second, and a time whose epoch or offset is not stated are not the alarm's time: record such a time
+  as it was printed, with what printed it, record that the alarm's time is unread, and label nothing. Where
+  the document's whole seconds read above the alarm's, label
   the list as later: a shard
   can have left the class or joined it since the firing. The two times are read on two clocks, the reconciler
   host's wall clock and the evaluator's receive clock, so the comparison orders the list against the firing in
@@ -213,9 +217,11 @@ status), in either case built from the same process's recovery status for this v
 - **Rollback or roll-forward:** none.
 - **Evidence:** the alarm's series and time where an alarm fired; the list of rows of class `Blocked`, or below
   format 4 of the three states of that class, with its
-  document's `format`, `zone`, `tick` and `observed_at_us`, marked later where that document's whole seconds
-  read above the alarm's, with both counts and their times in UTC and the source the alarm's time was read
-  from, a mark that compares two clocks as the Action states; each row read outside the list with its own
+  document's `format`, `zone`, `tick` and `observed_at_us`, and that document's whole seconds with their time in
+  UTC; where an alarm fired, the alarm's whole seconds with their time in UTC and the source they were read
+  from, or that the alarm's time is unread with each time that was printed and what printed it; the list
+  marked later where the document's whole seconds read above the alarm's, a mark that compares two clocks as
+  the Action states; each row read outside the list with its own
   document's `tick` and `observed_at_us`; for a named shard with no row, the shard, what named it and the
   document's `format`, `zone`, `tick` and `observed_at_us`; for a shard that a step or a section of another guide
   sent on an owner entry, that step or section and the entry as it was read there and, where the Action has the
@@ -2338,17 +2344,19 @@ under another key incarnation or another attachment string names another file, a
 unread. A restart over the owner lock alone derives the name from that record unchecked. The state directory
 also holds the assignment file, verified with the host's key, and the restart does not read it.
 
-The sequences alone remove the file: never remove, rename or edit an `authority-unconfirmed-*` file, and never
-clear a record's checkpoint by hand to pass it. One name under that pattern is no hold and is the exception:
-the staging name `authority-unconfirmed-<digest>.tmp`, spelled exactly so with `<digest>` as 64 lowercase
-hexadecimal digits, at which a write of a hold stages its bytes. Where a line that ends
-`owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`, which
-`kestrike-bind`, `kestrike-soak` and `kestrike-client` each print behind their own name, names such an
-entry, an operator moves it aside as the item on a kept staging entry of
-[RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)'s Deviation states, under that item's reads, its guard
-and its sync, and by no other act; a kept line that ends at its cause and names no step moves nothing and is
-that item's escalation. The hold itself, the name with no `.tmp` behind its digest, stays the sequences'
-alone. A device with no such name needs no act: its next start opens
+The sequences alone remove the hold: never remove, rename or edit the file `authority-unconfirmed-<hex>`
+itself, the name with nothing behind its 64 hexadecimal digits, whatever its type and its bytes, and never
+clear a record's checkpoint by hand to pass it. A staging name of the hold is no hold in a directory that
+matches names byte for byte, as this section requires: `authority-unconfirmed-<digest>.tmp`, at which a write
+of a hold stages its bytes, and each other spelling of that name that a kept line reports. Two procedures of
+RB-bind-volume move such an entry, and nothing else does. The first is the item on a kept staging entry of
+[RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)'s Deviation, for an entry that a line
+`owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3` names, which
+`kestrike-bind` and `kestrike-soak` each print behind their own name. The second is the move of
+RB-bind-volume's Entry conditions ahead of an upgraded binary's first owner lock, which waits for no kept
+line. Each runs under its own guard, reads and sync and keeps its own exceptions, among them that a symbolic
+link under the name is not moved and is escalated. A kept line that ends at its cause and names no step
+authorizes no move and is that item's escalation. A device with no such name needs no act: its next start opens
 cold where the record names nothing and warm on a name a served tenure published. A `named` park that
 recurs on every restart of one attachment while the file stands is a held name, and nothing on this tree ends
 it: escalate to `{escalation_owner}` with the entry, the shard record, the volume record's layout and a
