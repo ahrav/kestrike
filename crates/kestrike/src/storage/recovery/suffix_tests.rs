@@ -202,6 +202,27 @@ fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_lea
     assert_eq!(log.append(0, &widest()), Ok(position(4, 0)));
 }
 
+#[test]
+fn the_last_block_of_the_latest_record_is_the_block_its_append_returned_also_where_it_sealed_that_block()
+ {
+    let (mut within, mut sealing, mut spanning) = (0, 0, 0);
+    for extents in 1..=600 {
+        let mut log = open(0, 5, 20);
+        let at = log.append(0, &Record::Insert(wide(0, 0, extents)));
+        let at = at.expect("the record is admitted");
+        assert_eq!(position(log.last_block(), 0), at, "{extents} extents");
+        match (log.head(), log.queued().1) {
+            (0, _) => within += 1,
+            (1, 0) => sealing += 1,
+            _ => spanning += 1,
+        }
+    }
+    assert!(
+        within > 0 && sealing > 0 && spanning > 0,
+        "{within} records leave their block open, {sealing} seal it and {spanning} span blocks"
+    );
+}
+
 /// A required log stays required through a refused open and a close, and a close keeps the flush interval, so a
 /// drained block's retry keeps its pace.
 #[test]
