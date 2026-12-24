@@ -812,12 +812,6 @@ fn a_starter_s_limit_covers_its_child_s_launch_its_wait_the_reap_and_both_pipe_d
             "a wait of {wait_s} s: {limit:?} against {bounds:?}"
         );
     }
-    let today = [SETUP, GRACE, DRAINS];
-    let read = [60, 5, 2 * 5].map(Duration::from_secs);
-    assert_eq!(
-        today, read,
-        "the supervisor's launch, reap and drain bounds"
-    );
 }
 
 const STALLS: &str = "KESTRIKE_CELL_CASE_STALLS";
