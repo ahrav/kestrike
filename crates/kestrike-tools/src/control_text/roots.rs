@@ -608,17 +608,18 @@ impl Siblings {
             bytes = bytes
                 .saturating_sub(call.len() as u64)
                 .saturating_add(body.len() as u64);
-            if bytes > LIMIT {
-                let words = format!("the root holds more than {LIMIT} bytes with its includes");
-                let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-                return Err(PathError::new(&self.root, error));
-            }
             whole.push_str(&text[copied..call.start()]);
             inserted.push((whole.len()..whole.len() + body.len(), file));
             whole.push_str(body);
             copied = call.end();
         }
         whole.push_str(&text[copied..]);
+        // The root's byte limit applies after all splices because a later include body can be
+        // shorter than its call.
+        if bytes > LIMIT {
+            let words = format!("the root holds more than {LIMIT} bytes with its includes");
+            return Err(generated::too_large(&self.root, words));
+        }
         Ok((whole, inserted))
     }
 }
