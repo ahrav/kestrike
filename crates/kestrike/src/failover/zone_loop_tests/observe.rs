@@ -287,6 +287,11 @@ impl Fixture {
         self.writers.insert(number, writer);
     }
 
+    pub(crate) fn rekey(&mut self, number: u64, key: &[u8; 32]) {
+        let writer = Writer::new(host(number), key, period()).unwrap();
+        self.writers.insert(number, writer);
+    }
+
     fn tick(
         &mut self,
         directory: Result<Directory<ReconcilerProjection>, Unreachable>,

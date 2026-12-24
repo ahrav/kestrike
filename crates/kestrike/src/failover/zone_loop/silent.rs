@@ -36,9 +36,12 @@ use crate::storage::store::{Store, WatermarkLog};
 /// Per shard, the current run of surveys on which the evidence of SILENT-STANDBY stands.
 pub(crate) type Named = BTreeMap<Shard, Run>;
 
-/// One shard's run: its standby and active volume, and the loop times of its first survey and of its latest.
+/// One shard's run: its standby and active volume, the owner that the shard's record named on the run's latest
+/// survey, and the loop times of its first survey and of its latest. When a survey leaves the shard's records
+/// unread, `silent` judges `owner` and `standby` by that survey's verdicts to decide whether to keep the run.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Run {
+    owner: Host,
     standby: Host,
     volume: VolumeId,
     since_us: u64,
@@ -89,8 +92,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 .ok()?;
             Some(view.hosts[at].verdict)
         };
+        let owner_of = |host: Host| match owner_unread {
+            true => Some(HostEvidence::Live),
+            false => verdict(host),
+        };
+        let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
+            Some(HostEvidence::Live) => true,
+            Some(HostEvidence::Unknown) => unjudged(host),
+            _ => false,
+        };
         for held in &view.shards {
             let Ok(records) = &held.records else {
+                let kept = runs.get(&held.shard).is_some_and(|run| {
+                    stands((owner_of(run.owner), run.owner))
+                        && stands((verdict(run.standby), run.standby))
+                });
+                if !kept {
+                    runs.remove(&held.shard);
+                }
                 continue;
             };
             let named = records.as_ref().and_then(|records| {
@@ -106,15 +125,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let (holder, volume) = (records.record.owner, records.record.active);
             let run = run.filter(|run| (run.standby, run.volume) == (standby, volume));
-            let owner = match owner_unread {
-                true => Some(HostEvidence::Live),
-                false => verdict(holder),
-            };
-            let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
-                Some(HostEvidence::Live) => true,
-                Some(HostEvidence::Unknown) => unjudged(host),
-                _ => false,
-            };
+            let owner = owner_of(holder);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
                 (owner, named)
@@ -130,6 +141,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let run = run.filter(|run| now_us.saturating_sub(run.stood_us) <= fresh_us);
             let since_us = run.map_or(now_us, |run| run.since_us);
             let stood = Run {
+                owner: holder,
                 standby,
                 volume,
                 since_us,
