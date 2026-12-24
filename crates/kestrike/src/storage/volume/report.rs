@@ -95,6 +95,8 @@ pub struct WarmReport {
     pub suffix_unread: u64,
     /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
     pub suffix_missed: u64,
+    pub disputed_blocks: u64,
+    pub disputed_units: u32,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
@@ -112,6 +114,7 @@ pub struct WarmReport {
     pub cause: Option<LoadCause>,
     /// `reason` can hold a `ClockReason` only when `cause` is `Some(LoadCause::Clock)`.
     pub reason: Option<ClockReason>,
+    /// `cold_root` records the cold attach decision and can be `false` even when the warm root gate passes.
     pub cold_root: bool,
 }
 
@@ -185,6 +188,8 @@ struct WarmRecord {
     suffix_tails: u32,
     suffix_dropped: u64,
     suffix_unread: u64,
+    disputed_blocks: u64,
+    disputed_units: u32,
     slot_superseded: u64,
     slot_withheld: u64,
     omitted: u64,
@@ -261,6 +266,8 @@ impl Recorder {
         warm.suffix_tails = load.suffix.tails.len() as u32;
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.disputed_blocks = load.suffix.disputed.len() as u64;
+        warm.disputed_units = load.disputed_units;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
         self.report.suffix_missed = load.suffix.missed;
@@ -335,6 +342,8 @@ impl Recorder {
                 suffix_dropped: warm.suffix_dropped,
                 suffix_unread: warm.suffix_unread,
                 suffix_missed,
+                disputed_blocks: warm.disputed_blocks,
+                disputed_units: warm.disputed_units,
                 suffix_overlong,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,
