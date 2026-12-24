@@ -1,7 +1,8 @@
 //! The cases run the tool `probe-fence` of the `kestrike-tools` binary Cargo built for this test
 //! executable over a scratch tree whose ledger holds one fence with two stand-in commands, and
 //! read the contract's validator for its findings on that fence. A stand-in ends at once, but
-//! for the one that stops under the tool's trace.
+//! for the one that sleeps until the tool stops it and the one that stops under the tool's
+//! trace.
 
 #![cfg(target_os = "linux")]
 
@@ -14,9 +15,10 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use crate::chaos_receipt_replay::{Judge, adopting};
+use crate::chaos_receipt_replay::{Judge, WAIT, adopting, defaulted, finished, started};
 use crate::host_stop_controller::listing_top;
 use crate::paths::tests::Scratch;
+use crate::pre_push_checks::push::signal as send;
 use crate::restart::{
     bounded, role_needs_its_token, shell_token, shell_word, started_by_shell, try_trace_me,
 };
@@ -212,6 +214,11 @@ fn judged(top: &Path) -> Vec<String> {
 
 const NONE: [&str; 0] = [];
 
+/// Whether `cause` is one line behind the tool's name.
+fn one_line(cause: &str) -> bool {
+    cause.starts_with("probe-fence: ") && cause.ends_with('\n') && cause.lines().count() == 1
+}
+
 /// `stopped` holds a run to its exit status and to one line of cause on standard error, behind
 /// the tool's name, with nothing on standard output.
 #[track_caller]
@@ -222,10 +229,7 @@ fn stopped(ran: &Output, code: i32, row: &str) {
         (Some(code), ""),
         "{row}: {cause}"
     );
-    assert!(
-        cause.starts_with("probe-fence: ") && cause.ends_with('\n') && cause.lines().count() == 1,
-        "{row}: {cause}"
-    );
+    assert!(one_line(&cause), "{row}: {cause}");
 }
 
 /// `ended` holds a run to [`stopped`] and to no entry in the fences' receipt directory.
@@ -610,4 +614,57 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
     assert!(cause.contains(&named), "{cause}");
     assert!(sleeper.running(), "the tool leaves the child it traced");
     assert!(sleeper.kill(), "the case ends the child");
+}
+
+/// A SIGTERM, SIGINT or SIGHUP that reaches the tool while its probe sleeps ends the tool with
+/// status 128 plus the signal's number and one line of cause, inside the bound of the run, with
+/// no entry in the fences' receipt directory, where a receipt of an earlier attempt stood ahead
+/// of the run. The command the tool started no longer runs. The stand-in probe writes its own
+/// `/proc` record to a marker and replaces itself with a sleeper of 600 seconds. The case opens a
+/// process descriptor on the id of that record while the sleeper runs, and holds the descriptor
+/// to a process that carries the case's marker in its environment and whose record names the
+/// tool as its parent. A process descriptor names one process for good, so the answer the case
+/// reads through it behind the tool's end, that the process is reaped, is that sleeper's, and no
+/// process that takes its id later can give or withhold it. A tool with no handler ends by the
+/// signal with no status and leaves the sleeper running.
+#[test]
+fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
+    adopting();
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let tree = tree(IDENTITY, "/bin/sh  sleeping.sh", EXPECT);
+        stand_in(&tree.0, "sleeping.sh", WAIT);
+        earlier(&tree.0);
+        let mark = tree.0.join("sleeping.record");
+        let mut command = Command::new(BINARY);
+        command
+            .arg(&tree.0)
+            .arg("probe-fence")
+            .arg(tree.0.join("chaos/ledger.json"))
+            .arg(FENCE)
+            .env("MARK", &mark)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
+        // The sleeper's guard is declared ahead of the tool's, so a failing arm drops the tool
+        // first and the sleeper behind it.
+        let sleeper;
+        let tool = started(&mut command);
+        sleeper = Judge::published(&mark);
+        assert!(
+            sleeper.child_of(tool.id()),
+            "signal {signal}: the record at the marker is that of a child of the tool"
+        );
+        send(tool.id(), signal);
+        let run = finished(tool);
+        let cause = run.stderr.as_str();
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (Some(128 + signal), ""),
+            "signal {signal}: {cause}"
+        );
+        assert!(one_line(cause), "signal {signal}: {cause}");
+        assert_eq!(receipts(&tree.0), NONE, "signal {signal}");
+        assert!(sleeper.reaped(), "signal {signal}: the sleeper is reaped");
+    }
 }

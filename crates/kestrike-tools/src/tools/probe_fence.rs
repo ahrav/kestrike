@@ -44,13 +44,24 @@
 //! tool wrote records its row's two strings as the tool started them and a refusal. An ending
 //! ahead of the removal starts no command and leaves an earlier receipt as it stands: words, an
 //! id, a ledger or a row the tool cannot read, a ledger that is not the checkout's own or whose
-//! place cannot be resolved, a fence the ledger does not hold or holds more than once, a start
-//! with SIGCHLD ignored, a receipts' directory that is absent or that stands outside its place
-//! or behind a link, and a receipt the tool cannot remove. The judgment of the receipts'
+//! place cannot be resolved, a fence the ledger does not hold or holds more than once, signal
+//! handlers the tool cannot install, a start with SIGCHLD ignored, a receipts' directory that is
+//! absent or that stands outside its place or behind a link, a signal recorded by then, and a
+//! receipt the tool cannot remove. The judgment of the receipts'
 //! directory comes a second time, ahead of the write: where the directory was moved or put
 //! behind a link while the commands ran, the tool ends there with exit 2, behind both commands,
 //! with the earlier receipt gone and none written. The tool compares no receipt with a row:
 //! whether a stored receipt is stale is the validator's judgment.
+//!
+//! The tool records SIGINT, SIGTERM and SIGHUP through the handlers of the crate's module
+//! `process`, which it installs ahead of its first thread and which leave a signal that was
+//! ignored at the tool's start ignored. It reads the record ahead of the removal, ahead of each
+//! command's start, while a command runs and ahead of the write. A recorded signal ends the tool
+//! with 128 plus the signal's number, one line of cause and no receipt written: ahead of the
+//! removal the earlier receipt stands as it was, and behind it the fence has none. While a
+//! command runs, the tool first stops that command, and no process below it, and ends once the
+//! kernel has ended it. A signal that arrives behind the last of those reads ends nothing: the
+//! receipt is written and the tool exits 0.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,
@@ -97,7 +108,8 @@ mod recorder {
     use crate::chaos_judges::core::{LEDGER_BYTES, receipt_directory};
     use crate::json::{self, Integer, Object, Text, Value};
     use crate::process::{
-        Environment, Interrupt, captured_within, exec_last, refuse_ignored_sigchld,
+        Environment, INTERRUPT, Interrupted, captured_within, exec_last, install_handlers,
+        refuse_ignored_sigchld,
     };
     use crate::shell;
     use crate::tools::json_field::document::{Stop, finish};
@@ -119,10 +131,23 @@ mod recorder {
         }
     }
 
+    /// An ending at a recorded SIGINT, SIGTERM or SIGHUP: 128 plus the signal's number, the exit
+    /// the crate's tools give a recorded signal, with `place` behind the signal in its line.
+    fn signalled(stop: Interrupted, place: &str) -> Stop {
+        Stop {
+            code: u8::try_from(128 + stop.0).expect("each recorded signal is below 128"),
+            ..Stop::refused(format!("signal {} ended the tool {place}", stop.0))
+        }
+    }
+
     /// `ran` starts `line` in `top` and returns its exit status and its output as a receipt keeps
-    /// it. A command whose end gives no exit status ends the tool.
+    /// it. A recorded signal ends the tool ahead of the start and while `line` runs, and a
+    /// command whose end gives no exit status ends it behind the run.
     fn ran(line: &Text, top: &Path) -> Result<(i32, Text), Stop> {
         let cannot = |why: String| unrecorded(format!("cannot run {}: {why}", line.repr()));
+        INTERRUPT
+            .check()
+            .map_err(|stop| signalled(stop, &format!("ahead of its start of {}", line.repr())))?;
         let words = shell::split(line)
             .map_err(|_| cannot("it ends inside a quotation or behind a backslash".to_owned()))?;
         let words: Option<Vec<OsString>> = words.iter().map(Text::to_os).collect();
@@ -141,8 +166,8 @@ mod recorder {
             .map_err(|error| cannot(error.to_string()))?;
         let begun = Instant::now();
         let child = command.spawn().map_err(|error| cannot(error.to_string()))?;
-        let output = captured_within(child, LIMIT, &Interrupt::new())
-            .map_err(|stop| cannot(format!("signal {} ended its run", stop.0)))?
+        let output = captured_within(child, LIMIT, &INTERRUPT)
+            .map_err(|stop| signalled(stop, &format!("while {} ran", line.repr())))?
             .map_err(|error| cannot(error.to_string()))?
             .ok_or_else(|| cannot(format!("it ran past {} seconds", LIMIT.as_secs())))?;
         // The capture gives the output of a command that closed both streams within the limit
@@ -206,6 +231,11 @@ mod recorder {
         let [ledger, fence] = args else {
             return Err(Stop::exit(2, USAGE));
         };
+        // The handlers stand ahead of the tool's first thread, which the capture of its first
+        // command starts, so the calling thread is the one that takes a signal while they
+        // register.
+        install_handlers()
+            .map_err(|error| unrecorded(format!("cannot install the signal handlers: {error}")))?;
         let fence = Text::from_os(fence);
         if !fence.to_str().is_some_and(|id| ID.is_match(id)) {
             let form = "lowercase letters and digits joined by single hyphens";
@@ -254,6 +284,9 @@ mod recorder {
                 .map_err(|refused| unrecorded(format!("cannot place {shown}: {}", refused.words)))
         };
         let folder = placed()?;
+        INTERRUPT
+            .check()
+            .map_err(|stop| signalled(stop, &format!("ahead of its removal of {shown}")))?;
         match fs::remove_file(&receipt) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 return Err(unrecorded(format!("cannot remove {shown}: {error}")));
@@ -295,6 +328,10 @@ mod recorder {
         members.insert("refused", Value::Bool(true));
         let written = json::indented_by_nonfinite(&Value::Object(members), 2) + "\n";
         placed()?;
+        INTERRUPT.check().map_err(|stop| {
+            let shown = receipt.display();
+            signalled(stop, &format!("ahead of its write of {shown}"))
+        })?;
         replace_file(&receipt, &written).map_err(|fault| {
             let shown = receipt.display();
             unrecorded(format!("cannot write {shown}: {}", fault.words()))
