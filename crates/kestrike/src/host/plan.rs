@@ -29,6 +29,8 @@
 //! object, and every other value of the sizing stands here; the members a host gate compares are the attach
 //! shape's own ([`AttachShape::EBS`]). No run on a device has shown that an attach admits them; the storage's
 //! own constructors, its engine budget and the gate's comparison of the shape are what a build checks.
+//! [`Plan::of`] judges the storage's initialization charge against the engine budget and not the warm attach's
+//! charge, so a configuration can plan and start cold whose warm attach the start's budget refuses.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
@@ -39,8 +41,8 @@
 //!
 //! The plan sets no maintenance watermarks and the owner's caps fund no maintenance work, so nothing services
 //! a fill's record behind its fill: an owner started from these caps takes four PUT BEGINs a tenure, one for
-//! each fill record of its shard, and answers the next with storage pressure. The maintenance terms are the
-//! composition's to set.
+//! each fill record of its shard, answers each later one `StoragePressure`, and retires no evicted object's
+//! slot, until the composition sets the maintenance terms.
 
 use std::fmt;
 use std::net::Ipv4Addr;
