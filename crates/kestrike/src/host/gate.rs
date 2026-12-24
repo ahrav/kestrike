@@ -132,11 +132,20 @@ impl HostGate {
         disk: &D,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
+        match self.shape() {
+            Some(shape) => shape.admit(storage, arena, disk, depth),
+            None => Ok(()),
+        }
+    }
+
+    /// `shape` returns the attach shape [`admit`](Self::admit) requires: `None` for a gate from
+    /// `HostGate::qualified`, and [`AttachShape::EBS`] for every other gate.
+    pub(super) fn shape(&self) -> Option<AttachShape> {
         #[cfg(test)]
         if matches!(self.0, Held::Fixture) {
-            return Ok(());
+            return None;
         }
-        AttachShape::EBS.admit(storage, arena, disk, depth)
+        Some(AttachShape::EBS)
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:

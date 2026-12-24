@@ -106,6 +106,18 @@ impl<'v> Composed<'v> {
             record_chunk_len: self.record.chunk_len(),
         }
     }
+
+    pub(super) fn shape_held(&self, pooled: &Pooled) -> super::super::device::ShapeHeld {
+        super::super::device::ShapeHeld {
+            read_ops: self.read_ops,
+            read_commands: self.read_commands,
+            read_ahead: self.read_ahead,
+            read_buffer: pooled.pool(PoolKind::ReadResponse).buffer_len,
+            receive_buffer: pooled.pool(PoolKind::ReceiveWrite).buffer_len,
+            metadata_commands: self.metadata_commands,
+            write_join: self.write_join,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1028,7 +1028,8 @@ type Building<'b, 'l, S, L, P> = (
 ///
 /// # Errors
 ///
-/// [`Exit::Fault`] for a capture configuration the policy refuses and for a policy the duties refuse.
+/// [`Exit::Fault`] for a capture configuration the policy refuses, for a policy the duties refuse, and for a roll
+/// cap or a request intake given without `Serving::next_start`.
 fn dutied<'l, S, L, P>(
     gates: (&HostGate, StandbyGate),
     (started, built): Building<'_, 'l, S, L, P>,
@@ -1052,6 +1053,10 @@ where
         status_us,
         next_start,
     } = serving;
+    if next_start.is_none() && (roll.is_some() || requests.is_some()) {
+        let cause = "next start: a roll cap or a request intake with no composition";
+        return Err(Exit::Fault(cause.to_owned()));
+    }
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));

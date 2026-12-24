@@ -316,6 +316,20 @@ pub(super) fn fits_largest(units: u32, max_units: u64) -> bool {
     u64::from(units) <= max_units
 }
 
+/// `destinations` returns the count of enabled shards a warm load installs into.
+///
+/// # Errors
+///
+/// `destinations` returns `MetadataFailed` when the storage has no index and `Unloadable(Limits)` when the index
+/// has zero enabled shards.
+pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<usize, MetadataOutcome> {
+    match index.map(|index| index.enabled().len()) {
+        None => Err(MetadataOutcome::MetadataFailed),
+        Some(0) => Err(MetadataOutcome::Unloadable(LoadRefusal::Limits)),
+        Some(count) => Ok(count),
+    }
+}
+
 /// The warm bootstrap's read: the reader over the named slot and the suffix blocks, the window charge each read
 /// holds, and the source, whose coverage the stage takes.
 pub(super) struct Read {
@@ -1414,8 +1428,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// the reader refuses the estimate, `Unloadable(Limits)` when the reader refuses the slot, and
     /// `MetadataFailed` when the storage has no index or the helpers cannot start.
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
-        let Some(index) = self.storage.index() else {
-            return self.end(MetadataOutcome::MetadataFailed);
+        let index = self.storage.index();
+        let index = match (index, destinations(index.map(|index| &index.geometry))) {
+            (Some(index), Ok(_)) => index,
+            (_, Err(MetadataOutcome::Unloadable(refusal))) => {
+                return self.refuse(refusal, None, None);
+            }
+            _ => return self.end(MetadataOutcome::MetadataFailed),
         };
         let reader = SlotReader::with_read_len(
             (self.crc, self.metadata.area.block_write()),

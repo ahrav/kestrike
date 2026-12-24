@@ -260,6 +260,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     #[cfg(test)]
+    pub(crate) fn shape(&self) -> Option<crate::storage::AttachShape> {
+        self.shape
+    }
+
+    #[cfg(test)]
     pub(crate) fn composes(&self) -> bool {
         self.composing.is_some()
     }
@@ -272,12 +277,17 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some(next) = self.composing.as_deref() else {
             return true;
         };
+        let shape = self.shape;
         let admitted = match record {
             // `next_start` is the composition's code: an unwind inside it refuses the restart.
-            Some(record) => {
-                crate::storage::contain(|| owner.admit_restart(&next.next_start(), record))
-                    .unwrap_or(Err(StartRefusal::Unwound))
-            }
+            Some(record) => crate::storage::contain(|| {
+                let start = NextStart {
+                    shape,
+                    ..next.next_start()
+                };
+                owner.admit_restart(&start, record)
+            })
+            .unwrap_or(Err(StartRefusal::Unwound)),
             None => Err(StartRefusal::Unsized),
         };
         self.start_refused = admitted.err();

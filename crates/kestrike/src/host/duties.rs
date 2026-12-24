@@ -498,6 +498,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     composing: Option<Box<dyn roll::Composes>>,
     start_refused: Option<crate::storage::StartRefusal>,
+    shape: Option<crate::storage::AttachShape>,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
     /// `settle` sets it when the opening decided that the record leaves no LSN for a suffix of the tenure, beside
@@ -532,7 +533,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// When `started` holds no lane, or a lane with an outstanding job, which stays in `started`.
     pub fn over(
-        (_gate, standby): (&HostGate, StandbyGate),
+        (gate, standby): (&HostGate, StandbyGate),
         started: &mut Option<Lane<'l, S, L, P>>,
         records: Records<'l>,
         plane: Option<Plane>,
@@ -598,6 +599,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             rolling: None,
             composing: None,
             start_refused: None,
+            shape: gate.shape(),
             open_again: false,
             spent: false,
         }

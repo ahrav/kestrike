@@ -59,6 +59,19 @@ pub enum ShapeRefusal {
     Transfer { granted: u32, buffer: u32 },
 }
 
+/// `ShapeHeld` carries the [`ShapeMember`] values supplied by storage and the arena. Callers pass table depth
+/// separately as `depth`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShapeHeld {
+    pub(crate) read_ops: u32,
+    pub(crate) read_commands: u32,
+    pub(crate) read_ahead: u8,
+    pub(crate) read_buffer: u32,
+    pub(crate) receive_buffer: u32,
+    pub(crate) metadata_commands: u32,
+    pub(crate) write_join: u32,
+}
+
 impl AttachShape {
     /// The `ebs` shape supports eight concurrent whole-object reads of single-extent objects.
     ///
@@ -96,26 +109,43 @@ impl AttachShape {
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
         let pools = arena.config();
+        let held = ShapeHeld {
+            read_ops: storage.read_ops,
+            read_commands: storage.read_commands,
+            read_ahead: storage.read_ahead,
+            read_buffer: pools.pool(PoolKind::ReadResponse).buffer_len,
+            receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
+            metadata_commands: storage.metadata_commands,
+            write_join: storage.write_join,
+        };
+        self.admit_held(&held, disk, depth)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_held` returns the errors of [`admit`](Self::admit) in the same order.
+    pub(crate) fn admit_held<D: Disk>(
+        &self,
+        held: &ShapeHeld,
+        disk: &D,
+        depth: u16,
+    ) -> Result<(), ShapeRefusal> {
         let members = [
-            (ShapeMember::ReadOps, storage.read_ops, self.read_ops),
+            (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
                 ShapeMember::ReadCommands,
-                storage.read_commands,
+                held.read_commands,
                 self.read_commands,
             ),
             (
                 ShapeMember::ReadAhead,
-                u32::from(storage.read_ahead),
+                u32::from(held.read_ahead),
                 u32::from(self.read_ahead),
             ),
-            (
-                ShapeMember::ReadBuffer,
-                pools.pool(PoolKind::ReadResponse).buffer_len,
-                self.buffer_bytes,
-            ),
+            (ShapeMember::ReadBuffer, held.read_buffer, self.buffer_bytes),
             (
                 ShapeMember::ReceiveBuffer,
-                pools.pool(PoolKind::ReceiveWrite).buffer_len,
+                held.receive_buffer,
                 self.buffer_bytes,
             ),
             (
@@ -125,10 +155,10 @@ impl AttachShape {
             ),
             (
                 ShapeMember::MetadataCommands,
-                storage.metadata_commands,
+                held.metadata_commands,
                 self.metadata_commands,
             ),
-            (ShapeMember::WriteJoin, storage.write_join, self.write_join),
+            (ShapeMember::WriteJoin, held.write_join, self.write_join),
         ];
         if let Some(&(member, held, shape)) = members.iter().find(|(_, held, shape)| held != shape)
         {

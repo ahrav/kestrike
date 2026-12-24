@@ -12,7 +12,10 @@ use crate::failover::report::{ExitOperation, ExitStatus, Restart, Resume};
 use crate::host::{Exit, Rerun};
 use crate::storage::next_start_fixture::Composition;
 use crate::storage::volume_fixture::{BUFFER, specs_with};
-use crate::storage::{AttachError, NextStart, PlanMember, PlanShort, StartRefusal};
+use crate::storage::{
+    AttachError, NextStart, PlanMember, PlanShort, RegisterError, ShapeMember, ShapeRefusal,
+    StartRefusal,
+};
 
 struct Next {
     all: Vec<Composition>,
@@ -311,6 +314,50 @@ fn a_requested_restart_under_a_plan_below_the_serving_plan_is_refused_before_any
         assert_eq!(left.record.checkpoint, control.record.checkpoint);
         assert_eq!(left.record.cut, control.record.cut, "{short:?}");
     }
+}
+
+#[test]
+fn a_next_composition_with_no_reader_record_for_the_owner_is_refused_before_any_drain() {
+    let next = vec![hosted().changed(|composition| composition.storage.reader_limit = 0)];
+    let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
+        composed(restart_request, next, &Rc::default(), |_| {})
+    });
+    let refused = StartRefusal::Register(RegisterError::ReaderLimit);
+    assert_eq!(kept.refused.get(), Some(refused));
+    assert_eq!(refused.stage(), "register");
+    assert_eq!(left.resumed, Some(Resume::Store));
+    assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert!(left.admission_open && left.session_kept);
+    assert_eq!(left.filled, Some(true));
+    assert_eq!(left.exit, Exit::Stopped);
+}
+
+#[test]
+fn a_next_composition_that_departs_from_the_host_gate_s_shape_is_refused_before_any_drain() {
+    let shaped = |duties: &mut TestDuties<'_>| {
+        duties.shape = crate::host::HostGate::serving().shape();
+    };
+    let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
+        composed_with(
+            (restart_request, at_open),
+            vec![hosted()],
+            &Rc::default(),
+            shaped,
+            |_| {},
+        )
+    });
+    let ebs = crate::storage::AttachShape::EBS;
+    let refused = StartRefusal::Shape(ShapeRefusal::Departs {
+        member: ShapeMember::ReadOps,
+        held: hosted().storage.volume.read_ops,
+        shape: ebs.read_ops,
+    });
+    assert_eq!(kept.refused.get(), Some(refused));
+    assert_eq!(refused.stage(), "attach");
+    assert_eq!(left.resumed, Some(Resume::Store));
+    assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert!(left.admission_open && left.session_kept);
+    assert_eq!(left.exit, Exit::Stopped);
 }
 
 #[test]

@@ -4379,8 +4379,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         next: &crate::storage::NextStart<'_>,
         record: &crate::failover::records::ShardRecord,
     ) -> Result<(), crate::storage::StartRefusal> {
-        let coverage = (self.coverage.as_ref()).and_then(|fencing| fencing.coverage());
-        (self.volume).admit_restart(next, record, coverage.map(|coverage| coverage.heap_bytes()))
+        let coverage = (self.coverage.as_ref()).and_then(Fencing::successor_bytes);
+        (self.volume).admit_restart(next, record, coverage)?;
+        match next.storage.reader_limit {
+            0 => Err(crate::storage::StartRefusal::Register(
+                crate::storage::RegisterError::ReaderLimit,
+            )),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn warm_read(

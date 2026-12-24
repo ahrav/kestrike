@@ -596,6 +596,12 @@ const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const REMOVAL_SHARE: usize = 16;
 
+/// `groups_for` returns the group count, a power of two of at least 2, whose slots hold `entries` entries within
+/// seven eighths.
+fn groups_for(entries: usize) -> usize {
+    (entries * 8 / 7 + 1).div_ceil(8).next_power_of_two().max(2)
+}
+
 /// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group and bits 24 to 30 are its control
 /// byte.
 #[derive(Clone, Copy)]
@@ -1078,6 +1084,17 @@ impl Coverage {
             + size_of::<bool>() * self.saturated.capacity()
     }
 
+    /// `successor_bytes` returns the larger of [`heap_bytes`](Self::heap_bytes) and the heap bytes of a table
+    /// with room for `max(committed, full)` entries across the same pages, using `reserve`'s rebuild sizing for
+    /// nonzero entry counts.
+    pub(crate) fn successor_bytes(&self, committed: usize) -> usize {
+        let entries = committed.max(self.full);
+        let groups = if entries == 0 { 0 } else { groups_for(entries) };
+        let table = groups * (size_of::<u64>() + 8 * size_of::<Entry>());
+        let pages = self.on_page.len() * (size_of::<usize>() + size_of::<bool>());
+        self.heap_bytes().max(table + pages)
+    }
+
     /// The slot of an entry of `key`, whose hash is `hash`, with an interval that `matches`.
     fn find(
         &self,
@@ -1164,8 +1181,7 @@ impl Coverage {
     fn reserve(&mut self, more: usize) {
         let slots = self.control.len() * 8;
         if (self.full + self.deleted + more) * 8 > slots * 7 {
-            let wanted = (self.full + more) * 8 / 7 + 1;
-            self.rebuild((wanted.div_ceil(8)).next_power_of_two().max(2));
+            self.rebuild(groups_for(self.full + more));
         }
     }
 
@@ -1732,6 +1748,11 @@ impl Fencing {
     /// tenure is not withdrawn.
     pub fn coverage(&self) -> Option<&Coverage> {
         (self.withdrawn.is_none() && self.complete()).then_some(&self.coverage)
+    }
+
+    /// `successor_bytes` uses `self.pairs` as the committed entry count when coverage is complete and active.
+    pub(crate) fn successor_bytes(&self) -> Option<usize> {
+        Some(self.coverage()?.successor_bytes(self.pairs))
     }
 
     /// Page `page`'s known value, present once the tenure fenced it.

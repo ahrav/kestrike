@@ -2606,11 +2606,16 @@ fn builder(mask: [bool; 4]) -> Serving {
         extent_words: 1 << 12,
     };
     let cap = Deadline::new(1 << 50).unwrap();
+    let composed = (mask[1] || mask[2]).then(|| {
+        let composition = crate::storage::next_start_fixture::Composition::fixture((4, 9), 1 << 25);
+        Box::new(Fixed(composition)) as Box<dyn crate::host::duties::Composes>
+    });
     Serving {
         capture: mask[0].then(|| (capture, EngineBudget::unlimited())),
         roll: mask[1].then_some(cap),
         requests: mask[2].then(|| (RequestKey::derive(&[0x42; 32]), cap)),
         status_us: mask[3].then_some(STATUS_US),
+        next_start: composed,
         ..linked()
     }
 }
@@ -2652,13 +2657,22 @@ fn build_at<R>(
     now_us: u64,
     read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
 ) -> Result<R, Exit> {
+    build_under(&HostGate::qualified(), serving, (budget, now_us), read)
+}
+
+fn build_under<R>(
+    gate: &HostGate,
+    serving: Serving,
+    (budget, now_us): (&mut EngineBudget, u64),
+    read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
+) -> Result<R, Exit> {
     let (store, link, volume) = (Shared::new(), Link::default(), storage(1));
     let client = Client::open(store, MemLog::default()).unwrap();
     let records = Records {
         holder: *inputs().holder(),
         instance: &|_| None,
     };
-    let gates = (&HostGate::qualified(), StandbyGate::qualified());
+    let gates = (gate, StandbyGate::qualified());
     let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT, None);
     let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
     let building = (&mut started, &mut built);
@@ -2746,7 +2760,42 @@ fn the_duties_take_the_next_start_s_composition_only_where_the_caller_gave_one()
     };
     assert_eq!(composes(given), Ok(true));
     assert_eq!(composes(linked()), Ok(false));
-    assert_eq!(composes(builder([true; 4])), Ok(false));
+    assert_eq!(composes(builder([true; 4])), Ok(true));
+}
+
+#[test]
+fn the_duties_keep_the_attach_shape_their_host_gate_requires() {
+    let shape = |gate: &HostGate| {
+        let budget = &mut EngineBudget::unlimited();
+        build_under(gate, linked(), (budget, 0), |duties| duties.shape())
+    };
+    let ebs = crate::storage::AttachShape::EBS;
+    assert_eq!(shape(&HostGate::serving()), Ok(Some(ebs)));
+    assert_eq!(shape(&HostGate::qualified()), Ok(None));
+}
+
+#[test]
+fn a_roll_cap_or_a_request_intake_with_no_composition_of_the_next_start_refuses_the_duties() {
+    for mask in [
+        [false, true, false, false],
+        [false, false, true, false],
+        [true; 4],
+    ] {
+        let uncomposed = Serving {
+            next_start: None,
+            ..builder(mask)
+        };
+        let refused = build(uncomposed, &mut EngineBudget::unlimited());
+        assert!(
+            matches!(&refused, Err(Exit::Fault(text)) if text.starts_with("next start: ")),
+            "{mask:?}: {refused:?}"
+        );
+    }
+    let unplanned = Serving {
+        next_start: None,
+        ..builder([true, false, false, true])
+    };
+    assert!(build(unplanned, &mut EngineBudget::unlimited()).is_ok());
 }
 
 /// Control of [`four_builders`]: duties built with the roll cap dropped fail the rule on the roll cap's row.

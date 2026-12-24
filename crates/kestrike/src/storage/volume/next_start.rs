@@ -7,30 +7,45 @@
 //!   [`IndexConfig::validate`], [`BufferConfig::validate`]), then calls `Volume::plan`, the checks of
 //!   [`Volume::attach`]. A refusal carries the error the start's own step returns.
 //! - READ-ONLY: `admit_start` borrows the volume shared. It reads the driver's `geometry`, `attach_facts` and
-//!   `reservation_limits`, the clock's `scale`, and the serving authority's bounds, label and clock size. It
-//!   allocates the index geometry that `IndexConfig::validate` returns and frees it at return. Each charge lands
-//!   on a copy of `next.budget`.
+//!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
+//!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
+//!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
+//! - INIT-CHARGED: `admit_start` returns [`StartRefusal::Init`] with the error of `StorageCharges::of`, of
+//!   `StorageCharges::charge` over the start's storage budget, or of `arena_charged` over `next.arena_budget`.
 //! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
 //!   load limits hold fewer object slots, fewer payload units, a lower entry cap or a larger clean reserve than
 //!   the serving volume's, or a record chunk length different from the serving volume's.
 //!   `Composed::load_limits` derives both sides.
 //! - SCALE-KEPT: `admit_start` returns [`StartRefusal::Scale`], with both scales, when the start's clock scale
 //!   differs from the serving storage's clock scale.
+//! - SHARDS-KEPT: `admit_start` returns [`StartRefusal::Plan`] when the start's index enables a shard count
+//!   different from the serving index's, or gives an enabled shard a visible limit below the serving shard's at
+//!   the same position of `ValidatedIndex::enabled`.
+//! - RECORD-HELD: `admit_restart` returns [`StartRefusal::Named`] when `restart::layout_holds` refuses the record
+//!   under the bound layout, and [`StartRefusal::PageCap`] when `Fencing::page_bytes` refuses the record.
+//! - LOAD-ROUTED: with a warm source, `admit_start` returns [`StartRefusal::Load`] with the outcome that
+//!   `warm::destinations` returns for the start's index.
 //! - UNWIND-REFUSES: `admit_start` returns [`StartRefusal::Unwound`] when the driver's or the clock's code
 //!   unwinds inside a check.
 
 use super::super::config::{ConfigError, StorageConfig};
-use super::super::device::{BufferConfig, BufferConfigError, Disk};
+use super::super::device::{
+    AttachShape, BufferConfig, BufferConfigError, Disk, ShapeRefusal, arena_charged,
+};
+use super::super::init::{InitError, StorageCharges};
 use super::super::ledger::EngineBudget;
+use super::super::mapping::Region;
 use super::super::os::Platform;
 use super::super::portable::{ClockScale, PhysicalClock};
-use super::super::recovery::LoadLimits;
+use super::super::recovery::{LoadLimits, MetadataOutcome};
+use super::super::register::RegisterError;
+use super::ServingClock;
 use super::attach::{Lent, Volume};
 use super::composed::{Composed, Pooled};
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::warm::Sourced;
-use crate::index::{GeometryError, IndexConfig};
+use crate::index::{GeometryError, IndexConfig, ValidatedIndex};
 
 /// A start validates these configurations and passes the attach inputs to [`Volume::attach`].
 #[derive(Clone, Copy)]
@@ -41,7 +56,11 @@ pub struct NextStart<'c> {
     pub depth: u16,
     pub tick: TickConfig,
     pub clock: &'c dyn PhysicalClock,
+    pub serving_clock: &'c dyn ServingClock,
+    pub arena_budget: EngineBudget,
     pub budget: EngineBudget,
+    /// When `shape` is `Some`, a failed shape check returns `StartRefusal::Shape` before `Volume::plan` runs.
+    pub shape: Option<AttachShape>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +75,10 @@ pub enum PlanMember {
     Reserve,
     /// `RecordConfig::chunk_len`.
     ChunkLen,
+    /// The count of shards the index enables.
+    Shards,
+    /// The visible limit of the enabled shard at this position of `ValidatedIndex::enabled`.
+    ShardLimit(u32),
 }
 
 /// `serving` and `next` give the values of `member` for the serving volume's storage and the proposed start,
@@ -116,6 +139,31 @@ impl PlanShort {
             })
             .or_else(|| short(PlanMember::ChunkLen, chunk.0, chunk.1, chunk.1 == chunk.0))
     }
+
+    fn shards(serving: Option<&ValidatedIndex>, next: Option<&ValidatedIndex>) -> Option<Self> {
+        let count = |index: Option<&ValidatedIndex>| index.map_or(0, |index| index.enabled().len());
+        let visible = |index: Option<&ValidatedIndex>, position: usize| {
+            let index = index?;
+            let enabled = index.enabled().get(position)?;
+            index.shard(enabled.shard).map(|shard| shard.visible as u64)
+        };
+        let counts = (count(serving), count(next));
+        if counts.0 != counts.1 {
+            return Some(Self {
+                member: PlanMember::Shards,
+                serving: counts.0 as u64,
+                next: counts.1 as u64,
+            });
+        }
+        (0..counts.0).find_map(|position| {
+            let (serving, next) = (visible(serving, position)?, visible(next, position)?);
+            (next < serving).then_some(Self {
+                member: PlanMember::ShardLimit(position as u32),
+                serving,
+                next,
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,16 +182,29 @@ pub struct RecordShort {
 pub enum StartRefusal {
     Config(ConfigError),
     Index(GeometryError),
-    /// The index's fill records sum above `usize::MAX`, which storage initialization refuses.
-    Fills,
+    Init(InitError),
     Buffers(BufferConfigError),
+    Shape(ShapeRefusal),
     Attach(AttachError),
     Plan(PlanShort),
+    /// `PastCap` reports that `suffix::past_cap` holds for the start's slot count under the bound layout's entry
+    /// cap.
+    PastCap {
+        slots: u64,
+        entry_cap: u64,
+    },
     Scale {
         serving: ClockScale,
         next: ClockScale,
     },
     Record(RecordShort),
+    /// `Named` reports that `restart::layout_holds` rejected the restart record under the bound layout.
+    Named,
+    /// `PageCap` reports that `Fencing::page_bytes` rejected the restart record.
+    PageCap,
+    /// `Load` carries the error `warm::destinations` returns for the start's index.
+    Load(MetadataOutcome),
+    Register(RegisterError),
     /// Warm-read admission requires a coverage size.
     Unsized,
     /// The start admission ends at the attach stage when the volume's command table reaches its proven stop.
@@ -155,10 +216,16 @@ pub enum StartRefusal {
 impl StartRefusal {
     pub fn stage(&self) -> &'static str {
         match self {
-            Self::Config(_) | Self::Index(_) | Self::Fills | Self::Buffers(_) => "validate",
-            Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => "attach",
-            Self::Plan(_) | Self::Scale { .. } => "plan",
+            Self::Config(_) | Self::Index(_) | Self::Buffers(_) => "validate",
+            Self::Init(_) => "initialize",
+            Self::Register(_) => "register",
+            Self::Shape(_) | Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => {
+                "attach"
+            }
+            Self::Plan(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
             Self::Record(_) => "record",
+            Self::Named | Self::PageCap => "shard-record",
+            Self::Load(_) => "load",
         }
     }
 }
@@ -175,6 +242,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         coverage_bytes: Option<usize>,
     ) -> Result<(), StartRefusal> {
         let layout = self.authority.bound_layout();
+        let held = layout
+            .as_ref()
+            .is_none_or(|layout| crate::failover::restart::layout_holds(record, layout));
+        if !held {
+            return Err(StartRefusal::Named);
+        }
+        if super::super::cache::coverage::Fencing::page_bytes(record).is_err() {
+            return Err(StartRefusal::PageCap);
+        }
         let source = match (record.checkpoint, layout.as_ref()) {
             (Some(named), Some(layout)) => Some(Sourced {
                 layout,
@@ -192,7 +268,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// The first refusing step: `Config`, `Index`, `Fills`, `Buffers`, then `Attach` with the first failing check
+    /// The first refusing step: `Config`, `Index`, `Init` for the storage, `Buffers`, `Init` for the arena, then
+    /// `Attach` with the first failing check
     /// of [`Volume::attach`] from `MissingKind` on, then `Plan` (PLAN-KEPT), `Scale` (SCALE-KEPT) and `Record`.
     /// `Stopped` when the command table reaches its stop. `Unwound` when the driver's or the clock's code unwinds
     /// inside a check.
@@ -206,22 +283,38 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|index| index.validate(&config))
             .transpose()
             .map_err(StartRefusal::Index)?;
-        let composed = Composed::planned(&config, index.as_ref()).ok_or(StartRefusal::Fills)?;
+        let charges = StorageCharges::of(&config, index.as_ref()).map_err(StartRefusal::Init)?;
+        (charges.charge(&mut config.engine_budget())).map_err(StartRefusal::Init)?;
+        let overflow = InitError::ControlLayoutOverflow {
+            region: Region::Root,
+        };
+        let composed =
+            Composed::planned(&config, index.as_ref()).ok_or(StartRefusal::Init(overflow))?;
         let buffers = next.buffers.validate().map_err(StartRefusal::Buffers)?;
+        arena_charged(&buffers, &next.arena_budget).map_err(StartRefusal::Init)?;
         let disk = self.table.reached().ok_or(StartRefusal::Stopped)?;
         let authority = &self.authority;
         let lent = Lent {
             warm: source,
-            clock_bytes: size_of_val(&*authority.clock),
+            clock_bytes: size_of_val(next.serving_clock),
             label: authority.label,
             of_session: true,
             bounds: &authority.bounds,
             machine_bounds: true,
         };
+        let pooled = Pooled::planned(&buffers);
+        if let Some(shape) = next.shape {
+            let held = composed.shape_held(&pooled);
+            match contain(|| shape.admit_held(&held, disk, next.depth)) {
+                Ok(Ok(())) => {}
+                Ok(Err(refused)) => return Err(StartRefusal::Shape(refused)),
+                Err(_) => return Err(StartRefusal::Unwound),
+            }
+        }
         let planned = contain(|| {
             Self::plan(
                 &composed,
-                &Pooled::planned(&buffers),
+                &pooled,
                 disk,
                 next.clock,
                 &lent,
@@ -235,11 +328,26 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(Err(refused)) => return Err(StartRefusal::Attach(refused)),
             Err(_) => return Err(StartRefusal::Unwound),
         }
-        let bound = authority.bound_layout().map_or(0, |layout| layout.entries);
-        let entries = source.map_or(bound, |source| source.layout.entries);
+        if source.is_some() {
+            super::warm::destinations(composed.index).map_err(StartRefusal::Load)?;
+        }
+        let bound = authority.bound_layout().map(|layout| layout.entries);
+        let entries = source.map_or(bound.unwrap_or(0), |source| source.layout.entries);
         let serving = Composed::of(self.storage);
-        let limits = serving.load_limits(bound);
+        let limits = serving.load_limits(bound.unwrap_or(0));
         if let Some(short) = PlanShort::between(&limits, &composed.load_limits(entries)) {
+            return Err(StartRefusal::Plan(short));
+        }
+        if let Some(cap) = bound.map(u64::from) {
+            let past = |slots| super::super::recovery::suffix::past_cap(true, (0, slots), cap);
+            if past(composed.slot_count) && !past(serving.slot_count) {
+                return Err(StartRefusal::PastCap {
+                    slots: composed.slot_count as u64,
+                    entry_cap: cap,
+                });
+            }
+        }
+        if let Some(short) = PlanShort::shards(serving.index, composed.index) {
             return Err(StartRefusal::Plan(short));
         }
         if serving.clock_scale != composed.clock_scale {
