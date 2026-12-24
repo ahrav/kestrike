@@ -161,15 +161,17 @@ impl Case {
         }
     }
 
-    /// `awaited_beside` reads the tool's state and the file `name` in turn, with no cutoff of its
-    /// own: the tool ends inside its two probe waits, its launch, the command's limit and the
-    /// stop's grace and reap.
+    /// `awaited_beside` reads the tool's state and the file `name` in turn, until a reading finds
+    /// a line feed at the file's end.
     ///
     /// # Panics
     ///
-    /// `awaited_beside` panics where the tool ended ahead of a reading that finds no line feed at
-    /// the file's end, with the tool's status and the text of the case's log.
+    /// `awaited_beside` panics where the tool ended ahead of such a reading, with the tool's status
+    /// and the text of the case's log, and where [`HANG`] passes with the tool running and no such
+    /// reading, with the text of that log: a tool that stalls ahead of its command's start neither
+    /// ends nor has the file written.
     fn awaited_beside(&self, tool: &mut Tool, name: &str) -> String {
+        let began = Instant::now();
         loop {
             let ended = tool.0.try_wait().expect("the tool is polled");
             match (self.text(name), ended) {
@@ -178,8 +180,13 @@ impl Case {
                     "the tool ended ahead of {name} with {status}: {:?}",
                     self.text("err")
                 ),
-                _ => thread::sleep(LOOK),
+                _ => assert!(
+                    began.elapsed() < HANG,
+                    "{name} was not written while the tool ran on {HANG:?}: {:?}",
+                    self.text("err")
+                ),
             }
+            thread::sleep(LOOK);
         }
     }
 }
