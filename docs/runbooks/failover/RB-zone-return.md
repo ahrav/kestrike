@@ -539,9 +539,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   of the batch already started, with the whole serving check of a later entry. Repeat step 2 once more right
   before starting the remaining hosts in step 3's order, and verify the whole batch by this step.
   On an admitted sample that sends the run back to step 1, start no further batch and follow that step.
-  After that interruption, once a fresh admitted sample reads true without calling for another read under the
-  lock, repeat step 2; repeat this step's reads as well unless the sample that sent the run back read true and
-  step 1 links the hold to this run's last read under the lock before that sample, without an intervening clear.
+  On a display of false with `directory_version` null, take step 2's directory refusal route; after either
+  interruption, once a fresh admitted sample reads true without calling for another read under the lock, repeat
+  step 2; repeat this step's reads as well unless every sample in the interruption read true, every pass through
+  step 1 in it found the hold true and wrote no flag, and step 1 links the hold to this run's last read under the
+  lock before the first sample that interrupted these reads, without an intervening clear.
   Keep any running `{restart_wait}` deadline.
   An owner entry that serves and does not show the warm load: the batch is not verified; start no further batch,
   keep the hold and escalate to `{escalation_owner}` with the entry. `entries.retention` reads null: the tenure ran
@@ -626,10 +628,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   including later reads of a pending entry and the further read for no advance, sample and record the hold by
   step 1.
   On an admitted sample that sends the run back to step 1, clear nothing and follow that step.
-  After that interruption, once a fresh admitted sample reads true without calling for another read under the
-  lock, repeat step 2; repeat the rest of this precondition as well unless the sample that sent the run back
-  read true and step 1 links the hold to this run's last read under the lock before that sample, without an
-  intervening clear.
+  On a display of false with `directory_version` null, take step 2's directory refusal route; after either
+  interruption, once a fresh admitted sample reads true without calling for another read under the lock, repeat
+  step 2; repeat the rest of this precondition as well unless every sample in the interruption read true, every
+  pass through step 1 in it found the hold true and wrote no flag, and step 1 links the hold to this run's last
+  read under the lock before the first sample that interrupted these reads, without an intervening clear.
   Keep any running `{restart_wait}` deadline.
   Each of these clears nothing, and step 2 is repeated in full once it ends:
   - A row in another state than the six, as a replacement state for a volume that reads lost since its shard's
