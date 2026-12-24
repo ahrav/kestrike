@@ -42,6 +42,24 @@ fn planted(plant: Plant, cycles: u32) -> Report {
 }
 
 #[test]
+fn the_cycles_world_holds_one_reservation_of_the_step_for_each_suffix_of_a_full_chain() {
+    use crate::storage::warm_sim::{prefix, region, regioned};
+    let step = super::super::suffix_bounds().step;
+    assert_eq!((MAX_CHAIN, step), (4, 6));
+    assert_eq!(delta_blocks(), 4 * 6);
+    assert_eq!((region(), prefix()), (22, 40), "the warm fixture's layout");
+    {
+        let _region = regioned(delta_blocks());
+        assert_eq!((region(), prefix()), (24, 9 + 3 * 3 + 24));
+    }
+    assert_eq!(
+        (region(), prefix()),
+        (22, 40),
+        "the guard's drop restores it"
+    );
+}
+
+#[test]
 fn seeded_cycles_over_four_maintenance_buffers_pass_their_verdicts_with_several_warm_reads_outstanding()
  {
     use crate::net::takeover_history_tests::{MAINTENANCE, WARM_READS_PEAK};
