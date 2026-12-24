@@ -506,7 +506,9 @@ impl Runner {
             ));
         }
         let assignment = Assignment::parse(&bytes)?;
-        self.probed.insert(Pair::of(&assignment), Verdict::Admitted);
+        if self.on_disk(&assignment.commit) {
+            self.probed.insert(Pair::of(&assignment), Verdict::Admitted);
+        }
         self.assignment = Some(assignment);
         Ok(())
     }
@@ -546,7 +548,8 @@ impl Runner {
             return Some((fetched, false));
         }
         let previous = self.assignment.as_ref()?;
-        Some((&previous.commit, false))
+        self.usable(&previous.commit)
+            .then_some((&previous.commit, false))
     }
 
     fn wanted(&self) -> Option<Pair> {
@@ -556,8 +559,8 @@ impl Runner {
 
     /// Puts in force the copy of the latest read's document with the
     /// commit of the build to sweep, once the copy is stored and recorded.
-    /// With no read yet, or no build on disk and no earlier copy to take the
-    /// commit from, it changes nothing. A copy that is too long or cannot
+    /// A change requires a completed read and a usable build. A copy that
+    /// is too long or cannot
     /// be stored is refused: the previous copy stays in force, and
     /// `copy_error` names the refusal until a later call accepts a copy.
     fn compose(&mut self) -> Result<(), String> {
@@ -572,6 +575,7 @@ impl Runner {
             commit: commit.clone(),
         };
         let pair = Pair::of(&assignment);
+        let fallback = !latest && self.fetched.as_ref() == Some(&assignment.commit);
         let serving = self.assignment.as_ref().map(Pair::of);
         self.probed
             .retain(|probed, _| *probed == pair || Some(probed) == serving.as_ref());
@@ -582,6 +586,9 @@ impl Runner {
                     "the profile probe of builds/{} refused the copy: {reason}",
                     pair.build
                 ));
+                if fallback {
+                    self.fetched = None;
+                }
                 return Ok(());
             }
             Some(Verdict::Admitted) => None,
@@ -613,6 +620,7 @@ impl Runner {
             self.save()?;
         }
         self.assignment = Some(assignment);
+        self.probed.retain(|probed, _| *probed == pair);
         self.copy_error = note;
         if latest {
             self.fetched = None;
@@ -869,7 +877,7 @@ impl Runner {
             .probe_after
             .as_ref()
             .is_some_and(|(failed, after)| *failed == pair && Instant::now() < *after);
-        if waits || self.probed.contains_key(&pair) || !self.usable(commit) {
+        if waits || self.probed.contains_key(&pair) {
             return;
         }
         let state = self.options.state.clone();
@@ -2806,6 +2814,58 @@ mod tests {
                 "{name}"
             );
         }
+        let second = document(vec!["e".into()]);
+        admit(&mut runner, &second, &commit);
+        runner.latest = Some((second.clone(), commit.clone()));
+        runner.compose().expect("the stint composes");
+        let left = runner.probed.contains_key(&serving);
+        runner.latest = Some((document(vec!["a".into()]), commit.clone()));
+        runner.compose().expect("the stint composes");
+        let in_force = runner.assignment.as_ref().expect("a copy in force");
+        assert_eq!(
+            (left, &in_force.document.profiles),
+            (false, &second.profiles),
+            "a pair that left force and is named again waits for a new verdict"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_refused_fetched_build_the_documents_left_is_released() {
+        let dir = crate::file::scratch("refused-fetched");
+        let mut runner = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let serving = installed(&mut runner);
+        let read = document(vec!["a".into()]);
+        admit(&mut runner, &read, &serving);
+        runner.latest = Some((read.clone(), serving.clone()));
+        runner.compose().expect("the stint composes");
+        let fetched = build_on_disk(&dir, "second");
+        runner.fetched = Some(fetched.clone());
+        runner.probed.insert(
+            Pair::new(&fetched.build, &read.profiles),
+            Verdict::Refused("refused".to_owned()),
+        );
+        let absent = Commit {
+            build: crate::file::sha256(b"absent"),
+            ..serving.clone()
+        };
+        runner.latest = Some((read, absent));
+        runner.compose().expect("the stint composes");
+        assert_eq!(
+            (runner.fetched.as_ref(), in_force(&runner)),
+            (None, Some(&serving)),
+            "the refused fallback is forgotten and the copy in force stays"
+        );
+        runner.finish_deletions().expect("the pass ends");
+        assert!(
+            !build::dir(&dir, &fetched.build).exists(),
+            "the refused build's tree is removed"
+        );
+        assert!(
+            build::dir(&dir, &serving.build).exists(),
+            "the build in force stays"
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
@@ -2853,6 +2913,97 @@ mod tests {
             .take()
             .expect("the returned fetch's build is probed");
         let _ = probing.handle.join();
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_build_whose_fetch_is_running_takes_no_verdict_and_no_copy() {
+        let dir = crate::file::scratch("in-force-behind-fetch");
+        let mut runner = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let commit = installed(&mut runner);
+        let first = document(vec!["a".into()]);
+        admit(&mut runner, &first, &commit);
+        runner.latest = Some((first.clone(), commit.clone()));
+        runner.compose().expect("the stint composes");
+        assert_eq!(in_force(&runner), Some(&commit));
+        let recorded = runner.state.assignment.clone();
+
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        runner.fetch = Some(super::Fetching {
+            commit: commit.clone(),
+            handle: std::thread::spawn(move || {
+                let _ = released.recv();
+                Ok(())
+            }),
+        });
+        let second = document(vec!["b".into()]);
+        let pair = Pair::new(&commit.build, &second.profiles);
+        runner.latest = Some((second.clone(), commit.clone()));
+        runner.probe = Some(Probing {
+            pair: pair.clone(),
+            handle: finished(Ok(Verdict::Admitted)),
+            stale: false,
+        });
+        runner.poll_probe().expect("the probe is joined");
+        let kept = runner.probed.contains_key(&pair);
+        admit(&mut runner, &second, &commit);
+        runner.compose().expect("the stint composes");
+        let serving = runner.assignment.as_ref().expect("a copy in force");
+        let unchanged =
+            serving.document.profiles == first.profiles && runner.state.assignment == recorded;
+        release.send(()).expect("the fetch returns");
+        let fetching = runner.fetch.take().expect("the fetch");
+        let _ = fetching.handle.join();
+        assert!(!kept, "a verdict that returns during the fetch is dropped");
+        assert!(
+            unchanged,
+            "the copy in force and its recorded digest stay while its build is fetched"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_restart_admits_the_stored_pair_only_while_its_build_is_installed() {
+        let dir = crate::file::scratch("restart-rebuilt");
+        let mut first = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let commit = installed(&mut first);
+        let read = document(vec!["a".into()]);
+        admit(&mut first, &read, &commit);
+        first.latest = Some((read.clone(), commit.clone()));
+        first.compose().expect("the stint composes");
+        let recorded = first.state.assignment.clone();
+        let pair = Pair::new(&commit.build, &read.profiles);
+
+        let mut restarted = runner(&dir);
+        restarted.state.assignment = recorded.clone();
+        restarted.load_copy().expect("the copy loads");
+        assert_eq!(
+            restarted.probed.get(&pair),
+            Some(&Verdict::Admitted),
+            "the pair of an installed build is admitted with no probe"
+        );
+
+        let replaced = Commit {
+            campaign: crate::file::sha256(b"dd"),
+            ..commit.clone()
+        };
+        std::fs::write(build::campaign(&dir, &commit.build), "dd").expect("another binary");
+        let record = serde_json::to_vec(&replaced).expect("the commit record");
+        std::fs::write(build::record(&dir, &commit.build), record).expect("the commit record");
+        let mut restarted = runner(&dir);
+        restarted.state.assignment = recorded.clone();
+        restarted.load_copy().expect("the copy loads");
+        assert_eq!(in_force(&restarted), Some(&commit), "the stored copy loads");
+        restarted.latest = Some((read, replaced));
+        restarted.compose().expect("the stint composes");
+        assert_eq!(
+            (in_force(&restarted), &restarted.state.assignment),
+            (Some(&commit), &recorded),
+            "a binary installed under the stored build waits for its own verdict"
+        );
+        assert!(!restarted.probed.contains_key(&pair));
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
