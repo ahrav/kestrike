@@ -98,7 +98,11 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
         [whole.as_str(), &alone, names],
         [&whole, &swapped, names],
         [&whole, &doubled, names],
-        [lose, r#"all { turn == 0, lose(2) }"#, differ],
+        [
+            lose,
+            r#"all { turn == 0, lose(2) }"#,
+            recorded_tests::DIFFERS,
+        ],
         [&case_row, "", differ],
         [&input_row, "", "the recording holds one input row a case"],
     ];
