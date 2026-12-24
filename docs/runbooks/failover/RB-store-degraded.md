@@ -144,7 +144,10 @@
     connect, names the host's network path. Under a run a failed read prints no line. Escalate to
     `{escalation_network}` with the readings and the status lines, tell `{escalation_owner}`, and go on to
     step 2 for the hosts. Change no resolver file and no trust store under this runbook. Where the readings
-    are clean, they name no fault of the host: go on to step 2.
+    are clean, go on to step 2. Clean readings name no fault of the host's network path, and none of its
+    name service where the host holds an IPv6 address beyond its loopback's: `getent` asks for the address
+    families in which the host holds such an address and the run asks for both, so on a host with no IPv6
+    address the lookup can answer at once while the run waits for an IPv6 query that the name server drops.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit's state, the documents and entries, and the two readings on `{reconciler_host}`.

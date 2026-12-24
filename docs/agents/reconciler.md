@@ -899,8 +899,13 @@ openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
   </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
 ```
 
-The first is the lookup the run makes: a time of a second or more, or no
-address, is the name service's fault. `getent ahostsv4` asks for IPv4
-alone and can answer at once where the run's lookup waits. The second
+The first asks the host's name service through the C library, as the
+run's lookup does: a time of a second or more, or no address, is the name
+service's fault. `getent ahosts` asks for the address families in which
+the host holds an address beyond its loopback's, and the run asks for
+both, so on a host with no IPv6 address it can answer at once while the
+run waits for an IPv6 query that the name server drops. `getent ahostsv4`
+asks for IPv4 alone and can answer at once where the run's lookup waits.
+The second
 prints who signed what the endpoint presents: an issuer that is no
 public authority is a path that re-signs TLS.
