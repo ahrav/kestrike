@@ -7,13 +7,14 @@ use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
     Cleared, End, Grace, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, clear, cleared, flagged,
-    pinned, piped, probed, reporting, run, settled, stated, stopped, supervised,
+    pinned, piped, probed, reporting, run, settled, stated, stopped, supervised, within,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -2749,6 +2750,58 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
     assert!(closed && !stood, "closed {closed}, stood {stood}");
     let stated = end_text(&end);
     assert_eq!(stated, "exit 5\n");
+}
+
+/// The first clock reading waits `START` for the worker's start, and each later reading waits
+/// until that start shows. The clock reads `BOUND` past its origin once the worker has started,
+/// as it does where the calling thread stands off its processor for that time.
+const START: Duration = Duration::from_millis(200);
+
+#[test]
+fn a_first_poll_behind_the_cutoff_ends_the_wait_while_its_worker_is_pending() {
+    let started = Arc::new(AtomicBool::new(false));
+    let released = Arc::new(AtomicBool::new(false));
+    let (origin, reads) = (Instant::now(), Cell::new(0_u32));
+    let now = || {
+        let patience = if reads.replace(reads.get() + 1) == 0 {
+            START
+        } else {
+            HANG
+        };
+        let waited = Instant::now();
+        while !started.load(Ordering::SeqCst) && waited.elapsed() < patience {
+            thread::sleep(Duration::from_millis(1));
+        }
+        match started.load(Ordering::SeqCst) {
+            true => origin + BOUND,
+            false => origin,
+        }
+    };
+    let pause = |_: Duration| {
+        released.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(1));
+        Ok(())
+    };
+    let kernel = Kernel {
+        now: &now,
+        pause: &pause,
+        ..Kernel::REAL
+    };
+    let (entered, left) = (Arc::clone(&started), Arc::clone(&released));
+    let answer = within(&kernel, BOUND, move || {
+        entered.store(true, Ordering::SeqCst);
+        let held = Instant::now();
+        while !left.load(Ordering::SeqCst) && held.elapsed() < HANG {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    });
+    released.store(true, Ordering::SeqCst);
+    assert_eq!(
+        answer.map_err(|error| error.kind()),
+        Err(io::ErrorKind::TimedOut),
+        "the wait went on behind a first poll at its cutoff"
+    );
 }
 
 fn unclosed(lines: &[String], error: &str) -> bool {
