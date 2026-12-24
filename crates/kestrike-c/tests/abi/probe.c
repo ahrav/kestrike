@@ -8,8 +8,9 @@
  * links no library and calls nothing of it.
  *
  * Ahead of the rows it holds the four records of a place and its generation
- * to their natural layout at compile time: a build of this probe under
- * another packing does not compile. No caller's unit holds the assertions.
+ * to their natural layout at compile time: a build of this probe under a
+ * packing of one byte does not compile. No caller's unit holds the
+ * assertions.
  */
 
 #include <kestrike.h>

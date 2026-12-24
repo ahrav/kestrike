@@ -26,13 +26,19 @@ pub fn include() -> PathBuf {
 /// `header` without its block comments, the one kind the header writes: a
 /// space stands for the text from each `/*` to the next `*/`, as a compiler
 /// reads a comment. A header that holds `//` is refused, since a compiler
-/// reads no comment mark behind one and this reader would.
+/// reads no comment mark behind one and this reader would; and one that
+/// holds `%:`, a compiler's other spelling of the `#` that opens a
+/// directive, so no directive stands where a reader of `#` lines passes it.
 pub fn uncommented(header: &str) -> Result<String, String> {
     let pieces = header.split("/*");
     let code = pieces.map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code));
-    match header.contains("//") {
-        true => Err("a `//` in the header, which takes block comments alone".to_owned()),
-        false => Ok(code.collect::<Vec<_>>().join(" ")),
+    let rules = [
+        ("//", "takes block comments alone"),
+        ("%:", "opens a directive with `#` alone"),
+    ];
+    match rules.into_iter().find(|(mark, _)| header.contains(mark)) {
+        Some((mark, rule)) => Err(format!("a `{mark}` in the header, which {rule}")),
+        None => Ok(code.collect::<Vec<_>>().join(" ")),
     }
 }
 

@@ -1170,7 +1170,7 @@ mod pins {
     fn control_the_flag_s_read_is_red_on_an_object_linked_without_it() {
         let flags = " 0x000000006ffffffb (FLAGS_1)            Flags: NOW";
         assert!(!kept(flags) && kept(&format!("{flags} NODELETE")));
-        let path = " 0x1d (RUNPATH) Library runpath: [(FLAGS_1) NODELETE]";
+        let path = " 0x1d (RUNPATH) Library runpath: [/a (FLAGS_1) NODELETE /b]";
         assert!(!kept(" 0x1e (FLAGS) NODELETE") && !kept(path));
         let own = shipped::own_dir("abi");
         let (source, object) = (own.join("planted.c"), own.join("libplanted.so"));
@@ -1202,8 +1202,9 @@ mod pins {
     /// Each closed form refuses what stands outside it: a row and a line of
     /// `nm` of another form, a member or a struct of the header that is of
     /// another form, a statement outside the structs that is no prototype
-    /// of one exported call, and a header with a line comment; and a member
-    /// the header gains has no committed row.
+    /// of one exported call, and a header with a line comment or with a
+    /// directive in its other spelling, each planted inside a prototype;
+    /// and a member the header gains has no committed row.
     #[test]
     fn control_each_closed_form_refuses_what_stands_outside_it() {
         let pool = "struct kestrike_pool size 12 alignment 4";
@@ -1260,7 +1261,6 @@ mod pins {
             "struct planted",
             "static const uint32_t KESTRIKE_PLANTED = 5",
             "typedef uint32_t kestrike_planted",
-            "%:define KESTRIKE_PLANTED 5",
             "uint32_t kestrike_planted(void)",
             "uint32_t kestrike_version",
             "uint32_t kestrike_version(void), planted(void)",
@@ -1275,8 +1275,13 @@ mod pins {
             uncommented("typedef/**/struct").as_deref(),
             Ok("typedef struct")
         );
-        let line = declared(&format!("{header}\n// a line comment\n")).expect_err("a line comment");
-        assert!(line.starts_with("a `//` in the header"), "{line}");
+        let start = "int32_t kestrike_start(const kestrike_config *config,\n";
+        assert!(header.contains(start), "the header declares the start");
+        for line in ["// a line comment\n", "%:define KESTRIKE_EXTRA 5\n"] {
+            let inside = declared(&header.replacen(start, &format!("{start}{line}"), 1));
+            let refused = inside.expect_err("a line inside a prototype");
+            assert!(refused.starts_with(&format!("a `{}` in the header", &line[..2])));
+        }
     }
 }
 
@@ -1354,6 +1359,7 @@ mod table {
             "#include \"more.h\"",
             "#ifdef KESTRIKE_WIDE",
             "//",
+            "%:",
         ] {
             let refused = stated(&format!("{}\n{other}\n", header())).expect_err(other);
             assert!(refused.contains(other), "{refused}");
