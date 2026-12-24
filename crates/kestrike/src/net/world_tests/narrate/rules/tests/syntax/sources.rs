@@ -95,8 +95,10 @@ pub(in super::super) fn read() -> Vec<(String, String)> {
 ///
 /// # Panics
 ///
-/// As [`read_within`] does, where a directory from `workspace` to `src` is
-/// a symbolic link or cannot be examined, and where the module
+/// As [`read_within`] does; where `src` does not stand below `workspace`
+/// or a directory's name between them is no text; where a directory from
+/// `workspace` to `src` is a symbolic link or cannot be examined; as
+/// [`regular`] does for a file outside `src`; and where the module
 /// documentation has the reader end the read.
 fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
     let inside: Vec<&str> = src
@@ -328,8 +330,9 @@ fn outside(source: &str, declaration: &modules::Declaration, loaded_by_path: boo
 /// # Panics
 ///
 /// On a link, on an entry of another type than the read needs, on a file
-/// above the bound or that is no text, and on any error but an absent
-/// entry.
+/// above the bound or that is no text, and on any error but an entry that
+/// is absent when it is examined: a file that is removed between that look
+/// and its open ends the read.
 fn regular(workspace: &Path, inside: &[&str], key: &str) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};

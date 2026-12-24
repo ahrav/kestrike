@@ -23,7 +23,11 @@
 //! of the map that guard reads, and reads the file as it reads the
 //! crate's own. Every other path of the non-test source that leaves `src`
 //! is a finding: one in another form or place, one that names a file
-//! outside that map, an absolute one, and each `include!`. A literal that
+//! outside that map, an absolute one, and each `include!`. So is a path
+//! that names again a directory it has left, one that leaves `src` and
+//! returns or that leaves the crate and names it again, though the
+//! closed-clients walk reaches its file: the attempt guard holds a file
+//! under the one key with the fewest `..`. A literal that
 //! holds a backslash and an inner attribute that names `path` are findings
 //! wherever they lead: the walk decodes no escape and applies no inner
 //! attribute, so it would take the path's text for a file under `src`. A
@@ -928,7 +932,9 @@ fn target_paths(manifest: &str) -> usize {
 /// The root files of the crate's targets in `sources`: the `[lib]` table's
 /// `path` or `lib.rs`, `main.rs`, each `bin/NAME.rs` and `bin/NAME/main.rs`,
 /// and each `[[bin]]` table's `path` in `manifest`, the crate's
-/// `Cargo.toml`; a finding for each target path outside `sources`; and a
+/// `Cargo.toml`; a finding for each target path that names no file of
+/// `sources` under `src`, one that leaves `src` through a `..` to a file
+/// that `sources` holds among them; and a
 /// finding for the assignments [`target_paths`] counts beyond those
 /// `string_fields` reads.
 fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>, Vec<String>) {
@@ -977,20 +983,23 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// The files of `files` that a build without `test` compiles, walked from
 /// the roots that `manifest`, the crate's `Cargo.toml`, gives
 /// ([`roots`]), and the walk's findings: a name two files share, a target
-/// path outside `files`, a declaration that resolves to no file or that
-/// the walk does not read, a file whose first line the compiler drops
-/// (`clients_closed_tests::dropped_line`), a followed path out of `src` to a file outside
-/// `files`, a test-only declaration whose `path` leaves `src`, in a file
-/// the walk reads or in a file under `src` that it does not reach, and a
-/// file whose skipped ranges reach their block's end past
-/// an open `<`.
+/// path that names no file of `files` under `src`, a declaration that
+/// resolves to no file or that the walk does not read, a file whose first
+/// line the compiler drops (`clients_closed_tests::dropped_line`), a
+/// followed path out of `src` to a file outside `files`, a test-only
+/// declaration whose `path` leaves `src`, in a file the walk reads or in a
+/// file under `src` that it does not reach, and a file whose skipped
+/// ranges reach their block's end past an open `<`.
 ///
 /// The walk follows each declaration outside the skipped ranges as Cargo
 /// does ([`declarations`]), once for each pair of a file and the directory
 /// it owns, so a file reached as two modules resolves the children of
-/// each. `clients_closed_tests::binary_sources` walks the same
-/// declarations for the binaries, follows one form of `path` and refuses
-/// every other form and `include!`.
+/// each. `clients_closed_tests::binary_sources` walks the binaries'
+/// declarations by the same resolution, and differs in three things: it
+/// also walks the declarations in the ranges this walk skips; it follows
+/// one form of `path`, out of `src` or not, and refuses every other form
+/// and `include!`; and it records a declaration with two files and walks
+/// both, where this walk takes the first.
 fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<'a>>, Vec<String>) {
     let mut sources: BTreeMap<&str, &str> = BTreeMap::new();
     let mut found = Vec::new();

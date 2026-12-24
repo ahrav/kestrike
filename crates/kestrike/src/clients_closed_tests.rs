@@ -14,10 +14,13 @@
 //! The adapter rule reads the sources of every binary target of every
 //! workspace member: each `src/main.rs`, each file under `src/bin/`, each
 //! `path` a `[[bin]]` table names, and, recursively, each file that a
-//! `mod NAME;` declaration in one of them resolves to. No identifier in
-//! those files is a name in [`MUTATING_ADAPTERS`]. Each listed name must be
-//! declared as a type by some workspace source, so a misspelled entry fails
-//! the rule.
+//! `mod NAME;` declaration resolves to from a root, which is a
+//! `src/main.rs`, a `src/bin/NAME.rs`, a `src/bin/NAME/main.rs` or a
+//! `[[bin]]` path. A file under `src/bin/` that no root reaches is read
+//! for the listed names, and its own declarations are not followed. No
+//! identifier in those files is a name in [`MUTATING_ADAPTERS`]. Each
+//! listed name must be declared as a type by some source under a member's
+//! `src`, so a misspelled entry fails the rule.
 //!
 //! The walk follows one form of a `path` attribute and records a finding
 //! for every other. The form: an outer attribute whose whole content is
@@ -237,10 +240,10 @@ pub(crate) fn workspace() -> Files {
 ///
 /// # Panics
 ///
-/// If one of those directories is a symbolic link or cannot be examined,
-/// or a listing fails, or [`sources`] panics under a `benches` directory:
-/// on a link, on an entry named `*.rs` that is no regular file, and on a
-/// file it cannot read as text. If a name under a `benches` directory is
+/// If `crates` is no directory; if `crates`, a directory of it, or that
+/// directory's `src` or `benches` is a symbolic link or cannot be
+/// examined; if a listing fails; as [`sources`] does under a `benches`
+/// directory; and if a name under a `benches` directory is
 /// no UTF-8 text: [`sources`] keys a file by a lossy reading of its name,
 /// under which two names can share one key, and the walk would then read
 /// another file than the one a followed FILE names.
@@ -559,8 +562,8 @@ fn followed<'s>(
 /// that the walk follows and whose FILE is `file`. The attempt guard of
 /// `sim::chaos_guard_tests` asks this of a path that leaves its `src`, so
 /// the followed form is stated here alone. A source that holds a `path`
-/// attribute in any other form, an `include!` call or an unterminated
-/// string literal declares none.
+/// attribute in any other form, a declaration `mod r#mod;`, an `include!`
+/// call or an unterminated string literal declares none.
 pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
     declared_modules(source)
         .is_ok_and(|declared| declared.contains(&(Vec::new(), name, Some(file))))

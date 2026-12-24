@@ -194,9 +194,13 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// file the corpus filter omits by its name; a link at a file or at a
 /// directory on the way, and at the package's directory, which a key that
 /// leaves the package does not name; and a file that is no text. A reader
-/// that passed any of them by would return a corpus that the scan judges
-/// with no failure, and one that ended only at an include joined to a file
-/// under the root returns a corpus for the last three includes.
+/// that passed any of them by would return a corpus. The scan judges that
+/// corpus with no failure for each but two: for the include of a file
+/// beside the followed one and for the include of a file that the same
+/// file declares, the module map fails with a text of its own, and the
+/// reader ends at every recorded include by one rule. A reader that ended
+/// only at an include joined to a file under the root returns a corpus
+/// for the last three includes.
 #[test]
 fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let ghost = format!("{}mod ghost;\n", raises("entry"));
