@@ -207,21 +207,19 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
                 .to_owned(),
         ));
     }
-    if kept.len() > 1 {
-        let seconds = u128::from(workload.steady_s());
-        let writes = write_cap(workload);
-        for &(size, percent) in kept.iter().filter(|share| span % share.0 != 0) {
-            let whole = span / size * size;
-            let rate = (writes * percent * size).div_ceil(PERCENT);
-            let reach = most(2 * size, rate, seconds * 1000 + 1);
-            if crosses(reach, size, span) {
-                return Err(Refusal::Unfit(format!(
-                    "sizes: writes of {size} bytes leave a remainder of the span of {span} bytes, \
-                     and the write job of that size can move a block past the {whole} bytes of a \
-                     pass's whole blocks in {} ms",
-                    seconds * 1000 + 1
-                )));
-            }
+    let seconds = u128::from(workload.steady_s());
+    let writes = write_cap(workload);
+    for &(size, percent) in kept.iter().filter(|share| span % share.0 != 0) {
+        let whole = span / size * size;
+        let rate = (writes * percent * size).div_ceil(PERCENT);
+        let reach = most(2 * size, rate, seconds * 1000 + 1);
+        if crosses(reach, size, span) {
+            return Err(Refusal::Unfit(format!(
+                "sizes: writes of {size} bytes leave a remainder of the span of {span} bytes, \
+                 and the write job of that size can move a block past the {whole} bytes of a \
+                 pass's whole blocks in {} ms",
+                seconds * 1000 + 1
+            )));
         }
     }
     Ok(())
