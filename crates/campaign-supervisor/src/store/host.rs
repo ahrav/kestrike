@@ -1645,6 +1645,16 @@ pub fn present_host(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Whether host path `path` names a directory. An absent entry, a symlink
+/// and an entry of another kind give `false`; a failed query other than
+/// `NotFound` is an error.
+pub fn directory_host(path: &Path) -> io::Result<bool> {
+    match step::call(Step::Stat, || path.symlink_metadata()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        status => status.map(|status| status.is_dir()),
+    }
+}
+
 /// `regular_files` counts the immediate entries in `dir`. A directory,
 /// symlink or special file among them causes `regular_files` to return
 /// `InvalidData`.
