@@ -765,10 +765,17 @@ fn a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2() {
         "id",
         r#"/usr/bin/sleep 600 & echo "$!" > "$STAND/pid"; echo tsw"#,
     );
-    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let started = std::time::Instant::now();
+    let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let elapsed = started.elapsed();
     assert_eq!(
         (code, err.as_str()),
         (2, "reach: id ran past the probe's 2 s\n")
+    );
+    assert_eq!(out, "", "the probe wrote an answer beside its cause");
+    assert!(
+        elapsed >= Duration::from_secs(2),
+        "the probe ended {elapsed:?} after its start, ahead of its deadline of 2 s"
     );
     assert!(childless(), "the probe left a command unreaped");
     let sleeper = stand.file("pid");
@@ -830,30 +837,77 @@ fn a_thread_beside_the_work_is_told_to_end_where_a_later_start_panics() {
     );
 }
 
+const TABLE: &str = r#"/usr/bin/find /proc/$$/fd -mindepth 1 -printf '%f -> %l\n'"#;
+
+const GATE: &str = r#"n=$(/usr/bin/wc -l < "$LISTED")
+while [ "$(/usr/bin/wc -l < "$LISTED")" -lt "$((n + 3))" ]; do /usr/bin/sleep 0.01; done"#;
+
+fn tabled(place: &str, name: &str) -> String {
+    format!("echo \"table {name}\" >> \"{place}/tables\"\n{TABLE} >> \"{place}/tables\" || exit 9")
+}
+
+type Table = (String, Vec<(String, String)>);
+
+fn tables(text: &str) -> Vec<Table> {
+    let mut tables: Vec<Table> = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix("table ") {
+            tables.push((name.to_owned(), Vec::new()));
+            continue;
+        }
+        let held = line.split_once(" -> ");
+        let held = held.filter(|(number, _)| number.parse::<u32>().is_ok());
+        let (number, target) = held.unwrap_or_else(|| panic!("{line:?} is no line of a table"));
+        let table = tables.last_mut().expect("a name stands ahead of its table");
+        table.1.push((number.to_owned(), target.to_owned()));
+    }
+    tables
+}
+
+fn streams(name: &str, table: &[(String, String)]) -> [String; 2] {
+    let target = |number: &str| {
+        let held = table.iter().find(|(held, _)| held == number);
+        held.map(|(_, target)| target.as_str())
+    };
+    assert_eq!(target("0"), Some("/dev/null"), "{name}: {table:?}");
+    ["1", "2"].map(|number| {
+        let stream = target(number);
+        let stream = stream.unwrap_or_else(|| panic!("{name} lacks {number}: {table:?}"));
+        let copies = table.iter().filter(|(_, target)| target == stream).count();
+        assert_eq!(
+            copies, 1,
+            "{name} holds {stream} on {copies} descriptors: {table:?}"
+        );
+        stream.to_owned()
+    })
+}
+
 #[test]
-fn the_probe_and_the_stopper_keep_their_descriptors_and_children_beside_concurrent_forks() {
+fn the_probe_and_the_stopper_keep_their_pipes_files_and_children_beside_concurrent_forks() {
     use std::os::unix::process::CommandExt as _;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     const ROUNDS: usize = 4;
     let stand = Stand::new();
-    stand.program(
-        "id",
-        r#"/usr/bin/readlink /proc/$$/fd/1 /proc/$$/fd/2 >> "$STAND/pipes"
-/usr/bin/sleep 0.1; echo tsw"#,
-    );
+    let recorded = |name: &str| tabled("$STAND", name);
+    stand.program("id", &format!("{}\n{GATE}\necho tsw", recorded("id")));
+    stand.program("gh", &format!("{}\necho octo-cat", recorded("gh")));
+    stand.program("aws", &format!("{}\necho {ARN}", recorded("aws")));
     let bench = Scratch::new("chaos-harness-beside");
     let campaign = bench.0.join("campaign");
-    script(&campaign, "#!/bin/sh\n/usr/bin/sleep 0.1; exit 7\n");
+    let swept = tabled("$PWD", "campaign");
+    script(&campaign, &format!("#!/bin/sh\n{swept}\n{GATE}\nexit 7\n"));
     let lister = Scratch::new("chaos-harness-lister");
-    let list = lister.0.join("list");
-    let listing = "#!/bin/sh\nfor d in /proc/$$/fd/*; do /usr/bin/readlink \"$d\"; done\nexit 0\n";
-    script(&list, listing);
+    let (list, listed) = (lister.0.join("list"), lister.0.join("listed"));
+    script(&list, &format!("#!/bin/sh\n{TABLE}\n"));
+    fs::File::create_new(&listed).expect("the count of listings");
     let over = AtomicBool::new(false);
     let forks = || {
         let mut listings = Vec::new();
         while !over.load(Ordering::SeqCst) {
             let mut lists = Command::new(&list);
             lists.stdin(Stdio::null()).stderr(Stdio::null());
+            // The empty hook makes the standard library start the listing through `fork`.
             // SAFETY: the `pre_exec` hook only constructs `Ok(())`, an async-signal-safe
             // operation after `fork`.
             unsafe {
@@ -862,59 +916,84 @@ fn the_probe_and_the_stopper_keep_their_descriptors_and_children_beside_concurre
             let output = lists.output().expect("the listing starts");
             assert!(output.status.success(), "{output:?}");
             listings.push(String::from_utf8(output.stdout).expect("the listing is text"));
+            let mut count = fs::OpenOptions::new().append(true).open(&listed);
+            let counted = count.as_mut().map(|count| count.write_all(b"listed\n"));
+            assert!(matches!(counted, Ok(Ok(()))), "{counted:?}");
         }
         listings
     };
+    let counted = listed.to_str().expect("the count's path is text");
     let rounds = || {
         for round in 0..ROUNDS {
             let answer = "unix user tsw; aws role <role>; github login octo-cat\n";
             assert_eq!(
-                stand.probe(&["identity"]),
+                stand.probe_in(&["identity"], &[("LISTED", counted)], DEADLINE),
                 (0, answer.to_owned(), String::new()),
                 "round {round}"
             );
             let interrupt = process::Interrupt::new();
-            let deadline = crate::json::Integer::from(3600_u64);
+            let deadline = crate::json::Integer::from(60_u64);
             let mut stopper = crate::chaos_harness::Stopper::new(&interrupt, &deadline);
             let argv = [campaign.clone().into_os_string(), OsString::from("sweep")];
+            let environ = vec![(OsString::from("LISTED"), listed.clone().into_os_string())];
             let out = bench.0.join(format!("{round}.out"));
             let err = bench.0.join(format!("{round}.err"));
-            let exit = stopper.run(&argv, &Vec::new(), &bench.0, &out, &err);
+            let exit = stopper.run(&argv, &environ, &bench.0, &out, &err);
             assert_eq!(exit, Ok(Some(7)), "round {round}");
         }
     };
     let turns: [Turn<'_, Vec<String>>; 2] = [Box::new(forks), Box::new(forks)];
-    let ((), listed) = beside(&over, turns, rounds);
-    let listings: Vec<String> = listed.into_iter().flatten().collect();
+    let ((), listings) = beside(&over, turns, rounds);
     assert!(
         childless(),
         "the probe or the stopper left a command unreaped"
     );
     let places = [&stand.0.0, &bench.0].map(|place| fs::canonicalize(place).expect("a scratch"));
-    for place in &places {
+    let probed = tables(&stand.file("tables"));
+    assert_eq!(probed.len(), 3 * ROUNDS, "{probed:?}");
+    let mut pipes = Vec::new();
+    for (name, table) in &probed {
+        let held = streams(name, table);
+        let piped = held.iter().all(|stream| stream.starts_with("pipe:["));
+        assert!(piped, "{name}: {table:?}");
+        pipes.extend(held);
+    }
+    let swept = fs::read_to_string(bench.0.join("tables")).expect("the campaign's tables");
+    let swept = tables(&swept);
+    assert_eq!(swept.len(), ROUNDS, "{swept:?}");
+    for (round, (name, table)) in swept.iter().enumerate() {
+        let files = ["out", "err"].map(|stream| places[1].join(format!("{round}.{stream}")));
         assert_eq!(
-            crate::paths::tests::held_beneath(place),
-            0,
-            "this process holds a descriptor below {}",
-            place.display()
+            streams(name, table).map(PathBuf::from),
+            files,
+            "{name}: {table:?}"
         );
     }
-    let pipes = stand.file("pipes");
-    assert_eq!(pipes.lines().count(), 2 * ROUNDS, "{pipes:?}");
-    let leaked = |held: &&str| {
-        let below = |place: &std::path::PathBuf| std::path::Path::new(held).starts_with(place);
-        pipes.lines().any(|pipe| pipe == *held) || places.iter().any(below)
+    let held = places.iter().map(PathBuf::as_path);
+    for held in held.chain(pipes.iter().map(Path::new)) {
+        assert_eq!(
+            crate::paths::tests::held_beneath(held),
+            0,
+            "this process holds a descriptor at or below {}",
+            held.display()
+        );
+    }
+    let leaked = |(number, target): &&(String, String)| {
+        let below = |place: &PathBuf| Path::new(target).starts_with(place);
+        number != "1" && (pipes.contains(target) || places.iter().any(below))
     };
-    assert!(
-        listings.len() >= ROUNDS,
-        "{} programs started beside {ROUNDS} rounds",
-        listings.len()
-    );
-    for listing in &listings {
-        let held: Vec<&str> = listing.lines().filter(leaked).collect();
+    for listing in listings.iter().flatten() {
+        let listed = tables(&format!("table listing\n{listing}"));
+        let table = &listed[0].1;
+        let null = (String::from("0"), String::from("/dev/null"));
+        assert!(
+            table.contains(&null),
+            "a listing lacks its input: {table:?}"
+        );
+        let held: Vec<_> = table.iter().filter(leaked).collect();
         assert_eq!(
             held,
-            Vec::<&str>::new(),
+            Vec::<&(String, String)>::new(),
             "a program started beside the probe and the stopper holds a descriptor of theirs"
         );
     }
@@ -1131,12 +1210,13 @@ fn the_commands_of_one_probe_share_its_deadline() {
     stand.stamped("id", "/usr/bin/sleep 2; echo tsw");
     stand.stamped("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
     let started = std::time::Instant::now();
-    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(3));
+    let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(3));
     let elapsed = started.elapsed();
     assert_eq!(
         (code, err.as_str()),
         (2, "reach: gh ran past the probe's 3 s\n")
     );
+    assert_eq!(out, "", "the probe wrote an answer beside its cause");
     assert!(
         elapsed >= Duration::from_secs(3) && elapsed < Duration::from_millis(4500),
         "the second command ended {elapsed:?} after the probe's start"
@@ -1171,7 +1251,7 @@ fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
     let stand = Stand::new();
     stand.program(
         "id",
-        r#"echo "$$" > "$STAND/pid"; exec > /dev/null 2>&1; exec /usr/bin/sleep 600"#,
+        r#"exec > /dev/null 2>&1; echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#,
     );
     let started = std::time::Instant::now();
     let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
