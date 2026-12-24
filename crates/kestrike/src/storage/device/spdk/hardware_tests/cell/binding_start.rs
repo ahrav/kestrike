@@ -22,6 +22,7 @@ use super::measure::{
 };
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
+use super::state;
 use super::tools::sha256_of;
 use crate::bind::{
     self, BindError, BindRequest, Controller, IdentityError, Mappings, MappingsError, NvmeBinding,
@@ -45,6 +46,8 @@ const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
 pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
+/// `discarded` renames the mappings file to `DISCARD` in the state directory.
+pub(crate) const DISCARD: &str = "cell-discard";
 /// The refusal's words for a record whose stored boot ID `boot_id` rejects. A record of another boot stores a well-formed ID.
 const UNFORMED_BOOT: &str = "a stored boot ID that is empty or malformed";
 /// The refusal's words for a record whose stored instance ID `instance_id` rejects.
@@ -120,8 +123,21 @@ pub(crate) fn boot_id(text: &str) -> bool {
 }
 
 impl OwnerLock {
+    /// After locking `state`, `acquire` attempts to restore the entry at `DISCARD` to the mappings name. If both names are occupied, `acquire` preserves both entries.
+    ///
+    /// # Errors
+    ///
+    /// `acquire` returns the lock's error. For a restore error other than `NotFound` or `AlreadyExists`, it drops the lock and returns that error.
     pub(crate) fn acquire(state: &Path) -> io::Result<Self> {
-        bind::OwnerLock::acquire(state).map(Self)
+        let lock = bind::OwnerLock::acquire(state).map(Self)?;
+        let dir = held_state(&lock);
+        match state::aside(&dir.join(DISCARD), &bind::mappings_path(&dir)) {
+            Ok(()) => Ok(lock),
+            Err(error) => match error.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists => Ok(lock),
+                _ => Err(error),
+            },
+        }
     }
 }
 
@@ -380,6 +396,8 @@ pub(crate) enum Handing {
     Created,
     /// `handed` reaches `Held` before writing the mappings file.
     Held,
+    /// `discarded` reaches `Moved` after renaming the mappings file to `DISCARD` and before reading the renamed file.
+    Moved,
 }
 
 #[cfg(test)]
@@ -528,14 +546,44 @@ pub(crate) fn handoff_cleared_with(
     }
 }
 
-/// `discarded` removes the mappings file of the state directory `lock` holds when it still reads as `record`. A file that reads as another record, or that is unread, stays in place and is refused by that state.
+/// `discarded` moves the mappings file of the state directory `lock` holds to `DISCARD` and reads the entry at `DISCARD`. It calls `record_discarded` only if that entry reads as `record`. On a mismatch or read error, `discarded` attempts to restore the mappings name and returns the refusal for a replaced or unread file.
+///
+/// # Errors
+///
+/// `discarded` reports a missing mappings file as unread. If `DISCARD` already holds an entry, both entries stay in place and the error names `DISCARD`. If restoration fails, the entry stays at `DISCARD` and the error names `DISCARD` and reports the restore error kind. If `record_discarded` fails, the error string includes its I/O error kind.
 fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
-    match lock.0.mappings() {
-        Ok(standing) if standing == *record => {}
-        Ok(_) => return Err("the mappings file: mappings-replaced".to_owned()),
-        Err(error) => return Err(format!("the mappings file: unread, {error:?}")),
+    let dir = held_state(lock);
+    let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));
+    match state::aside(&named, &moved) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let stands = "an entry of an earlier discard stands at";
+            return Err(format!(
+                "the mappings file: {stands} {DISCARD} beside the file"
+            ));
+        }
+        Err(error) => {
+            let unread = MappingsError::Io(error);
+            return Err(format!("the mappings file: unread, {unread:?}"));
+        }
     }
-    record_discarded(lock).map_err(|error| format!("the mappings file: {:?}", error.kind()))
+    #[cfg(test)]
+    handing(Handing::Moved);
+    let refused = match Mappings::read_regular(&moved) {
+        Ok(standing) if standing == *record => {
+            let kind = |error: io::Error| format!("the mappings file: {:?}", error.kind());
+            return record_discarded(lock).map_err(kind);
+        }
+        Ok(_) => "the mappings file: mappings-replaced".to_owned(),
+        Err(error) => format!("the mappings file: unread, {error:?}"),
+    };
+    match state::aside(&moved, &named) {
+        Ok(()) => Err(refused),
+        Err(error) => Err(format!(
+            "{refused}; the file read stays at {DISCARD} and its return to the mappings name failed: {:?}",
+            error.kind()
+        )),
+    }
 }
 
 fn handoff_held(lock: &OwnerLock) -> io::Result<Handoff> {
@@ -595,11 +643,14 @@ pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Bindin
     }
 }
 
-pub(crate) fn cleared(step: Binding, lock: &OwnerLock) -> Result<(), String> {
-    match step {
-        Binding::RemoveThenBind => {
-            record_discarded(lock).map_err(|error| format!("mappings: {:?}", error.kind()))
-        }
+pub(crate) fn cleared(
+    step: Binding,
+    lock: &OwnerLock,
+    stale: Option<&Recorded>,
+) -> Result<(), String> {
+    match (step, stale) {
+        (Binding::RemoveThenBind, Some(stale)) => discarded(lock, &stale.1),
+        (Binding::RemoveThenBind, None) => Err("the mappings file: no record was read".to_owned()),
         _ => Ok(()),
     }
 }
@@ -872,7 +923,7 @@ pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
 }
 
 fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
-    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
+    Mappings::discard(&lock.0.state_dir().join(DISCARD))
 }
 
 pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {

@@ -5,11 +5,11 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use super::binding::{
-    BOOT, Binder, Check, HANDING, Handing, Host, INSTANCE, Kernel, Manifest, OwnerLock, Record,
-    RecordStep, Recorded, Restoring, SCRIPT, Scripted, Started, SysfsKernel, admitted_volume,
-    attached, boot_id, controller_of, eio_on, handoff_cleared_with, handoff_opened, held,
-    mappings_path, moved, output_quiet, private_to, requests_a_volume_alone, reusable, spawn_quiet,
-    without_eni,
+    BOOT, Binder, Check, DISCARD, HANDING, Handing, Host, INSTANCE, Kernel, Manifest, OwnerLock,
+    Record, RecordStep, Recorded, Restoring, SCRIPT, Scripted, Started, SysfsKernel,
+    admitted_volume, attached, boot_id, controller_of, eio_on, handoff_cleared_with,
+    handoff_opened, held, mappings_path, moved, output_quiet, private_to, requests_a_volume_alone,
+    reusable, spawn_quiet, without_eni,
 };
 use super::inputs::Inputs;
 use super::inputs_tests::fifo;
@@ -1986,7 +1986,7 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
             "}\n",
             "\n",
             "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
-            "    Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())\n",
+            "    Mappings::discard_in(lock.0.directory(), DISCARD.as_ref())\n",
             "}\n",
             "\n",
             "pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {\n",
@@ -2056,7 +2056,7 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
             "}\n",
             "\n",
             "fn record_discarded(lock: &OwnerLock) -> io::Result<()> {\n",
-            "    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))\n",
+            "    Mappings::discard(&lock.0.state_dir().join(DISCARD))\n",
             "}\n",
             "\n",
             "pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {\n",
@@ -11252,7 +11252,10 @@ fn a_second_writer_is_held_out_from_the_release_s_admission_to_the_removal_of_th
     let manifest = bound.mappings.manifest();
     let admitted = bound.record();
     let (state, path) = (bound.state.clone(), mappings_path(&bound.state));
-    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    type Bytes = Option<Vec<u8>>;
+    type Refusals = Option<(Result<Recorded, String>, Result<Option<Recorded>, String>)>;
+    type Seen = (RecordStep, Refusals, Bytes, Bytes, Bytes);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Seen>::new()));
     let noted = seen.clone();
     let observe = move |step: RecordStep| {
         let free = OwnerLock::acquire(&state).is_ok();
@@ -11263,14 +11266,17 @@ fn a_second_writer_is_held_out_from_the_release_s_admission_to_the_removal_of_th
         });
         let copy = std::fs::read(mappings_path(&state.join(HANDOFF))).ok();
         let record = std::fs::read(&path).ok();
-        noted.borrow_mut().push((step, refused, record, copy));
+        let moved = std::fs::read(state.join(DISCARD)).ok();
+        noted
+            .borrow_mut()
+            .push((step, refused, record, copy, moved));
     };
     let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     let seen = seen.take();
     assert_eq!(seen.len(), reached.len());
-    for (step, refused, _, _) in &seen {
+    for (step, refused, _, _, _) in &seen {
         let Some((released, bound)) = refused else {
             panic!("the owner lock was free at {step:?}");
         };
@@ -11288,10 +11294,11 @@ fn a_second_writer_is_held_out_from_the_release_s_admission_to_the_removal_of_th
         panic!("the product's unlink and the cell's: {reached:?}");
     };
     assert!(product > 0, "{reached:?}");
-    assert!(seen[..=cell].iter().all(|seen| seen.2 == admitted));
+    let named = |seen: &Seen| seen.2 == admitted && seen.4.is_none();
+    assert!(seen[..cell].iter().all(named));
+    assert_eq!((&seen[cell].2, &seen[cell].4), (&None, &admitted));
     assert_eq!(seen[product].3, admitted);
-    let gone =
-        |seen: &(_, _, Option<Vec<u8>>, Option<Vec<u8>>)| seen.2.is_none() && seen.3.is_none();
+    let gone = |seen: &Seen| seen.2.is_none() && seen.3.is_none() && seen.4.is_none();
     assert!(cell + 1 < seen.len() && seen[cell + 1..].iter().all(gone));
     assert_eq!(listing(&bound.state), names(&["bind.lock"]));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
@@ -11343,6 +11350,130 @@ fn a_record_put_at_the_mappings_name_behind_the_admission_is_refused_and_stands_
     );
     assert_eq!(listing(&bound.state), names(&["bind.lock"]));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+}
+
+/// Discard unlinks the admitted record at `DISCARD`. If a writer without the owner lock puts a record at `mappings` at that unlink, the release preserves that record byte for byte.
+#[test]
+fn a_record_put_at_the_mappings_name_at_the_discard_s_unlink_stands_behind_the_release() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let aside = bound.scratch.path().join("aside");
+    let other = bound.other_at(&aside);
+    let (staged, target) = (mappings_path(&aside), mappings_path(&bound.state));
+    let mut unlinks = 0;
+    let observe = move |step: RecordStep| {
+        unlinks += usize::from(step == RecordStep::Unlink);
+        if step == RecordStep::Unlink && unlinks == 2 {
+            std::fs::rename(&staged, &target).unwrap();
+        }
+    };
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
+    assert_eq!(released.as_ref(), Ok(&bound.recorded), "{reached:?}");
+    assert_eq!(bound.record(), Some(other));
+    assert_eq!(listing(&bound.state), names(&["bind.lock", "mappings"]));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&bound.state));
+}
+
+/// A failed discard unlink leaves the admitted record at `DISCARD`. The next owner-lock tenure restores its bytes to `mappings`; the following tenure preserves them, and a later release removes the record.
+#[test]
+fn a_record_left_at_the_discard_name_returns_to_the_mappings_name_under_the_next_lock_tenure() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let admitted = bound.record();
+    let binder = bound.binder();
+    let eio = Scripted::Errno(libc::EIO);
+    let failed = vec![
+        (RecordStep::Unlink, Scripted::Pass),
+        (RecordStep::Unlink, eio),
+    ];
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(failed, Box::new(|_| {}), release);
+    let kind = io::Error::from_raw_os_error(libc::EIO).kind();
+    let unremoved = format!("release: the mappings file: {kind:?}");
+    assert_eq!(released, Err(unremoved), "{reached:?}");
+    assert_eq!(listing(&bound.state), names(&["bind.lock", DISCARD]));
+    assert_eq!(std::fs::read(bound.state.join(DISCARD)).ok(), admitted);
+    for tenure in 0..2 {
+        drop(locked(&bound.state));
+        let stands = names(&["bind.lock", "mappings"]);
+        assert_eq!(listing(&bound.state), stands, "tenure {tenure}");
+        assert_eq!(bound.record(), admitted, "tenure {tenure}");
+    }
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(listing(&bound.state), names(&["bind.lock"]));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+}
+
+/// When `DISCARD` and `mappings` hold distinct records, two owner-lock tenures and a refused release preserve both records byte for byte.
+#[test]
+fn a_record_at_the_discard_name_beside_a_mappings_file_stays_through_two_tenures_and_a_release() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let admitted = bound.record();
+    let aside = bound.scratch.path().join("aside");
+    let other = bound.other_at(&aside);
+    std::fs::rename(mappings_path(&aside), bound.state.join(DISCARD)).unwrap();
+    let stand = |at: &str| {
+        let both = names(&["bind.lock", DISCARD, "mappings"]);
+        assert_eq!(listing(&bound.state), both, "{at}");
+        assert_eq!(bound.record(), admitted, "{at}");
+        let moved = std::fs::read(bound.state.join(DISCARD)).unwrap();
+        assert_eq!(moved, other, "{at}");
+    };
+    for tenure in ["the first tenure", "the second tenure"] {
+        drop(locked(&bound.state));
+        stand(tenure);
+    }
+    let released = freed(|| bound.binder().release(SERIAL, None, AMPLE));
+    let earlier = format!("an entry of an earlier discard stands at {DISCARD} beside the file");
+    assert_eq!(
+        released,
+        Err(format!("release: the mappings file: {earlier}"))
+    );
+    stand("the release");
+}
+
+#[test]
+fn a_replaced_record_stays_at_the_discard_name_where_a_third_takes_the_mappings_name() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let aside = bound.scratch.path().join("aside");
+    let later = bound.scratch.path().join("later");
+    let other = bound.other_at(&aside);
+    let held = bound.held_at(&later);
+    std::fs::create_dir_all(&held).unwrap();
+    (bound.mappings.swapped(THIRD_SERIAL, OTHER_BDF)).write(&held);
+    let third = std::fs::read(mappings_path(&held)).unwrap();
+    let (staged, target) = (mappings_path(&aside), mappings_path(&bound.state));
+    let mut pending = true;
+    let observe = move |step: RecordStep| {
+        if step == RecordStep::Unlink && std::mem::replace(&mut pending, false) {
+            std::fs::rename(&staged, &target).unwrap();
+        }
+    };
+    let (from, to) = (mappings_path(&later), mappings_path(&bound.state));
+    HANDING.set(Some(Box::new(move |reached| {
+        if reached == Handing::Moved {
+            std::fs::rename(&from, &to).unwrap();
+        }
+    })));
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
+    HANDING.set(None);
+    let kept =
+        format!("the file read stays at {DISCARD} and its return to the mappings name failed");
+    let taken = io::ErrorKind::AlreadyExists;
+    let refused = format!("release: the mappings file: mappings-replaced; {kept}: {taken:?}");
+    assert_eq!(released, Err(refused), "{reached:?}");
+    let both = names(&["bind.lock", DISCARD, "mappings"]);
+    assert_eq!(listing(&bound.state), both);
+    assert_eq!(std::fs::read(bound.state.join(DISCARD)).unwrap(), other);
+    assert_eq!(bound.record(), Some(third));
 }
 
 /// A release that the product refuses, or whose handoff copy is not written, leaves the record, the device and the state directory as they stood and frees the owner lock. A failed unlink of the copy keeps the record behind the restore, and a failed sync behind that unlink removes it, as the product's release does with its own record.
@@ -11870,11 +12001,11 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     assert_eq!(helpers(built), helpers(start));
     let cleared = |source| between(source, "pub(crate) fn cleared(", "\n}\n");
     assert_eq!(cleared(built), cleared(start));
-    assert!(cleared(built).contains("(step: Binding, lock: &OwnerLock)"));
-    assert!(cleared(built).contains("record_discarded(lock)"));
+    assert!(cleared(built).contains("discarded(lock, &stale.1)"));
+    assert!(!cleared(built).contains("record_discarded("));
     let discard = |source| between(source, "fn record_discarded(", "\n}\n");
-    let held = "Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())";
-    let by_path = "Mappings::discard(&bind::mappings_path(lock.0.state_dir()))";
+    let held = "Mappings::discard_in(lock.0.directory(), DISCARD.as_ref())";
+    let by_path = "Mappings::discard(&lock.0.state_dir().join(DISCARD))";
     assert!(discard(start).contains(by_path));
     assert!(built == start || discard(built).contains(held));
     let order = [
@@ -11945,12 +12076,12 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
             rest = &rest[at + step.len()..];
         }
-        assert_eq!(helpers.matches("held_state(lock)").count(), 1);
+        assert_eq!(helpers.matches("held_state(lock)").count(), 2);
         let unnamed = "the helpers take the state directory from the lock";
         assert_eq!(helpers.matches("state_dir").count(), 0, "{unnamed}");
-        let reads = "the helpers read the lock through its two record reads";
-        assert_eq!(helpers.matches("lock.0.mappings()").count(), 2, "{reads}");
-        assert_eq!(helpers.matches("lock.0.").count(), 2, "{reads}");
+        let reads = "the helpers read the lock through the admission's record read";
+        assert_eq!(helpers.matches("lock.0.mappings()").count(), 1, "{reads}");
+        assert_eq!(helpers.matches("lock.0.").count(), 1, "{reads}");
         assert_eq!(helpers.matches(".join(HANDOFF)").count(), 3);
         assert_eq!(
             helpers
@@ -11964,8 +12095,21 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
                 .count(),
             1
         );
-        assert!(helpers.contains("Ok(standing) if standing == *record => {}"));
-        assert!(helpers.contains("Ok(_) => return Err("));
+        let discard = [
+            "let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));",
+            "match state::aside(&named, &moved) {",
+            "handing(Handing::Moved);",
+            "match Mappings::read_regular(&moved) {",
+            "Ok(standing) if standing == *record => {",
+            "return record_discarded(lock).map_err(kind);",
+            "match state::aside(&moved, &named) {",
+        ];
+        let mut rest = between(helpers, "fn discarded(", "\n}\n");
+        for step in discard {
+            let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
+            rest = &rest[at + step.len()..];
+        }
+        assert_eq!(helpers.matches("state::aside(").count(), 2);
     }
 }
 
