@@ -233,7 +233,9 @@ enum Answer {
     /// [`Event::record`] delivers them as `lost`. `Fetched::Failed` is a GET that handed out no byte.
     Failed(Label, Vec<u8>),
     Missing,
+    /// The owner's ERROR ended the GET before the client admitted a START or DATA.
     Refused,
+    /// The client ended the GET before it admitted a START or DATA.
     /// [`Event::record`] maps `Decider::Wait`, `Decider::Cancel` and `Decider::Session` to
     /// `NoInformation::TimedOut`, `NoInformation::Cancelled` and `NoInformation::Dropped`, respectively.
     Unanswered(Decider),
@@ -280,6 +282,8 @@ enum Event {
         tenure: Tenure,
         cut: CutId,
     },
+    /// `high_water` holds the client's route at the reply's admission for `Cut` and `Failed`, and at the GET's end for
+    /// every other answer.
     Read {
         n: u8,
         tenure: Tenure,
