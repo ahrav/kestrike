@@ -517,3 +517,43 @@ fn a_cap_that_lowers_the_largest_record_by_one_unit_is_refused_with_both_figures
     assert_eq!(lowered((metadata, body), (edge - 1, body)), Err(refused));
     assert_eq!(lowered((16, 200), (metadata, body)), Ok(()), "raised caps");
 }
+
+#[test]
+fn a_check_frees_its_heap_and_its_peak_stays_one_size_below_a_storage_s_charge() {
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+    let mut peaks = Vec::new();
+    for (payload, slots) in [(65_u64, 64_usize), (129, 128)] {
+        let composition = Composition::fixture(POOLS, BUDGET).changed(|composition| {
+            sized(composition, payload, slots);
+            composition.shards = vec![slots / 2; 2];
+        });
+        let next = composition.start();
+        let config = next
+            .storage
+            .validate()
+            .expect("a valid storage configuration");
+        let index = next.index.expect("an indexed composition");
+        let index = index
+            .validate(&config)
+            .expect("a valid index configuration");
+        let charge = crate::storage::StorageCharges::of(&config, Some(&index))
+            .ok()
+            .and_then(|charges| charges.total())
+            .expect("the storage's charge");
+        instrument::reset_peak();
+        let base = instrument::live_bytes();
+        assert_eq!(volume.admit_start(&next, source), Ok(()));
+        let peak = instrument::peak_bytes().wrapping_sub(base);
+        assert_eq!(instrument::live_bytes(), base, "{slots} slots: heap left");
+        assert!(peak * 4 < charge, "{slots} slots: {peak} of {charge} bytes");
+        peaks.push(peak);
+    }
+    assert_eq!(peaks[0], peaks[1], "the peak grew with the plan");
+}
