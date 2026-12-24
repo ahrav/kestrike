@@ -658,7 +658,7 @@ fn a_declared_digest_that_names_a_path_outside_the_cache_removes_nothing_and_fet
     let lane = Lane::new();
     let Install {
         step, entry, calls, ..
-    } = tlc_install(&lane, JavaDigest::Leaving, Some(TOKEN));
+    } = tlc_install(&lane, JavaDigest::Leaving, Some(TOKEN), &[]);
     let outside = lane.path("victim");
     assert_eq!(
         fs::canonicalize(&entry)
