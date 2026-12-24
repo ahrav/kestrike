@@ -509,9 +509,10 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
     assert_eq!(fs::read(into.join(raw)).unwrap(), b"module raw {}\n");
     let missing = staged(&scratch.0, "missing.qnt", &into).unwrap_err();
     assert!(missing.starts_with("missing.qnt: "), "{missing}");
+    let taken = io::Error::from_raw_os_error(libc::EEXIST);
     assert_eq!(
-        staged(&scratch.0, "model.qnt", &into).map_err(|refusal| refusal.contains("exists")),
-        Err(true)
+        staged(&scratch.0, "model.qnt", &into),
+        Err(format!("{}: {taken}", into.join("model.qnt").display()))
     );
 }
 
@@ -621,17 +622,21 @@ fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
     );
     let taken = into.join("model.qnt.restaging");
     fs::write(&taken, b"taken").unwrap();
-    let refusal = restaged(&from, "model.qnt", &into).unwrap_err();
-    assert!(refusal.contains("exists"), "{refusal}");
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    assert_eq!(
+        restaged(&from, "model.qnt", &into),
+        Err(format!("{}: {exists}", taken.display()))
+    );
     assert_eq!(fs::read(&taken).unwrap(), b"taken");
     assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
     fs::remove_file(&taken).unwrap();
     fs::remove_file(&copy).unwrap();
     fs::create_dir(&copy).unwrap();
-    let refusal = restaged(&from, "model.qnt", &into).unwrap_err();
-    let named = format!("{}: ", copy.display());
-    assert!(refusal.starts_with(&named), "{refusal}");
-    assert!(!refusal.contains("restaging"), "{refusal}");
+    let directory = io::Error::from_raw_os_error(libc::EISDIR);
+    assert_eq!(
+        restaged(&from, "model.qnt", &into),
+        Err(format!("{}: {directory}", copy.display()))
+    );
     assert_eq!(names(&into), ["model.qnt", "target.qnt"]);
 }
 
