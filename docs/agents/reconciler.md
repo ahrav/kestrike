@@ -596,6 +596,20 @@ tick makes its 1 + 3 x shards reads, a zone of 100 shards reads every shard
 on three ticks in four, and a zone of 1,000 shards on one tick in twenty.
 Failures with one cause cluster, so the same rate can give another share.
 
+A lone loss is decided on a tick that reads every shard and follows such a
+tick, so it waits for two of them in a row. Where `q` is the share of a
+zone's ticks that read every shard, the wait is `(1 + q) / q^2` ticks on
+average: 3 ticks at `q` 0.74, and 420 ticks, 70 minutes at the default
+`tick_us`, at `q` 0.05, the zone of 1,000 shards above. A tick's status line
+prints `store` in `complete=` where the tick read every shard, so a zone's
+journal gives its `q`. This service writes no receipt, so the decision lasts
+for its tick alone: the shard's row reads `Replacing` at `Open` on each tick
+that is the second or a later one of such a run, and `LossUnconfirmed` on
+every other tick that reads the shard, for as long as the volume stays lost.
+In the example the row reads `Replacing` on five documents in nine at 100
+shards and on one in 400 at 1,000. `volume-lost` and `shard-blocked`
+keep one firing each through those changes.
+
 The store table has to give a tick's reads inside each tick period: for
 1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
 A table in provisioned mode with a lower read capacity throttles the last
