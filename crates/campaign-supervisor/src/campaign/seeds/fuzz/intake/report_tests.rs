@@ -96,6 +96,7 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
         "<kestrike::i::Ninth as core::ops::drop::Drop>::drop",
         "<u8 as core::convert::From<kestrike::Local>>::from",
         "<T as U>::third",
+        "kestrike::g::pair::<u8, (u8, u8)>",
         "kestrike::arena::free",
         "malloc_usable_size",
         "kestrike::c::third::h0123",
@@ -104,6 +105,14 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
         let place = placed(&[READ, &frame, "in kestrike::a::first /src/a.rs:606:22"]);
         assert_eq!(place.as_deref(), Some(kept));
     }
+    let paired = "in kestrike::g::pair::<u8, (u8, u8)> (/worker+0x45a5620) (BuildId: dcb18639)";
+    let tuple = placed(&[READ, paired]);
+    assert_eq!(tuple.as_deref(), Some("kestrike::g::pair::<u8, (u8, u8)>"));
+    let echoed =
+        reported(OVERREAD, &overread).replace("MS: 0 ;", "the unit holds ERROR: here\nMS: 0 ;");
+    assert_eq!(place(&echoed), first);
+    let overflow = Some("AddressSanitizer: heap-buffer-overflow");
+    assert_eq!(error_type(&echoed).as_deref(), overflow);
     for runtime in [
         "in <alloc::vec::Vec<u8> as core::ops::drop::Drop>::drop /rustc/library/alloc/src/vec/mod.rs:4222:1",
         "in free (/worker+0x1b893ec) (BuildId: dcb18639)",
@@ -201,4 +210,74 @@ freed by thread T0 here:
         error_type(&reported("0xfc1f86414499 is its first word", &overread)),
         None
     );
+}
+
+#[test]
+fn a_report_pairs_with_the_line_that_names_its_input() {
+    let named = |file: &str, place: &str, error: &str| {
+        (file.to_owned(), (place.to_owned(), error.to_owned()))
+    };
+    let overflow = "AddressSanitizer: heap-buffer-overflow";
+    let first = named("crash-b567", "kestrike::a::first", overflow);
+    let hung = named("timeout-dd50", "kestrike::b::hung", "libFuzzer: timeout");
+    let crash = reported(OVERREAD, &[READ, "in kestrike::a::first /src/a.rs:606:22"]);
+    assert_eq!(paired(&crash), [first.clone()].into());
+    assert_eq!(paired(TIMEOUT), [hung.clone()].into());
+    let both = format!("{TIMEOUT}{crash}");
+    assert_eq!(paired(&both), [first.clone(), hung.clone()].into());
+    let again = crash.replace("kestrike::a::first", "kestrike::c::third");
+    assert_eq!(paired(&format!("{crash}{again}")), [first.clone()].into());
+
+    let (unanswered, _) = TIMEOUT.split_once("==160851== ERROR").unwrap();
+    assert_eq!(
+        paired(&format!("{unanswered}{crash}")),
+        [first.clone()].into()
+    );
+    let unreported = format!("{TIMEOUT}artifact_prefix='./'; Test unit written to ./crash-0000\n");
+    assert_eq!(paired(&unreported), [hung].into());
+    let behind = crash.replace("crash-b567", "timeout-b567");
+    assert_eq!(paired(&behind), BTreeMap::new());
+    let ahead = TIMEOUT.replace("timeout-dd50", "crash-dd50");
+    assert_eq!(paired(&ahead), BTreeMap::new());
+    let unit = crash.replace("MS: 0 ;", "ERROR: text of the unit\nMS: 0 ;");
+    assert_eq!(paired(&unit), BTreeMap::new());
+    let echoed = crash.replace("MS: 0 ;", "the unit holds ERROR: here\nMS: 0 ;");
+    assert_eq!(paired(&echoed), [first.clone()].into());
+    let (cut, _) = crash.split_once("\nBase64").unwrap();
+    assert_eq!(paired(cut), BTreeMap::new());
+    assert_eq!(paired(&format!("{cut}\n")), [first].into());
+}
+
+#[test]
+fn a_function_ends_at_a_relative_source_position() {
+    let first = Some("kestrike::a::first".to_owned());
+    for position in ["src/a.rs:606:22", "../src/a.rs:606", "./a.rs:606:22"] {
+        let frame = format!("in kestrike::a::first {position}");
+        assert_eq!(placed(&[READ, &frame]), first, "{position}");
+    }
+    let aborted = [
+        "in __pthread_kill_implementation ./nptl/pthread_kill.c:44:76",
+        "in raise ../sysdeps/posix/raise.c:26:13",
+        "in abort ./stdlib/abort.c:79:7",
+        "in kestrike::a::first src/a.rs:606:22",
+        "in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58:16",
+    ];
+    let place = place(&reported("libFuzzer: deadly signal", &aborted));
+    assert_eq!(place, first);
+    for kept in [
+        "<kestrike::a::A as kestrike::b::B>::first",
+        "kestrike::a::first::{closure#0}",
+        "kestrike::a::<impl kestrike::b::B for u8>::first",
+    ] {
+        let frame = format!("in {kept}");
+        assert_eq!(placed(&[READ, &frame]).as_deref(), Some(kept));
+    }
+}
+
+#[test]
+fn a_frame_of_open_brackets_is_read_in_one_pass() {
+    let brackets = "[".repeat(4 << 20);
+    assert_eq!(function(&brackets), brackets);
+    let unclosed = "kestrike[5f0d".repeat(1 << 16);
+    assert_eq!(function(&unclosed), unclosed);
 }
