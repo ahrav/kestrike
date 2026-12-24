@@ -2820,8 +2820,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Stale`] when its shard read after the attach event names another generation, volume or
     /// owner.
     /// Other errors come from the store client, [`Reconciler::provision`] and [`Reconciler::record_attach`]. Two
-    /// results read [`StoreError::Unknown`] in place of their own kind: an unavailable reread behind a refused
-    /// write-back, and a write-back the store rejects or denies, after which the successor write can still commit.
+    /// results read [`StoreError::Unknown`] in place of their own kind: an unavailable or undecodable reread behind
+    /// a refused write-back, and a write-back the store rejects or denies, after which the successor write can still
+    /// commit.
     /// A `Store` error can accompany a committed successor write: the creation's errors follow that write, and
     /// the settle of an unknown reply can end in one while the write commits. A rerun of the step, and not the
     /// error's kind, settles the outcome.
@@ -2887,7 +2888,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(refused @ (StoreError::Refused(Refusal::Condition) | StoreError::Codec(_))) => {
                 let moved = self.client.read::<ShardRecord>(Key::Shard(shard)).map_err(
                     |error| match error {
-                        StoreError::Unavailable => StoreError::Unknown,
+                        StoreError::Unavailable | StoreError::Codec(_) => StoreError::Unknown,
                         other => other,
                     },
                 )?;
