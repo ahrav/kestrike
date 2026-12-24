@@ -301,6 +301,7 @@ fn succeed_beside(
                 fencer,
                 serving,
                 Signals {
+                    unsettled: false,
                     stop: &stop,
                     period: |_| {
                         periods.set(periods.get() + 1);

@@ -1524,7 +1524,10 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
     let (mut now, mut label) = (5 * S, None);
     for restart in 0..3 {
         let started = core.step(Supervised::Tick { now_us: now });
-        let Some(Output::Start { incarnation, ended }) = started else {
+        let Some(Output::Start {
+            incarnation, ended, ..
+        }) = started
+        else {
             panic!("{restart}: the tick at the backoff's end answered {started:?}");
         };
         assert_eq!(ended, label, "{restart}");

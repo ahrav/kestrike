@@ -83,6 +83,9 @@ mod standby;
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
 
+#[path = "incarnation_target_tests.rs"]
+mod target;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -386,6 +389,7 @@ struct Drive<'d> {
     clock: Box<dyn ServingClock>,
     /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
     ended: Option<Label>,
+    unsettled: bool,
     /// The clock a standby role's wait reads its nominations against ([`Composition::witness_us`]).
     witness_us: Box<dyn FnMut() -> u64>,
     /// The detector window a standby role's wait is told ([`Composition::window_us`]): two status periods in a
@@ -465,6 +469,7 @@ impl Drive<'_> {
             vet: Box::new(admitted),
             clock: Box::new(ZeroClock),
             ended: None,
+            unsettled: false,
             witness_us: Box::new(|| 0),
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
@@ -726,6 +731,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         vet,
         clock,
         ended,
+        unsettled,
         mut witness_us,
         window_us,
         mut persist,
@@ -796,6 +802,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             link,
             run: announced,
             ended,
+            unsettled,
             tries: NonZeroU32::new(tries).expect("a try"),
             taken_us,
         },
@@ -1344,6 +1351,7 @@ fn begun(
         link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::new(tries).expect("a try"),
         taken_us: 0,
     };
@@ -1509,6 +1517,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: u64::MAX,
         };
@@ -2100,6 +2109,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         link: &link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -5155,6 +5165,7 @@ fn started_under<R: HoldSource + HoldRecords>(
         link: &link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -5306,6 +5317,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: match ahead {
                 Ahead::Wait => STATUS_US,
@@ -5531,6 +5543,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: 0,
         };

@@ -197,6 +197,7 @@ pub struct Announce<'l> {
     /// release behind a hand-over of the bring-up unwinds: that release ends the run [`Rerun::Unwound`] behind
     /// the hand-over ([`settle`]).
     pub ended: Option<Label>,
+    pub unsettled: bool,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
     pub tries: NonZeroU32,
     /// How long [`begin`] waits for the agent to take the `Starting` status before its role read, in microseconds
@@ -502,7 +503,7 @@ where
     // which are a restart's and a fresh acquisition's: the standby's fencer is the branch's to build.
     if let Role::Standby { .. } = role {
         let records = (&mut *sources.client, &*sources.local);
-        let published = (announce.link, announce.run);
+        let published = (announce.link, announce.run, announce.unsettled);
         let selected = (inputs, instance);
         let gates = (gate, enrolling);
         return match standby(
@@ -676,7 +677,7 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 )]
 pub fn standby<'a, P, D, C, S, L, R, W, T, F>(
     (gate, enrolling): (&HostGate, &StandbyGate),
-    (link, run): (&Link, Run),
+    (link, run, unsettled): (&Link, Run, bool),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
     (client, local): (&mut Client<S, L>, &R),
     device: Device<'a, P, C>,
@@ -719,6 +720,7 @@ where
         run,
         window_us,
         recovery,
+        unsettled,
     };
     stand_by(
         (gate, enrolling),
@@ -1528,6 +1530,7 @@ where
     } = incarnation;
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
+    let unsettled = announce.unsettled;
     // The offer of the open's line and the caller's report are one call that is taken once, the offer first: no
     // path offers a line without the report behind it, or either of them twice. The writer is the caller's: its
     // unwind is dropped as its error is, inside a boundary of its own, so the report still runs.
@@ -1972,6 +1975,10 @@ where
             let named = parks_named.map(|status| status.parked(&exit));
             let publishing = (inputs, cell, status, named);
             let (left, published) = parked(gate, publishing, role, client, stopping, park);
+            let left = match left {
+                Exit::Rerun(Rerun::RoleChanged) if unsettled => Exit::Rerun(Rerun::RoleUnsettled),
+                left => left,
+            };
             // A parked status is built on the final status and stands for it: none is left unpublished once
             // the cell took it, and where the cell took it at no publication it is the status to hand over. A
             // park that publishes nothing is no hand-over, and leaves an unpublished status as it is.

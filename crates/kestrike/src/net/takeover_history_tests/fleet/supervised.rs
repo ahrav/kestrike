@@ -412,7 +412,9 @@ impl Fleet<'_> {
                 (next.expect("a reading above zero"), of.core.ended())
             }
             None => match of.core.step(Event::Tick { now_us }) {
-                Some(Output::Start { incarnation, ended }) => {
+                Some(Output::Start {
+                    incarnation, ended, ..
+                }) => {
                     if announces || !of.handed {
                         let _ = of.wire.link.status.take();
                         of.handed = false;

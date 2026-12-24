@@ -4,8 +4,8 @@
 //! of every supervisor case step.
 
 use super::{
-    Arm, BACKOFF_CAP_US, BACKOFF_US, Core, EVENTS, Event, Output, PUBLISH_TRIES, Policy, STATES,
-    State, TABLE, Terms,
+    Arm, BACKOFF_CAP_US, BACKOFF_US, Carry, Core, EVENTS, Event, Output, PUBLISH_TRIES, Policy,
+    STATES, State, TABLE, Terms,
 };
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
@@ -57,6 +57,7 @@ pub(super) enum Plant {
     AnyEnd,
     /// Steps under the working terms whatever terms its policy holds.
     WorkingTerms,
+    DropsTakeover,
 }
 
 /// A core as a case steps it: sound, or with one planted defect.
@@ -90,7 +91,13 @@ impl Subject {
             (Some(Plant::SameIncarnation), State::Backoff { .. }, Event::Tick { now_us }) => {
                 let last = self.core.last;
                 let output = self.core.step(event);
-                let (Some(Output::Start { ended, .. }), Some(incarnation)) = (output, last) else {
+                let (
+                    Some(Output::Start {
+                        ended, unsettled, ..
+                    }),
+                    Some(incarnation),
+                ) = (output, last)
+                else {
                     return output;
                 };
                 self.core.last = last;
@@ -99,7 +106,11 @@ impl Subject {
                     started_us: now_us,
                     served: false,
                 };
-                Some(Output::Start { incarnation, ended })
+                Some(Output::Start {
+                    incarnation,
+                    ended,
+                    unsettled,
+                })
             }
             (
                 Some(Plant::Unbounded),
@@ -128,6 +139,15 @@ impl Subject {
             (Some(Plant::IdleAfterSignal), _, Event::End { label: None, .. }) if own => {
                 self.core.state = State::Idle;
                 None
+            }
+            (Some(Plant::DropsTakeover), _, Event::End { label, .. })
+                if own && self.core.carry == Carry::Takeover =>
+            {
+                let output = self.core.step(event);
+                if label != Some(Ended::Takeover) {
+                    (self.core.carry, self.core.ended) = (Carry::Unknown, label);
+                }
+                output
             }
             (Some(Plant::FlatBackoff), _, Event::End { .. }) if own => {
                 self.core.streak = 0;
@@ -233,6 +253,16 @@ fn core(state: State, last: u64, streak: u32, ended: Option<Ended>) -> Core {
         last: Incarnation::new(last),
         streak,
         ended,
+        carry: Carry::Unknown,
+        waited: false,
+    }
+}
+
+fn carrying(core: Core, carry: Carry, waited: bool) -> Core {
+    Core {
+        carry,
+        waited,
+        ..core
     }
 }
 
@@ -291,9 +321,14 @@ fn serving(of: u64) -> Event {
 }
 
 pub(super) fn start(incarnation: u64, ended: Option<Ended>) -> Option<Output> {
+    started(incarnation, ended, true)
+}
+
+pub(super) fn started(incarnation: u64, ended: Option<Ended>, unsettled: bool) -> Option<Output> {
     Some(Output::Start {
         incarnation: inc(incarnation),
         ended,
+        unsettled,
     })
 }
 
@@ -402,7 +437,10 @@ fn early_rows() -> Vec<Row> {
             "a Serving status of the running incarnation is noted",
             (CELL, Arm::Note),
             (core(running(false), 7, 3, held), serving(7)),
-            (core(running(true), 7, 3, held), None),
+            (
+                carrying(core(running(true), 7, 3, held), Carry::Settled, false),
+                None,
+            ),
         ),
         stay(
             "a Serving status of an earlier incarnation is dropped",
@@ -420,23 +458,27 @@ fn early_rows() -> Vec<Row> {
     let quiet = || PHASES.into_iter().filter(|phase| *phase != Phase::Serving);
     rows.extend(quiet().map(|phase| {
         let incarnation = inc(7);
-        stay(
-            "a status of the running incarnation in a phase other than Serving changes nothing",
+        row(
+            "a status of the running incarnation in a phase other than Serving notes a Standby one alone",
             (CELL, Arm::Note),
             (runs(), Event::Status { incarnation, phase }),
-            None,
+            (
+                carrying(runs(), Carry::Unknown, phase == Phase::Standby),
+                None,
+            ),
         )
     }));
     rows.extend(quiet().map(|phase| {
         let incarnation = inc(7);
-        stay(
+        let served = || carrying(core(running(true), 7, 0, None), Carry::Settled, false);
+        row(
             "a status in another phase behind a Serving one leaves the incarnation served",
             (CELL, Arm::Note),
+            (served(), Event::Status { incarnation, phase }),
             (
-                core(running(true), 7, 0, None),
-                Event::Status { incarnation, phase },
+                carrying(served(), Carry::Settled, phase == Phase::Standby),
+                None,
             ),
-            None,
         )
     }));
     // The streak before the end, whether the incarnation served, the streak behind the end and its backoff in
@@ -471,7 +513,10 @@ fn early_rows() -> Vec<Row> {
             "an end under any exit label, and by a signal, starts a backoff",
             (rules::RESTART, Arm::End),
             (runs(), end(7, 100 * S, label, None)),
-            (core(backoff(Some(U)), 7, 1, label), wake(U)),
+            (
+                carrying(core(backoff(Some(U)), 7, 1, label), carried(label), false),
+                wake(U),
+            ),
         )
     }));
     rows.extend([
@@ -793,10 +838,108 @@ fn stopped_rows() -> Vec<Row> {
     rows
 }
 
+fn carried(label: Option<Ended>) -> Carry {
+    match label {
+        Some(Ended::RoleChanged) => Carry::Settled,
+        Some(Ended::Takeover) => Carry::Takeover,
+        _ => Carry::Unknown,
+    }
+}
+
+fn carry_rows() -> Vec<Row> {
+    let (taken, changed) = (Some(Ended::Takeover), Some(Ended::RoleChanged));
+    let held = Some(Ended::Held);
+    let ran =
+        |served, ended, carry, waited| carrying(core(running(served), 7, 0, ended), carry, waited);
+    let backed = |streak, ended, carry, waited| {
+        let state = State::Backoff { until_us: Some(U) };
+        carrying(core(state, 7, streak, ended), carry, waited)
+    };
+    let ends = |label| end(7, 100 * S, label, None);
+    let begun = |ended, carry| {
+        let state = State::Running {
+            incarnation: inc(U),
+            started_us: U,
+            served: false,
+        };
+        carrying(core(state, U, 1, ended), carry, false)
+    };
+    let rule = (CELL, Arm::End);
+    vec![
+        row(
+            "an end takeover is kept as the label of the starts behind it",
+            rule,
+            (ran(false, None, Carry::Settled, false), ends(taken)),
+            (backed(1, taken, Carry::Takeover, false), wake(U)),
+        ),
+        row(
+            "an end of another kind under a kept takeover hands the label on",
+            rule,
+            (ran(false, taken, Carry::Takeover, false), ends(held)),
+            (backed(1, taken, Carry::Takeover, false), wake(U)),
+        ),
+        row(
+            "an end with no label under a kept takeover keeps the label",
+            rule,
+            (ran(false, taken, Carry::Takeover, true), ends(None)),
+            (backed(1, taken, Carry::Takeover, true), wake(U)),
+        ),
+        row(
+            "an end role-changed settles a kept takeover",
+            rule,
+            (ran(false, taken, Carry::Takeover, true), ends(changed)),
+            (backed(1, changed, Carry::Settled, true), wake(U)),
+        ),
+        row(
+            "an end with no label behind a Standby status and no Serving one is a takeover of unknown outcome",
+            rule,
+            (ran(false, held, Carry::Settled, true), ends(None)),
+            (backed(1, None, Carry::Unknown, true), wake(U)),
+        ),
+        row(
+            "an end with no label of a run that published no Standby status leaves the state settled",
+            rule,
+            (ran(false, held, Carry::Settled, false), ends(None)),
+            (backed(1, None, Carry::Settled, false), wake(U)),
+        ),
+        row(
+            "an end with no label of a run that served leaves the state settled",
+            rule,
+            (ran(true, held, Carry::Settled, true), ends(None)),
+            (backed(0, None, Carry::Settled, true), wake(U)),
+        ),
+        row(
+            "an end of another kind leaves a takeover of unknown outcome standing",
+            rule,
+            (ran(false, None, Carry::Unknown, true), ends(held)),
+            (backed(1, held, Carry::Unknown, true), wake(U)),
+        ),
+        row(
+            "a start behind a kept takeover carries the label and tells the run it is unsettled",
+            (CELL, Arm::Start),
+            (backed(1, taken, Carry::Takeover, true), tick(U)),
+            (begun(taken, Carry::Takeover), started(U, taken, true)),
+        ),
+        row(
+            "a start behind a takeover of unknown outcome tells the run it is unsettled",
+            (CELL, Arm::Start),
+            (backed(1, held, Carry::Unknown, true), tick(U)),
+            (begun(held, Carry::Unknown), started(U, held, true)),
+        ),
+        row(
+            "a start in the settled state tells the run so",
+            (CELL, Arm::Start),
+            (backed(1, changed, Carry::Settled, true), tick(U)),
+            (begun(changed, Carry::Settled), started(U, changed, false)),
+        ),
+    ]
+}
+
 fn rows() -> Vec<Row> {
     let mut rows = early_rows();
     rows.extend(waiting_rows());
     rows.extend(stopped_rows());
+    rows.extend(carry_rows());
     rows
 }
 
@@ -847,6 +990,7 @@ fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_
     let mut now_us = 3 * S;
     assert_eq!(run.step(tick(now_us)), Ok(start(now_us, None)));
     let mut streak = 0u32;
+    let mut settled = false;
     for round in 1..=1_000u64 {
         let serves = round % 100 == 0;
         if serves {
@@ -861,9 +1005,10 @@ fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_
             Ok(wake(now_us))
         );
         assert_eq!(run.step(tick(now_us - 1)), Ok(wake(now_us)));
+        settled |= serves;
         assert_eq!(
             run.step(tick(now_us)),
-            Ok(start(now_us, fault)),
+            Ok(started(now_us, fault, !settled)),
             "round {round}"
         );
     }
@@ -956,7 +1101,12 @@ fn every_end_of_a_child_starts_a_backoff_and_only_a_stop_request_ends_the_core()
             Ok(wake(6 * S)),
             "{label:?}"
         );
-        assert_eq!(run.step(tick(6 * S)), Ok(start(6 * S, label)), "{label:?}");
+        let unsettled = label != Some(Ended::RoleChanged);
+        assert_eq!(
+            run.step(tick(6 * S)),
+            Ok(started(6 * S, label, unsettled)),
+            "{label:?}"
+        );
         assert_eq!(run.subject.core.state.row(), running(false).row());
     }
 }
@@ -1406,4 +1556,26 @@ fn the_event_built_from_a_status_carries_its_incarnation_and_its_phase() {
         let incarnation = inc(7);
         assert_eq!(Event::status(&status), Event::Status { incarnation, phase });
     }
+}
+
+#[test]
+fn control_a_core_that_drops_a_kept_takeover_fails_the_label_rule() {
+    let held = Some(Ended::Held);
+    let script = [
+        tick(3 * S),
+        end(3 * S, 5 * S, Some(Ended::Takeover), None),
+        tick(6 * S),
+        end(6 * S, 8 * S, held, None),
+        tick(10 * S),
+    ];
+    assert_eq!(
+        judged(Some(Plant::DropsTakeover), None, &script),
+        Err(rules::LABEL)
+    );
+    assert_eq!(judged(None, None, &script), Ok(()));
+    let mut run = Run::new(None, None);
+    let answers: Vec<_> = script.iter().map(|event| run.step(*event)).collect();
+    let taken = Some(Ended::Takeover);
+    assert_eq!(answers[2], Ok(started(6 * S, taken, true)));
+    assert_eq!(answers[4], Ok(started(10 * S, taken, true)));
 }

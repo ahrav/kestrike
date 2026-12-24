@@ -42,7 +42,7 @@ use super::Exit;
 use super::agent::tests::{agent, row_of};
 use super::agent::{Agent, Inputs};
 use super::link::{Incarnation, Status, StatusCell};
-use super::supervise::{Core, Event, Output, Policy, State, Terms, Unpublished};
+use super::supervise::{Carry, Core, Event, Output, Policy, State, Terms, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::net::ownership::Shard;
@@ -125,7 +125,12 @@ impl Driver {
         {
             let incarnation = Incarnation::next(core.last(), now_us)?;
             let ended = core.ended();
-            return Some(Output::Start { incarnation, ended });
+            let unsettled = core.carry() != Carry::Settled;
+            return Some(Output::Start {
+                incarnation,
+                ended,
+                unsettled,
+            });
         }
         core.step(event)
     }
@@ -137,9 +142,17 @@ impl Driver {
         };
         Some(match (payload, output?) {
             (Payload::Wake, Output::Wake { at_us }) => Output::Wake { at_us: at_us + 1 },
-            (Payload::Label, Output::Start { incarnation, ended }) => Output::Start {
+            (
+                Payload::Label,
+                Output::Start {
+                    incarnation,
+                    ended,
+                    unsettled,
+                },
+            ) => Output::Start {
                 incarnation,
                 ended: ended.xor(Some(Ended::Stopped)),
+                unsettled,
             },
             (Payload::Try, Output::Publish { incarnation }) => Output::Publish {
                 incarnation: Incarnation::new(incarnation.get() + 1)?,
@@ -356,7 +369,9 @@ impl World {
     fn answered(&mut self, output: Option<Output>) -> Option<Output> {
         let output = self.driver.handed(output);
         match output {
-            Some(Output::Start { incarnation, ended }) => self.children.push(Child {
+            Some(Output::Start {
+                incarnation, ended, ..
+            }) => self.children.push(Child {
                 incarnation,
                 ended,
                 announced: false,
@@ -596,6 +611,7 @@ impl World {
             Some(Output::Start {
                 incarnation: started,
                 ended,
+                ..
             }) if Some(started) != incarnation("child")? || ended != label => {
                 let number = started.get();
                 Err(format!("start of {number} behind {ended:?}"))

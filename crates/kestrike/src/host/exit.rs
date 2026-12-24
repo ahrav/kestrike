@@ -119,6 +119,8 @@ pub enum Rerun {
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
     /// Once a park holds its parked status for another shard's name, a successful role read keeps it waiting while `volume_state(record, volume)` returns `Err(VolumeMismatch::ForeignShard)`, and every other `volume_state` result ends it with `RoleChanged`.
     RoleChanged,
+    /// A waiting or parked process whose run began unsettled read a role that ends its wait.
+    RoleUnsettled,
     /// An incarnation whose role read fails ends with `Records`: `role` returns the store error before any sequence
     /// starts, and that read issued no store write and touched no device. A restart or a fresh first acquisition
     /// ends with `Records` when a record read fails or its step-1 record names the other sequence. A restart also ends

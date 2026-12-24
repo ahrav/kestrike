@@ -2993,6 +2993,7 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
                     run: crate::host::link::tests::run(7),
                     window_us: 2 * super::duties::STATUS_US,
                     recovery: &mut attempts,
+                    unsettled: false,
                 },
             )
             .map(drop)

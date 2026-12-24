@@ -13,7 +13,7 @@
 
 use super::link::{ENDINGS, Incarnation};
 use super::supervise::{Event, Output, Policy};
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, Phase};
 
 /// Every phase of a status, as the status's wire codes list them.
 pub(super) use super::link::PHASES;
@@ -53,6 +53,7 @@ pub(super) const STOP: &str = "no start after a stop request";
 pub(super) const RESTART: &str = "every end of a child starts a backoff";
 /// Rule 6: no exit without a stop request.
 pub(super) const ONLY_STOP: &str = "only a stop request ends the core";
+pub(super) const LABEL: &str = "a start carries the kept label of the volume's ends";
 
 /// What one run has shown so far, as far as the rules read it.
 pub(super) struct Judge {
@@ -74,6 +75,11 @@ pub(super) struct Judge {
     tried: u32,
     /// Whether a stop was requested.
     asked: bool,
+    label: Option<Ended>,
+    sent: bool,
+    unknown: bool,
+    stood: bool,
+    served: bool,
 }
 
 impl Judge {
@@ -91,6 +97,11 @@ impl Judge {
             pending: None,
             tried: 0,
             asked: false,
+            label: None,
+            sent: false,
+            unknown: true,
+            stood: false,
+            served: false,
         }
     }
 
@@ -110,12 +121,30 @@ impl Judge {
         // names another incarnation than the running child's is no end of that child.
         let (mut owed, mut tryable) = (false, false);
         match event {
+            Event::Status { incarnation, phase }
+                if self.running && Some(incarnation) == self.last =>
+            {
+                if phase == Phase::Serving {
+                    (self.served, self.sent, self.unknown) = (true, false, false);
+                }
+                self.stood |= phase == Phase::Standby;
+            }
             Event::End {
                 incarnation,
                 now_us,
+                label,
                 unpublished,
-                ..
             } if self.running && Some(incarnation) == self.last => {
+                match label {
+                    Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
+                    Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
+                    None if !self.sent && self.stood && !self.served => self.unknown = true,
+                    Some(_) | None => {}
+                }
+                self.label = match self.sent {
+                    true => Some(Ended::Takeover),
+                    false => label,
+                };
                 self.running = false;
                 self.ended_us = Some(now_us.max(self.started_us));
                 self.tried = 0;
@@ -139,7 +168,16 @@ impl Judge {
             return Err(EACH_TRY);
         }
         match output {
-            Some(Output::Start { incarnation, .. }) => self.start(event, incarnation)?,
+            Some(Output::Start {
+                incarnation,
+                ended,
+                unsettled,
+            }) => {
+                self.start(event, incarnation)?;
+                if ended != self.label || unsettled != (self.sent || self.unknown) {
+                    return Err(LABEL);
+                }
+            }
             Some(Output::Publish { incarnation }) => {
                 // The ended incarnation is the last one started: no start stands between an end and its tries.
                 if !tryable || Some(incarnation) != self.last {
@@ -195,6 +233,7 @@ impl Judge {
         }
         self.last = Some(incarnation);
         self.running = true;
+        (self.stood, self.served) = (false, false);
         self.started_us = now_us;
         self.ended_us = None;
         Ok(())

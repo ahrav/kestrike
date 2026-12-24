@@ -51,7 +51,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
-use super::exit::Exit;
+use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
@@ -174,6 +174,8 @@ impl From<&Exit> for Ended {
     fn from(exit: &Exit) -> Self {
         match exit {
             Exit::Stopped => Self::Stopped,
+            Exit::Rerun(Rerun::RoleChanged) => Self::RoleChanged,
+            Exit::Rerun(Rerun::Takeover) => Self::Takeover,
             Exit::Rerun(_) => Self::Rerun,
             Exit::Held { .. } => Self::Held,
             Exit::Deposed => Self::Deposed,

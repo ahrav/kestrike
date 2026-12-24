@@ -1473,6 +1473,7 @@ where
             link: &link,
             run: crate::host::link::tests::run(std::process::id()),
             ended: None,
+            unsettled: false,
             tries: std::num::NonZeroU32::MIN,
             taken_us: 0,
         },

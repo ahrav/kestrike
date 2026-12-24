@@ -159,6 +159,7 @@ struct Standby<'t> {
     refused: Option<crate::storage::SpdkAttachError>,
     /// Each read of the wait's clock advances `now` by `step_us` microseconds.
     step_us: u64,
+    unsettled: bool,
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -196,6 +197,7 @@ fn standby<'t>(
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         refused: None,
         step_us: 0,
+        unsettled: false,
     }
 }
 
@@ -269,6 +271,7 @@ fn stood(
         fencer,
         Box::new(ZeroClock),
         Signals {
+            unsettled: run.unsettled,
             stop: &stop,
             period: |bound| {
                 if let Some(on_wait) = run.on_wait {
@@ -3271,4 +3274,43 @@ fn a_wait_behind_an_unwound_takeover_publishes_it_running_until_a_witness_starts
     let refused = (Some(RecoveryOutcome::Refused), unfenced, Some(2));
     assert_eq!(entries.first().map(read), Some(running), "{entries:?}");
     assert_eq!(entries.last().map(read), Some(refused), "{entries:?}");
+}
+
+#[test]
+fn a_wait_whose_status_the_cell_refused_sends_no_takeover_until_the_cell_takes_one() {
+    for held_periods in [0, 1] {
+        let store = store(shard_record(), with_c());
+        fence_owner(&store);
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let now = Cell::new(0);
+        let link: &'static super::Link = Box::leak(Box::default());
+        let guard = RefCell::new(None);
+        let stood = stood(
+            &store,
+            &Standby {
+                link: Some(link),
+                ..standby(c_host(), c_record(), &registry, &now)
+            },
+            &mut |period, _| {
+                let held = period <= held_periods;
+                *guard.borrow_mut() = held.then(|| link.status.hold());
+                (period == 1).then_some(witness)
+            },
+            &no_persist,
+        );
+        drop(guard);
+        assert!(stood.tenure.is_some(), "held for {held_periods} periods");
+        assert_eq!(stood.periods, 1 + held_periods, "the takeover's period");
+        let written = writes(&stood.calls);
+        assert_eq!(written.first(), Some(&Key::Shard(shard())), "the one CAS");
+        let cas = (stood.calls.iter())
+            .position(|(write, _)| *write)
+            .expect("the takeover's write");
+        let behind = stood.marks[held_periods as usize];
+        assert!(
+            cas >= behind,
+            "the write follows the period that took a status"
+        );
+    }
 }
