@@ -1535,6 +1535,34 @@ fn an_end_whose_standby_has_two_rows_that_differ_commits_nothing_in_either_order
 }
 
 #[test]
+fn a_retry_over_the_owner_s_ended_entry_writes_the_shard_record_back_under_any_listing() {
+    use crate::failover::reconcile::UNREAD;
+    let owner = shard_record().owner;
+    let own = instance_of(owner);
+    let mut mixed = rows_of(&[instance_of(c_host())]);
+    mixed.push("a row with no instance ID".to_owned());
+    let gate = StandbyGate::qualified();
+    for (row, listing) in [("mixed", mixed.as_slice()), ("unread", UNREAD)] {
+        let (store, mut steps, read) = first_witness();
+        let (live, written) = (volume_now(&store), commits(&store));
+        let ended = steps.end_deposed(&gate, &read, Some(own), &[], listing);
+        assert_eq!(ended, Err(ReconcileError::Stale), "{row}: a live entry");
+        assert_eq!((commits(&store), volume_now(&store)), (written, live));
+        rewrite_volume(&store, |volume| {
+            let seq = volume.live(owner).unwrap();
+            let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(own));
+        });
+        let (held, [volume, shard]) = (volume_now(&store), commits(&store));
+        let retried = steps.end_deposed(&gate, &read, Some(own), &[], listing);
+        assert_eq!(retried, Ok(()), "{row}: an ended entry");
+        assert_eq!(commits(&store), [volume, shard + 1], "{row}");
+        assert_eq!(volume_now(&store), held, "{row}");
+    }
+}
+
+#[test]
 fn a_host_whose_two_events_leave_is_admitted_and_one_whose_mark_stays_alone_reads_own_entry() {
     use crate::failover::standbys::{Attach, Closed};
     use EventKind::{Detach, Gone};

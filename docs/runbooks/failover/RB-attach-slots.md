@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -183,12 +183,14 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     [stall 2](#stall-2-an-ended-entry-waits-for-its-detach). An unpaired `Ended` entry frees the judged host by
     these two bounds alone: once it is gone the record can shed it under `EntryCap` (`removable_gone` in
     `failover/records.rs`), and it no longer closes its own host (`own_entry_closed` in
-    `failover/standbys.rs`). Under `EntryCap` only an entry the record can shed once it is gone counts: it binds
-    an instance, and it is the judged host's own, or not its host's last event, or the event of its host before
-    it is no attach, detach or force-detach. Another host's last entry behind such an event stays in the record
-    when it is gone, since its removal would make the older event that host's latest. That entry, like another
-    host's stale entry under `OwnEntry` or any such entry under `LiveCap`, `PairCap` or `KeyTaken`, is not this
-    row's stall: go on to the bullets below.
+    `failover/standbys.rs`). Under `EntryCap` only an entry the record can shed once it is gone counts: it
+    binds an instance, and it is the judged host's own, or the record holds no older attach or ended entry of
+    its host and it is not that host's last event directly behind a detach or force-detach. Another host's
+    entry behind such an older entry or such an event stays in the record when it is gone, since its removal
+    would give that host's readings back to the older event. No writer of this tree leaves a gone entry behind
+    an older attach or ended entry of its host. That entry, like another host's stale entry under `OwnEntry`
+    or any such entry under `LiveCap`, `PairCap` or `KeyTaken`, is not this row's stall: go on to the bullets
+    below.
   - `OwnEntry` with a retained `Ended` entry of that host whose pair is still recorded, while no host registers
     under its key (the owner's `entries.registrants` does not read `ended-registrant`, or the owner submits no
     Report): `Closed::of` names `OwnEntry` ahead of both caps, so this record stands at any pair count and
@@ -240,18 +242,21 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     such entry either it refuses and writes nothing. The run ends at the first attach, live or behind its
     host's detach, at a force-detach, at an `Ended` entry, at a gone entry that binds no instance and at a
     gone entry whose instance a listing shows; every mark behind that event stays. The plan judges the room
-    for the mark ahead of the fenced owner's End, by the same run under the survey's one listing, where a
-    gone entry also stays while an attach or ended entry of the record binds its instance (`mark_room` in
-    `failover/reconcile.rs`). On a full record with no run and no gone entry to shed, the plan refuses that
-    End (`Plan::capped` in `failover/zone_loop/plan.rs`): on every tick outside warm-up the outcomes read
+    for the mark ahead of the fenced owner's End, by the same rule under the survey's one listing (`mark_room`
+    in `failover/reconcile.rs`): a gone entry on the fenced owner's own instance counts, listed or not, and
+    any other gone entry also stays while an attach or ended entry of the record binds its instance. On a full
+    record with no run and no gone entry to shed, the plan refuses that End while the standby's nomination
+    stands (`Plan::capped` in `failover/zone_loop/plan.rs`): on every tick outside warm-up the outcomes read
     `Alarm(EntryCap)` on an `End` of the owner, the owner's attach stays live, and the named standby's
-    takeover refuses `Unfenced` and waits. The status counts no `Alarm(EntryCap)` (`ZoneLoop::count` in
+    takeover refuses `Unfenced` and waits. Where another host holds the owner's instance as well, that `End`
+    reads `Alarm(Binding)` in place of `Alarm(EntryCap)`; with no nomination the plan holds no `End` of the
+    owner, and the outcomes read neither. The status counts no `Alarm(EntryCap)` (`ZoneLoop::count` in
     `failover/zone_loop/actuate.rs` counts `Alarm(Foreign)` and `Alarm(Fence)` alone), so for the first
     `FENCE_PERIODS` (3) detach settle times, 900 s at the default, the stop shows in the volume record alone,
-    which holds `MAX_EVENTS` entries while the owner's attach stays live under a named standby. From that bound
-    on, counted from the first survey that held the standby's nomination over the owner's live entry, the loop
-    also alarms `Fence` for that End on every tick on which the nomination stands (`ZoneLoop::held_ends` in
-    `failover/zone_loop/reclaim.rs`), and `fence-overdue` pages:
+    which holds `MAX_EVENTS` entries while the owner's attach stays live under a named standby. From that
+    bound on, counted from the first survey the loop actuated that held the standby's nomination over the
+    owner's live entry, the loop also alarms `Fence` for that End on every tick on which the nomination stands
+    (`ZoneLoop::held_ends` in `failover/zone_loop/reclaim.rs`), and `fence-overdue` pages:
     [RB-retirement step F1](RB-retirement.md#step-f1-find-the-attachment-that-stops-the-fence).
   - `LiveCap`: the record holds `MAX_ATTACHED` live attaches, each of another host than the one the row judged.
     A shard record names one owner and at most one standby, so at least one of the three belongs to a host the

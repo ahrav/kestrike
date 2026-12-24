@@ -3313,5 +3313,19 @@
   {"case": "the_committed_device_hold_runbook_says_that_no_hold_at_a_device_check_has_an_entry_on_this_tree",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"row": "Revision"}],
-   "equals": "45"}
+   "equals": "45"},
+  {"case": "the_committed_fence_step_names_each_cause_that_holds_the_owner_s_end_and_where_each_goes",
+   "document": "docs/runbooks/failover/RB-retirement.md",
+   "region": [{"step": "F1", "field": "Action"}],
+   "order": ["One of six things holds the end: the listing shows the owner's instance and omits the standby's",
+             "the volume record holds its most entries and none that the fence's mark removes",
+             "the volume record's next sequence number is spent (it reads 4294967295)",
+             "the owner's entry binds no instance and the directory lists none for it that is free",
+             "another entry of the record holds the owner's instance",
+             "or the listing stays unread"]},
+  {"case": "the_committed_fence_step_names_each_cause_that_holds_the_owner_s_end_and_where_each_goes",
+   "document": "docs/runbooks/failover/RB-retirement.md",
+   "region": [{"step": "F1", "field": "Deviation"}],
+   "order": ["an ended entry there whose pair is recorded turns gone only behind the owner's drop of that pair, and one of a host that never enrolled has no pair to drop",
+             "A spent sequence number: no removal frees it; escalate to `{escalation_owner}` with the volume record"]}
 ]}
