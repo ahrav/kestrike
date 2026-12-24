@@ -6,8 +6,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
-use super::push::directory;
+use super::file_size::{ROOM, started};
 use super::push::{ADMIT, Fixture, ZERO};
+#[cfg(target_os = "linux")]
+use super::push::{directory, finished, masked, spawn_with_input};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
@@ -22,7 +24,7 @@ pub fn paired_lines(head: &str, base: &str, argv: &[&str]) -> String {
     let base = &base[..12];
     let pair = format!("{command}: refs/heads/x: remote base {base}");
     format!(
-        "pre-push: {head}: {command}\npre-push: {head}: {pair}\npre-push: {pair}: findings: tip 0, base 0\n"
+        "pre-push: {head}: {command}\npre-push: {head}: {command}: N s\npre-push: {head}: {pair}\npre-push: {pair}: N s\npre-push: {pair}: findings: tip 0, base 0\n"
     )
 }
 
@@ -408,6 +410,12 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::";
 
 #[cfg(target_os = "linux")]
+fn ended(stderr: &str, tip: &str) -> usize {
+    let line = format!("pre-push: {}: {TLA_CHECK_RUN}: N s\n", &tip[..12]);
+    masked(stderr).matches(&line).count()
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
     let fx = Fixture::new();
@@ -433,10 +441,12 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let held = fx.commit(&[(TLA_CHECK_CASES, "")]);
     let tip = fx.commit(&[(script, "# b\n")]);
     fx.git(&["checkout", "-q", "--detach", &head]);
-    let failed = format!(
-        "pre-push: failed: {TLA_CHECK_RUN}: check the TLC registry, model inputs and recorded answers against the runner and judge"
-    );
-    for remote in [held.as_str(), ZERO] {
+    let advice =
+        "check the TLC registry, model inputs and recorded answers against the runner and judge";
+    for (remote, selected) in [
+        (held.as_str(), "selected by tla/Lifecycle.cfg"),
+        (ZERO, "selected with no comparison base"),
+    ] {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -447,7 +457,11 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         let last = run.stderr.lines().last().unwrap_or_default();
+        let failed = format!(
+            "pre-push: failed: {TLA_CHECK_RUN}: {selected}; its output holds no test summary: {advice}"
+        );
         assert_eq!(last, failed, "{}", run.stderr);
+        assert_eq!(ended(&run.stderr, &tip), 1, "{}", run.stderr);
         assert_eq!(
             run.stderr.contains("no comparison base"),
             remote == ZERO,
@@ -460,6 +474,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    assert_eq!(ended(&run.stderr, &tip), 1, "{}", run.stderr);
     fx.git(&["checkout", "-q", "--detach", &tip]);
     let mut parent = tip;
     for input in [
@@ -490,6 +505,128 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let run = fx.push(&[(&model, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_row_counts_each_selecting_path_once_across_two_bases() {
+    let fx = Fixture::new();
+    let first = fx.commit(&[
+        (TLA_CHECK_CASES, ""),
+        ("tla/Device.cfg", "a\n"),
+        ("tla/Lifecycle.cfg", "a\n"),
+    ]);
+    let second = fx.commit(&[("tla/Device.cfg", "b\n")]);
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
+    let run = fx.push_with(&[(&tip, &first), (&tip, &second)], &[("cargo", 1)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    let failed = format!(
+        "{TLA_CHECK_RUN}: selected by tla/Device.cfg and 1 more; its output holds no test summary: check the TLC registry, model inputs and recorded answers against the runner and judge"
+    );
+    assert_eq!(run.failures(), [failed], "{}", run.stderr);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cargo_row_s_report_reaches_standard_output_and_its_refusal_names_the_failed_cases() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
+    let report = |failed: &[&str]| {
+        let lines: String = failed
+            .iter()
+            .map(|name| format!("test {name} ... FAILED\n"))
+            .collect();
+        let count = failed.len();
+        format!(
+            "\nrunning {} tests\ntest tla_check::passes ... ok\n{lines}\ntest result: FAILED. 1 passed; {count} failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n\n",
+            count + 1
+        )
+    };
+    let two = report(&["tla_check::a", "judge_tlc::b"]);
+    let five = report(&["a", "b", "c", "d", "e"]);
+    let passed = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let cut = "running 2 tests\ntest tla_check::passes ... ok\n";
+    for (output, code, cases) in [
+        (
+            two.as_str(),
+            101,
+            Some("failed: tla_check::a, judge_tlc::b"),
+        ),
+        (five.as_str(), 101, Some("failed: a, b, c and 2 more")),
+        (cut, 101, Some("its output holds no test summary")),
+        (passed, 101, Some("its output names no failed case")),
+        (passed, 0, None),
+    ] {
+        let tip = fx.commit(&[("row-output", output), ("mark", cases.unwrap_or("passes"))]);
+        fx.clear();
+        let run = fx.push_with(&[(&tip, &held)], &[("cargo", code)]);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert_eq!(run.stdout, output, "{}", run.stderr);
+        let failed: Vec<String> = cases
+            .iter()
+            .map(|cases| {
+                format!(
+                    "{TLA_CHECK_RUN}: selected by tla/Lifecycle.cfg; {cases}: check the TLC registry, model inputs and recorded answers against the runner and judge"
+                )
+            })
+            .collect();
+        assert_eq!(run.failures(), failed, "{}", run.stderr);
+        assert_eq!(run.code, Some(i32::from(cases.is_some())), "{}", run.stderr);
+    }
+}
+
+/// The paired rows capture into `.pre-push-output` of their worktree. The TLC row runs at a tip
+/// whose tree holds that name, and its own exit decides the push.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_runs_at_a_tip_that_tracks_the_paired_rows_capture_name() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let output = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let tracked = fx.commit(&[
+        ("tla/Lifecycle.cfg", "b\n"),
+        (".pre-push-output", "the tip's own file\n"),
+        ("row-output", output),
+    ]);
+    for code in [0, 101] {
+        fx.clear();
+        let run = fx.push_with(&[(&tracked, &held)], &[("cargo", code)]);
+        assert_eq!(run.code, Some(i32::from(code != 0)), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert_eq!(run.stdout, output, "{}", run.stderr);
+        assert_eq!(
+            run.failures().len(),
+            usize::from(code != 0),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(ended(&run.stderr, &tracked), 1, "{}", run.stderr);
+    }
+}
+
+/// Each check inherits the tool's soft file size limit of `ROOM` bytes. The TLC row prints more
+/// than that and exits 0: the push passes and standard output holds every byte.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_that_prints_past_the_soft_file_size_limit_passes() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let line = "test tla_check::passes ... ok\n";
+    let limit = usize::try_from(ROOM).expect("the limit fits usize");
+    let part = line.repeat(limit / 2 / line.len() + 1);
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", &part)]);
+    let mut command = fx.tool();
+    command.env("STUB_PRINTS", "2");
+    started(&mut command, libc::SIG_DFL, Some(ROOM));
+    let input = Fixture::input(&[(&tip, &held)]);
+    let run = finished(spawn_with_input(&mut command, input));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert!(part.len() < limit && 2 * part.len() > limit);
+    assert!(run.stdout == part.repeat(2), "{} bytes", run.stdout.len());
+    assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
 }
 
 /// `root_reads` pushes `tip` over `base` and checks the exit status against `code`. It returns the

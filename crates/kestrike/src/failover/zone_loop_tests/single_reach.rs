@@ -25,6 +25,7 @@ use crate::storage::store::sim::Arm;
 use super::actuate::{Cell, census_of, hosts_of, owner};
 use super::config::config_of;
 use super::observe::{S, ZONE, condition, error, id, in_use, owner_of, volume};
+use super::wide_record::{NARROW_END, chain_ending_at};
 use super::world::Event;
 
 const HOSTS: u64 = 6;
@@ -678,6 +679,65 @@ fn a_replacement_attach_planned_before_the_record_reads_single_reach_waits_moved
             let replace = (outcomes.iter())
                 .find(|o| matches!(o.step, Step::Replace { shard, .. } if shard == id(1)))
                 .expect("the survey planned the replace step");
+            assert_eq!(
+                (replace.verdict, replace.replaced),
+                (Verdict::Wait(Reason::Moved), None),
+                "{case}"
+            );
+            assert_eq!(cell.attach_calls().len(), calls, "{case}");
+            assert_no_writes(&cell, &before, &case);
+        }
+    }
+}
+
+#[test]
+fn a_standby_attach_planned_before_the_record_turns_wide_sends_no_request() {
+    for end in [NARROW_END, NARROW_END + 1] {
+        let mut cell = Cell::new(HOSTS, 1);
+        let survey = cell.planned(attaching);
+        chain_ending_at(&cell, end);
+        let calls = cell.attach_calls().len();
+        let before = commits(&cell);
+        let outcome = attach_of(&cell.actuate(&survey));
+        if end == NARROW_END {
+            assert_eq!(outcome.verdict, Verdict::Advance);
+            assert_eq!(cell.attach_calls().len(), calls + 1);
+            continue;
+        }
+        assert_eq!(
+            (outcome.verdict, outcome.reply),
+            (Verdict::Wait(Reason::Moved), None)
+        );
+        assert_eq!(cell.attach_calls().len(), calls);
+        assert_no_writes(&cell, &before, "wide");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_replacement_attach_planned_before_the_record_turns_wide_waits_moved() {
+    let recorded: Wanted = |replaced| *replaced == Replaced::Recorded;
+    let requested: Wanted = |replaced| matches!(replaced, Replaced::Requested(_));
+    for (stage, wanted) in [("record", recorded), ("request", requested)] {
+        let at = tick_of(wanted);
+        for end in [NARROW_END, NARROW_END + 1] {
+            let case = format!("{stage} at tick {at}, end {end:#x}");
+            let mut cell = lost_owner(Reach::Shared, false);
+            for _ in 0..at {
+                cell.tick();
+            }
+            let survey = cell.survey();
+            chain_ending_at(&cell, end);
+            let calls = cell.attach_calls().len();
+            let before = commits(&cell);
+            let outcomes = cell.actuate(&survey);
+            let replace = (outcomes.iter())
+                .find(|o| matches!(o.step, Step::Replace { shard, .. } if shard == id(1)))
+                .expect("the survey planned the replace step");
+            if end == NARROW_END {
+                assert!(replace.replaced.as_ref().is_some_and(wanted), "{case}");
+                continue;
+            }
             assert_eq!(
                 (replace.verdict, replace.replaced),
                 (Verdict::Wait(Reason::Moved), None),

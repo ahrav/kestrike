@@ -875,8 +875,108 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
 }
 
-pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    bind::fixture::spawn_quiet()
+pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
+    (lock.0.check_authority_directory()).map_err(|error| format!("{error:?}"))?;
+    match state_type(lock.0.state_dir()) {
+        Ok(kind) if !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => Ok(()),
+        Ok(_) | Err(_) => Err("StateDirectory".to_owned()),
+    }
+}
+
+/// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
+const RAMFS_MAGIC: libc::c_long = 0x8584_58f6;
+
+fn state_type(dir: &Path) -> io::Result<libc::c_long> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(dir)?;
+    #[cfg(test)]
+    if let Some((at, answer)) = TYPED.get() {
+        let meta = held.metadata()?;
+        if at == (meta.dev(), meta.ino()) {
+            return answer.map_err(io::Error::from_raw_os_error);
+        }
+    }
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `held` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.
+    if unsafe { libc::fstatfs(held.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized whatever the call wrote.
+    Ok(unsafe { found.assume_init() }.f_type)
+}
+
+#[cfg(test)]
+type Answer = ((u64, u64), Result<libc::c_long, i32>);
+
+#[cfg(test)]
+thread_local! {
+    static TYPED: Cell<Option<Answer>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
+    base
+}
+
+#[cfg(test)]
+pub(crate) struct Roots(());
+
+#[cfg(test)]
+pub(crate) fn volatile_at(_root: PathBuf) -> Roots {
+    Roots(())
+}
+
+#[cfg(test)]
+pub(crate) struct Typed(());
+
+#[cfg(test)]
+impl Drop for Typed {
+    fn drop(&mut self) {
+        TYPED.set(None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
+    let meta = fs::metadata(dir).unwrap();
+    TYPED.set(Some(((meta.dev(), meta.ino()), answer)));
+    Typed(())
+}
+
+/// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
+pub(crate) struct Quiet {
+    _spawn_guard: MutexGuard<'static, u32>,
+}
+
+/// The returned `Quiet` holds the spawn guard until drop. Drop it before calling another function that acquires the guard.
+#[must_use = "the spawn guard ends where this value drops"]
+pub(crate) fn spawn_quiet() -> Quiet {
+    Quiet {
+        _spawn_guard: bind::fixture::spawn_quiet(),
+    }
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
+pub(crate) fn spawned(
+    _quiet: &mut Quiet,
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Child> {
+    command.spawn()
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `libc::unshare(flags)`.
+///
+/// # Safety
+///
+/// On success with `CLONE_FILES`, the calling thread uses a private descriptor table. The same descriptor number can then identify different open files on different threads. Owners and borrowers must use each descriptor in the table containing its entry; owners must close it in that table. The caller is responsible for the effect of every other flag in `flags` on the calling thread.
+#[cfg(test)]
+#[must_use = "a result other than 0 is a refused call"]
+pub(crate) unsafe fn unshared(_quiet: &mut Quiet, flags: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller's contract covers the effect of `flags` on this thread.
+    unsafe { libc::unshare(flags) }
 }
 
 /// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
@@ -1674,6 +1774,10 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
 ) -> Option<u32> {
     let _ = volume;
     None
+}
+
+pub(crate) fn gated_returned(_code: &str) -> bool {
+    false
 }
 
 pub(crate) enum Reach {}
