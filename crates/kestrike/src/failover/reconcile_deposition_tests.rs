@@ -1181,7 +1181,8 @@ fn a_second_displaced_host_ends_with_one_shard_write_back_and_its_retried_mark_w
 #[test]
 fn a_moved_tenure_or_standby_refuses_a_second_host_s_end_and_mark_stale() {
     let gate = StandbyGate::qualified();
-    let moves: [(&str, fn(ShardRecord) -> ShardRecord); 2] = [
+    type Move = fn(ShardRecord) -> ShardRecord;
+    let moves: [(&str, Move); 2] = [
         ("E", |record| ShardRecord {
             attempts: record.attempts + 1,
             ..record

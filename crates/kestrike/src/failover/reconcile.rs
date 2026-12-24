@@ -31,7 +31,7 @@
 //! - END-RECORDED-FIRST: the end write precedes every other effect on the attach it ends. [`Reconciler::end_attach`]
 //!   ends only an attach of a host the shard record names neither owner nor standby at `E > 0`, keeps its pair
 //!   recorded.
-//!   [`Reconciler::end_deposed`] ends the attach of the owner its [`Deposition`] names while the shard record names
+//!   [`Reconciler::end_deposed`] ends the attachment for the host named by [`Deposition`] while the shard record names
 //!   the witness's `(g, owner, E)`, standby and active volume, ahead of the takeover fence's detach and mark
 //!   (TAKEOVER-FENCE). The loss flip's mark (FLIP-MARK) is the other end of an owner: it ends the displaced
 //!   owner's entry in the flip's displaced write, behind the fence's detach and its two settled listings.
@@ -51,13 +51,15 @@
 //!   which a read showing the host's latest entry gone and no attach or ended entry bound to its instance makes
 //!   (DETACH-RELISTED). [`Reconciler::displacement`] supplies the [`Displacement`] witness for FLIP-FENCE, which
 //!   ties attachment evidence from a loss flip's displaced active volume to the receipt's request and attempt.
-//!   [`Deposition::ended`] supplies the takeover fence's detach witness for the owner's ended entry, whose pair stays
+//!   [`Deposition::ended`] supplies the takeover fence's detach witness for its host's ended entry, whose pair stays
 //!   recorded until the new owner drops it.
-//! - TAKEOVER-FENCE: [`Reconciler::mark_deposed`] appends the mark, a detach of the owner's host with no instance
+//! - TAKEOVER-FENCE: [`Reconciler::mark_deposed`] appends the mark, a detach of the witness's host with no instance
 //!   behind its ended entry, only for two listings at least the settle time apart, both at least the settle time
 //!   after the caller's last request for the instance, both omitting it, while the shard record names the
 //!   witness's `(g, owner, E)`, standby and active volume. The mark leaves the entry ended with its pair, and
 //!   reclaim reads the entry behind the mark (`VolumeRecord::latest_entry`) once the new owner drops the pair.
+//!   [`mark_room`] requires a row and a sequence number for each mark owed, with capacity for at least one mark
+//!   even when [`marks_owed`] is zero.
 //! - GONE-AFTER-CLEAN-LISTINGS: [`Reconciler::release_attach`] records an ended entry gone only for two listings at
 //!   least the settle time apart, both at least the settle time after the caller's last attach or detach request for
 //!   the instance, both omitting it; a gone entry's host may attach again (ATTACH-AFTER-GONE). The caller meets the
@@ -1583,7 +1585,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.end(shard, volume, host, seq, lookup, None)
     }
 
-    /// `end_deposed` checks the witness before ending the owner's latest entry (END-RECORDED-FIRST).
+    /// `end_deposed` checks the witness before ending its host's latest entry (END-RECORDED-FIRST).
     ///
     /// If [`mark_room`]
     /// rejects the volume record the end step reads for a live attach, or `listing` shows an instance that no
@@ -2025,11 +2027,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(())
     }
 
-    /// `deposition` returns the active volume's events for `target.owner` when the shard record holds `target` and
-    /// names `standby` with `attempts > 0`, and the active volume has a pinned pair for `standby`'s live sequence and
-    /// a state below `VolumeState::Retired`. `deposition` returns [`ReconcileError::Conflict`] if detaching the
-    /// owner's instance would also detach another host's attachment. If `nameable` rejects the volume record for
-    /// `shard`, `deposition` returns [`ReconcileError::ForeignVolume`].
+    /// `deposition` returns the active volume's events for `host` when the shard record holds `target`, names
+    /// `standby`, `host != standby`, `record.attempts > 0`, and the active volume has a pinned pair for
+    /// `standby`'s live sequence and a state below `VolumeState::Retired`. `deposition` returns
+    /// [`ReconcileError::Conflict`] if detaching `host`'s instance would also detach another host's attachment. If
+    /// `nameable` rejects the volume record for `shard`, `deposition` returns [`ReconcileError::ForeignVolume`].
     pub fn deposition(
         &mut self,
         _gate: &StandbyGate,
@@ -2075,8 +2077,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         })
     }
 
-    /// `mark_deposed` appends a `Detach` for `witness.owner()` when the `Ended` entry identified by
-    /// `witness.ended()` is still the owner's latest entry, its sequence has a pinned pair, and `listings` contains
+    /// `mark_deposed` appends a `Detach` for `witness.host()` when the `Ended` entry identified by
+    /// `witness.ended()` is still that host's latest entry, its sequence has a pinned pair, and `listings` contains
     /// exactly two settled listings that omit its instance. A retry that finds `VolumeRecord::deposed` naming that
     /// entry writes nothing.
     ///
@@ -4164,9 +4166,7 @@ pub(crate) fn mark_sheds<'a>(
     (held.removable_gone(owner)).filter(move |&at| held.events[at].instance.is_some_and(sheds))
 }
 
-/// `mark_room` checks whether `held` has room for the fence's mark of `owner`'s entry. The record needs a free
-/// sequence number, and either fewer than [`MAX_EVENTS`] events or a [`mark_sheds`] entry that records `own` or an
-/// instance that [`admits`] rejects given `held` and `peers`. `listing` is the caller's listing or [`UNREAD`].
+/// `mark_room` requires a sequence number and a row for each mark owed.
 pub(crate) fn mark_room(
     held: &VolumeRecord,
     (standby, owner): (Host, Host),
