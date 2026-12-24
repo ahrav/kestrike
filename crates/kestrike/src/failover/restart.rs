@@ -96,11 +96,12 @@
 //!   cannot hold refuses as the arm's confirmation ([`Lineage::Confirm`] of [`Check::Named`]), since `Named` alone
 //!   carries no recovery hint, and one whose page cap lies below the encoded empty page refuses [`Check::Coverage`]
 //!   as step 9's fencing would. Both hold with the bumped target (DEVICE-FAILURE-HOLD), no page fenced and no warm
-//!   source. A rerun over the record as that read returned it refuses at step 2, ahead of its device and its bump,
-//!   `Named` with no hint or `Coverage` with the record's tenure, so the own pair keeps the reservation until an
-//!   operator rewrites the record or its volume is replaced. The arm's shard read ahead of its preempt keeps no
-//!   value of the record and judges the tenure and the active volume alone. The self preempt completes on the
-//!   record its own bump committed, which differs in `E` alone from the step-1 record that step 2 judged.
+//!   source. A rerun that passes step 1 and the local record's step over the record as that read returned it
+//!   refuses at step 2, ahead of its device and its bump, `Named` with no hint or `Coverage` with the record's
+//!   tenure, so the own pair keeps the reservation until an operator rewrites the record or its volume is
+//!   replaced. The arm's shard read ahead of its preempt keeps no value of the record and judges the tenure and the
+//!   active volume alone. The self preempt completes on the record its own bump committed, which differs in `E`
+//!   alone from the step-1 record that step 2 judged.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed

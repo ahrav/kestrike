@@ -134,9 +134,10 @@
 //!   record again ahead of step 9. A record replaced at this tenure behind the CAS that names a checkpoint the
 //!   volume record's layout cannot hold refuses `Named`, and one whose page cap lies below the encoded empty page
 //!   refuses `Coverage`, each with the own tenure as the recovery hint, no page fenced and no warm source. The
-//!   same-host restart that follows refuses such a record at its step 2, ahead of its device and its bump, so this
-//!   host's pair keeps the reservation until an operator rewrites the record or its volume is replaced. The shard
-//!   read ahead of the preempt keeps no value of the record and judges the tenure and the active volume alone.
+//!   same-host restart that follows, where it passes its step 1 and the local record's step, refuses such a record
+//!   at its step 2, ahead of its device and its bump, so this host's pair keeps the reservation until an operator
+//!   rewrites the record or its volume is replaced. The shard read ahead of the preempt keeps no value of the
+//!   record and judges the tenure and the active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
