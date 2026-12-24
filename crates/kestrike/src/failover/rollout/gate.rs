@@ -2550,20 +2550,21 @@ impl Gate {
     /// `Gate::note` sets `changed` on the first qualifying takeover reading during a halt for a reason other than
     /// `Takeover`.
     fn note(&mut self, observation: &Observation<'_>, taken: &BTreeSet<Shard>) {
-        if self.changed {
+        let halted = (self.halt).is_some_and(|reason| reason != Reason::Takeover);
+        if self.changed || !halted {
             return;
         }
-        let halted = (self.halt).is_some_and(|reason| reason != Reason::Takeover);
-        let engaged = self.engaged();
         let graded = |admitted: &Admitted| {
             let read = grade(&admitted.action, observation, &self.bounds);
             matches!(read, Grade::Unhealthy(Reason::Takeover))
         };
-        let mut moved = taken.iter();
-        let moved = moved.any(|shard| engaged || self.kept.contains(shard));
-        let shown =
-            engaged && (self.watched(observation).any(graded) || self.ended_taken(observation));
-        self.changed = halted && (moved || shown);
+        self.changed = match self.engaged() {
+            true => {
+                let shown = self.watched(observation).any(graded);
+                !taken.is_empty() || shown || self.ended_taken(observation)
+            }
+            false => taken.iter().any(|shard| self.kept.contains(shard)),
+        };
     }
 
     fn ended_taken(&self, observation: &Observation<'_>) -> bool {
