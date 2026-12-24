@@ -1355,21 +1355,56 @@ fn a_planted_link_replaced_by_one_of_equal_target_reads_as_replaced() {
     assert_eq!(left, Ok(()), "the drop leaves the replacing link");
 }
 
+fn faulted(end: libc::c_int) -> bool {
+    let unmapped = std::ptr::without_provenance::<libc::c_void>(8);
+    // SAFETY: The kernel checks the address 8 and fails the call with
+    // `EFAULT`, so the call reads no memory of this process.
+    let wrote = unsafe { libc::write(end, unmapped, 1) };
+    wrote == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
+}
+
 /// A `write` from an unmapped address into an empty pipe fails with `EFAULT`
 /// and leaves an empty slot in the pipe, which `poll` reports as readable.
 /// A blocking read of that pipe waits for the next byte or for the last
 /// writer's close.
 #[test]
 fn a_command_that_leaves_an_empty_slot_in_its_pipe_ends_at_its_deadline() {
+    let (read, write) = io::pipe().expect("premise: the case makes a pipe");
+    assert!(
+        faulted(write.as_raw_fd()),
+        "premise: a write from an unmapped address fails with EFAULT"
+    );
+    let mut ready = libc::pollfd {
+        fd: read.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut unread: libc::c_int = -1;
+    // SAFETY: `ready` is one valid `pollfd` and `unread` one `int`, each of
+    // which lives through its call, and `read` holds its descriptor open
+    // across both.
+    let (polled, counted) = unsafe {
+        (
+            libc::poll(&raw mut ready, 1, 0),
+            libc::ioctl(read.as_raw_fd(), libc::FIONREAD, &raw mut unread),
+        )
+    };
+    assert!(
+        polled >= 0 && (counted, unread) == (0, 0),
+        "premise: the case polls its pipe, which holds no byte: {polled}, {counted}, {unread}"
+    );
+    if ready.revents & libc::POLLIN == 0 {
+        eprintln!("not run: this kernel leaves no empty slot behind a write that fails");
+        return;
+    }
     let mut command = Command::new("sleep");
     command.arg("30");
     // SAFETY: the hook runs in the child between `fork` and `exec` and
     // calls `write`, which is async-signal-safe.
     unsafe {
-        command.pre_exec(|| {
-            let unmapped = std::ptr::without_provenance::<libc::c_void>(8);
-            libc::write(libc::STDOUT_FILENO, unmapped, 1);
-            Ok(())
+        command.pre_exec(|| match faulted(libc::STDOUT_FILENO) {
+            true => Ok(()),
+            false => Err(io::Error::from_raw_os_error(libc::EIO)),
         });
     }
     let deadline = Duration::from_secs(2);
