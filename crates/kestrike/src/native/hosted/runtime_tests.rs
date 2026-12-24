@@ -21,6 +21,7 @@ use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
 use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
 use super::super::mempool::mbuf_room;
+use super::super::watchdog::Supervisor;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
@@ -68,6 +69,10 @@ const UNOPENED: &str = "native::hosted::runtime_tests::a_start_whose_function_s_
 /// The libtest ID of the sweep of the stages, whose starts each return: a wrong form of the rule parks one, and the child that runs the body then ends at its deadline.
 const SWEEP: &str =
     "native::hosted::runtime_tests::a_failed_stage_returns_its_error_with_every_release_run";
+
+/// The libtest IDs of the two cases of a polling thread that unwinds and is then held, under which a child process runs each body: a polling thread parked for good ends with that process.
+const UNWOUND: &str = "native::hosted::runtime_tests::a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stopped";
+const UNWOUND_SERVING: &str = "native::hosted::runtime_tests::a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clear_is_not_shown";
 
 /// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
 const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
@@ -494,6 +499,8 @@ struct Scripted {
     staged: Option<bringup_tests::Plant>,
     /// Whether the access each start claims to its scripted function's command register takes no write.
     unwritable: bool,
+    /// Whether each start on the public start's path runs under the public start's own supervisor, which parks the thread that asks it to contain; unset, under the scripted process's, which records the asking and returns.
+    parks: bool,
 }
 
 impl Scripted {
@@ -509,6 +516,7 @@ impl Scripted {
             unopenable: false,
             staged: None,
             unwritable: false,
+            parks: false,
         }
     }
 
@@ -3866,7 +3874,8 @@ impl Scripted {
         let sized = (dataplane.receive, dataplane.reserve);
         let named = Arc::new(Mutex::new(None));
         let noted = Arc::clone(&named);
-        let started = hosted_public_start(config, self.latch, move |script, wire| {
+        let supervisor = (self.parks).then(|| Arc::new(super::Parked) as Arc<dyn Supervisor>);
+        let started = hosted_public_start(config, self.latch, supervisor, move |script, wire| {
             reached.fetch_add(1, Ordering::SeqCst);
             let counted = Some(Arc::clone(&script.counted));
             *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
@@ -4102,9 +4111,9 @@ fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_star
     });
 }
 
-/// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held.
+/// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held. The panic the stop resumes stands behind the asking a refused start takes: the thread's stages were asked once to show the network function's bus mastering off, and the function's command register reads it off.
 ///
-/// The case rejects a polling thread that keeps the lock only behind a release that returned held, and gives it up with its own frames where a stage, a hook or the body unwinds.
+/// The case rejects a polling thread that keeps the lock only behind a release that returned held, and gives it up with its own frames where a stage, a hook or the body unwinds. It rejects as well a thread whose unwind passes that asking by, so that its stop resumes a panic over a register nothing read.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4114,11 +4123,212 @@ fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("unwound");
-    resumed(unwinding(&Scripted::new(), &bound));
+    let scene = Scripted::new();
+    resumed(unwinding(&scene, &bound));
     assert!(
         bound.held(),
         "the lock stays with the process behind the thread's unwind"
     );
+    let steps = scene.steps();
+    assert_eq!(
+        (steps.clears(), steps.function()),
+        (1, Some(QUIET)),
+        "the function behind the resumed panic: asked once, and bus mastering reads off"
+    );
+}
+
+/// A start of `scene` from `bound`'s configuration on the public start's own path, on a thread of its own, with what it tells: the notice of a park of its polling thread, and `None` once the start has returned, by a value or by a panic. A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped. The thread of a start that does not return waits on its parked polling thread for the life of the process, so its handle is forgotten.
+fn started_apart(
+    scene: Scripted,
+    bound: &Bound,
+) -> (Arc<Scripted>, mpsc::Receiver<Option<String>>) {
+    let scene = Arc::new(scene);
+    let (told, tells) = mpsc::channel();
+    let (starter, config, returns) = (Arc::clone(&scene), bound.config(), told.clone());
+    let start = thread::spawn(move || {
+        // The maker runs on the polling thread, where the park's notice is written.
+        let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = told.send(Some(why.to_owned()));
+            })));
+            Box::new(|_| {})
+        };
+        let start = || starter.public_with(config, on_polling_thread);
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let _ = returns.send(None);
+        drop(started);
+    });
+    std::mem::forget(start);
+    (scene, tells)
+}
+
+/// A bring-up that unwinds reaches its starter only with its network function shown stopped: the polling thread takes, behind the unwind, the asking it takes behind a refusal, and resumes the panic on its starter only where that asking shows the function's bus mastering off or the start probed nothing. Each row plants one unwind in a scripted stage, on the public start's own path, over a real lock.
+///
+/// The arena's stage unwinds ahead of the environment's, whose probe turns bus mastering on: the stages are asked nothing, the register stands as it stood, and the starter gets the stage's panic. The registration's stage and the port's attach unwind behind the probe, with no port to stop and the environment holding the function: the stages are asked once, the clear reads back, and the starter gets the panic. The map's stage unwinds with a port attached, which the scripted stages give a receive pool from its attach on, so that its drop stops it: the stages are asked once all the same. Where the registration's stage unwinds and the clear then fails at its write, where the environment's own stage unwinds over a register that reads bus mastering on, which no port of the start holds, and where a start refused at its port's attach has its function's stop unwind, the polling thread parks for good with the notice of a function in reach, and the starter gets nothing. In every row the lock of the mappings' directory stays held.
+///
+/// The body runs in a child of its own under a bound of 120 seconds. Its last three rows each leave a polling thread parked for good, with the thread of the start that waits on it, and both end with that child alone. A wrong form of the rule parks a row that is to return, and the bound then ends the child.
+///
+/// The case rejects a start that resumes a panic of its bring-up with the function's register unread; an asking that is skipped where the stage of the port's attach was entered, or where a port stands; an asking of its own for an unwind, which asks, or parks, for a start that probed nothing; a lock given back with the unwound frames or ahead of the proof; a hold that is skipped where the clear does not read back; an unwind inside the environment's stage read as a start that probed nothing, as by a reading that counts that stage only once it completed; and a panic of the function's stop that reaches the starter.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stopped() {
+    run_in_scratch(UNWOUND, Duration::from_secs(120), || {
+        use bringup::Stage as Up;
+        use bringup_tests::Plant::{ClearUnwinds, Unwinds};
+        // The stage that unwinds, how often the stages are then asked to show the function's bus mastering off, the function's command register where the stages dropped, and the scripted acquisitions the start entered; an unwind runs no release stage.
+        let resumed = [
+            (Up::Arena, 0, LIVE, 1),
+            (Up::Registration, 1, QUIET, 3),
+            (Up::PortAttach, 1, QUIET, 4),
+            (Up::Map, 1, QUIET, 5),
+        ];
+        for (stage, asked, register, entered) in resumed {
+            let bound = Bound::new(&format!("unwound-{stage:?}"));
+            let scene = Scripted {
+                staged: Some(Unwinds(stage)),
+                ..Scripted::new()
+            };
+            let start = || scene.public(bound.config()).0;
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+            let panic = (started.map(drop)).expect_err("the start resumes the stage's panic");
+            assert_eq!(
+                panic.downcast_ref::<String>(),
+                Some(&format!("the scripted {stage:?} stage unwinds")),
+                "{stage:?}: the stage's own panic"
+            );
+            let steps = scene.steps();
+            assert_eq!(steps.read(), (entered, 0), "{stage:?}: the steps");
+            let function = (steps.clears(), steps.function());
+            assert_eq!(function, (asked, Some(register)), "{stage:?}: the function");
+            assert!(bound.held(), "{stage:?}: the lock outlives the unwind");
+        }
+        // The starts whose function is not shown stopped: each parks its polling thread, behind one asking, and tells no return.
+        let registration = Some(Unwinds(Up::Registration));
+        let unshown = [
+            (
+                "an unwind behind the probe whose clear fails at its write",
+                Scripted {
+                    staged: registration,
+                    unwritable: true,
+                    ..Scripted::new()
+                },
+            ),
+            (
+                "an unwind inside the environment's stage over a register that reads bus mastering on",
+                Scripted {
+                    staged: Some(Unwinds(Up::Environment)),
+                    ..Scripted::new()
+                },
+            ),
+            (
+                "a refused start whose function's stop unwinds",
+                Scripted {
+                    refuses: Some(Up::PortAttach),
+                    staged: Some(ClearUnwinds),
+                    ..Scripted::new()
+                },
+            ),
+        ];
+        for (at, (what, scene)) in unshown.into_iter().enumerate() {
+            let bound = Bound::new(&format!("unwound-unshown-{at}"));
+            let (scene, tells) = started_apart(scene, &bound);
+            let notice = tells.recv_timeout(PROMPT);
+            let in_reach = Some(HELD_IN_REACH.to_owned());
+            assert_eq!(notice, Ok(in_reach), "{what}: the polling thread parks");
+            let returned = tells.recv_timeout(UNRETURNED);
+            let waiting = Err(mpsc::RecvTimeoutError::Timeout);
+            assert_eq!(returned, waiting, "{what}: the start returned");
+            assert_eq!(scene.steps().clears(), 1, "{what}: one asking");
+            assert!(bound.held(), "{what}: the parked thread keeps the lock");
+        }
+    });
+}
+
+/// A polling thread that unwinds while it serves is held by the public start's supervisor where its port's clear is not shown. The start runs on the public start's own path under that supervisor, which parks the thread that asks it to contain, and the body's hook panics between two turns, behind the port's start, so the unwind drops a port that may reach memory and the drop stops it. Over a register that reads all zeroes that stop's clear proves nothing: the port asks the supervisor, the thread parks inside the unwind with the supervisor's own notice, and a stop of the runtime gets no return. The stages are asked nothing, since the thread never leaves the unwind, and the lock stays held.
+///
+/// The control runs the same unwind over the live register: the port's clear reads back, nothing parks, the stop resumes the hook's panic, and the register reads bus mastering off.
+///
+/// The case rejects a port that asks no supervisor from its drop, or none while its thread panics; a public path whose supervisor returns; and a catch of the unwind that stands inside the port's drop, or anywhere ahead of it, and so lets the thread pass the supervisor's hold and go on to its starter. The control rejects a fixture that parks whatever the register reads.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clear_is_not_shown() {
+    run_in_scratch(UNWOUND_SERVING, Duration::from_secs(120), || {
+        const UNWINDS: &str = "the case's body unwinds between two turns";
+        // A runtime of `scene` whose polling thread has unwound between two turns, with what a park of that thread tells and the sender a stop tells its return on.
+        let unwound = |scene: &Scripted, bound: &Bound| {
+            let (told, tells) = mpsc::channel();
+            let returns = told.clone();
+            let hit = Arc::new(AtomicBool::new(false));
+            let noted = Arc::clone(&hit);
+            // The maker runs on the polling thread, where a park writes its notice.
+            let between = move || -> Box<dyn FnMut(u64)> {
+                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = told.send(Some(why.to_owned()));
+                })));
+                Box::new(move |_| {
+                    noted.store(true, Ordering::SeqCst);
+                    panic!("{UNWINDS}");
+                })
+            };
+            let runtime = scene.public_with(bound.config(), between).0;
+            let runtime = runtime.expect("the start comes up ahead of its first turn");
+            let began = Instant::now();
+            while !hit.load(Ordering::SeqCst) {
+                assert!(began.elapsed() < PROMPT, "the polling thread turns once");
+                thread::yield_now();
+            }
+            (runtime, tells, returns)
+        };
+        let parking = || Scripted {
+            parks: true,
+            ..Scripted::new()
+        };
+
+        let control = Bound::new("unwound-serving-control");
+        let scene = parking();
+        let (runtime, tells, _) = unwound(&scene, &control);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.stop()));
+        let panic = (stopped.map(drop)).expect_err("the stop resumes the hook's panic");
+        assert_eq!(
+            panic.downcast_ref::<String>().map(String::as_str),
+            Some(UNWINDS)
+        );
+        assert_eq!(tells.try_recv().ok(), None, "nothing parks");
+        let register = scene.steps().function();
+        assert_eq!(register, Some(QUIET), "the port's clear read back");
+        assert!(control.held(), "the lock outlives the unwind");
+
+        let held = Bound::new("unwound-serving-held");
+        let scene = Scripted {
+            function: Some(0),
+            ..parking()
+        };
+        let (runtime, tells, returns) = unwound(&scene, &held);
+        let notice = tells.recv_timeout(PROMPT);
+        let contained = "a stop of the client's dataplane stayed unproven or passed its deadline";
+        let contained = Some(contained.to_owned());
+        assert_eq!(notice, Ok(contained), "the supervisor's park");
+        let stop = thread::spawn(move || {
+            // A RETURN IS WITNESSED AS A RETURN: the stop's result is bound, its return told, and only then dropped.
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.stop()));
+            let _ = returns.send(None);
+            drop(stopped);
+        });
+        let returned = tells.recv_timeout(UNRETURNED);
+        let waiting = Err(mpsc::RecvTimeoutError::Timeout);
+        assert_eq!(returned, waiting, "the stop returned");
+        let asked = scene.steps().clears();
+        assert_eq!(asked, 0, "the thread is held inside the unwind");
+        assert!(held.held(), "the parked thread keeps the lock");
+        // The stop's thread waits on the parked polling thread for the life of this process.
+        std::mem::forget(stop);
+    });
 }
 
 /// The rig the public start itself builds, over the process's native stages, keeps the environment's native log for its caller and writes none of it to standard error: the environment's stage replays that log on the polling thread, under the start's lock and with its arena mapped, while the starter waits on that thread with no bound, so a starter that holds the stream's lock, or a reader that has stopped reading, would hold the start. The rig names the port's own transport and holds its mappings' lock, as the same steps over the scripted stages do.

@@ -171,6 +171,10 @@ pub(super) enum Plant {
     Attach(PortError),
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
+    /// The acquisition stage unwinds where the script records its entry, ahead of anything the stage acquires.
+    Unwinds(Stage),
+    /// The stages' answer to a hosted start that asks them to show its function's bus mastering off unwinds, behind the count of the asking and ahead of any read or write of the register.
+    ClearUnwinds,
 }
 
 /// The calling thread's core under the script.
@@ -255,10 +259,13 @@ pub(super) struct Script {
 }
 
 impl Script {
-    /// Records the acquisition `stage` and tells whether the script fails it.
+    /// Records the acquisition `stage` and tells whether the script fails it; where the script plants an unwind of the stage, it unwinds behind the record.
     fn up(&self, stage: Stage) -> bool {
         self.log.borrow_mut().push(Step::Up(stage));
         self.counted.ups.fetch_add(1, Ordering::SeqCst);
+        if self.plants(Plant::Unwinds(stage)) {
+            panic!("the scripted {stage:?} stage unwinds");
+        }
         self.fail.get() == Some(stage)
     }
 
@@ -939,6 +946,9 @@ impl Stages<TestPlatform> for Scripted {
 
     fn stop_function(&mut self) -> std::io::Result<()> {
         self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
+        if self.script.plants(Plant::ClearUnwinds) {
+            panic!("the scripted function's stop unwinds");
+        }
         let claimed = self.claimed.as_ref();
         claimed.ok_or(std::io::ErrorKind::NotFound)?.stop(self.held)
     }
@@ -1384,17 +1394,23 @@ pub(super) fn hosted_start(
 /// does. `prepare` is [`hosted_start`]'s, and gets the transport that rig
 /// names beside the script; it runs only for a start whose rig was built.
 /// The driver is then lent the silent transport in that transport's place,
-/// since the scripted stages' port has no device behind it.
+/// since the scripted stages' port has no device behind it. `supervisor` is
+/// the rig's supervisor where a case gives one, as the public start's own,
+/// which parks the thread that asks it to contain; `None` leaves the scripted
+/// process's, which records each containment it is asked for and returns.
 pub(super) fn hosted_public_start(
     config: hosted::Config,
     latch: &'static AtomicBool,
+    supervisor: Option<Arc<dyn Supervisor>>,
     prepare: impl FnOnce(&Script, hosted::runtime::Wire) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
     hosted::runtime::start_over(config, reserve, move |config| {
         let process = Process::under(latch);
         let platform = TestPlatform::heap(4096);
-        let rig = hosted::runtime::public(config, process.stages, platform, process.supervisor)?;
+        let recording: Arc<dyn Supervisor> = process.supervisor;
+        let supervisor = supervisor.unwrap_or(recording);
+        let rig = hosted::runtime::public(config, process.stages, platform, supervisor)?;
         let between = prepare(&process.script, rig.wire);
         Ok(hosted::runtime::Rig {
             wire: hosted::runtime::Wire::Silent,
