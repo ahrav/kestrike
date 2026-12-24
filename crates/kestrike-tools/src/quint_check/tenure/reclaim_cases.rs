@@ -229,8 +229,14 @@ pub fn reclaim_cases(
     for (name, prefix, turns) in roots {
         let bound = bounded(&format!("tenure-reclaim-{name}-h3"), prefix.len(), *turns)?;
         let extra = format!("{RECLAIM_INIT}{}{safety}", prefixed(prefix, None));
+        let alone = if ALONE_ROOTS.contains(name) {
+            owner_alone()
+        } else {
+            Vec::new()
+        };
         for n in [3, 4] {
-            let mutations = if n > 3 { vec![hosts(n)] } else { Vec::new() };
+            let hosts = if n > 3 { vec![hosts(n)] } else { Vec::new() };
+            let mutations = [hosts, alone.clone()].concat();
             let f = declared(
                 format!("tenure-reclaim-{name}-h{n}"),
                 "reclaimSafety",
@@ -315,7 +321,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     let name = "tenure-mutant-reclaim-tenure-key-ignores-bump";
     cases.push(violated(directed(name, "pollEnd", recipe, rekeys, &end))?);
 
-    let recipe = [r_fenced_cas("h2", 2), FOREIGN_POLL.clone()].concat();
+    let recipe = [r_fenced_cas(&["h1", "h3"], "h2", 2), FOREIGN_POLL.clone()].concat();
     let len = recipe.len();
     let end = format!(
         "ev.act == \"pollRetired\" and retired.contains(\"v1\") and procs.get(2).phase == \"withdrawn\" \
@@ -358,9 +364,9 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     #[rustfmt::skip]
     let before_rejudged = [
         ("preemptAfterOwnKeyRemovedRefuses", "ignores-issuer", "refusedEnd", Ending::Of(UNREGISTERED_END),
-         Model::Plain, registered),
+         Model::Run, registered),
         ("preemptAfterOwnKeyRemovedRefuses", "names-later-key", "NoPreemptOfForeignKey", Ending::Bare,
-         Model::Plain, later),
+         Model::Run, later),
         ("selfPreemptAfterOwnKeyRemovedRefuses", "ignores-issuer", "refusedEnd", Ending::Of(SELF_PREEMPT_END),
          Model::Plain, kept),
         ("nonHolderSelfPreemptEndsOwnRegistration", "keeps-registration", "preemptedEnd", Ending::Run,
@@ -379,7 +385,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         ("armOwnKeyRemovedAfterReport1Refuses", "reads-table", "refusedEnd", Ending::Run, Model::Run,
          REGISTER_READS_TABLE),
         ("pollSupersededAtLaterE", "judges", "supersededEnd", Ending::Run, Model::Plain, superseded),
-        ("designationRacesEndAfterCas", "skips-reread", "rereadEnd", Ending::Run, Model::Plain,
+        ("designationRacesEndAfterCas", "skips-reread", "rereadEnd", Ending::Run, Model::Run,
          (TENURE_CHECK, tenure_check.as_str())),
     ];
     for row in &before_rejudged {
@@ -434,7 +440,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         "takeoverReport1(3)",
     )?;
     let len = recipe.len();
-    let refuses = vec![edit(*REFUSES_ENDED_HOLDER)];
+    let refuses = vec![edit(*REFUSES_ENDED_HOLDER), edit(OWNER_ALONE)];
     let stops = ending(
         "stopsShort",
         len,
@@ -506,8 +512,8 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     let witnesses = [
         ("witnessClosedAtLive", vec![attach("h4")], FOUR.clone()),
         ("witnessClosedAtEvents", closed_at_events.concat(), vec![hosts(5)]),
-        ("witnessEndedRegistrantKept", LATE_REGISTER.clone(), stale_register()),
-        ("witnessEndedPreemptRemoves", [REGISTERED_ENDED.as_slice(), &ended_preempt].concat(), Vec::new()),
+        ("witnessEndedRegistrantKept", LATE_REGISTER.clone(), [stale_register(), owner_alone()].concat()),
+        ("witnessEndedPreemptRemoves", [REGISTERED_ENDED.as_slice(), &ended_preempt].concat(), owner_alone()),
         ("witnessReattach", reattach.to_vec(), FOUR.clone()),
         ("witnessKeptBesideEnded", kept_beside, Vec::new()),
         ("witnessOwnerEntryEnded", OWNER_ENDED.clone(), Vec::new()),
