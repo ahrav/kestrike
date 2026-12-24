@@ -2377,14 +2377,15 @@ fn a_cut_launch_keeps_one_deadline_from_its_first_sigkill_through_the_drain() {
     let stopped = within(PREMISE, || state(holder.0.id()) == Some(b'T'));
     assert!(stopped, "premise: nsenter stops");
     lease.holds_for(REAP + PROMPT);
-    let began = Instant::now();
     hold.stop();
     let by_kill = Some((libc::CLD_KILLED, libc::SIGKILL));
     let killed = within(PROMPT, || traced.ended() == by_kill);
-    thread::sleep(Duration::from_secs(6).saturating_sub(began.elapsed()));
+    let ended = Instant::now();
+    thread::sleep(Duration::from_secs(6).saturating_sub(ended.elapsed()));
     let released = killed && traced.released();
+    let early = hold.answered_now();
     let line = hold.line_within(REAP + PROMPT);
-    let took = began.elapsed();
+    let took = ended.elapsed();
     holder.signal(libc::SIGCONT);
     drop(lease);
     let log = case.logged();
@@ -2392,10 +2393,14 @@ fn a_cut_launch_keeps_one_deadline_from_its_first_sigkill_through_the_drain() {
         killed && released,
         "premise: the tracer holds the end of the leader that SIGKILL ended: {log}"
     );
+    assert!(
+        !early,
+        "the answer came while the case held the member {init}: {log}"
+    );
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
     assert!(
-        took <= REAP + Duration::from_millis(1500),
-        "the answer came {took:?} after the stop"
+        took >= REAP - Duration::from_secs(1) && took <= REAP + Duration::from_millis(1500),
+        "the answer came {took:?} after the leader's end"
     );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
