@@ -1,34 +1,38 @@
 //! ```text
-//! kestrike-inspect --image <path> --chunk-len <bytes> [--range <start>:<end>]
+//! kestrike-inspect --image <path> [--range <start>:<end>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
+//! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
+//! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! ```
 //!
 //! The first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
-//! reads, as the `clock_probe` module states them; every other first argument, and none, runs the image scan.
+//! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
+//! `bind_words::starts`. The image scan runs for every other command line.
 //!
-//! The image scan exits 0 when all candidates verify, empty windows included.
-//! The process exits with status 1 when a candidate fails and status 2 for
-//! a usage, open, size, read, or write error. Sizing accepts only a regular
-//! file or a block device.
-//! The scan covers the whole image by default.
+//! The scan covers the whole image by default. Each candidate verifies under
+//! the chunk length its own header states, and its line prints that length:
+//! a volume's objects stand under the volume's configured chunk length, and
+//! the checkpoint units and delta blocks of its metadata area under one I/O
+//! unit.
 //!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
-//! `--chunk-len` is a decimal `u32`, and `--range` is two decimal `u64`
-//! offsets with `start <= end <=` the image length.
+//! and `--range` is two decimal `u64` offsets with `start <= end <=` the
+//! image length.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kestrike::storage::{Crc32c, RecordConfig, Window, inspect};
+use kestrike::storage::{Crc32c, Window, inspect};
 
 mod clock_probe {
     //! `kestrike-inspect clock-probe`: the three preflight reads of the bounded-clock reader, on one host.
@@ -627,17 +631,197 @@ mod clock_probe {
     }
 }
 
-fn usage(message: &str) -> ExitCode {
-    eprintln!(
-        "kestrike-inspect: {message}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]"
-    );
+mod bind_words {
+    use std::ffi::OsString;
+    use std::io::{self, Write};
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+    use std::time::{Duration, Instant};
+
+    use kestrike::bind::{
+        Asked, Host, LEAST_RAN, Lost, SysfsKernel, bounded, pause, record_reads, series,
+    };
+
+    const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
+    const RECORD: &str =
+        "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+
+    fn refused(word: &str, sentence: &str) -> ExitCode {
+        let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
+        ExitCode::from(2)
+    }
+
+    fn options<const N: usize>(
+        names: [&str; N],
+        mut args: impl Iterator<Item = OsString>,
+    ) -> Result<[Option<OsString>; N], String> {
+        let mut values = [const { None }; N];
+        while let Some(arg) = args.next() {
+            let named = arg
+                .to_str()
+                .and_then(|name| names.iter().position(|each| *each == name));
+            let Some(at) = named else {
+                return Err(format!("unknown argument {}", arg.display()));
+            };
+            let name = names[at];
+            let Some(value) = args.next() else {
+                return Err(format!("{name} needs a value"));
+            };
+            if values[at].replace(value).is_some() {
+                return Err(format!("{name} is given twice"));
+            }
+        }
+        Ok(values)
+    }
+
+    fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
+        value.to_str().ok_or_else(|| format!("{name} needs UTF-8"))
+    }
+
+    fn digits(field: &str, most: usize) -> bool {
+        (1..=most).contains(&field.len()) && field.bytes().all(|each| each.is_ascii_digit())
+    }
+
+    pub(super) fn seconds(text: &str) -> Option<Duration> {
+        let (whole, part) = text.split_once('.').unwrap_or((text, "0"));
+        if !digits(whole, 6) || !digits(part, 3) {
+            return None;
+        }
+        let thousandths: u64 = format!("{part:0<3}").parse().ok()?;
+        let millis = whole
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1000)?
+            .checked_add(thousandths)?;
+        Some(Duration::from_millis(millis)).filter(|ran| *ran >= LEAST_RAN)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the word reads the host's clock and pauses on its own thread"
+    )]
+    pub(super) fn starts(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let refused = |sentence: String| refused("bind-starts", &sentence);
+        let [ran, span] = match options(["--ran", "--span"], args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {STARTS}")),
+        };
+        let Some(ran) = ran.as_ref().and_then(|ran| ran.to_str()).and_then(seconds) else {
+            return refused(format!(
+                "--ran needs seconds from {} with at most three decimals, as 44.1; {STARTS}",
+                LEAST_RAN.as_secs()
+            ));
+        };
+        let span = match span.as_ref().map(|span| {
+            span.to_str()
+                .filter(|span| digits(span, 4))
+                .and_then(|span| span.parse::<u64>().ok())
+                .filter(|span| *span > 0)
+        }) {
+            None => Duration::from_secs(20),
+            Some(Some(span)) => Duration::from_secs(span),
+            Some(None) => {
+                return refused(format!(
+                    "--span needs whole seconds from 1 to 9999; {STARTS}"
+                ));
+            }
+        };
+        let start = Instant::now();
+        let found = match series(&Host::system(), span, || start.elapsed(), pause) {
+            Ok(found) => found,
+            Err(Lost::Unread) => {
+                return refused(
+                    "no count of entered tasks could be read from /proc/stat: no series".to_owned(),
+                );
+            }
+            Err(Lost::Count(readings)) => {
+                return refused(format!(
+                    "the count of entered tasks was lost behind {readings} readings of /proc/stat: no series"
+                ));
+            }
+            Err(Lost::Pause(error)) => {
+                return refused(format!(
+                    "the wait between two readings failed: {error}: no series"
+                ));
+            }
+        };
+        let mut out = io::stdout();
+        match out
+            .write_all(found.report(ran).as_bytes())
+            .and_then(|()| out.flush())
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => refused(format!("writing the report: {error}")),
+        }
+    }
+
+    pub(super) fn record(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let refused = |sentence: String| refused("bind-record", &sentence);
+        let names = ["--state-dir", "--volume", "--address", "--eni"];
+        let [dir, volume, address, eni] = match options(names, args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {RECORD}")),
+        };
+        let (Some(dir), Some(volume), Some(address)) = (dir, volume, address) else {
+            return refused(format!(
+                "--state-dir, --volume and --address are required; {RECORD}"
+            ));
+        };
+        let words = text("--volume", &volume).and_then(|volume| {
+            let address = text("--address", &address)?;
+            let eni = eni.as_ref().map(|eni| text("--eni", eni)).transpose()?;
+            Ok((volume, address, eni))
+        });
+        let asked = words.and_then(|(volume, address, eni)| {
+            Asked::new(PathBuf::from(dir), volume, address, eni).map_err(str::to_owned)
+        });
+        let asked = match asked {
+            Ok(asked) => asked,
+            Err(message) => return refused(format!("{message}; {RECORD}")),
+        };
+        let mut out = io::stdout();
+        let read = record_reads(
+            &Host::system(),
+            &asked,
+            |read| bounded(&SysfsKernel, read),
+            &mut out,
+        );
+        match read {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => refused(format!("writing the report: {error}")),
+        }
+    }
+}
+
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+  a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  exit 0: a record found, every record valid and, where the root slots are read, one whole
+  exit 1: a record failed, no record found, or the root slots read and none whole
+  exit 2: a usage, open, size, read or write error";
+
+/// `refused` returns status 2 even when writing to stderr fails.
+fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
+    let _ = writeln!(io::stderr(), "kestrike-inspect: {sentence}");
     ExitCode::from(2)
+}
+
+fn usage(message: &str) -> ExitCode {
+    refused(format_args!("{message}; {SCAN_USAGE}"))
 }
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     // The command words, one arm each; a first argument that is none of them belongs to the image scan.
     match args.peek().and_then(|word| word.to_str()) {
+        Some("bind-record") => {
+            args.next();
+            bind_words::record(args)
+        }
+        Some("bind-starts") => {
+            args.next();
+            bind_words::starts(args)
+        }
         Some("clock-probe") => {
             args.next();
             clock_probe::run(args)
@@ -648,12 +832,16 @@ fn main() -> ExitCode {
 
 /// The image scan over `args`, the command line behind the program's name.
 fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
-    let (mut image, mut chunk_len, mut range) = (None::<PathBuf>, None, None);
+    // `limits_as_errors` makes writes at the process's file size limit return an error.
+    if kestrike::soak::limits_as_errors().is_err() {
+        return ExitCode::from(2);
+    }
+    let (mut image, mut range) = (None::<PathBuf>, None);
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {
             return usage(&format!("unknown argument {}", arg.display()));
         };
-        if !matches!(name, "--image" | "--chunk-len" | "--range") {
+        if !matches!(name, "--image" | "--range") {
             return usage(&format!("unknown argument {name}"));
         }
         let Some(value) = args.next() else {
@@ -669,13 +857,6 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 image = Some(PathBuf::from(&value));
                 Ok(())
             }
-            "--chunk-len" => text().and_then(|text| match text.parse::<u32>() {
-                Ok(len) => {
-                    chunk_len = Some(len);
-                    Ok(())
-                }
-                Err(_) => Err(usage("--chunk-len needs a byte count")),
-            }),
             "--range" => text().and_then(|text| {
                 match text
                     .split_once(':')
@@ -688,22 +869,18 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                     None => Err(usage("--range needs <start>:<end> byte offsets")),
                 }
             }),
-            _ => unreachable!("the name check above admits only these three"),
+            _ => unreachable!("the name check above admits only these two"),
         };
         if let Err(code) = parsed {
             return code;
         }
     }
-    let (Some(path), Some(chunk_len)) = (image, chunk_len) else {
-        return usage("--image and --chunk-len are required");
+    let Some(path) = image else {
+        return usage("--image is required");
     };
     // `Debug` escapes the bytes a path holds that are not UTF-8, so the
     // message names the path exactly.
     let shown = format!("{path:?}");
-    let config = match (RecordConfig { chunk_len }).validate() {
-        Ok(config) => config,
-        Err(error) => return usage(&format!("--chunk-len {chunk_len}: {error:?}")),
-    };
     // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
     // the file-type check below refuses it. Reads of a regular file or a
     // block device are unaffected by the flag.
@@ -713,28 +890,20 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         .open(&path)
     {
         Ok(file) => file,
-        Err(error) => {
-            eprintln!("kestrike-inspect: opening {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("opening {shown}: {error}")),
     };
     match file.metadata().map(|meta| meta.file_type()) {
         Ok(kind) if kind.is_file() || kind.is_block_device() => {}
         Ok(_) => {
-            eprintln!("kestrike-inspect: sizing {shown}: not a regular file or block device");
-            return ExitCode::from(2);
+            return refused(format_args!(
+                "sizing {shown}: not a regular file or block device"
+            ));
         }
-        Err(error) => {
-            eprintln!("kestrike-inspect: sizing {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
     }
     let len = match file.seek(SeekFrom::End(0)) {
         Ok(len) => len,
-        Err(error) => {
-            eprintln!("kestrike-inspect: sizing {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
     };
     let (start, end) = range.unwrap_or((0, len));
     let window = match Window::new(start, end, len) {
@@ -745,12 +914,15 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
-    let mut out = BufWriter::new(io::stdout().lock());
+    let mut out = match io::stdout().as_fd().try_clone_to_owned() {
+        Ok(out) => BufWriter::new(File::from(out)),
+        Err(error) => return refused(format_args!("standard output: {error}")),
+    };
     let mut output_failed = false;
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
     let result = emit(&format_args!("image {shown} ({len} bytes)"))
-        .and_then(|()| inspect(&file, window, Crc32c::detect(), &config, |f| emit(&f)))
+        .and_then(|()| inspect(&file, window, Crc32c::detect(), |f| emit(&f)))
         .and_then(|report| emit(&report).map(|()| report));
     let result = result.and_then(|report| {
         out.flush()
@@ -758,7 +930,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             .map(|()| report)
     });
     match result {
-        Ok(report) if report.verified() => ExitCode::SUCCESS,
+        Ok(report) if report.whole() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(error) => {
             let step = if output_failed {
@@ -766,8 +938,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             } else {
                 "reading"
             };
-            eprintln!("kestrike-inspect: {step} {shown}: {error}");
-            ExitCode::from(2)
+            refused(format_args!("{step} {shown}: {error}"))
         }
     }
 }

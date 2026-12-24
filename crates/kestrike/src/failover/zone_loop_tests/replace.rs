@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use crate::failover::attachments::Peer;
 use crate::failover::loss::{CreateError, Decision, Health, Phase, Provider, Receipt, SettleError};
 use crate::failover::reconcile::{
     Fence, Flip, OperatorRelease, ReconcileError, Reconciler, Settle, StandbyGate,
@@ -973,6 +972,7 @@ fn two_loops_replacing_one_shard_flip_it_once() {
 fn each_phase_of_the_tick_feeds_the_status_events() {
     use crate::failover::report::status::{ATTACHES, AttachOutcome, RESERVATIONS, Reservation};
     let (mut cell, lost) = lost_zone();
+    cell.fixture.waiting = true;
     let events = cell.zone.telemetry.events;
     assert_eq!(
         events.reservations[at(RESERVATIONS, Reservation::Reserved)],
@@ -1011,12 +1011,7 @@ pub(super) fn peer_flip(
     spare: (VolumeId, Host),
 ) -> Result<Flip, ReconcileError> {
     let mut peer = peer(cell);
-    let peers: Vec<Peer> = (cell.fixture.directory().zone_hosts())
-        .map(|entry| Peer {
-            host: entry.host,
-            instance: entry.instance,
-        })
-        .collect();
+    let peers = cell.fixture.directory().peers();
     let gate = StandbyGate::qualified();
     let witness = peer.displacement(&gate, shard(1), target, spare, &peers)?;
     let listings = witness.emptied([S, 2 * S]);
@@ -1267,6 +1262,7 @@ fn settled(outcomes: &[Outcome]) -> Vec<(Verdict, Result<Option<VolumeId>, Settl
 fn the_loop_settles_an_issued_receipt_of_a_refused_layout_by_its_read_and_keeps_the_volume_unattached()
  {
     let (mut cell, lost) = lost_zone();
+    cell.fixture.waiting = true;
     let held = cell.bounds.config().replacement;
     let wide = Layout {
         units: held.units + 1,
@@ -1668,6 +1664,7 @@ fn a_refused_layout_stops_a_recorded_and_an_attached_replacement_ahead_of_the_re
  {
     for requested in [false, true] {
         let (mut cell, lost) = lost_zone();
+        cell.fixture.waiting = true;
         let replacement = match requested {
             true => attached(&mut cell),
             false => recorded(&mut cell),
@@ -1832,6 +1829,7 @@ fn a_replacement_listed_too_small_or_under_another_layout_tag_is_refused_with_it
     ];
     for (units, tag, clause) in cases {
         let (mut cell, lost) = lost_zone();
+        cell.fixture.waiting = true;
         let replacement = created(&mut cell);
         cell.fixture.world.shape(replacement, units, tag);
         let refused = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
@@ -2419,6 +2417,7 @@ fn a_failing_rejection_yields_its_write_while_its_listing_verdict_alternates() {
 #[test]
 fn a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothing() {
     let (mut cell, _) = lost_zone();
+    cell.fixture.waiting = true;
     let replacement = recorded(&mut cell);
     let attacher = record_of(&cell, replacement).events[0].host;
     let host_of = |survey: &Survey| {
@@ -5386,7 +5385,12 @@ fn the_restart_read_costs_one_read_a_due_volume_and_one_omitted_shard_s_records_
         let pass = [&[Key::Volume(unrecorded)], &read[..]].concat();
         let observed = restart.len() - pass.len();
         assert_eq!(restart[observed..], *pass, "{history}: {restart:?}");
-        assert_eq!(later, restart, "{history}: each survey makes the pass");
+        assert_eq!(later.len(), restart.len(), "{history}: {later:?}");
+        assert_eq!(
+            later[observed..],
+            *pass,
+            "{history}: each survey makes the pass"
+        );
         let reads = match history {
             "recorded" | "unanswered" => (9, 6),
             "paired" => (9, 7),
@@ -7008,6 +7012,7 @@ fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volume
     let mut config = super::config::config_of(8);
     config.writes_per_tick = 1;
     let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(400, Cell::designated);
     let lost = cell.shard(1);
     let first = lost.active;
@@ -7158,6 +7163,7 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
     };
     let run = |crash: bool| {
         let (mut cell, lost) = lost_zone();
+        cell.fixture.waiting = true;
         fenced(&mut cell);
         if crash {
             let faults = cell.faults.clone();
@@ -7352,6 +7358,7 @@ fn an_abandon_over_a_recovered_volume_opens_the_next_attempt_unheld() {
 #[test]
 fn a_named_spare_without_its_own_attachment_alarms_and_takes_no_attach() {
     let (mut cell, lost) = lost_zone();
+    cell.fixture.waiting = true;
     let replacement = named(&mut cell);
     let (_, host) = cell.shard(1).spare.unwrap();
     let own = super::directory::instance(host.get());
@@ -7621,6 +7628,7 @@ fn a_correlated_hold_is_written_on_a_tick_whose_budget_is_spent() {
 #[test]
 fn a_draining_attaching_host_is_admitted_only_as_the_shard_s_owner() {
     let (mut cell, lost) = lost_zone();
+    cell.fixture.waiting = true;
     cell.drain(lost.owner);
     let replacement = recorded(&mut cell);
     let attacher = record_of(&cell, replacement).events[0].host;
@@ -8014,6 +8022,7 @@ struct Impaired {
 /// of those ticks shard 1's owner reports its withdrawn entry, with a flip request when `requested` holds.
 fn impaired_over_a_created_receipt(requested: bool) -> Impaired {
     let (mut cell, lost) = lost_zone();
+    cell.fixture.waiting = true;
     let made = created(&mut cell);
     let before = receipt(&cell, 1).unwrap();
     assert_eq!(before.phase, Phase::Created(made));

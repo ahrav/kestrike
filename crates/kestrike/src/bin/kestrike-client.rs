@@ -20,6 +20,8 @@
 //! kestrike-client check --state <dir>
 //! ```
 //!
+//! `docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
+//!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
 //! another working directory than the steps beside it. Neither path may

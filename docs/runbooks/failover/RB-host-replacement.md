@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 57 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -70,10 +70,13 @@
   yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
   entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
   slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
-  host, or for the live named standby alone; the attach stays live with no end from that rule. An attach with
+  host, or for the live named standby alone where the loop does not read that standby silent; a named standby
+  the loop reads silent (SILENT-STANDBY in `failover/zone_loop/plan.rs`) is no incumbent, and the slot then goes
+  to another host the plan accepts; the attach stays live with no end from that rule. An attach with
   no enrolled pair that binds no instance is ended once it is in the planner's stuck set, with the instance
   `{directory_file}` lists for its host bound to it, where no attach or ended entry of the record binds that
-  instance (`Zone::ends`; [RB-attach-slots](RB-attach-slots.md) states the refusal). At `E = 0` no host is
+  instance and the volume's attachment listing admits the directory's rows (`Zone::ends`;
+  [RB-attach-slots](RB-attach-slots.md) states the refusal). At `E = 0` no host is
   designated: `Reconciler::designate` refuses a record with no attempt. The draining host the record already
   names standby keeps that role and its census entry while it holds a live attach. That step's later passes
   still record and escalate a standby role the host gained. And a standby role the host holds can become an
@@ -339,7 +342,8 @@ For the shard of each role, the named host:
    such a host on its kept attach, and the shard then reads `Protected` behind a standby with no waiting
    process. Behind a takeover, read the named standby's last accepted report for the entry its waiting process
    seals: an entry for the shard and its active volume whose `entries.phase` reads `standby`, with no
-   `entries.tenure` and no `entries.serving`, in a report sealed since the takeover. The role alone does not
+   `entries.serving`, in a report sealed since the takeover. Its `entries.tenure` reads null, or, where
+   `entries.recovery.kind` reads `takeover`, the tenure which that takeover aimed at. The role alone does not
    tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
@@ -510,7 +514,9 @@ For the shard of each role, the named host:
    later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
    documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
    documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
-   restart, and a stopped unit keeps the `InvocationID` of its last run: the documents count for nothing, and
+   restart, and a stopped unit keeps the `InvocationID` and the exit status of its last run only where it is
+   enabled or ended `failed`; a unit that is not enabled and reads `inactive (dead)` holds neither, and its
+   last run's end stands in the journal's `Main process exited` line alone: the documents count for nothing, and
    the check is taken again once the unit reads `active`. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard

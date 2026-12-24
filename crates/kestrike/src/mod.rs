@@ -35,6 +35,9 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod replay_trace;
+
 pub mod storage;
 
 pub mod failover;
@@ -93,6 +96,12 @@ mod exact_child;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+mod own_peak;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+mod own_peak_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[warn(clippy::disallowed_methods)]
