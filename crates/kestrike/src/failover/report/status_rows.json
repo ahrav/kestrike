@@ -1,0 +1,923 @@
+[
+  {
+    "id": "no-standby-past-target",
+    "severity": "ticket",
+    "reads": ".part.standby.past",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [
+      {
+        "field": ".part.flags[\"warm-up\"]",
+        "is": true
+      }
+    ],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "`.part.rows[] | select(.standby == \"past\") | .shard` (at most 32 rows; `.part.omitted` counts the rest)",
+    "route": "standby-capacity",
+    "runbook": "RB-route-standby-capacity",
+    "file": "docs/runbooks/failover/RB-route-standby-capacity.md",
+    "first_act": "decision table of RB-route-standby-capacity: read the shard row's exposure_us, overdue, state and blocker, then step G1"
+  },
+  {
+    "id": "census-refused-full",
+    "severity": "ticket",
+    "reads": ".part.blockers[\"census-full\"]",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [
+      {
+        "field": ".part.flags[\"warm-up\"]",
+        "is": true
+      }
+    ],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": "status line: `blockers=CensusFull:<n>`",
+    "names": "`.shards[] | select(.blocker == \"CensusFull\") | .shard`",
+    "route": "standby-capacity",
+    "runbook": "RB-census",
+    "file": "docs/runbooks/failover/RB-census.md",
+    "first_act": "RB-census step 1: read the census"
+  },
+  {
+    "id": "census-cap-below-shards",
+    "severity": "ticket",
+    "reads": ".part.flags[\"cap-below\"]",
+    "fires_when": "is one of [true]",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "the zone; `.cap_below` prints the cap and the shard count",
+    "route": "standby-capacity",
+    "runbook": "RB-census",
+    "file": "docs/runbooks/failover/RB-census.md",
+    "first_act": "RB-census step 1: read the census (step 4 holds a cap kept below by choice)"
+  },
+  {
+    "id": "attach-closed",
+    "severity": "ticket",
+    "reads": ".part.blockers[\"attach-closed\"]",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [
+      {
+        "field": ".part.flags[\"warm-up\"]",
+        "is": true
+      }
+    ],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": "status line: `blockers=AttachClosed:<n>`",
+    "names": "`.shards[] | select(.blocker == \"AttachClosed\") | {shard, closed}`",
+    "route": "standby-capacity",
+    "runbook": "RB-attach-slots",
+    "file": "docs/runbooks/failover/RB-attach-slots.md",
+    "first_act": "RB-attach-slots step 1: name the bound"
+  },
+  {
+    "id": "replacement-held",
+    "severity": "page",
+    "reads": ".part.receipts.held",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"ReplacementHeld\")`; a held receipt behind a retirement request reads `RetirementRequested`, and a row can read `ReplacementHeld` with no receipt",
+    "route": "recovery",
+    "runbook": "RB-correlated-hold",
+    "file": "docs/runbooks/failover/RB-correlated-hold.md",
+    "first_act": "RB-correlated-hold step 1: list the zone's impaired and lost volumes"
+  },
+  {
+    "id": "replacement-exhausted",
+    "severity": "page",
+    "reads": ".part.blockers[\"replacement-exhausted\"]",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": "status line: `blockers=ReplacementExhausted:<n>`",
+    "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`",
+    "route": "recovery",
+    "runbook": "RB-route-recovery",
+    "file": "docs/runbooks/failover/RB-route-recovery.md",
+    "first_act": "decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation)"
+  },
+  {
+    "id": "quorum-unreachable",
+    "severity": "page",
+    "reads": ".part.blockers[\"quorum-unreachable\"]",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      },
+      {
+        "field": ".part.flags.reports",
+        "is": false
+      },
+      {
+        "field": ".part.flags.instances",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": "status line: `blockers=QuorumUnreachable:<n>`",
+    "names": "`.shards[] | select(.blocker == \"QuorumUnreachable\") | .shard`",
+    "route": "ownership",
+    "runbook": "RB-quorum-unreachable",
+    "file": "docs/runbooks/failover/RB-blocker.md",
+    "first_act": "RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise"
+  },
+  {
+    "id": "volume-lost",
+    "severity": "page",
+    "reads": ".part.volumes.lost",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": 1,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "near: the shard rows by `state` (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, or `RetirementRequested` in front of a lost volume); the document prints no volume id",
+    "route": "device",
+    "runbook": "RB-route-device",
+    "file": "docs/runbooks/failover/RB-route-device.md",
+    "first_act": "decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks)"
+  },
+  {
+    "id": "volume-unnamed",
+    "severity": "ticket",
+    "reads": ".part.unnamed_volumes",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      },
+      {
+        "field": ".part.flags.volumes",
+        "is": false
+      }
+    ],
+    "records": 3,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": null,
+    "names": "none: no shard names the volume and the document prints no volume id",
+    "route": "recovery",
+    "runbook": "RB-volume-unnamed",
+    "file": "docs/runbooks/failover/RB-volume-unnamed.md",
+    "first_act": "RB-volume-unnamed step 1: find the stranded volume"
+  },
+  {
+    "id": "report-forged",
+    "severity": "page",
+    "reads": ".part.events.refused.tag",
+    "fires_when": "rises by at least 1",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "rise",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no host",
+    "route": "telemetry",
+    "runbook": "RB-route-telemetry",
+    "file": "docs/runbooks/failover/RB-route-telemetry.md",
+    "first_act": "decision table of RB-route-telemetry: record the count with the tick, then RB-control-plane step F1 (compare the keys)"
+  },
+  {
+    "id": "report-schema",
+    "severity": "ticket",
+    "reads": ".part.events.refused.schema",
+    "fires_when": "rises by at least 1",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "rise",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no host",
+    "route": "deploy",
+    "runbook": "RB-route-deploy",
+    "file": "docs/runbooks/failover/RB-route-deploy.md",
+    "first_act": "decision table of RB-route-deploy: record the count with the tick, then gate; the producer's name is marked TBD - BLOCKS EXECUTION, so escalate"
+  },
+  {
+    "id": "stale-serving",
+    "severity": "page",
+    "reads": ".part.stale_serving",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and `.part.stale_oldest_us`, and no host or shard",
+    "route": "ownership",
+    "runbook": "RB-route-ownership",
+    "file": "docs/runbooks/failover/RB-route-ownership.md",
+    "first_act": "decision table of RB-route-ownership: record both fields with the tick, then RB-blocker step V1 (compare the host with the record)"
+  },
+  {
+    "id": "shard-blocked",
+    "severity": "ticket",
+    "reads": ".part.classes.blocked",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 3,
+    "window_us": null,
+    "again": 30,
+    "one_document": "run",
+    "earlier_ticks": "`.part.rows[].age_us` of a blocked row (the time in the class)",
+    "names": "`.shards[] | select(.class == \"Blocked\") | .shard`, or `.part.rows[] | select(.class == \"blocked\")`",
+    "route": "recovery",
+    "runbook": "RB-blocker",
+    "file": "docs/runbooks/failover/RB-blocker.md",
+    "first_act": "RB-blocker step 1: find the blocked shard"
+  },
+  {
+    "id": "shard-recovering",
+    "severity": "ticket",
+    "reads": ".part.classes.recovering",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 6,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": "`.part.rows[].age_us` of a recovering row (the time in the class)",
+    "names": "`.shards[] | select(.class == \"Recovering\") | .shard`, or `.part.rows[] | select(.class == \"recovering\")`",
+    "route": "recovery",
+    "runbook": "RB-blocker",
+    "file": "docs/runbooks/failover/RB-blocker.md",
+    "first_act": "RB-blocker.md, a shard that stays recovering"
+  },
+  {
+    "id": "shard-silent",
+    "severity": "ticket",
+    "reads": ".part.classes.silent",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [
+      {
+        "field": ".part.flags[\"warm-up\"]",
+        "is": true
+      }
+    ],
+    "kept_through": [],
+    "records": 6,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": "`.part.rows[].age_us` of a silent row (the time in the class)",
+    "names": "`.shards[] | select(.class == \"Silent\") | .shard`, or `.part.rows[] | select(.class == \"silent\")`",
+    "route": "telemetry",
+    "runbook": "RB-route-telemetry",
+    "file": "docs/runbooks/failover/RB-route-telemetry.md",
+    "first_act": "decision table of RB-route-telemetry: read .part.classes.silent, .part.rows and .part.omitted; an unread shard goes by its row's source"
+  },
+  {
+    "id": "store-unread",
+    "severity": "ticket",
+    "reads": ".part.blockers[\"store-unavailable\"]",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 6,
+    "window_us": null,
+    "again": 30,
+    "one_document": "run",
+    "earlier_ticks": "`.shards[].ticks` of an `Unobserved` row; status line: `blockers=StoreUnavailable:<n>`",
+    "names": "`.shards[] | select(.blocker == \"StoreUnavailable\") | {shard, source, error, ticks}`",
+    "route": "store",
+    "runbook": "RB-route-store",
+    "file": "docs/runbooks/failover/RB-route-store.md",
+    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads"
+  },
+  {
+    "id": "sources-unread",
+    "severity": "ticket",
+    "reads": ".part.flags.store",
+    "fires_when": "is one of [false]",
+    "where": [
+      {
+        "field": ".part.flags.reports",
+        "is": false
+      },
+      {
+        "field": ".part.flags.instances",
+        "is": false
+      },
+      {
+        "field": ".part.flags.volumes",
+        "is": false
+      }
+    ],
+    "held_while": [],
+    "kept_through": [],
+    "records": 6,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": "status line: `complete=<sources>`",
+    "names": "the zone; `.shards[] | select(.state == \"Unobserved\") | {shard, source, error}` names a refused directory",
+    "route": "control-plane",
+    "runbook": "RB-route-control-plane",
+    "file": "docs/runbooks/failover/RB-route-control-plane.md",
+    "first_act": "decision table of RB-route-control-plane: read complete and the rows with source Directory or Succession, then RB-control-plane step 1"
+  },
+  {
+    "id": "need-fresh",
+    "severity": "ticket",
+    "reads": ".part.needs.fresh",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 3,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"Enrolling\" and .need == \"Fresh\")`; a row in another state prints no `need`",
+    "route": "standby-capacity",
+    "runbook": "RB-route-standby-capacity",
+    "file": "docs/runbooks/failover/RB-route-standby-capacity.md",
+    "first_act": "decision table of RB-route-standby-capacity: record .part.needs.fresh with the tick, then the shard rows' state and blocker"
+  },
+  {
+    "id": "census-near-cap",
+    "severity": "ticket",
+    "reads": ".part.census",
+    "fires_when": "used / limit >= 0.9",
+    "where": [
+      {
+        "field": ".part.flags[\"cap-below\"]",
+        "is": true
+      }
+    ],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": "status line: `census=<n> cap=<n>`",
+    "names": "the zone; `.part.census` prints `used` and `limit`",
+    "route": "standby-capacity",
+    "runbook": "RB-census",
+    "file": "docs/runbooks/failover/RB-census.md",
+    "first_act": "RB-census step 1: read the census"
+  },
+  {
+    "id": "attach-failed",
+    "severity": "ticket",
+    "reads": ".part.events.attaches.failed",
+    "fires_when": "rises by at least 1",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "rise",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no shard, volume or host",
+    "route": "control-plane",
+    "runbook": "RB-attach-slots",
+    "file": "docs/runbooks/failover/RB-attach-slots.md",
+    "first_act": "RB-attach-slots step 1, whose deviation holds this row: the read that binds the refused request's target is marked TBD - BLOCKS EXECUTION"
+  },
+  {
+    "id": "fence-foreign",
+    "severity": "page",
+    "reads": ".part.events.alarms.foreign",
+    "fires_when": "rises by at least 1",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "rise",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no shard",
+    "route": "ownership",
+    "runbook": "RB-retirement",
+    "file": "docs/runbooks/failover/RB-retirement.md",
+    "first_act": "RB-retirement step F1: find the attachment that stops the fence"
+  },
+  {
+    "id": "fence-overdue",
+    "severity": "page",
+    "reads": ".part.events.alarms.fence",
+    "fires_when": "rises by at least 1",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "rise",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no shard",
+    "route": "ownership",
+    "runbook": "RB-retirement",
+    "file": "docs/runbooks/failover/RB-retirement.md",
+    "first_act": "RB-retirement step F1: find the attachment that stops the fence"
+  },
+  {
+    "id": "self-suspect-zone",
+    "severity": "ticket",
+    "reads": ".part.hosts.self_suspect",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no host",
+    "route": "network",
+    "runbook": "RB-route-network",
+    "file": "docs/runbooks/failover/RB-route-network.md",
+    "first_act": "decision table of RB-route-network: record the count with the tick, then each host's report"
+  },
+  {
+    "id": "host-silent",
+    "severity": "ticket",
+    "reads": ".part.hosts.silent",
+    "fires_when": "used / limit > 0",
+    "where": [],
+    "held_while": [
+      {
+        "field": ".part.flags[\"warm-up\"]",
+        "is": true
+      }
+    ],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "none: the document prints `used` and `limit` and no host",
+    "route": "telemetry",
+    "runbook": "RB-route-telemetry",
+    "file": "docs/runbooks/failover/RB-route-telemetry.md",
+    "first_act": "decision table of RB-route-telemetry: record the gauge with the tick; an observation"
+  },
+  {
+    "id": "status-absent",
+    "severity": "ticket",
+    "reads": ".part.tick",
+    "fires_when": "no new status arrives",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": null,
+    "window_us": 60000000,
+    "again": null,
+    "one_document": "clock",
+    "earlier_ticks": null,
+    "names": "the zone and the service: `.observed_at_us` is the document's wall-clock time",
+    "route": "telemetry",
+    "runbook": "RB-control-plane",
+    "file": "docs/runbooks/failover/RB-control-plane.md",
+    "first_act": "RB-control-plane step 1: tell an outage from a stopped service"
+  },
+  {
+    "id": "budget-attempts",
+    "severity": "ticket",
+    "reads": ".part.budgets.attempts",
+    "fires_when": "used / limit >= 0.9",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "none: the gauge names no shard",
+    "route": "ownership",
+    "runbook": "RB-route-ownership",
+    "file": "docs/runbooks/failover/RB-route-ownership.md",
+    "first_act": "decision table of RB-route-ownership: record the gauge with the tick and escalate"
+  },
+  {
+    "id": "budget-generation",
+    "severity": "ticket",
+    "reads": ".part.budgets.generation",
+    "fires_when": "used / limit >= 0.9",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "none: the gauge names no shard",
+    "route": "ownership",
+    "runbook": "RB-route-ownership",
+    "file": "docs/runbooks/failover/RB-route-ownership.md",
+    "first_act": "decision table of RB-route-ownership: record the gauge with the tick and escalate"
+  },
+  {
+    "id": "budget-lsn",
+    "severity": "ticket",
+    "reads": ".part.budgets.lsn",
+    "fires_when": "used / limit >= 0.9",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "none: the gauge names no shard",
+    "route": "ownership",
+    "runbook": "RB-route-ownership",
+    "file": "docs/runbooks/failover/RB-route-ownership.md",
+    "first_act": "decision table of RB-route-ownership: record the gauge with the tick and escalate"
+  },
+  {
+    "id": "store-regression-reconciler",
+    "severity": "page",
+    "reads": ".part.store.alarm",
+    "fires_when": "is one of [\"regression\",\"checkpoint\",\"log\"]",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": "status line: `client=ClientWithdrawn(<alarm>)`",
+    "names": "the service's store client: `.client` and `.store_alarm`; an `Unobserved` row's `error` names the record",
+    "route": "store",
+    "runbook": "RB-route-store",
+    "file": "docs/runbooks/failover/RB-route-store.md",
+    "first_act": "decision table of RB-route-store: read the firing, the stopped run's last ClientWithdrawn line, then client and store_alarm"
+  },
+  {
+    "id": "store-instance-change-reconciler",
+    "severity": "page",
+    "reads": ".part.store.alarm",
+    "fires_when": "is one of [\"namespace\"]",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": "status line: `client=ClientWithdrawn(Namespace)`",
+    "names": "the service's store client: `.client` and `.store_alarm`",
+    "route": "store",
+    "runbook": "RB-route-store",
+    "file": "docs/runbooks/failover/RB-route-store.md",
+    "first_act": "decision table of RB-route-store: read the stopped run's last ClientWithdrawn line, then client and store_alarm, then RB-store-degraded step R1"
+  },
+  {
+    "id": "store-unknown-rate-reconciler",
+    "severity": "ticket",
+    "reads": ".part.store.outcomes.unknown",
+    "fires_when": "rises by at least 3",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": null,
+    "window_us": 600000000,
+    "again": null,
+    "one_document": "rise",
+    "earlier_ticks": null,
+    "names": "the zone's store client",
+    "route": "store",
+    "runbook": "RB-store-degraded",
+    "file": "docs/runbooks/failover/RB-store-degraded.md",
+    "first_act": "RB-store-degraded step 1: confirm the outage"
+  },
+  {
+    "id": "wave-halted",
+    "severity": "page",
+    "reads": ".part.gate.state",
+    "fires_when": "is one of [\"halted\"]",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "the zone's deploy gate: `.gate.state` and `.gate.reason`",
+    "route": "deploy",
+    "runbook": "RB-route-deploy",
+    "file": "docs/runbooks/failover/RB-route-deploy.md",
+    "first_act": "decision table of RB-route-deploy: read gate, then RB-wave step 5 (a halted wave)"
+  },
+  {
+    "id": "fresh-held-zone-host",
+    "severity": "ticket",
+    "reads": ".part.needs.fresh",
+    "fires_when": "> 0",
+    "where": [
+      {
+        "field": ".part.flags[\"zone-host\"]",
+        "is": true
+      }
+    ],
+    "held_while": [
+      {
+        "field": ".part.flags[\"warm-up\"]",
+        "is": true
+      }
+    ],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 3,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": "status line: `holds=zone_host`, which shows the hold and prints no need",
+    "names": "near: `.shards[] | select(.state == \"Enrolling\" and .need == \"Fresh\")`; a row in another state prints no `need`",
+    "route": "standby-capacity",
+    "runbook": "RB-route-standby-capacity",
+    "file": "docs/runbooks/failover/RB-route-standby-capacity.md",
+    "first_act": "decision table of RB-route-standby-capacity: read holds.zone_host, verdicts and complete.instances"
+  },
+  {
+    "id": "fresh-held-operator",
+    "severity": "ticket",
+    "reads": ".part.needs.fresh",
+    "fires_when": "> 0",
+    "where": [
+      {
+        "field": ".part.flags.operator",
+        "is": true
+      }
+    ],
+    "held_while": [
+      {
+        "field": ".part.flags[\"warm-up\"]",
+        "is": true
+      }
+    ],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 3,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": "status line: `holds=operator`, which shows the hold and prints no need",
+    "names": "near: `.shards[] | select(.state == \"Enrolling\" and .need == \"Fresh\")`; a row in another state prints no `need`",
+    "route": "standby-capacity",
+    "runbook": "RB-route-standby-capacity",
+    "file": "docs/runbooks/failover/RB-route-standby-capacity.md",
+    "first_act": "decision table of RB-route-standby-capacity: read holds.operator, then RB-zone-hold"
+  },
+  {
+    "id": "owner-attach-ended",
+    "severity": "ticket",
+    "reads": ".part.owners_ended",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 3,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no shard",
+    "route": "recovery",
+    "runbook": "RB-route-recovery",
+    "file": "docs/runbooks/failover/RB-route-recovery.md",
+    "first_act": "decision table of RB-route-recovery: record the count with the tick; an observation"
+  },
+  {
+    "id": "instances-unread",
+    "severity": "ticket",
+    "reads": ".part.flags.instances",
+    "fires_when": "is one of [false]",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 6,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": "status line: `complete=<sources>`",
+    "names": "the zone's instance listing",
+    "route": "control-plane",
+    "runbook": "RB-route-control-plane",
+    "file": "docs/runbooks/failover/RB-route-control-plane.md",
+    "first_act": "decision table of RB-route-control-plane: read complete.instances and verdicts, then RB-control-plane step 1"
+  },
+  {
+    "id": "volumes-unread",
+    "severity": "ticket",
+    "reads": ".part.flags.volumes",
+    "fires_when": "is one of [false]",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 6,
+    "window_us": null,
+    "again": null,
+    "one_document": "run",
+    "earlier_ticks": "status line: `complete=<sources>`",
+    "names": "the zone's volume listing",
+    "route": "control-plane",
+    "runbook": "RB-route-control-plane",
+    "file": "docs/runbooks/failover/RB-route-control-plane.md",
+    "first_act": "decision table of RB-route-control-plane: read complete.volumes, then RB-control-plane step 1"
+  },
+  {
+    "id": "warm-up-unended",
+    "severity": "ticket",
+    "reads": ".part.flags[\"warm-up\"]",
+    "fires_when": "is one of [true]",
+    "where": [],
+    "held_while": [],
+    "kept_through": [],
+    "records": 30,
+    "window_us": null,
+    "again": null,
+    "one_document": "tick",
+    "earlier_ticks": "status line: `holds=warm_up` and `complete=<sources>`",
+    "names": "the zone; the status lines' `complete` shows the source that holds the warm-up",
+    "route": "control-plane",
+    "runbook": "RB-route-control-plane",
+    "file": "docs/runbooks/failover/RB-route-control-plane.md",
+    "first_act": "decision table of RB-route-control-plane: read holds.warm_up, then the complete field of each status line since the start"
+  },
+  {
+    "id": "enrolling-past-stuck-bound",
+    "severity": "ticket",
+    "reads": ".part.enrolling_past",
+    "fires_when": "> 0",
+    "where": [],
+    "held_while": [
+      {
+        "field": ".part.flags[\"warm-up\"]",
+        "is": true
+      }
+    ],
+    "kept_through": [
+      {
+        "field": ".part.flags.store",
+        "is": false
+      }
+    ],
+    "records": 1,
+    "window_us": null,
+    "again": null,
+    "one_document": "yes",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"Enrolling\") | {shard, need, phase, host, blocker, exposure_us}`; the document prints no enrollment time",
+    "route": "standby-capacity",
+    "runbook": "RB-route-standby-capacity",
+    "file": "docs/runbooks/failover/RB-route-standby-capacity.md",
+    "first_act": "decision table of RB-route-standby-capacity: read the Enrolling rows on this document and the ones before it, then go by the row's blocker"
+  }
+]

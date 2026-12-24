@@ -307,6 +307,12 @@ names the member at fault as a path from the index's top.
 - A commit that adds, removes or re-routes a row edits the `alarms` of the
   entries it touches; `check` refuses an entry whose `alarms` are not exactly
   the rows that name it.
+- A commit that adds, removes or changes a row whose `source` is `status`
+  edits that row of `crates/kestrike/src/failover/report/status_rows.json`
+  and its line of the table in
+  [the reconciler guide](../../agents/reconciler.md#from-a-printed-field-to-the-alarm-row)
+  in the same commit: the cases beside the catalog's validator refuse a key
+  that differs from the catalog and a table that differs from the key.
 - Each pin in `verification/readiness/failover.json` is the SHA-256 of the
   bytes of the file it names, and `check` refuses a set pin that differs from
   that file. So a commit that changes any byte of `index.json` (an entry's
