@@ -102,8 +102,9 @@ Three checks of this revision keep a build away from a shard whose stored record
 record in a format outside the shard record write range the build declares.
 The reconciler plans no step for such a shard: no reservation, attach entry, attach request, designation, end,
 release or replacement (`Zone::unwritten` of the zone loop's plan), and each of its guarded entries refuses
-behind its shard read with no write, `Conflict` over a record of format 5 or 6 and `SingleReach` over one of
-format 7, as a volume's retirement refuses `Conflict` over each (`failover/reconcile.rs`). `status.json`
+behind its shard read with no write, `Conflict` over a record of format 5 or 6, where `enroll_standby` refuses
+`Tenure`, and `SingleReach` over one of format 7, as the retirement of a volume the record names in no role
+refuses `Conflict` over each (`failover/reconcile.rs`). `status.json`
 prints the shard's row with the `state` and `blocker` that the shard's volume, its replacement receipt and its
 owner's retirement request give a shard the build can rewrite: `VolumeImpaired`, `LossUnconfirmed`,
 `Replacing`, `ReplacementHeld`, `ReplacementExhausted` or `RetirementRequested`. Where none of those reads,
@@ -111,7 +112,10 @@ the row's `state` is `Initial` at `E = 0`, `Protected` for a single-reach record
 standby is live, attached and enrolled and whose last report lists the role `Standby` for the shard's active
 volume, and `NoCandidate` for every other record, and its `blocker` is the host-side one a shard the build can
 rewrite reads, or `null`. A row that reads `Replacing` or `ReplacementHeld` states the shard's condition: the
-reconciler sends no replacement step for it. The sealed status counts the shard `silent` where its owner
+reconciler sends no replacement step for it. An unheld issued or created receipt of such a shard still counts
+one of the zone's replacement units (`replacements_inflight_max`), so at a limit of one no other shard's
+replacement starts until a build that writes the record advances that receipt. The sealed status counts the
+shard `silent` where its owner
 publishes no entry, and `zones.budgets.lsn` reads `used` equal to `limit`, so `budget-lsn` fires
 ([RB-route-ownership](RB-route-ownership.md)). A waiting host enrolls no pair for such a shard and publishes
 the role `Unrecorded` for it (`standing` of the waiting host's status). It enrolls at its first role read of a
@@ -119,9 +123,11 @@ record its build writes, and publishes `Standby` at the role read that shows its
 each record's stored format against the declared write range of the build it would send to the shard. It
 counts a named standby ready, at an admission and when it verifies an action, only where the shard record
 write range that the installed release lists for the digest in the standby host's report holds the stored
-format; a digest with no listed set counts for formats 2 to 4. That digest names the build that sealed the
-report, and the gate's inputs hold no other build of the host: where the process that waits on the shard's
-volume runs another build, the gate counts by the sealing build. It refuses a restart of a host that owns a
+format; a digest with no listed set counts for formats 2 to 4. A completed restart beside a standby whose
+reported build does not write the stored format stays unreleased and holds the gate as the unreleased restart
+of the next paragraph does. That digest names the build that sealed the report, and the gate's inputs hold no
+other build of the host: where the process that waits on the shard's volume runs another build, the gate
+counts by the sealing build. It refuses a restart of a host that owns a
 shard whose stored format lies outside the target's declared shard record write range, and of a host that
 stands by for such a shard while the host's own reported build writes the stored format, at the admission, at
 a retry and at the delivery, and `Gate::unwritten` names the shard (`failover/rollout/gate.rs`). A refused
@@ -133,7 +139,8 @@ step 2's hold on builds that write shard formats 5 to 7 is what excludes that wr
 rollback to an artifact that writes shard formats 2 to 4 restarts no serving owner of a record of format 5, 6
 or 7, and an owner parks under that artifact only where it starts outside the gate: behind a crash, a host
 replacement or a move outside the gate. For a host's move outside the gate, the gate runs the owner checks of
-the shards that host stands by for and compares no stored format.
+the shards that host stands by for and, under a release it holds, refuses the move `incompatible` where the
+host's reported build writes such a shard's stored format and the release's target does not.
 
 A restart of the rollback that stays unreleased holds the gate. The gate reads no evidence for a restart whose
 delivery it refuses or whose owner parked, so that restart stays unreleased. While it stands, the gate refuses
@@ -307,7 +314,9 @@ generations only rise across it. A shard record that names no checkpoint where t
   that starts under the earlier artifact outside the gate, behind a crash, a host replacement or a move
   outside the gate, parks. The reconciler under the earlier artifact plans no step for a recorded shard, and a
   waiting host under it publishes `Unrecorded` for the shard, so the shard gains no standby under the earlier
-  artifact. The list names the shards that cannot serve under the earlier artifact and does not show that a
+  artifact. The gate judges each restart by the stored format its tick's survey read, and step 2's hold is
+  what keeps a record from turning wide behind that survey (What the code does). The list names the shards
+  that cannot serve under the earlier artifact and does not show that a
   shard left off it serves: a declared row states formats and no last LSN. Where the list holds a shard, send
   no `Rollback` until `{approver}` has accepted the list on record; with no such acceptance the procedure ends
   here with the current artifact in place. The acceptance covers the shards the accepted list names and no

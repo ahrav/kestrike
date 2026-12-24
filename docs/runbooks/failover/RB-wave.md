@@ -430,14 +430,19 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   enrolled and whose last report lists the role `Standby` for the shard's active volume, and `NoCandidate` for
   every other record, and its `blocker` is the host-side one a shard the build can rewrite reads, or `null`. A
   row that reads `Replacing` or `ReplacementHeld` states the shard's condition: the reconciler sends no
-  replacement step for it. `budget-lsn` fires on `zones.budgets.lsn`, whose `used` equals its `limit`. A
+  replacement step for it. An unheld issued or created receipt of such a shard still counts one of the zone's
+  replacement units (`replacements_inflight_max`), so at a limit of one no other shard's replacement starts
+  until a build that writes the record advances that receipt. `budget-lsn` fires on `zones.budgets.lsn`, whose
+  `used` equals its `limit`. A
   waiting host enrolls no pair for such a shard and publishes the role `Unrecorded` for it (`standing` of the
   waiting host's status). The gate counts a named standby ready, at an admission and when it verifies an
   action, only where the shard record write range that the installed release lists for the digest in the
   standby host's report holds the record's stored format, a digest with no listed set counting for formats 2
-  to 4. That digest names the build that sealed the report, and the gate's inputs hold no other build of the
-  host: where the process that waits on the shard's volume runs another build, the gate counts by the sealing
-  build. The gate refuses a restart of a host that owns a shard whose stored format lies outside the target's
+  to 4. A completed restart beside a standby whose reported build does not write the stored format stays
+  unreleased and holds the gate as the unreleased restart of the next item does. That digest names the build
+  that sealed the report, and the gate's inputs hold no other build of the host: where the process that waits
+  on the shard's volume runs another build, the gate counts by the sealing build. The gate refuses a restart
+  of a host that owns a shard whose stored format lies outside the target's
   declared shard record write range, and of a host that stands by for such a shard while the host's own
   reported build writes the stored format, at the admission, at a retry and at the delivery (`Gate::unwritten`
   names the shard). A refused admission or retry reads `incompatible`: the wave reads `Held` with
@@ -445,8 +450,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   and the wave can read `Verifying` with no reason until the progress bound. The gate compares the stored
   format as its tick's survey read it. A record that turns to format 5, 6 or 7 behind that survey, or while a
   sent request is in transit, stops no restart: step 2's hold on builds that write shard formats 5 to 7 is
-  what excludes that write. A `Handoff` of such a shard to a standby whose build does not write the stored
-  format is refused as well: `incompatible` while that standby's report still lists the role `Standby`, and
+  what excludes that write. A `Handoff` of such a shard to a standby whose host reports a build that does not
+  write the stored format is refused as well: `incompatible` while that standby's report still lists the role
+  `Standby`, and
   `no-standby` once the shard's row reads `NoCandidate`.
 - A restart that stays unreleased holds the gate. The gate reads no evidence for a restart whose delivery it
   refuses or whose owner parked, so that restart stays unreleased: the gate refuses the `Start` or `Rollback`
@@ -557,7 +563,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `{escalation_owner}`. An owner of a recorded shard that starts under the target outside the gate, behind a
   crash, a host replacement or a move outside the gate, parks. The reconciler under the target plans no step
   for a recorded shard, and a waiting host under it publishes `Unrecorded` for the shard, so the shard gains
-  no standby under the target. The list names the shards that cannot serve under the target and does not show
+  no standby under the target. The gate judges each restart by the stored format its tick's survey read, and
+  step 2's hold is what keeps a record from turning wide behind that survey (What the code does). The list
+  names the shards that cannot serve under the target and does not show
   that a shard left off it serves: a declared row states formats and no last LSN. Where the list holds a
   shard, send no `Start` until `{approver}` has accepted the list on record; with no such acceptance the wave
   ends here with the current artifact in place. The acceptance covers the shards the accepted list names and
