@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-closed-end-in-the-confirming-read-and-the-row-walk",
+  "kind": "contract-change",
+  "changed": "Two invariants name the closed end. warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs said that the load issues once more the read of each suffix's first hole. The replay now stops a suffix that another session's recorded suffix follows at its certified end, the stop is that suffix's first hole where no earlier hole stands, and the reader's commands end at that end, so no read holds the stop and none is issued a second time for it; the invariant states that one exception, keeps the second read of a hole below the end and keeps the rule whole for the ancestry's last suffix. warm-attach-counts-what-each-corruption-row-installs-and-gives-up named slot-repeat as the one row its case list does not walk; the corruption table now holds the row suffix-closed, which takes a second session's suffix in the record and no byte of the medium, and the invariant names it as not walked, with its 25 walked rows unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-replay-reads-a-followed-suffix-only-below-its-certified-end",
+    "reason": "The new record carries what the two exceptions point to. storage::checkpoint::tests::a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end holds the reader's suffix commands to the blocks below the certified end, and storage::checkpoint::tests::a_second_read_below_a_closed_end_covers_the_blocks_of_its_first_read_alone holds the second read of a hole below the end to the first read's blocks; both fail with the reader's range left at the suffix's recorded range. storage::recovery::delta_replay_tests::a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end holds the stop that the row suffix-closed names and fails under the replay's planted OpenTail. The cases the two older records cite are unchanged and show no closed suffix."
+  }
+}
