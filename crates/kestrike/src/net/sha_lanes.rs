@@ -1,4 +1,4 @@
-//! SHA-256 compression of several independent chains in one pass, for the tag chains of frames tagged or authenticated together: PUT DATA groups and frame pairs. [`lone`] compresses one chain by itself, through the one-chain kernel of `sha_one` on a CPU that has it: the chain of a frame tagged or authenticated alone, a chain left by itself in a group, the chain of a session's data key, and a chain's first block when its key holds no memo of it.
+//! SHA-256 compression of several independent chains in one pass, for the tag chains of frames tagged or authenticated together: PUT DATA groups and frame pairs. [`lone`] compresses one chain by itself, through the one-chain kernel of `sha_one` on a CPU that has it: the chain of a frame tagged or authenticated alone, a chain left by itself in a group, the chain of a session's data key, and a chain's first block when its key holds no memo of it. [`lone_tail`] ends the chain of a frame tagged or authenticated alone in one pass of that kernel's steps, from its middle blocks through its outer block.
 //!
 //! Each chain independently applies FIPS 180-4 compression to its blocks in order, matching `sha2::block_api::compress256`. Each four-round step of a chain consumes the state its previous step produced, so a lone chain waits on every step's result, and interleaving independent chains overlaps those waits. Over runs of 128 blocks per chain, a Graviton4 core (Neoverse V2) compresses one chain through `compress256` at 1.5 GB/s and two, three and four interleaved chains at 3.1, 3.4 and 3.5 GB/s together. With 128 blocks per chain, a Graviton3 core (Neoverse V1) compresses one chain through `compress256` at 1.4 GB/s and two, three and four interleaved chains at 2.9, 3.1 and 3.0 GB/s together. Instantiated at eight chains, the generic aarch64 kernel compresses 3.1 GB/s on Graviton4 and 2.8 GB/s on Graviton3, below its four-chain rate.
 //!
@@ -181,6 +181,25 @@ pub(super) fn lone(state: &mut State, blocks: &[Block]) {
         return;
     }
     compress256(state, blocks);
+}
+
+/// Ends one HMAC chain in one kernel pass, as [`Lanes::tail`] ends two to four, through `sha_one::tail` on a CPU with the `sha2` and `sha3` instructions, and returns whether it did. The chain compresses `middle` and then `last` from `state`, which ends its inner hash, then the block that holds that digest and `pad` from `outer`, and `tag` receives the first sixteen bytes of that outer digest. A call that returns false changes nothing.
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+#[inline(never)]
+pub(super) fn lone_tail(
+    state: &State,
+    middle: &[Block],
+    last: &Block,
+    outer: &State,
+    pad: &[u8; BLOCK_LEN / 2],
+    tag: &mut [u8; 16],
+) -> bool {
+    if !super::sha_one::detected() {
+        return false;
+    }
+    // SAFETY: the detection reported every CPU feature `sha_one::tail` enables.
+    unsafe { super::sha_one::tail(state, middle, last, outer, pad, tag) };
+    true
 }
 
 fn portable<const G: usize>(states: &mut [State; G], blocks: [&[Block]; G]) {
