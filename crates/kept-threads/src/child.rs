@@ -54,8 +54,9 @@
 //! that owns the descriptor of a child that
 //! executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
-//! unreaped children where the kernel refuses the kill or where no exit
-//! record comes inside [`GRACE`] behind the kill. If the launch
+//! unreaped children where the kernel refuses the kill or where the
+//! post-kill polling loop checks its [`GRACE`] deadline between waits and
+//! finds it expired before an exit record arrives. If the launch
 //! fails, `start` returns its error. If the first wait for the child
 //! fails, `start` waits for it once more at the handoff to that list,
 //! keeps the child there where that wait returns `Ok(None)` or an error
@@ -527,7 +528,7 @@ impl ExactChild {
     /// The supervisor attempts to kill and reap a child still running at the
     /// deadline. Where its waits behind the `SIGKILL`, accepted or refused,
     /// end at [`GRACE`] or fail with the child unreaped, `finish`
-    /// returns [`Outcome::Unreaped`] after draining both pipes. If `paused`
+    /// returns [`Outcome::Unreaped`]. If `paused`
     /// fails before `deadline`, the supervisor immediately attempts
     /// `SIGKILL`.
     /// If the clock read for [`GRACE`] fails after the `SIGKILL` attempt, `reaped_within` returns the result of one `released` call.

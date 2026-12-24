@@ -860,11 +860,29 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    aged(&record);
+    let stood = (standing(&record), binder.kernel.writes.borrow().len());
     fixture.file("proc/sys/kernel/random/boot_id", "another-boot\n");
     assert!(matches!(
         binder.release(&[]),
         Err(BindError::Mappings(MappingsError::Boot))
     ));
+    assert_eq!(
+        (standing(&record), binder.kernel.writes.borrow().len()),
+        stood,
+        "a release over a record of an earlier boot refuses before any driver write and leaves the \
+         record's entry, time and bytes as they stood"
+    );
+    assert!(matches!(
+        bind_volume(&binder, VOLUME, ALLOWLISTED),
+        Err(BindError::AlreadyBound { .. })
+    ));
+    assert_eq!(
+        (standing(&record), binder.kernel.writes.borrow().len()),
+        stood,
+        "a bind over that record refuses before any driver write and leaves it as it stood"
+    );
     fixture.file("proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
     // The recorded address now holds another device on another driver.
     fixture.file(&format!("sys/bus/pci/devices/{BDF}/device"), "0xec20\n");
@@ -3463,7 +3481,7 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+pub(super) fn private_base() -> std::path::PathBuf {
     let base = std::env::var_os("HOME")
         .map_or_else(
             || std::env::current_dir().unwrap(),
@@ -3471,7 +3489,11 @@ fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
         )
         .join(".tmp/kestrike-binder-tests");
     prepare_state_dir(&base, euid()).unwrap();
-    super::fixture::ReplayScratch::create(&fs::canonicalize(&base).unwrap(), name)
+    fs::canonicalize(&base).unwrap()
+}
+
+fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+    super::fixture::ReplayScratch::create(&private_base(), name)
 }
 
 /// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.

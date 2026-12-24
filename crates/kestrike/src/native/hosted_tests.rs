@@ -26,8 +26,9 @@ use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Counts, Failure, Free, Given, Kind, Locked, START_WORDS, Slot, Start, StartError, Step, Stream,
-    Streams, check, free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
+    Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
+    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -39,6 +40,7 @@ const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
+const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
 const UNGUARDED: &str =
     "native::hosted_tests::a_start_the_signal_guard_refuses_gives_its_locks_back";
 const SECOND: &str = "native::hosted_tests::a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler";
@@ -132,6 +134,16 @@ fn words_over(step: &str, state: &Path, peer: &str, pools: &[&str]) -> Vec<OsStr
         peer,
         "--shard",
         "7",
+        "--principal",
+        "3089",
+        "--endpoint",
+        "14745601",
+        "--key-file",
+        "/var/lib/kestrike/client/principal.key",
+        "--slots",
+        "1",
+        "--idle-sleep-us",
+        "50000",
     ];
     let sizes = [
         "--page",
@@ -192,6 +204,14 @@ fn start_over(
 
 fn held(state: &Path) -> HeldDirectory {
     HeldDirectory::open(state).unwrap()
+}
+
+/// The credential the cases start under: a key no owner holds, at the key file's epoch.
+fn credential() -> Credential {
+    Credential {
+        key: PrincipalKey::from_bytes([0x6B; 32]),
+        epoch: crate::host::keys::EPOCH,
+    }
 }
 
 /// This process's user.
@@ -352,15 +372,16 @@ fn run_over(
     let given = Given {
         kind,
         words: start,
+        credential: &credential(),
         run: RUN,
         state,
         mappings: inventory,
     };
-    let ran = hosted_started(given, prepare, &read, |_| {
+    let ran = hosted_started(given, prepare, &read, |_, _| {
         ready_at = Some(scene.steps());
         ready
             .then_some(())
-            .ok_or_else(|| "the case's ready step reports none".to_owned())
+            .ok_or_else(|| Unserved::Unready("the case's ready step reports none".to_owned()))
     });
     let (unread, reads) = std::mem::take(&mut *script.lock().unwrap());
     assert!(unread.is_empty(), "the start read every scripted count");
@@ -387,7 +408,7 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(start.budget, 1 << 24);
     // The word's number is the one slot's declared shard, over the program's one client.
     assert_eq!(start.shard, 7);
-    let slots = start.hosted().slots;
+    let slots = start.hosted(&credential()).slots;
     assert_eq!(
         slots,
         [Slot {
@@ -1088,12 +1109,12 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let state = scratch("budget");
     // The least budget that passes the configuration's checks holds the completion table's entries and no byte more, so the arena's stage makes the first charge past it.
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
-    let checked = roomy.hosted().validate();
+    let checked = roomy.hosted(&credential()).validate();
     let (_, charged) = checked.expect("the fixture's words pass").table();
     let entries = charged.budget.used();
     assert!(
         entries > 0,
-        "the one entry's fixed bytes and its buffer of one byte are charged"
+        "the entries' fixed bytes and their buffers are charged"
     );
     let (kind, start) = start_with(
         "serve",
@@ -1259,7 +1280,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
     assert_eq!(18_874_368 % 2_097_152, 0);
     assert_eq!(start.backing(), Some(9));
-    let valid = start.hosted().validate();
+    let valid = start.hosted(&credential()).validate();
     assert!(
         valid.is_ok(),
         "the unit's words start a hosted client: {valid:?}"
@@ -2290,6 +2311,13 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// The regular files of `dir` but the lock file, which a start that took its lock leaves there: each by its name with its bytes.
+fn kept_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = files(dir);
+    files.retain(|(name, _)| name != "bind.lock");
+    files
+}
+
 fn names(dir: &Path) -> Vec<String> {
     files(dir).into_iter().map(|(name, _)| name).collect()
 }
@@ -2322,7 +2350,11 @@ impl Client {
             private.create(directory).unwrap();
         }
         let mappings = bound.join("mappings");
-        let changed = [("--mappings", mappings.to_str().unwrap())];
+        let key_file = key_file(&root, &format!("3089={}\n", "6b".repeat(32)));
+        let changed = [
+            ("--mappings", mappings.to_str().unwrap()),
+            ("--key-file", key_file.to_str().unwrap()),
+        ];
         let (kind, start) = start_with(step, &state, ROUTED, &changed);
         let client = Self {
             root,
@@ -2382,6 +2414,185 @@ impl Drop for Client {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+/// A key file of `text` in `directory`, at mode 0600 whatever the umask: `principal.key`.
+fn key_file(directory: &Path, text: &str) -> PathBuf {
+    let path = directory.join("principal.key");
+    let _ = std::fs::remove_file(&path);
+    let mut options = std::fs::OpenOptions::new();
+    let created = options.write(true).create_new(true).mode(0o600).open(&path);
+    created.unwrap().write_all(text.as_bytes()).unwrap();
+    path
+}
+
+/// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read and a relative path are refused by the loader's file rules.
+#[test]
+fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is_refused() {
+    let client = Client::new("serve", true);
+    let digits = |byte: &str| byte.repeat(32);
+    let loaded = credential_of(&client.start).expect("the one line loads");
+    assert_eq!((loaded.key.bytes(), loaded.epoch), (&[0x6B; 32], 1));
+    let two = format!("3089={}\n3090={}\n", digits("6b"), digits("6c"));
+    let other = format!("3090={}\n", digits("6c"));
+    for text in [two, other] {
+        key_file(&client.root, &text);
+        let refused = credential_of(&client.start).map(drop).unwrap_err();
+        let named = refused.contains("Unknown { principal: 3090 }");
+        assert!(refused.starts_with("--key-file: ") && named, "{refused}");
+        let shown = refused.contains(&digits("6b")) || refused.contains(&digits("6c"));
+        assert!(!shown, "{refused}");
+    }
+    let open = key_file(&client.root, &format!("3089={}\n", digits("6b")));
+    std::fs::set_permissions(&open, Permissions::from_mode(0o640)).unwrap();
+    let refused = credential_of(&client.start).map(drop).unwrap_err();
+    assert!(refused.contains("Mode"), "{refused}");
+    let relative = Start {
+        key_file: PathBuf::from("principal.key"),
+        ..client.start.clone()
+    };
+    assert!(credential_of(&relative).is_err());
+}
+
+/// A start whose key file holds another principal's line is refused ahead of its locks: it ends at 1 with the loader's refusal as its one line, reads no count, and leaves the records of an earlier start as they stood.
+#[test]
+fn a_start_whose_key_file_lacks_its_principal_is_refused_ahead_of_its_locks_and_its_first_count() {
+    let client = Client::new("serve", true);
+    key_file(&client.root, &format!("3090={}\n", "6c".repeat(32)));
+    let (status, heard, out) = client.admit(Duration::ZERO);
+    assert_eq!(status, 1, "{heard:?}");
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(
+        heard[0].starts_with("--key-file: Ring(Unknown"),
+        "{heard:?}"
+    );
+    assert!(out.is_empty());
+    assert_eq!(
+        names(&client.state),
+        ["end", "ready"],
+        "no record was removed"
+    );
+}
+
+/// RECORDS: the name `requests` is the start's own only as a socket. A start that finds a regular file under it is refused under its locks, ahead of the removal of the records: it ends at 1 with one line that names the entry, and the file and both records of the earlier start stand. A socket an earlier start left there goes with the records, and the start goes on to its mappings.
+///
+/// The case rejects a start that unlinks whatever entry bears the name, an operator's own file among them.
+#[test]
+fn a_start_refuses_an_entry_named_requests_that_is_no_socket_and_removes_an_earlier_socket() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let client = Client::new("serve", true);
+    let entry = client.state.join("requests");
+    std::fs::write(&entry, b"an operator's own file").unwrap();
+    let stood = kept_files(&client.state);
+    let (status, heard, out) = client.admit(Duration::ZERO);
+    assert_eq!(status, 1, "{heard:?}");
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(
+        heard[0].contains("requests") && heard[0].contains("no socket"),
+        "{heard:?}"
+    );
+    assert!(out.is_empty());
+    // The file and both records stand, each with its bytes.
+    assert_eq!(kept_files(&client.state), stood);
+    let kept = names(&client.state);
+    assert!(
+        ["end", "ready", "requests"]
+            .iter()
+            .all(|name| kept.iter().any(|kept| kept == name)),
+        "no record was removed: {kept:?}"
+    );
+    std::fs::remove_file(&entry).unwrap();
+    // The socket is bound through the directory's descriptor, so its path fits a socket address whatever the scratch root's length.
+    let held = std::fs::File::open(&client.state).unwrap();
+    let through = format!("/proc/self/fd/{}/requests", held.as_raw_fd());
+    drop(std::os::unix::net::UnixListener::bind(through).unwrap());
+    let bound = std::fs::symlink_metadata(&entry).unwrap().file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_socket(&bound));
+    client.went_on(
+        &client.admit(Duration::ZERO),
+        "a socket an earlier start left",
+    );
+    let gone = std::fs::symlink_metadata(&entry).map_err(|error| error.kind());
+    assert_eq!(
+        gone.err(),
+        Some(std::io::ErrorKind::NotFound),
+        "the socket went"
+    );
+}
+
+/// RECORDS: the staging name of the requests' socket is the start's own only as what an earlier start left of its bind. A link there to a directory that holds an entry `requests`, a regular file there, and a directory there that holds a regular file each refuse the start under its locks, with one line that names the entry, and every entry and both records stand with their bytes. A directory there that holds a socket alone is an earlier start's: it goes, and the start goes on.
+///
+/// The case rejects a start that removes `requests.new/requests` by its path, which through a link unlinks an entry of another directory, and one that removes whatever directory bears the staging name.
+#[test]
+fn a_start_refuses_a_staging_entry_it_did_not_leave_and_removes_an_earlier_start_s() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let client = Client::new("serve", true);
+    let staging = client.state.join("requests.new");
+    let elsewhere = client.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("requests"), b"another's entry").unwrap();
+    let refused = |what: &str| {
+        let stood = (kept_files(&client.state), files(&elsewhere));
+        let (status, heard, out) = client.admit(Duration::ZERO);
+        assert_eq!(status, 1, "{what}: {heard:?}");
+        assert_eq!(heard.len(), 1, "{what}: {heard:?}");
+        assert!(heard[0].contains("requests.new"), "{what}: {heard:?}");
+        assert!(out.is_empty(), "{what}");
+        assert_eq!(
+            (kept_files(&client.state), files(&elsewhere)),
+            stood,
+            "{what}"
+        );
+    };
+    std::os::unix::fs::symlink(&elsewhere, &staging).unwrap();
+    refused("a link to another directory");
+    let link = std::fs::symlink_metadata(&staging).unwrap();
+    assert!(link.file_type().is_symlink(), "the link stands");
+    std::fs::remove_file(&staging).unwrap();
+    std::fs::write(&staging, b"a file").unwrap();
+    refused("a regular file");
+    std::fs::remove_file(&staging).unwrap();
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&staging).unwrap();
+    std::fs::write(staging.join("requests"), b"a file").unwrap();
+    refused("a directory that holds a regular file");
+    assert_eq!(
+        files(&staging),
+        [("requests".to_owned(), b"a file".to_vec())]
+    );
+    std::fs::remove_file(staging.join("requests")).unwrap();
+    client.went_on(
+        &client.admit(Duration::ZERO),
+        "a staging directory that holds nothing",
+    );
+    assert!(!staging.exists(), "the empty staging directory went");
+    private.create(&staging).unwrap();
+    let held = std::fs::File::open(&staging).unwrap();
+    let through = format!("/proc/self/fd/{}/requests", held.as_raw_fd());
+    drop(std::os::unix::net::UnixListener::bind(through).unwrap());
+    std::fs::write(staging.join("other"), b"an entry more").unwrap();
+    refused("a directory that holds a socket and one entry more");
+    let socket = std::fs::symlink_metadata(staging.join("requests")).unwrap();
+    let stands = std::os::unix::fs::FileTypeExt::is_socket(&socket.file_type());
+    assert!(stands, "the socket stands");
+    assert_eq!(
+        std::fs::read(staging.join("other")).unwrap(),
+        b"an entry more"
+    );
+    std::fs::remove_file(staging.join("other")).unwrap();
+    client.went_on(
+        &client.admit(Duration::ZERO),
+        "a staging directory an earlier start left",
+    );
+    let gone = std::fs::symlink_metadata(&staging).map_err(|error| error.kind());
+    assert_eq!(
+        gone.err(),
+        Some(std::io::ErrorKind::NotFound),
+        "the staging directory went"
+    );
 }
 
 /// The four starts the lock's cases run: each step, with a mappings'
@@ -2812,6 +3023,7 @@ fn serve_over(
     let locked = Locked {
         kind,
         words: &start,
+        credential: &credential(),
         run: RUN,
         mappings: &mappings(false),
         locks: (OwnerLock::acquire(state).unwrap(), None),
@@ -2989,6 +3201,58 @@ fn a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one(
         let kept = OwnerLock::acquire(&state).map(drop);
         let kept = kept.map_err(|error| error.kind());
         assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// In a process of its own, a served start whose listener fails behind
+/// its ready line asks for no further accept: it stops its runtime by the
+/// one stop, releases, and ends at 1. The case makes the first accept
+/// fail with the error of a process that has no descriptor left, and a
+/// second one stands behind it untaken. The end record keeps
+/// `ready=true`, names the service as what failed and reads `ok=false`
+/// over a release that held nothing, and the start says why behind it.
+///
+/// The case rejects a service that reads every error of its accept as an
+/// empty queue, which leaves the unit ready while each word times out.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one() {
+    crate::exact_child::run(FAULTED, DEADLINE, || {
+        let state = scratch("faulted");
+        let read = scripted(&served_counts());
+        let failed = || Err(std::io::Error::from_raw_os_error(libc::EMFILE));
+        ACCEPTS.set(VecDeque::from([failed(), failed()]));
+        let served = serve_guarded(&state, read, None);
+        assert_eq!(ACCEPTS.take().len(), 1, "one accept was asked for");
+        assert_eq!(served.status, 1);
+        let lines = served.lines;
+        assert_eq!(
+            lines.len(),
+            2,
+            "the ready line, then the end line: {lines:?}"
+        );
+        assert!(
+            lines[0].starts_with("READY format=1 word=serve"),
+            "{lines:?}"
+        );
+        let end = record(&state, "end");
+        let facts = ["ready", "failed", "held", "ok"].map(|key| value(&end, key));
+        assert_eq!(facts, ["true", "Service", "none", "false"]);
+        let said = served.said;
+        assert_eq!(said.len(), 2, "{said:?}");
+        let failed = "kestrike-client: the service failed behind ready: the requests' socket: ";
+        assert!(said[0].0.starts_with(failed), "{said:?}");
+        let unmet =
+            "kestrike-client: the start ended otherwise than at 0: the service failed behind ready";
+        assert_eq!(said[1].0, unmet);
+        assert!(
+            said.iter().all(|(_, stood)| *stood),
+            "the end record stood where each line was written: {said:?}"
+        );
         let _ = std::fs::remove_dir_all(&state);
     });
 }
@@ -3430,6 +3694,7 @@ fn the_environment_s_native_log_goes_out_behind_the_end_record() {
         let locked = Locked {
             kind,
             words: &start,
+            credential: &credential(),
             run: RUN,
             mappings: &mappings(false),
             locks: (OwnerLock::acquire(&state).unwrap(), None),
@@ -3525,8 +3790,8 @@ fn the_program_s_native_bench_binds_its_thread_below_the_limit_ahead_of_the_core
     }
 }
 
-/// The program's `serve` opens no session on an owner: its rig lends the
-/// client's driver the silent transport. Over a served start's life, from
+/// A start over the scripted stages opens no session on an owner: its rig
+/// lends the client's driver the silent transport. Over a served start's life, from
 /// its ready step to its end record, the driver offers its opening and the
 /// silent transport takes none of it and hands in none, and the port's own
 /// transport sends and receives no datagram. The ready step waits for two
@@ -3556,12 +3821,13 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
     let given = Given {
         kind,
         words: &start,
+        credential: &credential(),
         run: RUN,
         state: &held(&state),
         mappings: &mappings(false),
     };
     let read = reader(scripted(&served_counts()));
-    let ran = hosted_started(given, prepare, &read, |_| {
+    let ran = hosted_started(given, prepare, &read, |_, _| {
         let began = Instant::now();
         while turns.load(Ordering::SeqCst) < 2 {
             assert!(began.elapsed() < DEADLINE, "the polling thread turns");
@@ -3576,7 +3842,7 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
         (0, 0),
         "the port's own transport carried no datagram"
     );
-    let silent = silent.expect("the program's rig lends the silent transport");
+    let silent = silent.expect("the scripted rig lends the silent transport");
     assert!(silent.offered > 0, "the driver offered its opening");
     assert_eq!((silent.taken, silent.handed_in), (0, 0));
     let end = record(&state, "end");
@@ -3591,7 +3857,7 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// words those checks refuse end the start with its first and third count
 /// alone and an end record that reads no stage: more than one peer, a base
 /// port whose source ports pass the port numbers, a relative hugepage
-/// directory, a budget of one byte, which the one entry's debit passes, no
+/// directory, a budget of one byte, which the entries' debit passes, no
 /// `read-response` pool, a recovery or a teardown deadline of zero, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
@@ -3640,7 +3906,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "Config(HugepageDir)",
         ),
         (
-            "a budget of one byte, which the one entry's debit passes",
+            "a budget of one byte, which the entries' debit passes",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
             "unstarted",
             "Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
@@ -3723,12 +3989,13 @@ fn failed_under(budget: usize) -> String {
     let given = Given {
         kind,
         words: &start,
+        credential: &credential(),
         run: RUN,
         state: &held(&state),
         mappings: &mappings(false),
     };
     let read = reader(|| free(10));
-    let _ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_| Ok(()));
+    let _ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_, _| Ok(()));
     let failed = value(&record(&state, "end"), "failed");
     let _ = std::fs::remove_dir_all(&state);
     failed

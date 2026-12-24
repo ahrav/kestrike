@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 86 |
+| Revision | 89 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -69,9 +69,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   holds none of those reports. The names live in the gate's memory: a new
   gate holds none, and `Gate::rebuild` restores none. A gate knows one omitted shard
   without a report, the shard of an unreleased action, whose row names the shard and the volume its record
-  named active at the admission (BOUND in `failover/rollout/gate.rs`). While such an action stands and no held
-  report names that volume under the shard, the gate refuses `inventory` every restart and handoff of the
-  zone, until a held report names that volume, the directory lists the shard again or the action ends; a name
+  named active at the admission (BOUND in `failover/rollout/gate.rs`). While such an action stands and the gate's
+  names lack that volume under the shard, the gate refuses `inventory` every restart and handoff of the
+  zone, until its names hold that volume, the directory lists the shard again or the action ends. The names are the ones the gate keeps and the ones the reports of the tick give, a stale or a retired host's entries of a volume read retired or deleted left out (`Gate::names`); a name
   of another volume of the shard, a spare's included, ends nothing. That refusal is bounded: the action reads
   no evidence while the directory omits its shard, so the gate
   halts `progress-unverified` once the action stands unverified past `{wave_progress_us}` (step 5), unless a
@@ -392,7 +392,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   moved canary is abandoned first (step 7). For a resumed action whose record moved, `moved` holds until an
   `Abandon` of that action. `Halted` latches until `Resume` or a `Rollback` the gate installs (`Gate::start`; a
   repeat of the installed release under its authorization, and a rollback of an earlier color of it, read
-  `Accepted` and keep the halt), and the tick latches it again when its cause still stands after the `Resume`. An
+  `Accepted` and keep the halt), and the tick latches it again when its cause still stands after the `Resume`. The send table (`TABLE` in `failover/rollout_tests/send.rs`) holds, for each state of the gate and for a gate ahead of its rebuild, the one entry that answers each `Start` and `Rollback` it lists, and its walk sends each to the gate itself. An
   `Abandon` releases an unreleased action only: it does not end the halt of a restart that already read basic
   evidence, which ends by a `Resume` once the fault has cleared or the restart reads full evidence, or once
   another release id is installed. An action whose owner resumes in place again on its one retry halts
@@ -400,6 +400,25 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
 - A `Start` or `Rollback` with no format set or an incompatible one is refused before any restart. The refusal is
   the command's own decision (`Decision::Refused(Reason::Digest | Reason::Incompatible)`); it does not appear in
   the published `gate` (`TBD - BLOCKS EXECUTION`: no production surface prints a command's decision).
+- A build of this revision declares reads and writes of shard formats 2 to 4. Its decoder also reads formats 5,
+  6 and 7, the layouts of formats 2, 3 and 4 in that order for a record whose cut or a suffix end lies past
+  `2^32 - 1`. The gate admits this build beside a build that reads and writes shard formats 2 to 4 and refuses
+  it beside a build that declares writes of shard format 5, 6 or 7, each in both directions
+  (`failover::rollout::tests::gate::a_writer_of_a_wide_shard_version_is_refused_beside_this_build_and_admitted_beside_a_reader_of_them`).
+  A build of this revision takes no tenure over a stored record of format 5, 6 or 7. An owner that starts under it over
+  one refuses it at its first record check, before the bump and before any device command, and sends no write
+  (`ShardRecord::within_limit` in `failover/records.rs`; `Check::PastLimit` of the restart,
+  `SingleReachCheck::PastLimit` of the single-reach sequences): it
+  parks with no tenure and serves no hit, a
+  nominated standby's takeover refuses the same way and stays in its wait, and the restart reads no full
+  evidence. A process that parks keeps the status it published at its start, so no report entry carries the
+  refusal: the stored record's `format:` line, which reads 5, 6 or 7, identifies the shard. This end differs from the end of a record
+  whose chain ends at `2^32 - 1`: that record passes this check, and a restart that passes its remaining checks
+  bumps `E`, opens warm and reaches `Live`, where its suffix open stops, hits are served and every
+  mutation is refused (`WriteRefused::Spent`; `entries.spent` in the host's report).
+  A shard parked over a record of format 5, 6 or 7 serves again under an artifact that writes shard formats 5 to 7. The act that
+  starts a parked owner under such an artifact: `TBD - BLOCKS EXECUTION`. The gate refuses the candidate of an
+  owner that is not serving (`owner-not-serving`), and for an owner parked over a record of format 5, 6 or 7 that refusal does not clear by itself ([RB-rollback](RB-rollback.md) states both ends).
 - A command whose reply is lost: `status.json` shows only `gate.state` and `gate.reason`; the readback of the gate's
   unreleased action ids and of each command's decision is `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the
   controller's action log). `Abandon` is idempotent by action id and may be sent again once its target proof is
@@ -452,7 +471,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   build of the second list declares writes of recovery block version
   `0x8005` and `0x8005` lies outside the recovery block read
   range the target's set declares, a device the zone retains may hold a `0x8005` root that build wrote, which
-  the target does not decode: the wave ends here the same way. Otherwise
+  the target does not decode: the wave ends here the same way. Where a listed build's declared format set cannot
+  be read, the wave ends here the same way: a set that was not read shows none of that build's writes. The stop
+  on a list that cannot be read holds whatever the target's set declares, also for a target that reads volume
+  format 4, shard record formats up to 7 and the sealed root version, which no build of either list could stop:
+  an unknown fact blocks ([the rules every runbook follows](README.md#rules-every-runbook-follows)), and this
+  step's Evidence holds both lists. Otherwise
   read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)):
   `holds`, `complete`, `client`, `gate`, and the shard rows. In the descriptor checked above, find one distinct
   format set for the target and for each digest a fresh host of the zone reports. The descriptor's format sets
@@ -479,7 +503,29 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   shard formats 2 to 3 beside such a build. A build of this revision declares writes of shard formats 2 to 4, the format its owner's bump keeps on a stored single-reach record included (`failover::rollout::tests::gate::the_format_table_reads_from_the_codecs_and_admits_itself`), so the gate refuses that target beside it. Where a shard record or its format cannot be read, the wave ends here the same way: a
   record that was not read shows no format.
   `kestrike-record 'shard#<shard>'` prints a stored shard record's format in its `format:` line ([reading a store record](README.md#reading-a-store-record)),
-  and a record it refuses shows no format. Where the rollout plan names a rollback release, apply [RB-rollback](RB-rollback.md) step
+  and a record it refuses shows no format.
+  The first list's stop holds on shard record formats 5 to 7 as well: where a build of the first list declares
+  writes of shard record format 5, 6 or 7 and the shard record read range the target's set declares ends below
+  7, as it does for a set that reads shard formats 2 to 4, which a build of this revision declares, the store
+  may come to hold a shard record of format 5, 6 or 7 that build wrote, and the target serves no shard over
+  that record: the wave ends here the same way, also where no stored shard record reads format 5, 6 or 7 at this
+  step. The floor of a target behind such a build is an artifact whose declared row for the shard record reads
+  up to 7. The park over a wide shard record: where the target's set declares reads of shard record formats up to 7,
+  record each shard whose stored record reads a format of 5, 6 or 7 that lies outside the shard record write
+  range that set declares, as format 6 does for a set that writes shard formats 2 to 5. The target stores no
+  record of that format, and an owner's first write over the record keeps its format, so no owner under the
+  target takes a tenure over the record: the shard serves no hit behind its owner's restart, and each rerun
+  ends the same way. An owner under a build that holds this revision's limit check parks at its first record
+  check with no write (What the code does). The wave's end on each recorded shard whose owner it restarts is
+  that park: the owner serves until its restart and serves nothing behind it. The list names the shards that
+  cannot serve under the target and does not show that a shard left off it serves: a declared row states
+  formats and no last LSN. Where the list holds a shard that a host of the wave owns, send no `Start` until
+  `{approver}` has accepted the list on record; with no such acceptance the wave ends here with the current
+  artifact in place. The park's repair is an artifact whose declared shard record write range holds the stored
+  format of each listed shard, and the act that starts a parked owner under it is `TBD - BLOCKS EXECUTION`:
+  escalate to `{escalation_owner}` with the list. A
+  record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no
+  such record: it passes the target's limit check. Where the rollout plan names a rollback release, apply [RB-rollback](RB-rollback.md) step
   1's two history-list stops and its stop on retained shard format 4 to that rollback's artifact as well, on
   the reads this step has made: where one holds, or a read it needs was not made, do not start. A pass shows
   that those reads met no stop for the rollback's artifact. It keeps no later writer out, and RB-rollback
@@ -510,6 +556,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   family for a target that reads shard formats 2 to 3 once every reported build declares writes of 2 to 3, as a
   build before this revision's format table does while it keeps a retained record in format 4. A build of this
   revision declares writes of shard formats 2 to 4, and the check refuses that target beside it.
+  The target's declared row for the shard record reads up to 7 where a build that declares writes of shard
+  record format 5, 6 or 7 has run against
+  `{store_table}`: the gate reads no list of such builds, and its format check passes the shard record family
+  for a target that reads shard formats 2 to 4 once every reported build declares writes of 2 to 4.
   The target reads recovery block version `0x8005` where a build that declares writes
   of it has attached a device of the zone: the gate reads no list of such builds, and its format check passes that
   family for a target whose declared read range leaves `0x8005` out once every reported build's writes lie inside
@@ -530,9 +580,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   (`standby_of` in `failover/rollout/grade.rs`), can admit under a host hold the restart of a `Protected` shard
   whose record names a standby, where the candidate's other checks pass (`standby_ready` in
   `failover/rollout/gate.rs`), and then halts on the tick after, and does nothing for a shard another host owns.
-  Whenever the gate evaluates the candidate of a host that owns a shard of `Instance` or `Attached` reach, it
-  refuses it with `no-standby`, and no input of the wave clears that refusal; a gate that is rebuilding holds
-  the wave first, ahead of any candidate. The wave restarts no such host and can stand `Held` on it (step 4). Record
+  Every check of the candidate of a host that owns a shard of `Instance` or `Attached` reach ends in a refusal,
+  `no-standby` where no earlier check of the candidate refuses (`Gate::check`), and no input of the wave clears
+  that refusal; a gate that is rebuilding holds the wave first, ahead of any candidate. The wave restarts no such host and can stand `Held` on it (step 4). Record
   the host and the shard row and escalate to `{escalation_owner}` before the start.
   `holds.operator` and `complete.reports` are no input of the gate; a host with no report at all holds it
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
@@ -545,7 +595,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   listing of the stored shard records, each record's format as read, each absence confirmed and each record
   whose format could not be read, and the rollout plan's answer on a planned rollback.
   Keep each shard record's format as decoded from its bytes, with the shard of a record whose format ended
-  the wave.
+  the wave. Keep the list of the shards that the park over a wide shard record names, each with its stored format.
   Keep the format comparison record with the release id, target digest and whole format list, or record
   why it did not pass the check; where the rollout relies on a planned rollback, keep that rollback's
   format comparison record the same way.
@@ -922,7 +972,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   A controller that restarts and finds the loop's phase still
   open does not open it again: an open replaces the gate, and the new gate holds no wave of the earlier one and, of its verifications, the canary of the members reading alone; a rebuild restores no other. It reads `gate.state` and `gate.reason` and keeps the live gate. Where its record holds no successful rebuild of that gate it brings no row of its log into line with the gate and rebuilds the phase from its log; where it holds one, it reconciles its log with the gate's unreleased actions only where its record tells a gate that forgot rows of the log from one that never took it, and otherwise escalates to `{escalation_owner}`; a latched halt stays latched for step 5 and step 6.
   A controller that keeps running holds a reopen to that halt as well: `ZoneLoop::open_deploy` on an open
-  phase installs a new gate in the live one's place. The loop holds the halt in code beside this procedure: the
+  phase installs a new gate in the live one's place. A new gate, of a successor's open or of a reopen, holds none of the lost or replaced gate's names, of its readings of a volume retired or deleted, or of its name-bound latch (`Gate::succeeding`), on every open: toward each volume whose entry left the reports before its first tick it stands in the residual that What the code does states. Where the controller's record holds a volume of a shard the directory omits with an attachment to a zone host, one the record shows neither retired nor deleted, the controller sends no `open_deploy` and escalates to `{escalation_owner}` with that record. Where the record shows that gate refusing `inventory` past its name bound, the open waits on step 4's fourth-cause condition, whose proof is `TBD - BLOCKS EXECUTION`. The loop holds the halt in code beside this procedure: the
   new gate takes the halt that the gate it replaces latched (`Gate::succeeding`), and keeps it until a deploy phase of the new gate decides a `Resume` `Accepted` or installs a `Rollback`, so the halt outlasts the reopen and step 6 ends it. Until its rebuild succeeds a deploy phase of the new gate reads `Held` with `rebuilding` (`Gate::advance`), and behind the rebuild it reads `Halted` with that reason. A survey's status reads the loop's cached outcome, as above: `Held` with `rebuilding` from the reopen until a deploy phase or a survey replaces it, and `Halted` with that reason, ahead of the rebuild too, from a survey whose zone view, census or required store read fails or that leaves a shard unread (`Gate::unobserved`). Beside the halt the new gate takes from the gate it replaces one release and authorization alone, for comparison while the halt stands: that gate's installed pair or, where that gate holds no wave, the pair that gate carries itself (`Gate::succeeding`); a gate that replaces one with no halt carries none. A `Resume` that the new gate decides `Accepted` and a `Rollback` that it installs end the carried pair with the halt; on a tick that the gate refuses at its kept-baseline bound a `Resume` reads `Refused` with `inventory` and ends neither (`Gate::refuse`). A `Rollback` that repeats the carried pair, or one of an earlier color of that release, installs nothing on the new gate and leaves the halt, also where the gate answers it `Accepted` (`Gate::start`). While that halt stands the carried release's id names its descriptor on the new gate, as it does on the gate it replaces: the gate refuses a `Rollback` that names that id under another descriptor, another target included, with `authorization` behind its rebuild (`Gate::start`), or with `inventory` on a tick that the gate refuses at its kept-baseline bound (`Gate::refuse`), and either refusal installs nothing and leaves the halt; the changed release goes out under a new release id ([RB-rollback](RB-rollback.md) step 2). While that halt stands the new gate also refuses a rebuild that binds the carried release otherwise or brings another release beside it (`RebuildError::Release`, where no earlier check refuses the log, as `Conflict` does for an operation id that the gate already accounts with other fields): every rebuild whose log holds a restart of the carried release toward another target or a restart of another release id, and, until a rebuild of the new gate has succeeded, a rebuild whose members reading names the carried release under another target, holds a member of it under a color outside its colors or names another release id, since a gate takes that reading and its canary, and compares them with the carried release, at its first successful rebuild alone. Every rebuild checks a canary that the reading carries against the reading's own target: one that restarts toward another digest refuses the rebuild `Release` and returns the gate to its rebuild wait. A gate holds the unreleased restarts of one release (`busy`), and on the gate of a reopen that release is the carried one; the refusal changes no row, move, record or halt of the gate. The new gate's rows, moves, kept owners and members come from its own rebuild, and it holds no wave of the gate it replaces and, of that gate's verifications, the canary of the members reading alone, which its first rebuild restores as verified short of full evidence, or as abandoned; a rebuild restores no other verification.
   A reading of the live gate's state counts for a reopen only where the controller takes it behind the loop's
   last deploy phase, from `ZoneLoop::deployed` or from the status of a survey taken behind that phase, with no
@@ -1035,8 +1085,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and moves no state. For a refused handoff: the decision of [RB-handoff](RB-handoff.md) step 2's `Handoff`
   reads `Refused` with `inventory`, and the gate admitted no action for it. For an admitted handoff: the
   handoff's shard record stands at the owner, the tenure and the standby its action was admitted at, the gate's
-  record of that action shows its retry not admitted, and a fresh report of its owner host or of its target
-  holds an entry for which the gate's check refuses a retry `inventory`. Those reads show a possible blocker,
+  record of that action shows its retry not admitted, a shard-record read issued after the read of the gate's
+  record names the same owner at the same `(g, E)` with the same standby, and a fresh report of its owner host
+  or of its target holds an entry for which the gate's check refuses a retry `inventory`. A record whose owner,
+  `(g, E)` or standby differs between the two shard-record reads takes this step's `moved` path
+  (`Gate::retry`); a change of another field moves nothing, and a record that cannot be read is no proof of a
+  move. Those reads show a possible blocker,
   and no reading shows the refusal itself ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason. The zone inputs `store`, `control-plane`, `hosts` (the zone host hold or a
@@ -1063,8 +1117,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   report lists the volume, until the directory lists the shard again or a fresh report reads that shard's
   volume `retired` or `deleted`. A host whose own fresh report lists that volume with every entry `retired` or
   `deleted` is outside the second cause. Three: the gate holds an unreleased action on a shard the directory
-  omits and no held report names, under that shard, the volume the action was admitted on, which refuses every
-  host until a held report names that volume, the directory lists the shard again or the action ends, a name
+  omits and its names lack the action's own shard and volume (BOUND), which refuses every
+  host until its names hold that volume under the shard, the directory lists the shard again or the action ends, a name
   of another volume of the shard ending nothing; the gate halts `progress-unverified` once
   that action stands unverified past `{wave_progress_us}` (step 5), unless a tick read it resumed in place.
   Four: a tick read a name while the gate already kept 4,096 of them
@@ -1151,7 +1205,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   volume stays named, each other host the listing shows attached to it stays refused. The hold also clears
   by itself once a fresh report reads that shard's volume retired or deleted and no fresh report lists it in a
   state that counts;
-  once no such name stands, the installed wave goes on. An entry that leaves a report while its volume's record
+  once no such name stands, the installed wave goes on. That reading has one exception: where the gate holds an unreleased action bound to that volume on the omitted shard, the reading ends the name and starts the third cause's refusal of every host of the zone. An entry that leaves a report while its volume's record
   reads neither retired nor deleted and the shard stays omitted ends no naming and closes no escalation: the gate
   goes on reading the listing for the volume, and the escalation stands until
   the shard is listed again, the volume's record reads retired or deleted, or the end of its attachment is shown. The same check withholds the first copy, a resend or a rebuilt
@@ -1235,7 +1289,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   account (RB-emergency-stop step 4's Timeout). With no wave installed, the two handoff continuations above
   take no stop and send no `Start`. The `Start` is the one step 2's Precondition admits behind that stop: of
   the stopped release where no action stands abandoned in the zone and every re-listed shard's owner is a host
-  of the installed color or of a color the release has yet to run, and of another release id otherwise. The
+  of a color the stopped release has not recorded done, which is the installed color while it is not recorded
+  done or a color the release has yet to run, and of another release id otherwise. The
   gate answers a `Start` of the stopped release `Accepted` and proposes no restart in a color it recorded done
   (`Gate::start`, `Gate::candidates`), so a re-listed shard whose owner is a host of such a color stays on its
   build under the stopped release: record the host and the shard and escalate, as step 3 states for a host that
