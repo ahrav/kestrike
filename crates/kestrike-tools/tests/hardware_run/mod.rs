@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fixture::{FUNCTION, ROW, State, at, parsed, text};
+use kestrike_tools::fis_controller::MAPPINGS_BYTES;
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::python::hexdigest;
 
@@ -224,16 +225,7 @@ fn case_of_the_credited_role(section: &Object, id: &str, root: &str) {
 
 #[test]
 fn a_credited_role_exits_0_and_its_receipt_records_the_tree_the_host_the_build_and_the_case() {
-    let mut state = State::new();
-    let [reset, _] = packages();
-    state.disposition(reset.profile, "runs");
-    let [residual, persisted] = package_lines();
-    state.plan(&reset.case, &[reset.fault, RETAINED, &residual, &persisted]);
-    let root = state
-        .path
-        .to_str()
-        .expect("the scratch path is UTF-8")
-        .to_owned();
+    let (mut state, reset, root) = reset_role();
     let observer = format!("{root}/observer");
     let ran = state.lane(
         reset.profile,
@@ -455,4 +447,125 @@ fn the_package_judge_reads_the_receipts_the_lane_writes() {
         assert_eq!(member(&judged, "verdicts"), Value::Object(verdicts));
         assert_eq!(member(&judged, "verdict"), text("inconclusive"));
     }
+}
+
+/// `reset_role` gives a state whose stand-in passes the reset package's case with every witness,
+/// under the disposition `runs`, with that package and the state's path as text.
+fn reset_role() -> (State, Package, String) {
+    let mut state = State::new();
+    let [reset, _] = packages();
+    state.disposition(reset.profile, "runs");
+    let [residual, persisted] = package_lines();
+    state.plan(&reset.case, &[reset.fault, RETAINED, &residual, &persisted]);
+    let root = state.path.to_str().expect("the scratch path is UTF-8");
+    let root = root.to_owned();
+    (state, reset, root)
+}
+
+/// `past_the_limit` is one byte more than the mappings format's byte limit. It panics where the
+/// soft file size limit admits no file of that length.
+fn past_the_limit() -> u64 {
+    let past = u64::try_from(MAPPINGS_BYTES).expect("the limit fits 64 bits") + 1;
+    fixture::admitted(past);
+    past
+}
+
+/// The control runs the role over the state's own mappings file: the role is credited and the
+/// stand-in's run of the case writes its mark. With the file extended one byte past the format's
+/// byte limit, with no data block behind its lines, the lane leaves the case unstarted: the
+/// stand-in writes no mark, the role's first failure names the file and the cause, and the case
+/// records a null mappings and no command, no start and no exit. The same holds where the case
+/// names no input and the path comes from its role's environment alone. The lane lists the case
+/// through the stand-in ahead of its read of the file, so the mark tells a run of the case from a
+/// listing.
+#[test]
+fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run() {
+    let (mut state, reset, root) = reset_role();
+    let past = past_the_limit();
+    let mark = state.at("ran");
+    fs::write(state.at("plan.then"), format!("echo ran > '{root}/ran'\n"))
+        .expect("the stand-in's mark is planned");
+    let ran = state.lane(reset.profile, &[]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    assert!(mark.exists(), "the stand-in ran the control's case");
+    fs::remove_file(&mark).expect("the control's mark goes");
+    let mappings = fs::File::options()
+        .write(true)
+        .open(state.at("mappings"))
+        .expect("the mappings file opens");
+    mappings
+        .set_len(past)
+        .expect("the mappings file is extended");
+    let refused = format!(
+        "{} names a mappings file at '{root}/mappings' that is longer than 3276766 bytes",
+        reset.case
+    );
+    let unstarted = |ran: fixture::Lane, named_by: &str| {
+        assert!(!mark.exists(), "{named_by}: the stand-in ran no case");
+        let section = ran.section();
+        assert_eq!(
+            member(&section, "first_failure"),
+            text(&refused),
+            "{named_by}"
+        );
+        assert_eq!(ran.code, 1, "{named_by}: {}{}", ran.out, ran.err);
+        let case = first_case(&section);
+        assert_eq!(case.get("mappings"), Some(&Value::Null), "{named_by}");
+        for unrecorded in ["command", "start", "exit"] {
+            assert_eq!(case.get(unrecorded), None, "{named_by}: {unrecorded}");
+        }
+    };
+    unstarted(state.lane(reset.profile, &[]), "the case's input");
+    let role = at(
+        at(
+            at(at(&mut state.manifest, "profiles"), reset.profile),
+            "roles",
+        ),
+        "owner",
+    );
+    let env = format!(r#"{{"KESTRIKE_MAPPINGS":"{root}/mappings"}}"#);
+    role.insert("env", Value::Object(parsed(&env)));
+    let Some(Value::Array(cases)) = role.get_mut("cases") else {
+        panic!("the role holds its cases");
+    };
+    for case in cases {
+        let Value::Object(case) = case else {
+            panic!("a case is an object");
+        };
+        case.insert("inputs", Value::Array(Vec::new()));
+    }
+    unstarted(
+        state.lane(reset.profile, &[]),
+        "the role's environment alone",
+    );
+}
+
+/// The stand-in extends the mappings file one byte past the format's byte limit while its case
+/// runs, with no data block behind the file's lines. The case starts over the file as it stood,
+/// whose digest it records, and passes, and the lane's read behind it refuses the file: the role's
+/// first failure names the file and the cause, and the case records no digest behind its run.
+#[test]
+fn a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case() {
+    let (mut state, reset, root) = reset_role();
+    let before = fs::read(state.at("mappings")).expect("the mappings file reads");
+    let past = past_the_limit();
+    let grow = format!("/usr/bin/truncate -s {past} '{root}/mappings'\n");
+    fs::write(state.at("plan.then"), grow).expect("the stand-in's growth is planned");
+    let ran = state.lane(reset.profile, &[]);
+    let section = ran.section();
+    let refused = format!(
+        "{} ended with a mappings file at '{root}/mappings' that is longer than 3276766 bytes",
+        reset.case
+    );
+    assert_eq!(member(&section, "first_failure"), text(&refused));
+    assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+    let case = first_case(&section);
+    let Value::Object(mappings) = member(&case, "mappings") else {
+        panic!("the case records the mappings file it started over: {case:?}");
+    };
+    assert_eq!(member(&mappings, "sha256"), text(&hexdigest(&before)));
+    assert_eq!(member(&case, "exit"), integer(0));
+    assert_eq!(member(&case, "mappings_after"), Value::Null);
+    let grown = fs::metadata(state.at("mappings")).expect("the mappings file stands");
+    assert_eq!(grown.len(), past);
 }

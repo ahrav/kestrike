@@ -4,7 +4,8 @@
 //! hardware manifest with that row supported.
 //!
 //! The stand-in test executable lists each case it is asked for once and runs a case by writing
-//! `plan.out` to standard output and `plan.err` to standard error. [`State::lane`] restarts the
+//! `plan.out` to standard output and `plan.err` to standard error and then running the shell text
+//! of `plan.then`, which is empty until a case writes one. [`State::lane`] restarts the
 //! Rust test harness in the checkout, where [`lane_role`] calls the library's `run` with the
 //! arguments of `args.json` and writes its exit code and both streams to the state.
 
@@ -21,6 +22,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
+use crate::limit_support::Limit;
 use crate::restart::{Start, bounded, executable, started_again};
 use crate::scratch_support::scratch_root;
 
@@ -100,6 +102,21 @@ impl Lane {
             other => panic!("the receipt holds its hardware section, not {other:?}"),
         }
     }
+}
+
+/// `admitted` panics, which fails the calling case alone, where the soft file size limit of the
+/// test process is below `len` bytes. The lane and the stand-in a case starts inherit that limit,
+/// and a file extended past it raises SIGXFSZ, whose default action ends the extending process.
+pub fn admitted(len: u64) {
+    let limits = fs::read("/proc/self/limits").expect("the process limits read");
+    let [soft, _] = Limit::FileSize
+        .shown(&limits)
+        .expect("the limits hold the file size row");
+    assert!(
+        soft.is_none_or(|soft| soft >= len),
+        "the case needs a soft file size limit (RLIMIT_FSIZE) that admits a file of {len} bytes, \
+         not {soft:?}"
+    );
 }
 
 fn git(tree: &Path, args: &[&str]) -> String {
@@ -182,11 +199,12 @@ impl State {
                 ("checkout/tracked", "tracked\n"),
                 ("plan.out", ""),
                 ("plan.err", ""),
+                ("plan.then", ""),
             ],
         );
         let listing = "if [ \"$1\" = --list ]; then\n    for last; do :; done\n    echo \"$last: test\"\n    exit 0\nfi\n";
         let stands = format!(
-            "#!/bin/sh\n{listing}/usr/bin/cat '{root}/plan.out'\n/usr/bin/cat '{root}/plan.err' >&2\n"
+            "#!/bin/sh\n{listing}/usr/bin/cat '{root}/plan.out'\n/usr/bin/cat '{root}/plan.err' >&2\n. '{root}/plan.then'\n"
         );
         executable(&path.join("kestrike-stand-in"), &stands);
         let metadata = format!(

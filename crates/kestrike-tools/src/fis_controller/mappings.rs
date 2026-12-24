@@ -1,6 +1,11 @@
 //! [`mapped_volume`] reads the target volume from the mappings file `KESTRIKE_MAPPINGS` names, and
 //! returns it only where the same read records exactly one `nvme.kind` and one `nvme.pci` whose values
 //! form a pair of `VOLUME_ID_BINDINGS`.
+//!
+//! The module holds the tools crate's copy of the byte bound of a mappings file,
+//! [`MAPPINGS_BYTES`], and the bounded `fill` that reads at most one byte past it. The hardware
+//! lane's reader of the same file, `hardware_host::mappings_read`, takes both from here, so the
+//! two readers hold one bound.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
@@ -220,7 +225,7 @@ fn version(metadata: &Metadata) -> (u64, i64, i64, i64, i64) {
 
 /// `fill` accumulates short reads, so that `record` sees every line of a file within [`MAPPINGS_BYTES`].
 /// The extra byte past [`MAPPINGS_BYTES`] tells an oversized file from one of exactly that length.
-fn fill(reader: &mut impl Read) -> io::Result<Vec<u8>> {
+pub(crate) fn fill(reader: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut data = vec![0; MAPPINGS_BYTES + 1];
     let mut length = 0;
     while length < data.len() {

@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{RevisionError, git_revision, git_revision_until, mappings_facts};
+use super::{
+    MappingsRefusal, RevisionError, git_revision, git_revision_until, mappings_facts, mappings_read,
+};
 use crate::environ::Environ;
 use crate::fis_controller::MAPPINGS_BYTES;
 use crate::hardware_host::probe::{DIRECTORY, alone, chosen, finished, program, start_modes};
@@ -683,18 +685,18 @@ fn an_opened_object_of_another_type_gives_none() {
         move || super::regular_bytes(probe.as_os_str()),
         || partner(&blocked),
     );
-    assert_eq!(read, None);
+    assert_eq!(read, Ok(None));
     assert!(
         opens.opened().iter().any(|name| name == "fifo"),
         "the FIFO is opened before its type is read"
     );
-    assert_eq!(super::regular_bytes(OsStr::new("/dev/null")), None);
-    assert_eq!(super::regular_bytes(scratch.0.as_os_str()), None);
+    assert_eq!(super::regular_bytes(OsStr::new("/dev/null")), Ok(None));
+    assert_eq!(super::regular_bytes(scratch.0.as_os_str()), Ok(None));
     let file = scratch.0.join("m");
     fs::write(&file, b"format=1\n").expect("written");
     assert_eq!(
         super::regular_bytes(file.as_os_str()),
-        Some(b"format=1\n".to_vec())
+        Ok(Some(b"format=1\n".to_vec()))
     );
 }
 
@@ -711,9 +713,12 @@ fn the_type_check_reads_the_opened_descriptor_and_not_the_name() {
     fs::remove_file(&path).expect("removed");
     fs::write(&path, b"format=1\n").expect("written");
     assert!(fs::metadata(&path).expect("the name resolves").is_file());
-    assert_eq!(super::opened_bytes(opened), None);
+    assert_eq!(super::opened_bytes(opened), Ok(None));
     let regular = fs::File::open(&path).expect("the regular file opens");
-    assert_eq!(super::opened_bytes(regular), Some(b"format=1\n".to_vec()));
+    assert_eq!(
+        super::opened_bytes(regular),
+        Ok(Some(b"format=1\n".to_vec()))
+    );
 }
 
 /// A second thread swaps the name between a link to the null device and a regular file for as
@@ -752,9 +757,9 @@ fn a_read_judges_the_object_it_opened_while_the_name_changes() {
         let begun = Instant::now();
         let third = loop {
             match super::regular_bytes(path.as_os_str()) {
-                None => none += 1,
-                Some(read) if read == b"format=1\n" => bytes += 1,
-                Some(other) => break Some(other),
+                Ok(None) => none += 1,
+                Ok(Some(read)) if read == b"format=1\n" => bytes += 1,
+                other => break Some(other),
             }
             let spent = begun.elapsed();
             let both = none > 0 && bytes > 0;
@@ -791,11 +796,13 @@ fn sized(scratch: &Scratch, len: usize) -> PathBuf {
 
 /// A record of exactly [`MAPPINGS_BYTES`] bytes gives its facts: the format and the function of
 /// its two lines, and the digest `sha256sum` prints for those lines followed by zero bytes to
-/// that length.
+/// that length. The reader opens the file once: the watch of the scratch directory counts one
+/// open of it by the test process.
 #[test]
 fn a_mappings_file_at_the_byte_limit_gives_its_facts() {
     let scratch = Scratch::new("launch-at-limit");
     let path = sized(&scratch, MAPPINGS_BYTES);
+    let mut opens = Opens::own(&scratch.0);
     assert_eq!(
         facts(path.as_os_str()).expect("facts"),
         format!(
@@ -803,20 +810,30 @@ fn a_mappings_file_at_the_byte_limit_gives_its_facts() {
             quoted(path.as_os_str())
         )
     );
+    assert_eq!(
+        opens.counted().get("m"),
+        Some(&1),
+        "the reader opens the file once"
+    );
 }
 
-/// The same record one byte longer than [`MAPPINGS_BYTES`] is refused: the reader gives no facts
-/// of it.
+/// The same record one byte longer than [`MAPPINGS_BYTES`] is refused: the read names the cause,
+/// and the reader gives no facts of it.
 #[test]
 fn a_mappings_file_one_byte_past_the_limit_is_refused() {
     let scratch = Scratch::new("launch-past-limit");
     let path = sized(&scratch, MAPPINGS_BYTES + 1);
+    assert_eq!(
+        mappings_read(path.as_os_str()),
+        Err(MappingsRefusal::TooLong)
+    );
     assert_eq!(mappings_facts(path.as_os_str()), None);
 }
 
 /// The metadata read describes a regular file of nine bytes. A reader that returns those nine
 /// bytes gives them; a reader that returns one byte more than that size, or one byte fewer, is
-/// refused.
+/// refused as changed. A reader that holds ten bytes more than [`MAPPINGS_BYTES`] is refused as
+/// too long, and the read leaves nine of them unread: it stops one byte past the limit.
 #[test]
 fn a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused() {
     let scratch = Scratch::new("launch-count");
@@ -824,16 +841,56 @@ fn a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused() {
     fs::write(&path, b"format=4\n").expect("written");
     let described = fs::File::open(&path).expect("the described file opens");
     let read = |mut bytes: &[u8]| super::source_bytes(&mut bytes, |_| described.metadata());
-    assert_eq!(read(b"format=4\n"), Some(b"format=4\n".to_vec()));
+    assert_eq!(read(b"format=4\n"), Ok(Some(b"format=4\n".to_vec())));
     assert_eq!(
         read(b"format=4\nx"),
-        None,
+        Err(MappingsRefusal::Changed),
         "one byte more than the reported size"
     );
     assert_eq!(
         read(b"format=4"),
-        None,
+        Err(MappingsRefusal::Changed),
         "one byte fewer than the reported size"
+    );
+    assert_eq!(
+        MappingsRefusal::Changed.to_string(),
+        "changed while it was read"
+    );
+    let long = vec![b'x'; MAPPINGS_BYTES + 10];
+    let mut unread: &[u8] = &long;
+    assert_eq!(
+        super::source_bytes(&mut unread, |_| described.metadata()),
+        Err(MappingsRefusal::TooLong)
+    );
+    assert_eq!(unread.len(), 9, "the read stops one byte past the limit");
+}
+
+struct Unreadable;
+
+impl io::Read for Unreadable {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+}
+
+/// A read that fails and a metadata read that fails each give no facts and no refusal: the lane
+/// treats such a file as one it cannot read, and names no cause of the bound for it.
+#[test]
+fn a_read_or_a_metadata_read_that_fails_gives_no_bytes_and_no_refusal() {
+    let scratch = Scratch::new("launch-unreadable");
+    let path = scratch.0.join("m");
+    fs::write(&path, b"format=4\n").expect("written");
+    let described = fs::File::open(&path).expect("the described file opens");
+    assert_eq!(
+        super::source_bytes(&mut Unreadable, |_| described.metadata()),
+        Ok(None),
+        "a read that fails"
+    );
+    let mut bytes: &[u8] = b"format=4\n";
+    assert_eq!(
+        super::source_bytes(&mut bytes, |_| Err(io::Error::from_raw_os_error(libc::EIO))),
+        Ok(None),
+        "a metadata read that fails"
     );
 }
 
