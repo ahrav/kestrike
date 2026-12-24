@@ -61,21 +61,20 @@ fn each_day_of_the_years_1_to_9999_converts_both_ways() {
 #[test]
 fn each_end_of_the_day_offsets_converts_both_ways_and_the_days_beyond_are_none() {
     let ends = [
-        i64::MIN,
-        i64::MIN + 1,
-        i64::MIN / 86_400,
-        i64::MAX / 86_400,
-        i64::try_from(u64::MAX / 86_400).unwrap(),
-        i64::MAX - 1,
-        i64::MAX,
+        (i64::MIN, (-25_252_734_927_764_585, 6, 7)),
+        (i64::MIN + 1, (-25_252_734_927_764_585, 6, 8)),
+        (i64::MIN / 86_400, (-292_277_022_657, 1, 28)),
+        (i64::MAX / 86_400, (292_277_026_596, 12, 4)),
+        (
+            i64::try_from(u64::MAX / 86_400).unwrap(),
+            (584_554_051_223, 11, 9),
+        ),
+        (i64::MAX - 1, (25_252_734_927_768_524, 7, 26)),
+        (i64::MAX, (25_252_734_927_768_524, 7, 27)),
     ];
-    for day in ends {
-        let (year, month, of_month) = civil_from_days(day);
-        assert!((1..=12).contains(&month), "day {day}");
-        assert!(
-            (1..=days_in(year, month).unwrap()).contains(&of_month),
-            "day {day}"
-        );
+    for (day, date) in ends {
+        assert_eq!(civil_from_days(day), date, "day {day}");
+        let (year, month, of_month) = date;
         assert_eq!(
             days_from_civil(year, month, of_month),
             Some(day),
