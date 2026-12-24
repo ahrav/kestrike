@@ -630,7 +630,9 @@ pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
 /// resolve; and, for a source that is `outside`, a finding for a macro's
 /// definition and for a macro's call in the place of an item at module
 /// scope ([`MACRO`]), either of which can declare a module that the tokens
-/// do not name.
+/// do not name. The arm for the import reads the word `include` ahead of
+/// `as` wherever it stands, so a value of that name cast with `as` fails
+/// the walk as the rename does.
 fn declared_modules(source: &str, outside: bool) -> Result<Vec<Declared<'_>>, String> {
     let tokens = tokens(source);
     let mut found = Vec::new();
