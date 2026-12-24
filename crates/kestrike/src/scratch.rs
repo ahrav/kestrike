@@ -45,6 +45,43 @@ pub(crate) const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
 
 pub(crate) type ReadType<'a> = &'a dyn Fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
 
+/// Reads the ID of the mount that a held descriptor stands on.
+pub(crate) type ReadMount<'a> = &'a dyn Fn(BorrowedFd<'_>) -> io::Result<u64>;
+
+/// `mount_of` returns the mount ID that `statx` reports for `file` itself,
+/// which may be an `O_PATH` descriptor. Linux reports a mount ID from
+/// release 5.8 on.
+///
+/// # Errors
+///
+/// `mount_of` propagates the OS error from `statx` and returns `Unsupported`
+/// where the kernel's answer holds no mount ID.
+pub(crate) fn mount_of(file: BorrowedFd<'_>) -> io::Result<u64> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: the path is an empty NUL-terminated string, which
+    // `AT_EMPTY_PATH` reads as the descriptor itself. The borrow keeps `file`
+    // open through the call, and `found` is writable for one `statx` record.
+    let result = unsafe {
+        libc::statx(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC,
+            libc::STATX_MNT_ID,
+            found.as_mut_ptr(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `statx` holds integers alone, so the zeroed record is
+    // initialized whatever the call wrote.
+    let found = unsafe { found.assume_init() };
+    if found.stx_mask & libc::STATX_MNT_ID == 0 {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    Ok(found.stx_mnt_id)
+}
+
 /// Accepts `owner` where `overflow`, the text of [`OVERFLOW_UID`], holds one
 /// user ID followed by a newline and that ID differs from `owner` and from
 /// root. If the overflow UID equals `owner` or `0`, that reported UID can
@@ -122,7 +159,7 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
     reason = "the integration targets that include this file by path reach `checked_on` through `select` alone"
 )]
 pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
-    checked_on(base, owner, &local_fs::type_of)
+    checked_on(base, owner, &local_fs::type_of, &mount_of)
 }
 
 /// [`checked_on`] opens `/` with [`LEVEL`] and passes each child name to
@@ -131,14 +168,20 @@ pub(crate) fn checked_on(
     base: &Path,
     owner: u32,
     read_type: ReadType<'_>,
+    read_mount: ReadMount<'_>,
 ) -> Result<PathBuf, PathBuf> {
     let overflow = fs::read_to_string(OVERFLOW_UID).ok();
     distinct_owner(owner, overflow.as_deref()).map_err(|_| PathBuf::from(OVERFLOW_UID))?;
-    walked(base, owner, read_type)
+    walked(base, owner, read_type, read_mount)
 }
 
 /// `walked` is [`checked_on`]'s walk of `base` for an `owner` that [`distinct_owner`] has accepted.
-fn walked(base: &Path, owner: u32, read_type: ReadType<'_>) -> Result<PathBuf, PathBuf> {
+fn walked(
+    base: &Path,
+    owner: u32,
+    read_type: ReadType<'_>,
+    _read_mount: ReadMount<'_>,
+) -> Result<PathBuf, PathBuf> {
     let canonical = fs::canonicalize(base).map_err(|_| base.to_owned())?;
     let mut level = PathBuf::new();
     let mut held: Option<File> = None;
@@ -219,20 +262,29 @@ pub(crate) fn temp_base(owner: u32) -> PathBuf {
 /// fallback entry [`made_on`] refuses.
 pub(crate) fn select(temp: &Path, home: Option<&Path>, owner: u32) -> Result<PathBuf, String> {
     let overflow = fs::read_to_string(OVERFLOW_UID).ok();
-    select_on(temp, home, owner, overflow.as_deref(), &local_fs::type_of)
+    select_on(
+        temp,
+        home,
+        owner,
+        overflow.as_deref(),
+        &local_fs::type_of,
+        &mount_of,
+    )
 }
 
 /// `select_on` is [`select`] with `overflow` as the one reading of [`OVERFLOW_UID`] that the whole selection
-/// judges `owner` by, and `read_type` as the type reader of both walks.
+/// judges `owner` by, `read_type` as the type reader of both walks and `read_mount` as the mount reader of
+/// the walk of `temp`.
 pub(crate) fn select_on(
     temp: &Path,
     home: Option<&Path>,
     owner: u32,
     overflow: Option<&str>,
     read_type: ReadType<'_>,
+    read_mount: ReadMount<'_>,
 ) -> Result<PathBuf, String> {
     distinct_owner(owner, overflow)?;
-    let refused = match walked(temp, owner, read_type) {
+    let refused = match walked(temp, owner, read_type, read_mount) {
         Ok(base) => return Ok(base),
         Err(entry) => entry,
     };
