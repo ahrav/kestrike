@@ -276,6 +276,25 @@ fn a_run_the_selector_refuses_gives_no_executed_name_and_no_completed_lane() {
 }
 
 #[test]
+fn a_run_with_a_line_past_the_read_child_s_bound_derives_a_receipt_inside_it() {
+    use crate::verify_receipts::starts::REJUDGE;
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let marked = format!("{RUN}##[error]{} was canceled\n", "x".repeat(70 << 20));
+    assert!(marked.len() > bound);
+    let planted = Planted::new(&[("report.json", CREDITED), ("run.txt", &marked)]);
+    let receipt = planted.receipt("campaigns").unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""timeout""#);
+    let reply = json::line(&receipt).len();
+    assert!(reply < 1 << 15, "a receipt of {reply} bytes");
+    let detail = format!(
+        "cancel or timeout marker: '##[error]{}' (cut behind 8192 characters, {} more)\"",
+        "x".repeat(8183),
+        (70 << 20) + 22 - 8192
+    );
+    assert!(line(&receipt, &["detail"]).ends_with(&detail));
+}
+
+#[test]
 fn only_a_positive_integer_counts_as_a_targets_executions() {
     let report = r#"{"credited": true, "code": 0, "targets": {
         "a": {"executed": 3}, "b": {"executed": true}, "c": {"executed": -4},

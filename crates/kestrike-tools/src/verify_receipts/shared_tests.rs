@@ -500,8 +500,8 @@ fn a_cut_keeps_the_first_code_points_and_counts_the_ones_behind_them() {
         (json::line(&Value::String(first)).as_str(), more),
         (r#""a\ud800""#, 1)
     );
-    assert_eq!(QUOTED, 2000);
-    assert_eq!(cut_note(7), " (cut behind 2000 characters, 7 more)");
+    assert_eq!(QUOTED, 8192);
+    assert_eq!(cut_note(7), " (cut behind 8192 characters, 7 more)");
 }
 
 fn line_parts(value: &Value, most: usize) -> Option<(String, usize)> {
@@ -543,7 +543,7 @@ fn a_line_is_cut_where_the_line_json_writes_for_the_value_is() {
     );
     for value in &values {
         let length = json::line(value).chars().count();
-        for most in [0, 1, 2, 7, 256, 1023, 1024, 1025, 2000, length, length + 1] {
+        for most in [0, 1, 2, 7, 256, 1023, 1024, 1025, 8192, length, length + 1] {
             let most = most.min(length + 1);
             for most in [most.saturating_sub(1), most] {
                 let cut = line_cut(value, most).map(|(first, more)| (first.to_string(), more));

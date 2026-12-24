@@ -20,11 +20,11 @@ use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
 use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
-use super::records::{MALFORMED, keyed, malformed, records_of};
+use super::records::{MALFORMED, failing, keyed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::{ID_CHARS, receipt_shape_gap};
-use super::shared::{Crash, READ_LIMIT, dict_of, read_json, same_json, spelled};
+use super::shared::{Crash, READ_LIMIT, cut, dict_of, line_cut, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
 use super::values::said;
@@ -33,7 +33,7 @@ use crate::args::Values;
 use crate::classes::compiled;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::text::{no_memory, text};
+use crate::text::text;
 use crate::{hit_gate, python};
 
 const UNHELD: &str = "unheld.txt";
@@ -667,20 +667,20 @@ pub(super) fn admission_refusals(
     Ok(refusals.into_iter().map(lane_refusal).collect())
 }
 
-fn listed_refusal(refusal: Refusal) -> Refused {
-    let cut = {
-        let id = match &refusal.record {
-            Value::String(id) => Cow::Borrowed(id),
-            other => Cow::Owned(Text::from(json::line(other))),
-        };
-        let more = id.len().saturating_sub(ID_CHARS);
-        (more > 0).then(|| (id.try_prefix(ID_CHARS).unwrap_or_else(no_memory), more))
+fn listed_refusal(reason: Text, named: &Value) -> Refused {
+    let part = match named {
+        Value::String(id) => cut(id, ID_CHARS),
+        other => line_cut(other, ID_CHARS),
     };
-    let Some((shown, more)) = cut else {
-        return lane_refusal(refusal);
+    let Some((shown, more)) = part else {
+        return Refused {
+            code: MALFORMED,
+            record: named.clone(),
+            reason: Value::String(reason),
+        };
     };
     let reason = text!(
-        refusal.reason,
+        reason,
         "; the record is named by the first ",
         ID_CHARS,
         " characters of its id, which holds ",
@@ -688,27 +688,28 @@ fn listed_refusal(refusal: Refusal) -> Refused {
         " more"
     );
     Refused {
-        code: refusal.code,
+        code: MALFORMED,
         record: Value::String(shown),
         reason: Value::String(reason),
     }
 }
 
-/// `malformed_records` returns the refusal [`malformed`] builds for each item of the catalog's
-/// `records` that the shape rule fails under the lanes of `fuzz`: the items of [`keyed`], then
-/// the items of a `records` list in its order.
+/// `malformed_records` lists at most [`MALFORMED_LISTED`] individual shape failures.
 ///
 /// # Errors
 ///
 /// `malformed_records` returns the fault of [`records_of`].
 fn malformed_records(catalog: &Value, fuzz: &[Text]) -> Result<Vec<Refused>, Fault> {
     let records = records_of(catalog)?.iter().enumerate();
-    let listed = records.filter_map(|(index, record)| malformed(index, record, fuzz));
-    let mut failing = keyed(catalog, fuzz).chain(listed);
+    let listed = records
+        .filter_map(|(index, record)| failing(index, record, fuzz))
+        .map(|(problem, named)| (Text::from(problem), named));
+    let keyed = keyed(catalog, fuzz).map(|refusal| (refusal.reason, Cow::Owned(refusal.record)));
+    let mut failing = keyed.chain(listed);
     let mut refusals: Vec<Refused> = failing
         .by_ref()
         .take(MALFORMED_LISTED)
-        .map(listed_refusal)
+        .map(|(reason, named)| listed_refusal(reason, &named))
         .collect();
     let more = failing.count();
     if more > 0 {

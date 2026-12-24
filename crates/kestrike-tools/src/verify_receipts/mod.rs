@@ -187,8 +187,8 @@ pub use rows::{
 pub use saved::{open_evidence, receipt_report, save_receipt};
 pub use shapes::{Expected, ID_CHARS, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
-    Crash, Link, PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank,
-    open_nowait, positive, read_json, same_json,
+    Crash, Link, PINS_LINES, QUOTED, READ_DEPTH, READ_LIMIT, Unread, bounded_read, cut, cut_note,
+    dict_of, nonblank, open_nowait, positive, read_json, same_json,
 };
 pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
 #[cfg(target_os = "linux")]

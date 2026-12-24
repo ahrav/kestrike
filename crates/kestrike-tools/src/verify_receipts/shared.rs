@@ -23,7 +23,7 @@ pub const READ_LIMIT: u64 = 1 << 30;
 /// text, a value that a repeated name replaces included.
 pub const READ_DEPTH: usize = 256;
 
-pub const QUOTED: usize = 2000;
+pub const QUOTED: usize = 8192;
 
 /// `cut` returns the first `most` code points of `text` and the count of the code points
 /// behind them, or `None` for a text of at most `most` code points.

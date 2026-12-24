@@ -262,6 +262,47 @@ fn the_second_judgment_refuses_a_record_whose_id_passes_256_characters_ahead_of_
     );
 }
 
+/// `malformed_records` requests fewer than 4,096 bytes in total when it reports a record with a
+/// 24 MB text `id`.
+#[test]
+fn a_failing_record_s_id_is_cut_where_it_stands_in_the_catalog() {
+    const NEEDS: &str = "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+    let fuzz = [Text::from("fuzz")];
+    let long = "\u{e9}".repeat(12_000_000);
+    let catalog = |id: &str| {
+        json::parse(&format!(r#"{{"records": [{{"id": {id}}}]}}"#)).expect("the case's catalog")
+    };
+    let named = |refusals: Vec<Refused>| {
+        let [refused] = refusals.as_slice() else {
+            panic!("one record gives one refusal");
+        };
+        let reason = json::line(&refused.reason);
+        (refused.code, json::line(&refused.record), reason)
+    };
+    let cut = |more: usize| {
+        format!(
+            r#""{NEEDS}; the record is named by the first 256 characters of its id, which holds {more} more""#
+        )
+    };
+
+    let text = catalog(&format!(r#""{long}""#));
+    let (refusals, asked) = crate::heap::asked(|| super::malformed_records(&text, &fuzz));
+    assert!(asked < 4096, "{asked} bytes asked for a text id");
+    let shown = format!(r#""{}""#, "\\u00e9".repeat(256));
+    assert_eq!(
+        named(refusals.expect("the catalog holds records")),
+        ("malformed-record", shown, cut(11_999_744))
+    );
+
+    let list = catalog(&format!(r#"["{long}"]"#));
+    let refusals = crate::heap::limited(1 << 16, || super::malformed_records(&list, &fuzz));
+    let shown = format!(r#""[\"{}\\u""#, "\\\\u00e9".repeat(42));
+    assert_eq!(
+        named(refusals.expect("the catalog holds records")),
+        ("malformed-record", shown, cut(71_999_748))
+    );
+}
+
 /// The reply lists the fuzz lane's refusal codes in the asserted order, each code once.
 #[test]
 fn a_lane_whose_refusals_pass_the_reply_s_bound_is_refused_by_its_own_codes() {
@@ -289,7 +330,7 @@ fn a_lane_whose_refusals_pass_the_reply_s_bound_is_refused_by_its_own_codes() {
         let listed = listed_bytes(&refusals);
         assert!(listed > bound, "{listed} bytes of rows");
         let (reply, codes) = replied(&refusals);
-        assert!(reply < 4096, "a reply of {reply} bytes");
+        assert!(reply < 1 << 14, "a reply of {reply} bytes");
         let codes = codes.expect("the reply is a list of rows");
         assert_eq!(
             codes,

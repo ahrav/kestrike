@@ -981,21 +981,21 @@ fn a_reply_holds_one_row_for_each_code_with_its_first_refusal_and_the_count_of_t
     };
     let text = |count: usize| format!(r#""{}""#, "\u{e9}".repeat(count));
     let cut = |more: usize| {
-        let first = "\\u00e9".repeat(2000);
-        format!(r#""{first} (cut behind 2000 characters, {more} more)""#)
+        let first = "\\u00e9".repeat(8192);
+        format!(r#""{first} (cut behind 8192 characters, {more} more)""#)
     };
     assert_eq!(
-        quoted(&text(2000)),
-        format!(r#""{}""#, "\\u00e9".repeat(2000))
+        quoted(&text(8192)),
+        format!(r#""{}""#, "\\u00e9".repeat(8192))
     );
-    assert_eq!(quoted(&text(2001)), cut(1));
-    assert_eq!(quoted(&text(70 << 20)), cut((70 << 20) - 2000));
-    // A list of 666 zeros is a line of 1,998 characters, and one of 668 a line of 2,004.
+    assert_eq!(quoted(&text(8193)), cut(1));
+    assert_eq!(quoted(&text(70 << 20)), cut((70 << 20) - 8192));
+    // A list of 2,730 zeros is a line of 8,190 characters, and one of 2,732 a line of 8,196.
     let zeros = |count: usize| format!("[{}]", vec!["0"; count].join(", "));
-    assert_eq!(quoted(&zeros(666)), zeros(666));
-    let first: String = zeros(668).chars().take(2000).collect();
+    assert_eq!(quoted(&zeros(2730)), zeros(2730));
+    let first: String = zeros(2732).chars().take(8192).collect();
     assert_eq!(
-        quoted(&zeros(668)),
-        format!(r#""{first} (cut behind 2000 characters, 4 more)""#)
+        quoted(&zeros(2732)),
+        format!(r#""{first} (cut behind 8192 characters, 4 more)""#)
     );
 }

@@ -1492,7 +1492,7 @@ fn a_guest_record_of_long_reports_and_witnesses_is_unqualified_inside_the_child_
         })
         .collect();
     let (reply, codes) = replied(&refusals);
-    assert!(reply < 1 << 15, "a reply of {reply} bytes");
+    assert!(reply < 1 << 17, "a reply of {reply} bytes");
     assert_eq!(codes, Some(vec!["unqualified".to_owned()]));
 }
 
