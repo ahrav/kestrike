@@ -6,7 +6,7 @@
   "hardware_profiles_sha256": "c38e09b9767eb748f5bff7bdcdf31ce9b3bee590a1ed4b9313d108f467e55a8e",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
   "gamedays_sha256": "644e219c4a649663395315833233848886e0905d041ea2cf4081de5d16d0e966",
-  "runbooks_sha256": "999fb4028b9a00187e4e8a6ad5c6a84eb227da94e9fc6dbd7cdd46adce83000d",
+  "runbooks_sha256": "3741d4918c0b164273bf27c4207d6ca224382f97e5461acc357b33ba77553f8e",
   "alarms_sha256": null
  },
  "kinds": [
@@ -499,7 +499,7 @@
    "kind": "simulation", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "catalog", "format"], "max_age_days": null, "floor": null, "gap_owner": "deploy-waves"},
   {"id": "report-schema", "domain": "change-and-compatibility", "class": null, "requirement": "R9",
-   "criterion": "host report schema 4 round-trips its fixtures and its reader refuses every other schema",
+   "criterion": "host report schema 5 round-trips its fixtures and its reader refuses every other schema",
    "kind": "simulation", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "catalog", "format"], "max_age_days": null, "floor": null, "gap_owner": "host-report-schema"},
   {"id": "end-contract", "domain": "dependencies", "class": null, "requirement": "R3",
@@ -549,7 +549,7 @@
    "gap_owner": "host-report-schema"},
   {"id": "runbook-coverage", "domain": "runbooks-and-training", "class": null, "requirement": "R12",
    "criterion": "every alarm catalog row's runbook reads VERIFIED in the runbook index after a rehearsal by a person other than its author, at the isolated-live or game-day rung for a runbook a paging alarm reaches or one with an IRREVERSIBLE or HIGH-BLAST-RADIUS step and at least at the tabletop for any other",
-   "kind": "rehearsal", "source": null, "applicability": "applicable",
+   "kind": "rehearsal", "source": "runbooks", "applicability": "applicable",
    "invalidators": ["revision", "runbook", "catalog"], "max_age_days": null, "floor": null, "gap_owner": "failover-rehearsals"},
   {"id": "operator-procedures", "domain": "runbooks-and-training", "class": null, "requirement": "R12",
    "criterion": "each operator action of the failover system, whether or not an alarm row links it, has an index entry whose procedure reads VERIFIED after a rehearsal by a person other than its author, at the isolated-live or game-day rung where the runbook rung rule asks it and at least at the tabletop otherwise",

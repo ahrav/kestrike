@@ -1343,12 +1343,7 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
         bound.for_each(|event| event.instance = None);
     });
     let record = cell.shard(1);
-    let peers: Vec<Peer> = (cell.fixture.directory().zone_hosts())
-        .map(|entry| Peer {
-            host: entry.host,
-            instance: entry.instance,
-        })
-        .collect();
+    let peers = cell.fixture.directory().peers();
     let gate = StandbyGate::qualified();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
     let mut peer = peer(&cell);
@@ -2723,7 +2718,6 @@ fn displacement_refuses_another_target_or_spare_an_unmade_or_held_receipt_and_a_
 
 #[test]
 fn an_unbound_attach_or_ended_entry_binds_the_instance_the_directory_lists_for_its_host() {
-    use crate::failover::attachments::Peer;
     let Fenced { cell, lost, .. } = fenced_zone();
     let (owner, standby) = (lost.owner, lost.standby.unwrap());
     let hosts = (1..=4).map(crate::failover::sim::host);
@@ -2741,12 +2735,7 @@ fn an_unbound_attach_or_ended_entry_binds_the_instance_the_directory_lists_for_i
         held.next += 1;
         held.events.push(left);
     });
-    let peers: Vec<Peer> = (cell.fixture.directory().zone_hosts())
-        .map(|entry| Peer {
-            host: entry.host,
-            instance: entry.instance,
-        })
-        .collect();
+    let peers = cell.fixture.directory().peers();
     assert!(peers.iter().any(|peer| peer.host == gone), "{peers:?}");
     let record = cell.shard(1);
     let gate = StandbyGate::qualified();
@@ -2996,7 +2985,6 @@ fn a_foreign_sighting_ahead_of_any_request_starts_the_bound() {
 
 #[test]
 fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
-    use crate::failover::attachments::Peer;
     use crate::failover::zone_loop::actuate::Tick;
     use crate::failover::zone_loop::reclaim::Fenced as Read;
     use std::collections::{BTreeMap, BTreeSet};
@@ -3004,12 +2992,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     kept(&mut cell);
     let survey = cell.survey();
     let view = survey.observation().zone.as_ref().unwrap();
-    let peers: Vec<Peer> = (cell.fixture.directory().zone_hosts())
-        .map(|entry| Peer {
-            host: entry.host,
-            instance: entry.instance,
-        })
-        .collect();
+    let peers = cell.fixture.directory().peers();
     let record = cell.shard(1);
     let gate = StandbyGate::qualified();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
