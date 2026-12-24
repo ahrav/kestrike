@@ -89,9 +89,8 @@
 //!   BIND-LISTED: [`Reconciler::record_standby`] propagates [`ReconcileError::RowUnlisted`] from
 //!   `standby_successor` before writing.
 //!   ATTACH-AFTER-GONE: an ended entry of a host, or a format-2 detach or force-detach as its latest event, closes
-//!   the host to a new entry. A full record sheds its lowest-numbered
-//!   gone entry whose bound instance is absent from the same tick's complete listing and that `removable_gone`
-//!   yields for the host, preferring an entry of the host or one clear of its own host's takeover-fence mark
+//!   the host to a new entry. At `MAX_EVENTS`, the record sheds a gone entry that `removable_gone` yields for the host,
+//!   preferring entries of the host or entries clear of their own host's takeover-fence mark
 //!   (`VolumeRecord::preferred_shed`).
 //!   [`Reconciler::designate`] names the host standby only while the volume record enrolls a
 //!   pair for its live attach, so the named standby's takeover finds its pair, and only at the `(g, owner, E)` of a
@@ -1426,11 +1425,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// the instance `binding.unbound` names for each live entry that binds none. A retry that finds the host's live
     /// entry at `era` bound to the same instance, on a record that still passes STANDBY-TENURE, `serving` and
     /// `bindings_hold`, reuses the recorded entry: `confirm_standby` writes the shard record back and rechecks
-    /// `serving` before the retry returns its witness. When the record holds [`MAX_EVENTS`] entries, the write removes the lowest-numbered
-    /// gone entry whose instance is absent from the complete `binding.listing` and that `removable_gone` yields for
-    /// `host`, preferring an entry that belongs to `host` or stands clear of its own host's takeover-fence mark
-    /// ([`VolumeRecord::preferred_shed`]); a gone entry with no instance stays. The write preserves live and ended
-    /// entries.
+    /// `serving` before the retry returns its witness. When the record holds [`MAX_EVENTS`] entries, the write removes a
+    /// gone entry that `removable_gone` yields for `host` under [`VolumeRecord::preferred_shed`]. The write retains
+    /// unbound gone entries and all live and ended entries.
     ///
     /// # Errors
     ///
@@ -3870,8 +3867,6 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// Each live attach of `held` that binds no instance takes the one instance `binding.unbound` names for its host.
 /// The pushed attach entry binds `binding.instance`.
 /// At [`MAX_EVENTS`] entries the successor omits the gone entry [`VolumeRecord::preferred_shed`] selects for `host`.
-/// `standby_successor` limits the candidates to removable gone entries whose bound instance the complete
-/// `binding.listing` leaves out.
 /// `preferred_shed` favors an entry of `host` or one clear of its host's takeover-fence mark, first in record order.
 ///
 /// The result is [`ReconcileError::Conflict`] in each of these cases:
