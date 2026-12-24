@@ -2180,7 +2180,8 @@ fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
             scope.spawn(|| {
                 let begun = Instant::now();
                 while !done.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(3) {
-                    // SAFETY: `waiting` must identify a live thread when `pthread_kill` runs.
+                    // SAFETY: The waiting thread runs the scope, which joins this sender on
+                    // return and on unwind, so `waiting` names a live thread.
                     unsafe { libc::pthread_kill(waiting, libc::SIGUSR1) };
                     std::thread::sleep(Duration::from_millis(20));
                 }
