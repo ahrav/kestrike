@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -602,9 +602,10 @@ statements, and what does not:
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
   directory ahead of its read of the mappings, that a
   start refuses mappings that record a storage controller, that a park follows at most one attempt
-  at its line, that the second line follows an attempt at the `end` record, that a release which
-  held at the port's close or a later stage ends its process with status 1 and that neither line
-  shows a device that failed to prove its stop are a reading of the program's code. 0 parks were
+  at its line, that the second line follows an attempt at the `end` record where the starter did not unwind, that a
+  `kestrike-client` start which returns with its release held ends its process with status 1, that
+  the first line does not show a device that failed to prove its stop and that the second does not
+  show a broken host are a reading of the program's code. 0 parks were
   read on a host. The forms of the reads ran on aarch64 hosts (Linux 6.12, systemd 252), as an
   unprivileged user, on no client. `ps -C` with
   `-o pid,user,lstart,args` ran 9 times, 5 of them with `-ww`: beside a process of a named program
@@ -1633,14 +1634,25 @@ What the read does not see:
     is the line of a client asked to contain: by its port behind a stop that stayed unproven, by a recovery of
     its transport that passed its deadline, or by the release's watchdog at a passed deadline. That client
     publishes no `end` record. The second,
-    `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`,
-    is the line of a client whose release held at or ahead of the registration's undo. It follows an attempt at
-    the `end` record: where that record stands, its `held` names the stage, and the park stands also where the
-    record's publication failed. Each line is a reason to keep custody. Neither shows that the device failed to
-    prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can follow a
-    proven stop, and a release holds ahead of the undo with that stop proven where a pool refuses its release or
-    the watchdog cannot be armed, which gives the second. Each line is written at most once and possibly not at
-    all: the parking thread skips its attempt where it cannot block `SIGXFSZ`, a line the error stream refuses
+    `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`,
+    is the line of a client that ended with no stop of its port proven and could not show its network
+    function's bus mastering off. `kestrike-client` attempts its `end` record ahead of this park where its
+    starter did not unwind, and the park stands also where the record's publication failed; a starter that
+    unwinds parks with no attempt at the record. So a missing record shows either no attempt or a failed
+    publication, and the custody is the same. In that record `failed=none` says that the start came
+    up and `held=none` that the release ran to its end; neither says that the process ended. Each line is a
+    reason to keep custody. The first does not show that the device
+    failed to prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can
+    follow a proven stop. The second does not show a broken host: the start may not have been shown to control
+    the function, in which case its own check read the function's command register and wrote nothing, though
+    the environment's probe may have written to the function before it, or a read of that register may have
+    failed.
+    A release that holds ahead of the undo behind the port's own
+    stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
+    where the client's own clear of the function reads back. Where it does not, the client parks, with the
+    second line as a best effort: behind its attempt at its `end` record where its starter did not unwind, and
+    with no attempt at the record where it did. Each line is written at most once and possibly not at
+    all: the parking thread skips its attempt where it cannot block `SIGXFSZ` and `SIGPIPE`, a line the error stream refuses
     is dropped, and a `start-fail` run in the foreground has no unit journal. So a journal that holds neither
     line shows nothing: silence does not show a client that is not parked. Read the unit's journal of
     the present boot,
@@ -1648,9 +1660,9 @@ What the read does not see:
     so that a line kept from an earlier, contained boot is not read as an unresolved hold of this one. A client
     with either line in that read wrote that it keeps custody. A line of a park, or an `end` record of the
     client's run whose `held` names a stage, has the operator leave the holder alone and run no release; a
-    `held` stage alone does not prove a park, since a release that held at the port's close or a later stage,
-    behind the registration's undo, and the held release of a start refused ahead of the port's attach each end
-    the process with status 1. In each case the client's stop is unresolved.
+    `held` stage alone does not prove a park, since a `kestrike-client` start which returns with its release
+    held ends its process with status 1 whatever stage its release held at. In each case the
+    client's stop is unresolved.
     Leave that process as it is, and stop no unit: a stop of the unit can end the process at the unit's stop
     timeout
     with the device uncontained. Start nothing on `{bind_host}`, run no bind, run no release, and escalate
@@ -2196,7 +2208,7 @@ What the read does not see:
   park are read as the Deviation reads them. The first is
   `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
   and the second is
-  `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
+  `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
   Each line is a reason to keep custody. A line of a park, or an `end` record whose `held` names a
   stage, has the operator leave the holder alone and run no release; a `held` stage alone does not
   prove a park. Each line is best effort: it is written at most once and possibly not at all, even
