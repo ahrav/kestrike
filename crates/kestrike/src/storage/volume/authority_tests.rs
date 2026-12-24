@@ -4050,6 +4050,16 @@ fn a_refusal_across_a_clock_fault(plant: Option<&'static std::thread::LocalKey<C
         Err(PolledRefusal::UNREADABLE),
         "a refusal one serving window old is no evidence"
     );
+    assert_eq!(
+        (polled.submitted_at(), volume.serving_sample()),
+        (Some(period), period + WINDOW),
+        "premise: the authority's own sample stands one serving window past the copied refusal"
+    );
+    assert!(
+        retires(&poll_at(&mut volume, polled, period + WINDOW - 1)),
+        "a copied refusal that was younger than one serving window at the reads' send sample is evidence, \
+         also where the authority's own sample stands one window past it"
+    );
     registry.borrow_mut().budget = None;
     ticks(&mut volume, &control, 8);
     assert_eq!(
