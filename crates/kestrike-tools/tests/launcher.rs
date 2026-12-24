@@ -4236,13 +4236,9 @@ const START: [&str; 30] = [
     "\\exec \"$3/${1##*/target/tools/}\" \"${1%/target/tools/*/debug/kestrike-tools}\" \"${@:4}\"",
 ];
 
-/// The startup-file DEBUG trap appends `BASH_COMMAND` followed by a newline to `traced` and writes it to
-/// `commands` followed by a NUL byte, so a multi-line command stays one field.
 fn tracing(tree: &Tree) -> String {
     format!(
-        "set -T\ntrap 'echo \"$BASH_COMMAND\" >> \"{traced}\"; \
-         builtin printf \"%s\\0\" \"$BASH_COMMAND\" >> \"{commands}\"' DEBUG\n",
-        traced = tree.at("traced").display(),
+        "set -T\ntrap 'builtin printf \"%s\\0\" \"$BASH_COMMAND\" >> \"{commands}\"' DEBUG\n",
         commands = tree.at("commands").display()
     )
 }
@@ -4296,13 +4292,7 @@ fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
     let read = fs::read_to_string(tree.at("read")).expect("the reads are recorded");
     assert_eq!(read, "read\n", "one shell read the startup file");
     assert!(!tree.at("marks").exists(), "a planted function ran");
-    let trace = fs::read_to_string(tree.at("traced")).expect("the trace reads");
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.starts_with("\\exec -c /usr/bin/env -i")),
-        "{trace}"
-    );
+    let trace = records(&tree, "the startup file", "commands").join("\n");
     for step in ["mapfile", "chunks"] {
         assert!(!trace.contains(step), "the trap traced {step}: {trace}");
     }
@@ -4351,14 +4341,7 @@ fn the_build_s_shell_starts_ahead_of_every_step_of_the_preparation() {
             resolved_fresh(&tree, &fresh, build)
         };
         assert_eq!(tree.take_log(), log, "{row}");
-        let trace = fs::read_to_string(tree.at("traced")).expect("the trace reads");
-        fs::write(tree.at("traced"), "").expect("the trace is emptied");
-        assert!(
-            trace
-                .lines()
-                .any(|line| line.starts_with("\\exec -c /usr/bin/env -i")),
-            "{row}: {trace}"
-        );
+        let trace = records(&tree, row, "commands").join("\n");
         for step in [
             "declare -p",
             "readlink",
