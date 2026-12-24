@@ -208,9 +208,9 @@ struct Scene<'s, 'm> {
     lost: bool,
     /// Datagrams the link delivers toward the driver ahead of each of its turns, each as it stands: traffic a case keeps arriving in every round.
     strays: Vec<Vec<u8>>,
-    /// Each distinct request field a PUT BEGIN toward the owner carried.
+    /// Each distinct request field of a PUT BEGIN that stood in the link's queue toward the owner behind a turn of the driver. A BEGIN that a link rule or a link fault dropped at its send was taken by the link and never queued, and is not held here.
     begins: BTreeSet<u64>,
-    /// Each PUT BEGIN and each PUT CANCEL frame the driver's client sent toward the owner: its kind, its request field, and its session epoch and send sequence. A session gives each frame it stages a sequence of its own, a resend included, so a resend counts beside the frame it repeats, and a frame that waits on the link at a silent owner's address counts once.
+    /// Each PUT BEGIN and each PUT CANCEL frame that stood in the link's queue toward the owner behind a turn of the driver, and none that a link rule or a link fault dropped at its send: its kind, its request field, and its session epoch and send sequence. A session gives each frame it stages a sequence of its own, a resend included, so a resend counts beside the frame it repeats, and a frame that waits on the link at a silent owner's address counts once.
     put_frames: BTreeSet<(u8, u64, u64, u64)>,
     /// The time of each round whose driver turn sent a HELLO toward the owner, and the bootstrap sequence of the last one, by which a HELLO that waits at a silent owner's address counts once.
     hellos: Vec<u64>,
@@ -731,7 +731,7 @@ impl<'m> Scene<'_, 'm> {
             *allocated += crate::instrument::allocations() - before;
             let lent = driver.client().sources().iter();
             *in_flight = (*in_flight).max(lent.filter(|slot| slot.device_held()).count());
-            // Every datagram toward the owner is in flight here at least once, since the owner receives after the driver's turn.
+            // Every datagram the link queued toward the owner is in flight here at least once, since the owner receives after the driver's turn. One that a link rule or a link fault dropped at its send was taken, never queued, and is recorded nowhere below.
             net.borrow_mut().retain(1, |bytes| {
                 let header = Message::decode(0, 1, 0, bytes).header;
                 let kind = header.map(|header| header.kind);
