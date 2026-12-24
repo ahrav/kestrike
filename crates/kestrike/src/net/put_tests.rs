@@ -27,8 +27,8 @@ use super::link::{Faults, LinkEnd, Net, network};
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
-    Mux, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive, entries, key, open,
-    payload, pool,
+    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive,
+    entries, key, open, payload, pool,
 };
 use super::packet::PacketPool;
 use super::put::{
@@ -6268,21 +6268,17 @@ fn reused_while_draining(scene: &mut Scene<'_, '_>, held: &[CommandToken], label
 
 /// An upload whose first PUT ERROR a full reply ring dropped still holds its
 /// wire slot while its write drains; the answer its client's resent CANCEL
-/// draws frees the slot once sent: the replayed terminal while the retained
-/// row lasts, and `UnknownOutcome` after it expired. A GET of the same peer
+/// draws, under that CANCEL's request and key, frees the slot once sent:
+/// the replayed terminal while the retained
+/// row lasts, under the serial that CANCEL carried, and `UnknownOutcome`
+/// after it expired, under that serial or none, as its client takes it.
+/// A GET of the same peer
 /// on that slot at the next generation is then admitted while the ended
 /// fill still holds its write.
 #[test]
 fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
     for (remaining_ms, answer) in [(60_000, Status::Cancelled), (30, Status::UnknownOutcome)] {
-        scene_with(config, &PRINCIPALS, |mut scene| {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
             let object = payload(2 * FRAGMENT_LEN as usize, 64);
             let (at, serial) = upload_at(&mut scene, request(1, 1), &object, remaining_ms);
             let writes = send_all(&mut scene, at, serial, &object, 0..2);
@@ -6303,7 +6299,9 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
             assert_eq!(scene.owner.serve_report().dropped_replies, dropped + 1);
             assert_eq!(scene.owner.put_report().cancelled, 1);
             if answer == Status::UnknownOutcome {
-                scene.turns((u64::from(remaining_ms) * 1_000 + config.serve.linger_us) / 100 + 20);
+                scene.turns(
+                    (u64::from(remaining_ms) * 1_000 + ONE_REPLY_RING.serve.linger_us) / 100 + 20,
+                );
                 scene.sent(1);
             }
             assert!(
@@ -6311,7 +6309,26 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
                 "{answer:?}: the unsent terminal left the slot bound"
             );
             let again = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
-            assert_eq!(error(&scene.one(1, &again)), Some(answer));
+            let replay = scene.one(1, &again);
+            assert_eq!(error(&replay), Some(answer));
+            assert_eq!(
+                (replay.request, replay.key),
+                (again.request, again.key),
+                "{answer:?}: the answer names its CANCEL's request and key"
+            );
+            if answer == Status::Cancelled {
+                assert_eq!(
+                    replay.allocation, again.allocation,
+                    "the replayed terminal names the serial its CANCEL carried"
+                );
+            } else {
+                // Past BEGIN the upload client takes a PUT ERROR under its own serial or under none.
+                assert!(
+                    [0, again.allocation].contains(&replay.allocation),
+                    "the answer behind the row's end names a serial its client takes: {}",
+                    replay.allocation
+                );
+            }
             reused_while_draining(&mut scene, &writes, &format!("{answer:?}"));
         });
     }
@@ -11204,26 +11221,23 @@ fn a_session_that_holds_a_carried_entry_in_flight_is_acknowledged_by_its_write()
 fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
     use crate::storage::page_coverage::page_of;
     use crate::storage::store_tests::record;
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let pages = record().pages;
         let mut same = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
         let (a, b) = (same.next().unwrap(), same.next().unwrap());
-        let interval = |header: &mut Header| {
-            header.allocation = 3;
-            header.offset = 5;
+        // The two inputs carry distinct intervals, so an acknowledgment under the other input's interval shows.
+        let inputs = [(request(1, 1), a, 3, 5), (request(2, 1), b, 6, 9)];
+        let interval = |low: u64, high: u64| {
+            move |header: &mut Header| {
+                header.allocation = low;
+                header.offset = high;
+            }
         };
-        for (n, name) in [(1, a), (2, b)] {
-            let frame = scene.frame(1, Kind::Invalidate, request(n, 1), name, interval);
+        for (at, name, low, high) in inputs {
+            let frame = scene.frame(1, Kind::Invalidate, at, name, interval(low, high));
             scene.inject(1, &frame);
         }
         scene.turns(4);
@@ -11237,8 +11251,25 @@ fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
         let sent = scene.sent_of(1, Kind::Invalidated);
         assert_eq!(sent.len(), 1, "a ring of one carries one INVALIDATED");
         assert_eq!(scene.owner.serve_report().dropped_replies, 1);
-        let dropped = if sent[0].key == key(a) { b } else { a };
-        let resend = scene.frame(1, Kind::Invalidate, request(3, 1), dropped, interval);
+        let submitted = inputs.map(|(at, name, low, high)| (at, key(name), low, high));
+        let first = (
+            sent[0].request,
+            sent[0].key,
+            sent[0].allocation,
+            sent[0].offset,
+        );
+        assert!(
+            submitted.contains(&first),
+            "the first INVALIDATED is one input's, whole: {first:?} of {submitted:?}"
+        );
+        let (_, dropped, low, high) = inputs[usize::from(first == submitted[0])];
+        let resend = scene.frame(
+            1,
+            Kind::Invalidate,
+            request(3, 1),
+            dropped,
+            interval(low, high),
+        );
         scene.inject(1, &resend);
         scene.turns(4);
         scene
@@ -11249,10 +11280,10 @@ fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
         let sent = scene.sent_of(1, Kind::Invalidated);
         assert_eq!(
             sent.iter()
-                .map(|header| (header.request, header.key))
+                .map(|header| (header.request, header.key, header.allocation, header.offset))
                 .collect::<Vec<_>>(),
-            [(request(3, 1), key(dropped))],
-            "the resend is acknowledged under its own request"
+            [(request(3, 1), key(dropped), low, high)],
+            "the resend is acknowledged under its own request and interval"
         );
     });
 }
