@@ -172,7 +172,7 @@ fn served_after_restart(volume: (Shared, Media), keys: &[u8]) -> Vec<(u8, Fetche
 }
 
 /// [`served_after_restart`] over the reservation table `registry` and the storage `make` builds.
-fn served_after_restart_on(
+pub(crate) fn served_after_restart_on(
     volume: (Shared, Media),
     registry: Control,
     make: fn() -> Storage<TestPlatform>,

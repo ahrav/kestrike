@@ -38,7 +38,7 @@ pub enum Family {
     CheckpointUnit,
     /// The record kinds of a suffix block on a cache volume.
     SuffixRecord,
-    /// The store client's watermark log on the host.
+    /// The store client's watermark log on the host and the log's staged file beside it.
     Watermark,
     /// The signed attachment assignment.
     Assignment,
