@@ -84,8 +84,8 @@ struct DownVolume {
     shard: u32,
     key: Key,
     commits: usize,
-    /// The commits of the cell's shard record and replacement receipt.
-    records: usize,
+    tenure_commits: usize,
+    receipt_commits: usize,
     roles: [Option<Host>; 2],
     leftover: Vec<u64>,
 }
@@ -300,12 +300,12 @@ impl Fleet<'_> {
                         .filter(|host| !roles.contains(&Some(*host)))
                         .map(|host| host.get())
                         .collect();
-                    let records = [Key::Shard(record.shard), Key::Replacement(record.shard)];
                     DownVolume {
                         shard: record.shard.get(),
                         key,
                         commits: store.commit_count(&key),
-                        records: records.iter().map(|key| store.commit_count(key)).sum(),
+                        tenure_commits: store.commit_count(&Key::Shard(record.shard)),
+                        receipt_commits: store.commit_count(&Key::Replacement(record.shard)),
                         roles,
                         leftover,
                     }
@@ -345,8 +345,8 @@ impl Fleet<'_> {
         let releases = self.zone_releases(outage.zone) - outage.releases;
         self.zone_log.down_releases = releases;
         self.zone_log.down_calls = self.zone_provider_calls(outage.zone) - outage.calls;
-        // Shard records and receipts take no commit; a volume record takes only the end of a leftover entry and the
-        // loop's release of an entry it detached before the outage.
+        // During the outage, only two events can commit a volume record: a leftover entry ends, or the loop releases an
+        // entry it detached before the outage. Only an end's write-back can commit a shard record.
         let (mut violations, mut released) = (0usize, 0usize);
         for of in &outage.volumes {
             self.zone_log
@@ -357,13 +357,12 @@ impl Fleet<'_> {
                 .map(|item| VolumeRecord::decode(&item.value).expect("a stored volume record"))
                 .collect();
             let shard = crate::net::ownership::Shard::new(of.shard).expect("a shard");
-            let records = [Key::Shard(shard), Key::Replacement(shard)];
-            violations += records
-                .iter()
-                .map(|key| store.commit_count(key))
-                .sum::<usize>()
-                - of.records;
+            let tenures = &store.versions(&Key::Shard(shard))[of.tenure_commits - 1..];
+            let unchanged = |pair: &&[crate::storage::store::Item]| pair[0].value == pair[1].value;
+            let write_backs = tenures.windows(2).filter(unchanged).count();
             let (refused, ends, gone) = outage_commits(of.commits, &versions, &of.roles);
+            violations += tenures.len() - 1 - write_backs.min(ends.len());
+            violations += store.commit_count(&Key::Replacement(shard)) - of.receipt_commits;
             violations += refused;
             released += gone;
             let ends = ends.into_iter().map(|host| (of.shard, host.get()));
