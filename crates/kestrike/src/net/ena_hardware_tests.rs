@@ -50,10 +50,11 @@
 //! start, and where the start ends at or behind its environment's native
 //! initialization with no stop of the port proven, by a refused stage, a
 //! held release or an unwind, it has the function's bus mastering shown
-//! off before the case fails, as a hosted start does. Where that is not
-//! shown, the case's thread parks for good in place of failing, behind its
-//! attempt at one line on standard error, and the process keeps its memory
-//! and its lock until the host is contained from outside.
+//! off before the case fails, as a hosted start does where its bring-up
+//! returns. Where that is not shown, the case's thread parks for good in
+//! place of failing, behind its attempt at one line on standard error, and
+//! the process keeps its memory and its lock until the host is contained
+//! from outside.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
@@ -707,16 +708,16 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// by the function's stop. It claims the recorded function ahead of the
 /// bring-up, by the stages' own claim. Where the bring-up's call ends, it
 /// asks whether the function is in reach, by the reading a hosted start
-/// makes ([`in_reach`]): nothing is asked for a start that ended ahead of
-/// its environment's native initialization or whose release shows the
-/// port's stop proven, and every other end gets the stages' checked stop,
-/// once. An unwind out of the bring-up returns no release to read and
-/// tells nothing of where it began, so it is read as one behind the probe
-/// with no stop proven. Where the stop is not shown, the calling thread
-/// parks for good with [`HELD_IN_REACH`] as its notice, and so keeps the
-/// process and what it holds: the device may still write memory that an
-/// exit would hand back. Where it is shown, the start ends as its own
-/// outcome says.
+/// makes where its bring-up returns ([`in_reach`]): nothing is asked for a
+/// start that ended ahead of its environment's native initialization or
+/// whose release shows the port's stop proven, and every other end gets
+/// the stages' checked stop, once. An unwind out of the bring-up returns
+/// no release to read and tells nothing of where it began, so it is read
+/// as one behind the probe with no stop proven. Where the stop is not
+/// shown, the calling thread parks for good with [`HELD_IN_REACH`] as its
+/// notice, and so keeps the process and what it holds: the device may
+/// still write memory that an exit would hand back. Where it is shown, the
+/// start ends as its own outcome says.
 ///
 /// # Panics
 ///

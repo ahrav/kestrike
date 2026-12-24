@@ -979,9 +979,15 @@ impl<P: Platform> Stages<P> for Native {
 /// that holds ahead of that proof, and an unwind out of this call can each
 /// leave the function's bus mastering on, and neither the call's return
 /// nor the process's exit shows the device's writes stopped. The caller
-/// then shows the function's bus mastering off itself, as a hosted start
-/// does ([`hosted`](super::hosted)), and where it cannot, it keeps its
-/// process until the device is contained from outside.
+/// then shows the function's bus mastering off itself, and where it
+/// cannot, it keeps its process until the device is contained from
+/// outside. A hosted start ([`hosted`](super::hosted)) is the example for
+/// a call that returns: it reads the function's stop behind the return,
+/// whether the start was refused or stopped and whether the release ran
+/// or held. It is no example for an unwind out of this call: its reading
+/// does not stand on that path, where it keeps the lock of the mappings'
+/// directory and clears nothing. A caller that such an unwind can reach
+/// reads the function's stop on that path itself.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"
