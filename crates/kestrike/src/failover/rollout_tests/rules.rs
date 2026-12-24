@@ -6762,12 +6762,180 @@ fn control_finished_builds_unread_fails_the_finished_release_scenario() {
             "a handoff was admitted while a zone host reports a build outside the installed release's sets"
         ]
     );
-    let transfer = Some(Reason::Incompatible);
+    let (digest, incompatible) = (Some(Reason::Digest), Some(Reason::Incompatible));
     assert_eq!(
         refusals,
-        [None, None, None, None, transfer, None],
-        "the transfer's own comparison still refuses the handoff from the host whose build fails beside its target's"
+        [None, None, digest, None, incompatible, None],
+        "the transfer's own comparison still refuses the handoff from host 3, on a build the release does not list and on one that fails beside its target's"
     );
+}
+
+fn finished_release() -> (World, Gate) {
+    let mut only = release(1, NEW);
+    only.colors = vec![A];
+    let mut world = World::new();
+    let mut gate = gate();
+    run_to_done(&mut gate, &mut world, start(A, only));
+    world.later(20);
+    (world, gate)
+}
+
+fn ends(world: &World, at: u32) -> [(&'static str, Host); 2] {
+    let record = world.records[&shard(at)];
+    let standby = record.standby.expect("the shard names a standby");
+    [("the owner", record.owner), ("the standby", standby)]
+}
+
+#[test]
+fn a_handoff_under_a_release_is_refused_stale_at_its_admission_while_either_end_reports_no_build() {
+    let (world, gate) = finished_release();
+    for (at, id) in [(3, 0x31), (4, 0x41)] {
+        for (end, host) in ends(&world, at) {
+            for (what, build, refusal) in [
+                ("a listed build", Some(OLD), None),
+                ("no build", None, Some(Reason::Stale)),
+            ] {
+                let (mut world, mut gate) = (world.clone(), gate.clone());
+                world.hosts.get_mut(&host).unwrap().digest = build;
+                let command = handoff(&world, at, id);
+                let outcome = tick(&mut gate, &mut world, vec![command]);
+                let case = format!("shard {at}, {end} reports {what}");
+                match refusal {
+                    Some(reason) => {
+                        assert_eq!(outcome.decisions, [Decision::Refused(reason)], "{case}");
+                    }
+                    None => assert!(
+                        matches!(outcome.decisions[..], [Decision::Admitted(_)]),
+                        "{case}: {:?}",
+                        outcome.decisions
+                    ),
+                }
+                assert_eq!((outcome.state, gate.halt()), (State::Done, None), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_handoff_with_no_release_installed_is_admitted_while_either_end_reports_no_build() {
+    let world = World::new();
+    for (at, id) in [(3, 0x31), (4, 0x41)] {
+        for (end, host) in ends(&world, at) {
+            let (mut world, mut gate) = (world.clone(), gate());
+            world.hosts.get_mut(&host).unwrap().digest = None;
+            let command = handoff(&world, at, id);
+            let outcome = tick(&mut gate, &mut world, vec![command]);
+            assert!(
+                matches!(outcome.decisions[..], [Decision::Admitted(_)]),
+                "shard {at}, {end} reports no build: {:?}",
+                outcome.decisions
+            );
+        }
+    }
+}
+
+#[test]
+fn a_handoff_admitted_under_a_release_is_not_delivered_while_either_end_reports_no_build() {
+    let (world, gate) = finished_release();
+    for (at, id) in [(3, 0x31), (4, 0x41)] {
+        for (end, host) in ends(&world, at) {
+            let (mut world, mut gate) = (world.clone(), gate.clone());
+            let command = handoff(&world, at, id);
+            let observation = world.observation();
+            let outcome = gate.tick(&observation, vec![command]);
+            let case = format!("shard {at}, {end}");
+            let [Decision::Admitted(action)] = outcome.decisions[..] else {
+                panic!("premise: {case}: {:?}", outcome.decisions);
+            };
+            world.later(1);
+            assert_eq!(
+                gate.deliverable(action.id, &world.observation()),
+                Ok(()),
+                "premise: {case}"
+            );
+            let reported = world.hosts[&host].digest;
+            world.hosts.get_mut(&host).unwrap().digest = None;
+            assert_eq!(
+                gate.deliverable(action.id, &world.observation()),
+                Err(Reason::Stale),
+                "{case} reports no build"
+            );
+            world.hosts.get_mut(&host).unwrap().digest = reported;
+            assert_eq!(
+                gate.deliverable(action.id, &world.observation()),
+                Ok(()),
+                "{case} reports its build again"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_resumed_handoff_under_a_release_is_not_retried_while_either_end_reports_no_build() {
+    let (world, gate) = finished_release();
+    for (at, id) in [(3, 0x31), (4, 0x41)] {
+        for (end, host) in ends(&world, at) {
+            let (mut world, mut gate) = (world.clone(), gate.clone());
+            let command = handoff(&world, at, id);
+            let first = tick(&mut gate, &mut world, vec![command]);
+            let case = format!("shard {at}, {end}");
+            assert_eq!(first.admitted.len(), 1, "premise: {case}: {first:?}");
+            world.later(1);
+            world.entry(at).exit = exit(first.admitted[0].id, resumed());
+            let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(resumed_in_place.reason, Some(Reason::Resumed), "{case}");
+            let reported = world.hosts[&host].digest;
+            world.hosts.get_mut(&host).unwrap().digest = None;
+            world.later(100);
+            let held = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                (held.admitted.len(), held.reason),
+                (0, Some(Reason::Stale)),
+                "{case} reports no build"
+            );
+            world.hosts.get_mut(&host).unwrap().digest = reported;
+            world.later(1);
+            let retried = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                admitted_pairs(&retried),
+                admitted_pairs(&first),
+                "{case} reports its build again"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_handoff_s_own_comparison_refuses_digest_while_either_end_reports_a_build_the_release_does_not_list_once()
+ {
+    const UNLISTED: [u8; 32] = [0x7C; 32];
+    const TWICE: [u8; 32] = [0x7D; 32];
+    let current = FormatSet::current();
+    let (landed, _) = super::gate::dated_builds(current);
+    let mut only = release(1, NEW);
+    only.colors = vec![A];
+    only.formats.extend([(TWICE, current), (TWICE, landed)]);
+    let mut world = World::new();
+    let mut gate = gate();
+    run_to_done(&mut gate, &mut world, start(A, only));
+    world.later(20);
+    for (at, id) in [(3, 0x31), (4, 0x41)] {
+        for (end, host) in ends(&world, at) {
+            for (what, build) in [("unlisted", UNLISTED), ("listed twice", TWICE)] {
+                let (mut world, mut gate) = (world.clone(), gate.clone());
+                world.hosts.get_mut(&host).unwrap().digest = Some(build);
+                let command = handoff(&world, at, id);
+                let outcome = with_plant(Plant::FinishedBuildsUnread, || {
+                    tick(&mut gate, &mut world, vec![command])
+                });
+                assert_eq!(
+                    outcome.decisions,
+                    [Decision::Refused(Reason::Digest)],
+                    "shard {at}, {end} reports a build the release has {what}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

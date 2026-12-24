@@ -4237,11 +4237,10 @@ impl Gate {
         };
         if let (Some((_, to)), Some(started)) = (target_side.as_ref(), self.wave.as_ref()) {
             let set = |report: &HostReport| {
-                (report.host.build.digest).and_then(|digest| started.release.formats(&digest))
+                let digest = report.host.build.digest.ok_or(Reason::Stale)?;
+                (started.release.formats(&digest)).ok_or(Reason::Digest)
             };
-            if let (Some(from), Some(to)) = (set(report), set(to))
-                && compatible(from, to).is_err()
-            {
+            if compatible(set(report)?, set(to)?).is_err() {
                 return Err(Reason::Incompatible);
             }
         }
