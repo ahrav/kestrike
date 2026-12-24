@@ -396,7 +396,7 @@ fn the_foreign_pre_read_plant_acts_on_a_returning_restart_that_acquires_a_tenure
             let mut store = fleet.faults.store.borrow_mut();
             store.arm_write(member as u32, timeout);
         }
-        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+        let grounds = [Grounds::shared(fleet.share_on(member))];
         let pools = [Pools::new(&grounds[0])];
         let mut slots = Slots {
             grounds: &grounds,
@@ -467,7 +467,7 @@ fn a_returning_hosts_failed_role_read_under_another_owners_record_leaves_the_cel
             let mut store = fleet.faults.store.borrow_mut();
             store.outage(Some(member as u32), 0, u64::MAX);
         }
-        let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+        let grounds = [Grounds::shared(fleet.share(at))];
         let pools = [Pools::new(&grounds[0])];
         let mut slots = Slots {
             grounds: &grounds,
@@ -912,7 +912,7 @@ fn an_outage_reads_an_ended_tenure_of_another_zone_as_changed() {
     let mut draws = draws::Draws::record(config.root);
     let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
     let owner = fleet.cells[6].placement.owner;
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
+    let grounds = Grounds::shared(fleet.share_on(owner));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     let _inline = Inline::set();
@@ -944,7 +944,7 @@ fn a_first_admission_is_stamped_with_the_page_counts_at_its_submission() {
     let mut draws = draws::Draws::record(config.root);
     let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
     let owner = fleet.cells[6].placement.owner;
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
+    let grounds = Grounds::shared(fleet.share_on(owner));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     let _inline = Inline::set();
