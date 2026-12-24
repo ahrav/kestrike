@@ -54,7 +54,9 @@ other frozen path:
   `tools/chaos_validate_contract.rs`, and one doc line of a case's constant in
   `chaos_judges/core/run_record_tests.rs`, which lies outside the build digest.
 - `chaos/project.yaml`: two items of `trusted_base` say what holds of the ruling on the
-  invariant `ks-no-fill-admitted-after-close` and of the witness minimums.
+  invariant `ks-no-fill-admitted-after-close` and of the witness minimums, where
+  `ks-escape-2075` counts 500 passes of each of its two histories since the worker's
+  listing declares a pass for both.
 
 Outside the frozen paths the change edits three texts of `chaos/ledger.json`, which the
 receipts bind by each row's digest:
@@ -67,7 +69,11 @@ receipts bind by each row's digest:
   reads each cgroup for `left_a_process`: the worker groups the run's sweep made when
   `campaign sweep` returned, the groups directly under the root beside `controller` and
   `sweep` when `campaign confirm` returned, and every other cgroup at the run's end,
-  where it read "read at the run's end after every command exited" for all of them;
+  where it read "read at the run's end after every command exited" for all of them; and
+  it says that `archive_verified` holds where `campaign sweep` returned by itself with
+  exit 0 or 1 and the SHA-256 of the archive's `build` file, read again by the harness
+  behind that return, equals the one it read ahead of its first command, where it read
+  that the value restates the sweep's closing verification, read as the sweep's return;
 - `oracle` of the invariant row `ks-no-fill-admitted-after-close` gains one sentence: a
   break of the row under a scripted history fails every run of that history, so the
   sweep lists the history under `no_pass` and the run reads invalid and never broken,
@@ -153,10 +159,11 @@ stay in the tree until the commit of step 5.
    every receipt written under the changed build stale in turn, and restore the retired
    pairs from the commit before their removal.
 2. **The Rust and launcher change lands as in option 1, and the first three ledger
-   texts wait.** The rows keep a credit to the delegate that the stop note contradicts, a
-   sentence on the cgroup count that the harness does not bear out, and an oracle that
-   leaves out how a break under a scripted history reads; no verdict depends on any of
-   the three. The fifteen runs are made again all the same. Undo: as option 1.
+   texts wait.** The rows keep a credit to the delegate that the stop note contradicts,
+   two sentences on the cgroup count and on `archive_verified` that the harness does not
+   bear out, and an oracle that leaves out how a break under a scripted history reads;
+   no verdict depends on any of the three. The fifteen runs are made again all the same.
+   Undo: as option 1.
 3. **The change waits, and nothing goes stale.** A pooled fixture writer keeps a stop
    that leaves a job's group running where the first `waitid` on the stop's process
    descriptor is refused, a cut that holds a start's child by an id another job can
