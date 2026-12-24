@@ -117,7 +117,15 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   the file `--prior` names, or else with the file at the configuration's
   `directory` path. The configuration file must parse whole, and `check`
   takes its `zone` and its `directory` from it alone: it reads no status key
-  file and checks no other value. It takes no lock, opens no state directory, writes no
+  file and checks no other value. It reads the `format` of each of its three
+  files ahead of that file's shape, the configuration's first, then the
+  candidate's, then the compared file's: a file of another format reads
+  `configuration file: format N, expected 1` behind the configuration's
+  path, and `format N, expected 2` for a directory file, behind
+  `failed a check of the directory file: ` for the candidate and at the end
+  of the `uncompared` line for the compared file. A file with no `format`
+  reads a parse error that names the missing field in the same places. It
+  takes no lock, opens no state directory, writes no
   file and sends no request, so it runs beside a running service. Run it
   as the service's user, as `verdict` is run: the loader takes a directory
   file only from a process of the user that owns it. Behind a whole
@@ -166,6 +174,17 @@ message names. Every input file must be a regular file that belongs to root
 or to the service's user and that neither its group nor others may write.
 The checks read the opened file; protect the directories above it so that
 only root or the service's user can replace an entry.
+
+Capture the standard error of a `check`, `init`, `run` or `verdict` started
+by hand in a fresh file that only the operator can read, and record and send
+a refusal line as
+[step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+does for a `verdict` run: a refused configuration by its exit status and its
+opening words alone. The `configuration file: ...` line prints the parser's
+message for the file that `--config` names, and that message can quote a
+value, as `invalid type: string "...", expected u64`, so a path that names
+the wrong file makes the line quote that file's text. A line on the
+directory file or on the status key file quotes none of its file's text.
 
 ### Tick timing
 
@@ -617,11 +636,23 @@ as the kernel resolves it, a component at a time and through each link's
 target, and compare every directory in which the walk looks a name up with
 the locked directory, by device and inode number. They hold the same walk
 as the load made it while it held the file open, and refuse where either
-walk passes the state directory: a file in it, a link in it to a file
-outside, a path that goes through a link that stands in it, and a link
-that named a file there at the load. A file moved there later is not seen:
-a reread directory file is read as any other. `verdict` and `check` open
-no state directory and make no such comparison.
+walk passes the state directory: a file in it, a file in a directory below
+it, as `<state>/sub/directory.json`, whose walk looks the name `sub` up in
+it, a link in it to a file outside, a path that goes through a link that
+stands in it, and a link that named a file there at the load. They compare
+the load's walks first: where the load's walk of an input passed the state
+directory, the line is the one above, also where a walk behind the lock
+fails. `init` and `run` also refuse an input whose path passes a symbolic
+link that stands on procfs, as `/proc/self`, `/proc/<pid>/cwd` and
+`/proc/<pid>/fd/<n>` are, since such a link can name an object and no path.
+The line is the load's line for that input, as
+`/etc/kestrike-reconciler/config.json: directory file: the path passes a symbolic link of procfs, which can name an object and no path`.
+A file that is moved into the state directory behind the comparison is not
+seen, and each tick rereads the directory file at its configured path with
+no such comparison. `verdict` and `check` walk no path: they open each file
+through the kernel's own resolution of its path, follow a symbolic link of
+procfs as the kernel does, open no state directory and make no such
+comparison.
 
 Keep the directory on a read-write xfs mount or a journaled ext4 mount
 (`data=ordered` or `data=journal`, barriers on), whose syncs make a renamed
@@ -1238,7 +1269,8 @@ withdrawn store client to diagnose. A restart follows the run's end by 75 s
 (`RestartSec=75`), above the 60 s window of `status-absent`
 ([Status output](#status-output)). Ahead of the first restart of the unit
 on a new executable, run that executable's `verdict` over the installed
-configuration as the service's user: exit 2 is the loader's refusal, as
+configuration as the service's user, its standard error captured as
+[Commands](#commands) states: exit 2 is the loader's refusal, as
 of a `tick_us` below one millisecond (`TickFloor`), which would stop the
 unit at that restart, so correct the value first; `verdict` makes one
 provider read, and it compares no input with the state directory. A stop waits for the tick in progress,
