@@ -281,6 +281,9 @@ pub(crate) fn handled_set() -> libc::sigset_t {
     }
 }
 
+/// `RECORDING` holds, for each of [`SIGNALS`] in order, whether its recording action is registered.
+static RECORDING: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+
 /// `install_handlers` makes each of [`SIGNALS`] that is not ignored record into [`INTERRUPT`], then
 /// unblocks the three in the calling thread, so a run started with one of them blocked still receives it
 /// and the threads and children started from that thread start with none of the three blocked. A signal
@@ -293,14 +296,18 @@ pub(crate) fn handled_set() -> libc::sigset_t {
 /// another thread. After blocking [`SIGNALS`], the calling thread attempts to unblock them whether
 /// registration succeeds or fails.
 ///
+/// A signal keeps one recording action across repeated calls, so [`Interrupt::deliveries`] counts
+/// each delivery once.
+///
 /// # Errors
 ///
 /// Reading a disposition, installing a handler or changing the signal mask fails.
 pub fn install_handlers() -> io::Result<()> {
     let handled = handled_set();
     mask(libc::SIG_BLOCK, &handled)?;
-    let installed = SIGNALS.into_iter().try_for_each(|signal| {
-        if ignored(signal)? {
+    let mut signals = SIGNALS.into_iter().zip(&RECORDING);
+    let installed = signals.try_for_each(|(signal, recording)| {
+        if ignored(signal)? || recording.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
         // SAFETY: the action only calls `Interrupt::record`, a compare-exchange and a bounded-increment
@@ -308,6 +315,7 @@ pub fn install_handlers() -> io::Result<()> {
         // async-signal-safe.
         unsafe { signal_hook::low_level::register(signal, move || INTERRUPT.record(signal)) }
             .map(drop)
+            .inspect_err(|_| recording.store(false, Ordering::SeqCst))
     });
     let unblocked = mask(libc::SIG_UNBLOCK, &handled);
     installed.and(unblocked)
