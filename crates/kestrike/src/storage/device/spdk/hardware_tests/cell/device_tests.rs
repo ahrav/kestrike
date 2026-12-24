@@ -1300,7 +1300,7 @@ fn written_on_each_side_of_a_split_descriptor_table() -> bool {
     };
     let unshared = || {
         let mut quiet = super::binding::spawn_quiet();
-        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
+        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table. The roots of `scratch` and `other` cross the split: the thread reads through its table's copy of `scratch.root`, and the leader, which owns both roots, closes them in its own table. `local` and each state descriptor the thread opens are used and closed in the thread's table.
         let alone = unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } == 0;
         alone.then(|| {
             let in_leader = |slot: &std::ffi::OsStr| found(&Path::new("/proc/self/fd").join(slot));
@@ -1735,7 +1735,7 @@ fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     let unshared = move || {
         let mut quiet = super::binding::spawn_quiet();
         let scratch = BuildScratch::new();
-        // SAFETY: `unshare(CLONE_FILES)` takes its flag by value. On success, `scratch.root` retains its descriptor in the calling thread's private table.
+        // SAFETY: On success, the calling thread uses and drops `scratch.root` in its private descriptor table. In the leader's table, `dup3` replaces the entry at the same number, and the leader closes the replacement.
         if unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } != 0 {
             return None;
         }
