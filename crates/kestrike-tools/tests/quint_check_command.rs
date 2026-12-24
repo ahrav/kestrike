@@ -36,8 +36,8 @@
 //!   the words of the script's `RuntimeError`, or the line [`line`] holds for the row.
 //!
 //! [`held`] skips a row when a model it names differs in the checkout from the blob the head records,
-//! since the frozen script read the recorded model. [`held`] refuses a list of rows that is empty or
-//! contains only rows that it skips.
+//! since the frozen script read the recorded model. [`held`] requires at least one replayed row and
+//! requires every skipped row to appear in [`SKIPPED`].
 
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};

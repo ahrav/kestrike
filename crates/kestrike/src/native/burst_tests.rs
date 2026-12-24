@@ -2635,7 +2635,7 @@ impl StallClock {
         drop(guard);
     }
 
-    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets `crossed` to `true` and `reading`
+    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets the hold and sets `reading`
     /// to `Some(reading)` under the watchdog's lock. A reader holding that lock observes the two changes
     /// together.
     pub(super) fn cross(&self, deadline: Duration, reading: Duration) {

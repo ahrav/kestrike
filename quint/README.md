@@ -5438,12 +5438,13 @@ expiry, the expiry flag to equal that answer ahead of the disarm, and the
 same states, so a deadline that `due` latches ends as the model's `disarm`
 ends it.
 
-The replay reads no production stamp: it checks `armed` through the
-timeouts and the expiry the stamp leads to. A wake of an ended worker is
+After every step the replay reads the production stamp through a test-only
+accessor and compares it with the model's `armed`, and under the second
+driver it requires `due` to leave that stamp as it found it. A wake of an ended worker is
 checked by the wait count staying the model's. After every step the replay
 also compares the scripted timer's reading with the model's clock. Two
 controls fail in those comparisons: a driver that drops the disarm fails at
-the next wake, a driver that drops the silent advance fails at that step,
+that step, where the stamp stays set, a driver that drops the silent advance fails at that step,
 and a trace with a changed outcome or wait fails at the
 changed state. The replay covers these traces over a scripted clock; it is
 evidence for them and for no other schedule, and it runs no real-time wait.

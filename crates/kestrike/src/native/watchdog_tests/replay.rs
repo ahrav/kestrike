@@ -11,10 +11,10 @@
 //! count, the count of waits the worker entered and the timeout of its last
 //! wait to equal the model's state.
 //!
-//! The model's `armed` stamp and its history fields have no production
-//! reading; the replay checks the stamp through the timeouts and the expiry
-//! it leads to. A worker that ended is known by its one containment, and a
-//! wake of it is checked by the wait count staying the model's.
+//! The replay compares the production stamp with the model's `armed` after
+//! every step. A single containment entry marks worker termination. On a
+//! later `wake`, the replay checks that the wait count still matches the
+//! model's.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{BOUND, Observer, Script};
-use crate::native::watchdog::Rearmable;
+use crate::native::watchdog::{self, Rearmable};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/watchdog.qnt");
 const STATE: &str = "watchdogCase::watchdog::st";
@@ -232,7 +232,11 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             "disarm" if driver == Driver::DisarmDropped => res,
             "disarm" => {
                 if driver == Driver::DueFirst {
+                    let stamp = watchdog::armed(&watchdog.shared());
                     let due = watchdog.due();
+                    if watchdog::armed(&watchdog.shared()) != stamp {
+                        return Err(format!("disarm at {i}: due changed the stamp {stamp:?}"));
+                    }
                     if due != (res == "Expired") {
                         return Err(format!("disarm at {i}: due answered {due}, recorded {res}"));
                     }
@@ -282,6 +286,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         let reading = *script.now.lock().unwrap();
         if reading != now {
             return Err(format!("timer at {i}: {reading:?}"));
+        }
+        let stamp = watchdog::armed(&watchdog.shared());
+        if stamp != u32::try_from(n(model, "armed")).ok().map(|at| TICK * at) {
+            return Err(format!("stamp at {i}: {stamp:?}"));
         }
         if watchdog.expired() != model["expired"].as_bool().ok_or("expiry flag")? {
             return Err(format!("expired at {i}: {}", watchdog.expired()));
@@ -387,18 +395,29 @@ fn the_trace_of_a_disarm_at_the_deadline_expires_by_the_disarm_s_own_reading() {
     for driver in [Driver::Faithful, Driver::DueFirst] {
         replay(json, driver).unwrap();
     }
+    let mut running: Value = serde_json::from_str(json).unwrap();
+    running["states"][3][STATE]["ev"]["res"] = "Running".into();
+    let running = running.to_string();
+    assert_eq!(
+        replay(&running, Driver::Faithful).unwrap_err(),
+        "disarm at 3: Expired, recorded Running"
+    );
+    assert_eq!(
+        replay(&running, Driver::DueFirst).unwrap_err(),
+        "disarm at 3: due answered true, recorded Running"
+    );
 }
 
 /// Each wrong driver drops one production call a model step stands for. A
-/// dropped disarm leaves the deadline running, so the worker contains at the
-/// next wake, where the model idles. A dropped silent advance leaves the
-/// scripted timer behind the model's clock at that step.
+/// dropped disarm leaves the stamp that the model's disarm clears. A dropped
+/// silent advance leaves the scripted timer behind the model's clock at that
+/// step.
 #[test]
 fn negative_control_a_driver_that_drops_a_call_fails_the_replay() {
-    // disarm_then_rearm: rearm, disarm, wake(3), ...
+    // `Driver::DisarmDropped` leaves the 0ns rearm stamp in place when disarm should clear it at step 2.
     assert_eq!(
         replay(fixture("disarm_then_rearm"), Driver::DisarmDropped).unwrap_err(),
-        "wake at 3: Contained, recorded Idle"
+        "stamp at 2: Some(0ns)"
     );
     // three_episodes: rearm, wake(1), disarm, pass(3), ...
     assert_eq!(

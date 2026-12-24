@@ -726,41 +726,47 @@ fn a_disarm_reads_a_deadline_reached_since_the_last_due_check_and_contains_once(
 
 /// `Rearmable::disarm` returns `true` for a latched expiry only after `Supervisor::contain` returns.
 #[test]
-fn a_disarm_that_latches_the_expiry_returns_behind_the_containment_s_return() {
-    let (open, gate) = mpsc::channel();
-    let script = Arc::new(Script::default());
-    let observer = Observer::new(Some(gate));
-    let mut watchdog = Rearmable::idle_with(DEADLINE, observer.clone(), script.clone()).unwrap();
-    observer.watched.set(watchdog.shared());
-    script.until_waiting(1);
-    assert!(watchdog.rearm());
-    assert_eq!(script.until_waiting(2)[1], DEADLINE);
-    script.cross(&watchdog.shared(), DEADLINE);
-    let (done, returned) = mpsc::channel();
-    let contained = observer.clone();
-    let owner = thread::spawn(move || {
-        let expired = watchdog.disarm();
-        done.send(contained.returned.load(Ordering::Acquire))
-            .unwrap();
-        (expired, watchdog)
-    });
-    observer.until_entered();
-    assert_eq!(
-        returned.recv_timeout(SETTLE),
-        Err(RecvTimeoutError::Timeout),
-        "the disarm stays in its join while the containment runs"
-    );
-    assert!(!observer.returned.load(Ordering::Acquire));
-    open.send(()).unwrap();
-    assert_eq!(
-        returned.recv_timeout(BOUND),
-        Ok(true),
-        "the containment had returned when the disarm returned"
-    );
-    let (expired, watchdog) = owner.join().unwrap();
-    assert!(expired, "the disarm reports the expiry it latched");
-    drop(watchdog);
-    assert_eq!(observer.entries(), 1);
+fn a_disarm_of_a_latched_expiry_returns_behind_the_containment_s_return() {
+    for by_due in [false, true] {
+        let (open, gate) = mpsc::channel();
+        let script = Arc::new(Script::default());
+        let observer = Observer::new(Some(gate));
+        let mut watchdog =
+            Rearmable::idle_with(DEADLINE, observer.clone(), script.clone()).unwrap();
+        observer.watched.set(watchdog.shared());
+        script.until_waiting(1);
+        assert!(watchdog.rearm());
+        assert_eq!(script.until_waiting(2)[1], DEADLINE);
+        script.cross(&watchdog.shared(), DEADLINE);
+        if by_due {
+            assert!(watchdog.due(), "the check latches the expiry");
+        }
+        let (done, returned) = mpsc::channel();
+        let contained = observer.clone();
+        let owner = thread::spawn(move || {
+            let expired = watchdog.disarm();
+            done.send(contained.returned.load(Ordering::Acquire))
+                .unwrap();
+            (expired, watchdog)
+        });
+        observer.until_entered();
+        assert_eq!(
+            returned.recv_timeout(SETTLE),
+            Err(RecvTimeoutError::Timeout),
+            "due {by_due}: the disarm stays in its join while the containment runs"
+        );
+        assert!(!observer.returned.load(Ordering::Acquire));
+        open.send(()).unwrap();
+        assert_eq!(
+            returned.recv_timeout(BOUND),
+            Ok(true),
+            "due {by_due}: the containment had returned when the disarm returned"
+        );
+        let (expired, watchdog) = owner.join().unwrap();
+        assert!(expired, "due {by_due}: the disarm reports the expiry");
+        drop(watchdog);
+        assert_eq!(observer.entries(), 1, "due {by_due}");
+    }
 }
 
 /// The production timer: a short deadline expires and contains within the

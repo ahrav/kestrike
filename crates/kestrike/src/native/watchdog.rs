@@ -328,6 +328,15 @@ pub(crate) fn running(shared: &Shared) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn armed(shared: &Shared) -> Option<Duration> {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .armed
+}
+
+#[cfg(test)]
 pub(crate) fn begun(shared: &Shared) -> bool {
     let state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
     state.armed.is_some()
