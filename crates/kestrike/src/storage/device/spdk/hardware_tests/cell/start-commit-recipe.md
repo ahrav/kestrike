@@ -87,7 +87,8 @@ head's write room changes, three items of the owner's cases (`cell/owner_tests.r
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
 nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the case of
 `cell/inputs_tests.rs` that holds `verification/measurement/targets/workload-ebs-full.json` to the input check,
-with the tape it makes: the start tree receives no file of that directory, so it builds no case that reads one.
+with the tape it makes: the case includes the file as it compiles, and the start tree receives no file of that
+directory.
 The first item of the binding cases is the five block-device methods of the case
 kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the
 start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of `Kernel`

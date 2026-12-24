@@ -1866,13 +1866,13 @@ super::binding::head_form! {
         for at in 0..open {
             let offset = u128::from(at) * 1_000_000 / u128::from(rate);
             let loaded = at * 7919 % load;
-            let (word, key, version) = match at % 100 {
-                turn if turn % 20 == 0 => {
+            let (word, key, version) = match (at % 18, at % 100) {
+                (0, _) => {
                     misses += 1;
                     ("get", load + misses - 1, 1)
                 }
-                1 => ("invalidate", loaded, 1),
-                2 => ("replace", loaded, at + 2),
+                (_, 1) => ("invalidate", loaded, 1),
+                (_, 2) => ("replace", loaded, at + 2),
                 _ => ("get", loaded, 1),
             };
             writeln!(text, "[{offset},\"{word}\",{key},{},{version}]", key % 4).unwrap();
@@ -1911,7 +1911,7 @@ super::binding::head_form! {
         assert_eq!(rows, [978_469, 360_000, 978_469]);
         let tape = Tape::read(full_tape(rows, plan.rate).as_bytes(), rows).unwrap();
         let sized = workload.sized(&plan, &tape).unwrap();
-        assert_eq!(sized.shape.keys, 978_469 + 18_000);
+        assert_eq!(sized.shape.keys, 978_469 + 20_000);
         assert_eq!(held(&sized.shape, composition.attach_budget, Arena::Cell), Ok(()));
     }
 }

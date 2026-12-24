@@ -155,7 +155,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
-   "sha256": "fd15ec63b1d10ec9b29d3503b800ff5454e2ce012eb2172d031e8db5204ba421"
+   "sha256": "3976ccf4df6374b6695a5b5f5a3ad171b6096344b5fd07048b3f7b40b1882343"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/state.rs",
@@ -195,7 +195,7 @@
   },
   {
    "path": "verification/measurement/targets/value-rules-ebs-full.md",
-   "sha256": "d5f6fd6dde87fc7f49f1da6c65d80fdad791e3d0d583f00822e496d25da0fc04"
+   "sha256": "1b5ea5c88fac4401b546045da661a366ba931471b990952c5015c8ca94965a50"
   },
   {
    "path": "crates/kestrike/src/bin/kestrike-measure.rs",
