@@ -293,6 +293,68 @@ fn a_serving_soak_whose_report_shows_another_host_s_registration_fails_withdrawn
     );
 }
 
+#[test]
+fn a_report_that_withdraws_the_authority_behind_the_read_back_fails_the_close_withdrawn() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::failover::evidence::{NotSole, Registrant};
+    use crate::failover::serving::{Cause, ReportTrigger};
+    use crate::storage::gate_fixture::{Ticking, arena_with, attach_reserving, foreign};
+    let (storage, _) = fixture();
+    let arena = arena_with(16, 8);
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    volume.set_serving_clock(Box::new(Ticking::default()));
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control.clone());
+    for _ in 0..512 {
+        let _ = soak.step();
+        if soak.witnesses().served {
+            break;
+        }
+    }
+    assert!(soak.witnesses().served, "premise: the soak serves");
+    for _ in 0..64 {
+        let _ = soak.step();
+    }
+    assert_eq!(soak.failure(), None, "premise: no failure while it serves");
+    let flushes = Rc::new(Cell::new(0_u32));
+    let (seen, others) = (Rc::clone(&flushes), Rc::clone(&registry));
+    crate::soak::AT_FLUSH.set(Some(Box::new(move || {
+        if seen.get() == 0 {
+            others.borrow_mut().entries.push(Registrant {
+                cntlid: 11,
+                holder: false,
+                pair: foreign(),
+            });
+        }
+        seen.set(seen.get() + 1);
+        seen.get() <= 2_000
+    })));
+    let ended = soak.close();
+    crate::soak::AT_FLUSH.take();
+    assert!(
+        flushes.get() > 2_000,
+        "premise: the other host registered behind the read-back, at the first flush of the close's cut, \
+         and the cut then polled 2,000 times: {}",
+        flushes.get()
+    );
+    let trigger = ReportTrigger::new(NotSole::ForeignRegistrant).unwrap();
+    assert_eq!(
+        ended.failure,
+        Some(SoakFailure::Withdrawn {
+            cause: Cause::Report(trigger),
+        }),
+        "{}",
+        lines(&ended.receipt).last().unwrap()
+    );
+}
+
 fn held(storage: &Storage<TestPlatform>) -> Vec<u8> {
     let mut reader = storage.register().unwrap();
     let mut found = |n: u8| {

@@ -1641,6 +1641,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 AbortSite::FinalTake,
             );
         }
+        if self.witnesses.served
+            && let Some(cause) = self.volume.authority_withdrawal()
+        {
+            self.fail(SoakFailure::Withdrawn { cause });
+        }
         let begun = Instant::now();
         let quiesced = loop {
             let progress = self.volume.close();
