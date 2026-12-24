@@ -1235,6 +1235,107 @@ fn a_publish_whose_store_write_is_refused_shows_the_lane_s_hook_no_committed_poi
 }
 
 #[test]
+fn a_publish_left_unanswered_is_settled_ahead_of_the_next_pass_which_starts_from_the_checkpoint_the_store_names()
+ {
+    // Each row: the Publish whose store write commits and is answered as unknown, counted by its point ahead of
+    // the write, and whether the ask for the next pass stands across that Publish's settlement or follows it. The
+    // first Publish of a tenure is settled by the Confirm of the open that runs again, and a later one by the
+    // settling Confirm of the opened tenure.
+    for (unanswered, standing) in [(2, false), (2, true), (1, false)] {
+        let row = format!("Publish {unanswered}, standing {standing}");
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let instant = Instant::PublishSubmitted;
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let showing = Arc::clone(&shown);
+        // The wrap notes each point the lane thread shows. Behind the chosen point ahead of a store write, once
+        // the instant's hold there ended, the next write of the lane thread, which is that Publish's, commits
+        // and is answered as unknown.
+        let wrap: Wrap = Box::new(move |mut hook| {
+            Box::new(move |point| {
+                let submitted = {
+                    let mut shown = showing.lock().unwrap();
+                    shown.push(point);
+                    let submitted = |shown: &&Point| **shown == Point::Submitted;
+                    shown.iter().filter(submitted).count()
+                };
+                hook(point);
+                if (point, submitted) == (Point::Submitted, unanswered) {
+                    crate::soak::FAULT.set(Some(crate::soak::Fault::WriteUnanswered));
+                }
+            })
+        });
+        let scene = Scene {
+            lane: Some(wrap),
+            ..Scene::of(instant)
+        };
+        let ran = armed(&setup, &mut rig, &mut doubled, scene, |_, seen| {
+            let first = held(seen.dir, instant)?;
+            if unanswered == 1 {
+                return Ok((first, None, None));
+            }
+            answered(seen.dir, Want::Release)?;
+            let settled = match standing {
+                true => None,
+                false => Some(settled(seen.dir)?),
+            };
+            ask_for(seen.dir, &based(seen.dir), 1, Want::Pass)?;
+            let next = |record: &Record| pass(record).before != pass(&first).before;
+            let second = recorded(
+                seen.dir,
+                |record| held_at(record, instant) && next(record),
+                "of the second hold",
+            )?;
+            Ok((first, settled, Some(second)))
+        });
+        let opened = ran.opened.expect("the tenure's first Publish");
+        let (first, settled, second) = ran.done;
+        let stored = named(&setup).expect("the checkpoint the store names");
+        let committed = |point: &Point| match point {
+            Point::Submitted => None,
+            Point::Committed(named) => Some(named.map(Checkpoint::from)),
+        };
+        let points: Vec<_> = shown.lock().unwrap().iter().map(committed).collect();
+        assert_eq!(
+            (pass(&first).before, pass(&first).committed),
+            (Some(opened), None),
+            "{row}: the first pass let go starts from the tenure's first Publish: {first:?}"
+        );
+        let Some(second) = second else {
+            // The tenure's first Publish showed its hook no committed point, and the open's Confirm found it: the
+            // duties count it, so the first ask is owed a pass, which holds ahead of its own store write.
+            assert_eq!(points, [None, None], "{row}");
+            assert_eq!(stored, opened, "{row}: the store names the first Publish");
+            continue;
+        };
+        assert_eq!(
+            points,
+            [None, Some(Some(opened)), None, None],
+            "{row}: the unanswered Publish shows the lane's hook no committed point"
+        );
+        assert_eq!(
+            (stored.session, stored.capture),
+            (opened.session, opened.capture + 1),
+            "{row}: the unanswered Publish committed"
+        );
+        if let Some(settled) = settled {
+            assert_eq!(
+                (pass(&settled).before, pass(&settled).committed),
+                (Some(opened), Some(stored)),
+                "{row}: the Confirm's rise is the commit of the pass whose Publish it found: {settled:?}"
+            );
+        }
+        assert_eq!(
+            (pass(&second).before, pass(&second).committed),
+            (Some(stored), None),
+            "{row}: the next pass starts from the checkpoint the store names and has committed none: {second:?}"
+        );
+    }
+}
+
+#[test]
 fn a_hold_s_record_whose_publication_fails_is_told_once_and_tried_no_further_while_the_owner_serves()
  {
     // The child writes the cell's lines to its own descriptors, so its standard error holds what was written.
@@ -1404,10 +1505,18 @@ impl Drop for Unhooked {
     }
 }
 
-/// Shows the calling thread's pass hook `stage` beside a count of committed Publishes, as the duties' capture
-/// does at the head of a turn.
+/// Shows the calling thread's pass hook `stage` beside a count of committed Publishes, with no Publish unsettled,
+/// as the duties' capture does at the head of a turn.
 fn shown(stage: Stage, published: u64) -> bool {
-    hold::PASS.with_borrow_mut(|hook| hook.as_mut().expect("the pass's hook")(stage, published))
+    seamed(stage, published, false)
+}
+
+/// Shows the calling thread's pass hook `stage` beside a count of committed Publishes and whether a Publish stands
+/// unsettled.
+fn seamed(stage: Stage, published: u64, unsettled: bool) -> bool {
+    hold::PASS.with_borrow_mut(|hook| {
+        hook.as_mut().expect("the pass's hook")(stage, published, unsettled)
+    })
 }
 
 fn checkpoint(capture: u32) -> NamedCheckpoint {
@@ -1579,6 +1688,74 @@ fn a_pass_let_go_that_never_stands_at_its_stage_leaves_no_mark_and_spends_its_as
         "the next ask is owed a pass"
     );
     assert!(!shown(Stage::Idle, 2));
+}
+
+#[test]
+fn an_ask_for_a_pass_stands_while_a_publish_is_unsettled_and_its_pass_starts_from_the_checkpoint_the_confirm_settled()
+ {
+    let [first, second] = [1, 2].map(|capture| Checkpoint::from(checkpoint(capture)));
+    // Each row: the checkpoint the owner's view names when the ask is looked at while the Publish stands
+    // unsettled, the first ahead of the view's move and the second between the view and the Confirm, and
+    // whether the Confirm finds the Publish committed.
+    for (viewed, committed) in [(first, true), (second, true), (first, false)] {
+        let row = format!("view {}, committed {committed}", viewed.capture);
+        let _unhooked = Unhooked;
+        let mut pass = Pass::of(Some(Instant::WalkDone)).unwrap();
+        pass.install();
+        // Behind the tenure's first Publish a pass is let go, held at its stage and released. Its Publish's store
+        // write returns an error: no point of the lane shows a commit, the count stays, and the pass comes back
+        // idle with that Publish unsettled.
+        assert!(seamed(Stage::Idle, 1, false));
+        assert!(pass.wanted(Want::Pass, || Some(first)));
+        assert!(!seamed(Stage::Idle, 1, false));
+        assert!(seamed(Stage::WalkDone, 1, false));
+        assert!(pass.wanted(Want::Release, || unreachable!()));
+        assert!(!seamed(Stage::WalkDone, 1, false));
+        assert!(seamed(Stage::Idle, 1, true), "{row}: the idle pass is held");
+        assert!(
+            !pass.wanted(Want::Pass, || Some(viewed)),
+            "{row}: an ask stands while a Publish is unsettled"
+        );
+        assert!(
+            seamed(Stage::Idle, 1, true),
+            "{row}: the ask that stands lets no pass go"
+        );
+        // The Confirm settles the Publish: the seam shows the count it raised and no Publish unsettled in one
+        // call, and the owner's view names the checkpoint the Confirm read.
+        let (count, named) = match committed {
+            true => (2, second),
+            false => (1, first),
+        };
+        assert!(seamed(Stage::Idle, count, false));
+        assert_eq!(
+            pass.passing(Some(named)).committed,
+            committed.then_some(second),
+            "{row}: the rise is the commit of the pass whose Publish the Confirm found"
+        );
+        assert!(
+            pass.wanted(Want::Pass, || Some(named)),
+            "{row}: a later look lets the pass go"
+        );
+        assert!(!seamed(Stage::Idle, count, false));
+        assert!(
+            seamed(Stage::WalkDone, count, false),
+            "{row}: the hold at the stage"
+        );
+        let held = pass.passing(Some(named));
+        assert_eq!(
+            (held.before, held.committed),
+            (Some(named), None),
+            "{row}: the pass starts from the settled checkpoint and has committed none"
+        );
+        // That pass ends with no Publish. The count rose for no pass since it was let go, so the next ask is
+        // owed a pass against the same view.
+        assert!(pass.wanted(Want::Release, || unreachable!()));
+        assert!(seamed(Stage::Idle, count, false));
+        assert!(
+            pass.wanted(Want::Pass, || Some(named)),
+            "{row}: an ask behind a pass that ended with no Publish is owed a pass"
+        );
+    }
 }
 
 /// Shows `lane` the `point` on a thread of its own and returns the hook once its call returned. A hook that

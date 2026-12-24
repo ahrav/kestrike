@@ -150,11 +150,12 @@ pub(super) enum Unit {
 }
 
 /// The seam of a test build's hold of the pass, read at the head of a turn of [`Duties::capture`]: it shows the
-/// thread's hook the stage the pass stands at, with the count of the tenure's Publishes that committed, and
-/// returns whether the hook holds the pass there for this turn. With no hook installed it reads the thread-local
-/// and returns `false`. A pass between two of the hook's stages is shown to no hook.
+/// thread's hook the stage the pass stands at, with the count of the tenure's Publishes that committed and
+/// `unsettled`, whether a Publish of the tenure stands unsettled at this call, and returns whether the hook holds
+/// the pass there for this turn. With no hook installed it reads the thread-local and returns `false`. A pass
+/// between two of the hook's stages is shown to no hook.
 #[cfg(test)]
-fn held(capture: &Capture) -> bool {
+fn held(capture: &Capture, unsettled: bool) -> bool {
     use super::super::lane::hold::{PASS, Stage};
     PASS.with_borrow_mut(|hook| {
         let Some(hook) = hook else {
@@ -172,7 +173,7 @@ fn held(capture: &Capture) -> bool {
             Pass::Proving { .. } => Stage::UnitsVerified,
             _ => return false,
         };
-        hook(stage, capture.published)
+        hook(stage, capture.published, unsettled)
     })
 }
 
@@ -342,7 +343,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return None;
         }
         #[cfg(test)]
-        if held(capture) {
+        if held(capture, self.settling.is_some() || self.unsettled.is_some()) {
             return None;
         }
         if matches!(capture.pass, Pass::Idle) {

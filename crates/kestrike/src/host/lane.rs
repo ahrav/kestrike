@@ -463,9 +463,10 @@ pub(crate) mod hold {
         Committed(Option<NamedCheckpoint>),
     }
 
-    /// A capture pass's hook, shown a stage with the count of the tenure's Publishes that committed. A `true` makes
-    /// no transition of the pass in the turn that shows the stage.
-    pub(crate) type PassHook = Box<dyn FnMut(Stage, u64) -> bool>;
+    /// A capture pass's hook, shown a stage with the count of the tenure's Publishes that committed and whether a
+    /// Publish of the tenure stands unsettled: its store write returned an error and no acknowledged write of the
+    /// tenure has settled it since. A `true` makes no transition of the pass in the turn that shows the stage.
+    pub(crate) type PassHook = Box<dyn FnMut(Stage, u64, bool) -> bool>;
 
     /// A lane's hook, which holds the lane thread at a point for as long as a call of it lasts.
     pub(crate) type LaneHook = Box<dyn FnMut(Point) + Send>;

@@ -9,7 +9,8 @@
 //!   as the duties' own count, so the tenure's first Publish and the open behind it run as they do with no instant.
 //! - IDLE-UNTIL-ASKED: behind that Publish the idle pass is held unless an ask is owed a pass. An ask is owed one
 //!   pass, the first that ends its walk, and an ask that finds a released pass still running stands until the
-//!   idle pass.
+//!   idle pass. An ask that finds a Publish of the tenure unsettled, as the seam of the pass shows it beside the
+//!   count, stands until a Confirm settled that Publish.
 //! - ONE-HOLD: a pass let go holds at the instant's stage until an ask releases it, and at no later stage.
 //! - SERVES-THROUGH: a hold parks no thread of the owner's turn. The pass's hook ends the pass's turn and returns,
 //!   and the lane's hook waits on the lane thread.
@@ -45,9 +46,11 @@ pub(crate) const IDLE: &str = "idle";
 /// the pass's Publish committed: the checkpoint its returned read names, and where no hook of the lane read one,
 /// the checkpoint the owner's view names in `before`'s place once the duties count the Publish as committed. The
 /// duties count a Publish whose store write returned an error as abandoned, a write that committed all the same
-/// included: behind one the record names no `committed`, and a pass let go then takes what the view names. Where
-/// a settling Confirm later finds that Publish committed, the duties count it: from then on the record names the
-/// checkpoint the view names as `committed`, and the guard on the next ask for a pass applies.
+/// included: behind one the record names no `committed`, and no pass is let go until a Confirm settles that
+/// Publish. Where the Confirm finds it committed, the duties count it: from then on the record names the
+/// checkpoint the view names as `committed`, which is that pass's own, and the pass let go next starts from it.
+/// `before` and such a `committed` are the owner's view of the shard record while the tenure is the checkpoint's
+/// one writer, and no read of the store at the let-go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Passing {
@@ -93,6 +96,8 @@ enum Going {
 struct State {
     /// The tenure's Publishes that committed, as the seam of the pass last showed the duties' count.
     published: u64,
+    /// Whether a Publish of the tenure stood unsettled at the call of the seam that showed `published`.
+    unsettled: bool,
     /// `published` when a pass was last let go.
     let_go: Option<u64>,
     going: Going,
@@ -143,11 +148,12 @@ impl Holds {
     }
 }
 
-/// The pass's hook of a tenure armed with `armed`. Each call takes the duties' count of committed Publishes.
+/// The pass's hook of a tenure armed with `armed`. Each call takes the duties' count of committed Publishes and,
+/// from the same call, whether a Publish of the tenure stands unsettled.
 fn pass_hook(holds: Arc<Holds>, armed: Instant) -> hold::PassHook {
-    Box::new(move |stage, published| {
+    Box::new(move |stage, published, unsettled| {
         let mut state = holds.state();
-        state.published = published;
+        (state.published, state.unsettled) = (published, unsettled);
         match stage {
             Stage::Idle => {
                 state.shown(IDLE, None);
@@ -284,9 +290,13 @@ impl Pass {
 
     /// Does what an ask wants and returns whether it is done; an ask that is not done stands for a later look.
     ///
-    /// `Pass` lets one pass go once a Publish of the tenure committed and `named`, the checkpoint of the tenure
-    /// that the owner's view names, is the one the store names: where the pass last let go committed, the view
-    /// must have moved off that pass's `before`, to the checkpoint its returned read named where a hook read one.
+    /// `Pass` lets one pass go once a Publish of the tenure committed, none stands unsettled and `named`, the
+    /// checkpoint of the tenure that the owner's view names, is the one the store names: where the pass last let
+    /// go committed, the view must have moved off that pass's `before`, to the checkpoint its returned read named
+    /// where a hook read one. While a Publish whose store write returned an error stands unsettled the ask
+    /// stands: the Confirm that settles it can raise the count of committed Publishes and move the view, and a pass
+    /// let go ahead of it would show that rise as its own commit beside the older checkpoint as its `before`. An
+    /// ask that stands while no Confirm settles the Publish ends at its asker's limit.
     /// Beside a pass let go and not released the ask changes nothing and is done, and beside a released pass that
     /// has not come back idle it stands. `Release` ends the hold of the pass let go.
     pub(super) fn wanted(
@@ -299,7 +309,8 @@ impl Pass {
             Want::Record => {}
             Want::Pass if state.going != Going::Nowhere => return !state.released,
             Want::Pass => {
-                let Some(named) = named().filter(|_| state.published > 0) else {
+                let admits = state.published > 0 && !state.unsettled;
+                let Some(named) = named().filter(|_| admits) else {
                     return false;
                 };
                 let lags = state.landed()
