@@ -32,7 +32,8 @@
  * A record holds `key=value` pairs, one a line, and a line the same pairs a
  * space apart. `format`, `word` and `run` (the start's identity) open both;
  * `ready` adds `first`, `second` and `start_us`; `end` adds `ready`, `failed`
- * (`none`, or `Service` for a listener that failed), `held` (`none`, or the
+ * (`none`, `Service` for a listener that failed, or `Pool` for a hugepage
+ * directory of another page size than the counts read), `held` (`none`, or the
  * number of the release stage the stop's report holds), `first`, `second`,
  * `third` and, last, `ok`. A count reads `<size>kB:<pages>`, or `unread`. Each
  * count is the number the program read at its instant: ahead of
@@ -1003,8 +1004,9 @@ static int serve(struct start *start)
 	kestrike_stop_report report;
 	int64_t first, second, third, took;
 	struct timespec began;
+	struct statfs mount;
 	struct stat entry;
-	int state, listener, ready, served = 0, ok;
+	int state, listener, ready, served = 0, pool, ok;
 	int32_t answer;
 	mode_t mask;
 	FILE *id;
@@ -1057,6 +1059,13 @@ static int serve(struct start *start)
 		return failed("the requests' socket could not be bound", "");
 	umask(mask);
 
+	/*
+	 * The counts read the pool of the words' page size alone. A hugepage
+	 * directory of another page size backs the start from a pool they do not
+	 * read, and its verdict is then no certificate of the host's pages.
+	 */
+	pool = statfs((const char *)start->config.hugepage_dir, &mount) == 0 &&
+	       (uint64_t)mount.f_bsize == kilobytes * 1024;
 	first = counted(kilobytes, counts[0]);
 	clock_gettime(CLOCK_MONOTONIC, &began);
 	answer = kestrike_start(&start->config, &result);
@@ -1096,12 +1105,12 @@ static int serve(struct start *start)
 	if (report.held_present == KESTRIKE_PRESENT)
 		sprintf(held, "%" PRIu32, report.held);
 	/* The start's own rule of its verdict, as the head of this file states it. */
-	ok = ready && served && report.held_present != KESTRIKE_PRESENT && second >= 0 &&
+	ok = pool && ready && served && report.held_present != KESTRIKE_PRESENT && second >= 0 &&
 	     second < first && second < third && third <= first;
 	snprintf(pairs, sizeof pairs,
 		 "format=1 word=serve run=%s ready=%s failed=%s held=%s first=%s second=%s third=%s ok=%s",
-		 run, ready ? "true" : "false", ready && !served ? "Service" : "none", held, counts[0],
-		 counts[1], counts[2], ok ? "true" : "false");
+		 run, ready ? "true" : "false", ready && !served ? "Service" : pool ? "none" : "Pool",
+		 held, counts[0], counts[1], counts[2], ok ? "true" : "false");
 	ok = recorded(state, "end", pairs) && ok;
 	/*
 	 * A stage held with no outcome leaves memory the device may still reach:
