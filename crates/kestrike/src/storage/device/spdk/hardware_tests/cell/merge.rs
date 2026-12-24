@@ -98,7 +98,8 @@ each entry's hit_bytes and fill_bytes as its rows count them in a samples file, 
 536870912 bytes to hit_bytes or to fill_bytes or adds to neither, hit_bytes of 0 in
 each load and refill entry, in each load entry acknowledged fills of 1 or more, fill_bytes of at least that count
 and the count and fill_bytes of unit 1's, where the count is the entry's acked, at most its rows, which the merge
-writes for units whose records state a composition, and otherwise its rows, acked in no entry of another phase,
+writes for units whose records state a composition, and otherwise its rows, acked in every load entry or in
+none and in no entry of another phase,
 rows whose sum over the phases takes at most 8 GiB in lines of the shortest row's
 24 bytes,
 and for each saturation entry the hit_bytes of its unit's generator and a span from begin_us to end_us of
@@ -113,7 +114,8 @@ and digits that opens with a capital, as an io::ErrorKind is named; beside units
 the one-device and owner CPU rule over the listed units under the record's kind or with the units after unit 1
 read as volumes, since the merge reads a pair of units as volumes where either unit is of a volume kind; where
 that rule under the record's kind refuses them and passes them with the units after unit 1 read as no volumes,
-a refusal of a unit after unit 1 at a compared key up to kind; where that rule under the record's kind passes
+a refusal of a unit after unit 1 at a compared key up to kind or at its composition; where that rule under the
+record's kind passes
 them, a refusal of a later check that names a listed unit's state where it names a unit (a compared key,
 bytes, hugepages, a load, the step rule, the merged file's limit or a sum past 64 bits; a load and a step refusal
 are read by their opening alone, since their figures stand in no such record), either one followed by such
@@ -176,7 +178,8 @@ measured them. It also refuses:
 a run where the merge's read of its own executable fails, where no cell-record that lists a unit stands in the
 run's directory;
 units that differ in form, run,
-cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
+cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256, targets_sha256 or the
+members of shape,
 or whose identities differ in bytes;
 units of which some state a composition and some none, or that differ in its retired_units, reserve_units,
 low_units or attach_budget_bytes, read ahead of every unit's rows; a composition whose retired_units is not 1 to
@@ -235,7 +238,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 11] = [
+pub(crate) const COMPARED: [&str; 12] = [
     "form",
     "run",
     "cycle",
@@ -246,6 +249,7 @@ pub(crate) const COMPARED: [&str; 11] = [
     "executable_sha256",
     "tools_sha256",
     "workload_sha256",
+    "targets_sha256",
     "shape",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
@@ -933,6 +937,8 @@ struct Merged {
     #[serde(deserialize_with = "stated")]
     workload_sha256: Option<String>,
     #[serde(deserialize_with = "stated")]
+    targets_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
@@ -982,6 +988,7 @@ impl Merged {
                 self.executable_sha256.is_none(),
                 self.tools_sha256.is_none(),
                 self.workload_sha256.is_none(),
+                self.targets_sha256.is_none(),
                 self.shape.is_none(),
             ];
             return unstated.iter().all(|&none| none);
@@ -1034,7 +1041,8 @@ impl Merged {
             (unit.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.of_arena(arena))
         });
         let digests = hex(executable, 64) && hex(tools, 64);
-        admitted_header(run, &header, class, commit) && digests && arenas
+        let targets = (self.targets_sha256.as_deref()).is_none_or(|text| hex(text, 64));
+        admitted_header(run, &header, class, commit) && digests && targets && arenas
     }
 
     fn devices(&self, later: Option<bool>) -> Vec<Device<'_>> {
@@ -1091,9 +1099,10 @@ impl Merged {
     fn kinded(&self, cause: &str) -> bool {
         let kind = COMPARED.iter().position(|&key| key == "kind");
         let keys = &COMPARED[..kind.map_or(0, |at| at + 1)];
+        let keys = keys.iter().copied().chain(["composition"]);
         (self.units.iter().enumerate().skip(1)).any(|(k, Keyed(unit))| {
             let dir = Path::new(&unit.state);
-            (keys.iter()).any(|key| named(k, dir)(unlike(key)) == cause)
+            (keys.clone()).any(|key| named(k, dir)(unlike(key)) == cause)
         })
     }
 
@@ -1247,12 +1256,14 @@ impl MergedPhase {
             .next()
             .map(|entry| (fills(entry), entry.fill_bytes));
         let counts = |entry: &Spanned| entry.acked.is_none_or(|acked| acked <= entry.rows);
+        let marked = entries().filter(|entry| entry.acked.is_some()).count();
         let loaded = match word {
             "load" => {
                 let alike = entries().all(|entry| Some((fills(entry), entry.fill_bytes)) == first);
                 let filled =
                     first.is_some_and(|(fills, fill_bytes)| fills > 0 && fill_bytes >= fills);
-                alike && filled && entries().all(hitless) && entries().all(counts)
+                let whole = marked == 0 || marked == self.units.len();
+                alike && filled && entries().all(hitless) && entries().all(counts) && whole
             }
             "refill" => entries().all(hitless) && entries().all(|entry| entry.acked.is_none()),
             _ => entries().all(|entry| entry.acked.is_none()),

@@ -3257,19 +3257,33 @@ fn a_record_of_exit_0_states_its_executable_tools_and_manifest_digests_and_targe
             let refusal = form_refused(key, value.clone().into());
             assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
         }
-        let differing = recorded(0, |record| record[key] = "d".repeat(64).into());
-        let (exit, record) = differing.merged(None);
-        drop(differing);
-        assert_eq!(
-            (exit, &record["refusal"]),
-            (0, &Value::Null),
-            "{key}: {record}"
-        );
     }
-    let unstated = recorded(0, |record| record["targets_sha256"] = Value::Null);
-    let (exit, record) = unstated.merged(None);
-    drop(unstated);
+    let differing = recorded(0, |record| {
+        record["wc_manifest_sha256"] = "d".repeat(64).into()
+    });
+    let (exit, record) = differing.merged(None);
+    drop(differing);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let other_targets = "differs from unit 1 in targets_sha256";
+    for judged in [Value::from("d".repeat(64)), Value::Null] {
+        let pair = recorded(1, |record| record["targets_sha256"] = judged.clone());
+        assert_ne!(pair.records[0]["targets_sha256"], judged);
+        assert_eq!(
+            refused(&pair, None),
+            unit_named(&pair, 1, other_targets),
+            "unit 2 judged with {judged}"
+        );
+        let again = refused(&pair, None);
+        assert_eq!(again, unit_named(&pair, 1, other_targets), "a second merge");
+        drop(pair);
+        let mut pair = recorded(1, |record| record["targets_sha256"] = judged.clone());
+        set(&mut pair, 0, "targets_sha256", judged.clone());
+        for merge in ["first", "second"] {
+            let (exit, record) = pair.merged(None);
+            let read_back = (exit, &record["refusal"], &record["targets_sha256"]);
+            assert_eq!(read_back, (0, &Value::Null, &judged), "{merge}: {record}");
+        }
+    }
     let pair = recorded(0, |record| record["wc_manifest_sha256"] = Value::Null);
     assert_eq!(refused(&pair, None), unit_named(&pair, 0, other));
     let usage = super::merge::USAGE.replace('\n', " ");
@@ -4279,7 +4293,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 17);
+    assert_eq!(keys_of(&unitless).len(), 18);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -4404,7 +4418,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         let mut record = unitless.clone();
         record[*key] = stated;
         changed.push((format!("no unit beside a stated {key}"), record));
-        if *key != "shape" {
+        if !["shape", "targets_sha256"].contains(key) {
             let mut record = merged.clone();
             record[*key] = Value::Null;
             changed.push((format!("units beside a null {key}"), record));
@@ -6974,5 +6988,59 @@ fn an_invalidate_or_a_replace_outside_steady_and_restart_is_refused_by_its_phase
                 Err(format!("the samples file holds {word} under {phase}")),
             );
         }
+    }
+}
+
+#[test]
+fn a_standing_record_holds_acked_in_every_load_entry_or_in_none() {
+    let mut pair = Pair::rows();
+    for unit in [0, 1] {
+        set(&mut pair, unit, "composition", composition());
+    }
+    let (exit, merged) = pair.merged(None);
+    assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
+    let load = |record: &Value, unit: usize| record["phases"][0]["units"][unit].clone();
+    assert_eq!(load(&merged, 0)["acked"], load(&merged, 0)["rows"]);
+    assert_eq!(load(&merged, 1)["acked"], load(&merged, 1)["rows"]);
+    let samples = read(pair.run.path(), CELL_SAMPLES).expect("the merged samples");
+    for unit in [0, 1] {
+        let mut mixed = merged.clone();
+        let entry = mixed["phases"][0]["units"][unit].as_object_mut().unwrap();
+        assert!(entry.remove("acked").is_some());
+        let name = format!("acked in the load entry of unit {} alone", 2 - unit);
+        refused_keeping(&pair, &format!("{mixed}\n"), samples.as_bytes(), &name);
+    }
+    let mut none = merged.clone();
+    for unit in [0, 1] {
+        let entry = none["phases"][0]["units"][unit].as_object_mut().unwrap();
+        entry.remove("acked");
+    }
+    state::publish(&pair.run.anchored(), RECORD, format!("{none}\n").as_bytes()).unwrap();
+    let (exit, again) = pair.merged(None);
+    assert_eq!(
+        (exit, &again["refusal"]),
+        (0, &Value::Null),
+        "acked in no load entry is the record of units with no composition: {again}"
+    );
+}
+
+#[test]
+fn a_merge_reads_its_own_composition_refusal_of_a_mixed_kind_run_as_its_record() {
+    let (mut pair, third) = (Pair::golden(), Scratch::new());
+    recast(&mut pair, 0, "kind", super::binding::KIND.into());
+    set(&mut pair, 0, "composition", composition());
+    planted(&third, SAMPLES, "vol-0b", 4);
+    let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
+    let composed = unit_named(&pair, 1, "differs from unit 1 in composition");
+    for merge in ["first", "second"] {
+        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
+        let (exit, record) = merging(pair.run.path(), &units, None);
+        let read_back = (exit, &record["refusal"]);
+        assert_eq!(
+            read_back,
+            (1, &composed.as_str().into()),
+            "{merge}: {record}"
+        );
+        assert_eq!(read(pair.run.path(), CELL_SAMPLES), None, "{merge}");
     }
 }
