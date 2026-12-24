@@ -723,7 +723,9 @@ fn every_other_status_and_every_lost_call_on_a_later_page_leaves_the_instances_u
 /// With the metadata service silent, the first page of a read dated
 /// `REFRESH_SPACING` later waits for
 /// one refresh and its later pages sign with the held credentials, so the
-/// read lists. When the held credentials expire between pages, the next
+/// read lists. Each reading of that read's clock stands a spacing behind the
+/// one before it, so the read's one deadline alone skips the later pages'
+/// refreshes. When the held credentials expire between pages, the next
 /// page refreshes again, and the read is unlisted when that refresh fails.
 #[test]
 fn the_pages_of_one_read_share_one_refresh_attempt() {
@@ -748,6 +750,7 @@ fn the_pages_of_one_read_share_one_refresh_attempt() {
     assert_eq!(service.served.await_requests(3), 3);
     *credentials.lock().unwrap() = Credentials::Silent;
     clock.set(origin() + REFRESH_SPACING);
+    clock.step(REFRESH_SPACING);
     assert!(instances.instances(ZONE).is_ok());
     assert_eq!(service.served.await_requests(4), 4);
     assert_eq!(replay.sent().len(), 6);

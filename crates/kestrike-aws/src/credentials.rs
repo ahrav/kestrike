@@ -38,7 +38,8 @@ use crate::sign::Keys;
 
 /// A call refreshes when less than `REFRESH_MARGIN` of the held
 /// credentials' lifetime remains, unless the last refresh attempted was
-/// under the same deadline.
+/// under the same deadline or began inside `REFRESH_SPACING`. Both
+/// exceptions hold only while the held credentials are unexpired.
 pub const REFRESH_MARGIN: Duration = Duration::from_secs(10 * 60);
 
 /// The longest a call waits for a refresh.

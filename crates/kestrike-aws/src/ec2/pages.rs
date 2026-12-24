@@ -16,8 +16,7 @@
 //! - A failed zone read returns the [`Refusal`] that identifies its first
 //!   failure: the call's fault, the reply's status and error code, a reply
 //!   outside the shape the read accepts, the page bound, or the item its
-//!   caller refused. A `Refusal` converts to `Unlisted` for a caller that
-//!   reads the outcome alone.
+//!   caller refused. The adapters keep it and return `Unlisted`.
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -115,12 +114,6 @@ impl fmt::Display for Refusal {
                  an earlier row of its volume or instance"
             ),
         }
-    }
-}
-
-impl From<Refusal> for Unlisted {
-    fn from(_: Refusal) -> Self {
-        Self
     }
 }
 
