@@ -158,13 +158,15 @@ fn gate(reading: &Reading) -> Value {
             "exiting": row.exiting,
         })
     });
-    let release = reading.release.map(|held| {
+    let release = reading.release.as_ref().map(|held| {
         json!({
             "id": held.release.to_string(),
             "target": hex(&held.target),
             "until_us": held.until_us,
             "on_target": held.on_target,
             "canary_released": held.canary_released,
+            "color": held.color.0,
+            "done": held.done.iter().map(|color| color.0).collect::<Vec<_>>(),
         })
     });
     json!({

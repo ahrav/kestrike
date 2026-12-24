@@ -65,6 +65,8 @@ fn installed(on_target: usize, canary_released: bool) -> Option<Installed> {
         until_us: 1_000_000_000,
         on_target: Some(on_target),
         canary_released,
+        color: A,
+        done: Vec::new(),
     })
 }
 
@@ -378,4 +380,39 @@ fn the_reading_counts_an_unreleased_handoff_as_a_transfer_and_a_restart_as_none(
     assert_eq!(decided, [Decision::Accepted]);
     let abandoned = reading.release.map(|held| held.canary_released);
     assert_eq!(abandoned, Some(true), "an abandon releases the canary");
+}
+
+#[test]
+fn the_reading_names_the_installed_color_and_each_color_recorded_done() {
+    let (mut gate, mut world) = (gate(), World::new());
+    let colors = |gate: &Gate, world: &mut World, outcome: &TickOutcome| {
+        let release = read(gate, world, outcome).release;
+        release.map(|held| (held.color, held.done))
+    };
+    let mut commands = vec![first_color()];
+    let mut pending: Vec<Action> = Vec::new();
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        world.later(20);
+        for action in pending.drain(..) {
+            world.complete(&action);
+        }
+        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        pending.extend(outcome.admitted.iter().copied());
+        seen.push(colors(&gate, &mut world, &outcome));
+        if outcome.state == State::Done {
+            break;
+        }
+    }
+    let (done, ahead) = seen.split_last().expect("the wave ran a tick");
+    assert_eq!(*done, Some((A, vec![A])), "the tick that reads done");
+    assert!(ahead.len() > 1, "{seen:?}");
+    for read in ahead {
+        assert_eq!(*read, Some((A, Vec::new())), "{seen:?}");
+    }
+    world.later(20);
+    let next = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(next.decisions, [Decision::Accepted]);
+    let installed = colors(&gate, &mut world, &next);
+    assert_eq!(installed, Some((B, vec![A])));
 }

@@ -682,6 +682,8 @@ fn a_survey_publishes_one_deploy_phase_s_reading_whole_across_a_rebuild_and_a_ti
             until_us: u64::MAX,
             on_target: Some(1),
             canary_released: false,
+            color: zone.owner_color(),
+            done: Vec::new(),
         }),
     };
     assert_eq!(next.status().gate, Some(held));

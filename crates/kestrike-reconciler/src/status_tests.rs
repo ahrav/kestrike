@@ -836,6 +836,7 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
 fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
     use kestrike::failover::report::ExitOperation;
     use kestrike::failover::rollout::{Abandoned, Installed, Reading, Reason, State};
+    use kestrike::failover::zone_loop::directory::Color;
     let idle = Reading {
         state: State::Idle,
         reason: None,
@@ -881,6 +882,8 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
             until_us: u64::MAX,
             on_target: None,
             canary_released: true,
+            color: Color(u16::MAX),
+            done: vec![Color(7), Color(0)],
         }),
     };
     let abandoned = |id: &str, exiting: Value| json!({ "id": id, "host": 2, "shard": 7, "generation": 3, "attempts": 4, "exiting": exiting });
@@ -907,7 +910,7 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
                 "abandoned_omitted": 5,
                 "release": {
                     "id": "9007199254740993", "target": "1e".repeat(32), "until_us": 18_446_744_073_709_551_615_u64,
-                    "on_target": null, "canary_released": true,
+                    "on_target": null, "canary_released": true, "color": 65535, "done": [7, 0],
                 },
             }),
         ),

@@ -1102,7 +1102,10 @@ The files:
     hosts whose fresh report names the target digest, a lower bound of
     the hosts that run it) and
     `canary_released` (true once the release's canary read its evidence or
-    an `Abandon` ended it).
+    an `Abandon` ended it), `color` (the number of the color the
+    authorization names) and `done` (the numbers of the release's colors
+    recorded done, in the order the gate recorded them: at most the colors
+    of the release's color order, which the loop holds to 4,096 a command).
 
   A tick that read no zone publishes `on_target` and each `exiting` as
   `null`: the tick read no report, so the two are unknown and not zero or

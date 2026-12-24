@@ -10,6 +10,7 @@ use super::{Action, Gate, Observation, Progress, Reason, State};
 use crate::failover::records::Host;
 use crate::failover::report::ExitOperation;
 use crate::failover::rollout::grade::{active, admitted_entries, target};
+use crate::failover::zone_loop::directory::Color;
 use crate::net::ownership::{Shard, ShardGeneration};
 
 /// The most operations [`Reading::abandoned`] lists.
@@ -32,7 +33,7 @@ pub struct Abandoned {
 }
 
 /// The installed release and the authorization the gate holds for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
     pub release: u64,
     pub target: [u8; 32],
@@ -43,6 +44,8 @@ pub struct Installed {
     pub on_target: Option<usize>,
     /// True once the release's canary read its evidence or an `Abandon` ended it.
     pub canary_released: bool,
+    pub color: Color,
+    pub done: Vec<Color>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +121,8 @@ impl Gate {
                 until_us: started.authorization.until_us,
                 on_target: view.map(built),
                 canary_released: canary.is_some_and(|row| row.progress != Progress::Unverified),
+                color: started.authorization.wave.color,
+                done: started.done.clone(),
             }
         });
         Reading {

@@ -526,7 +526,7 @@ events between.
 holds no open deploy phase. From `"format": 6` on it carries, beside `state`
 and `reason`: `hold_alarm`, `unreleased`, `transfers`, `moves`, `rebuilt`, `halt`,
 `abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
-`until_us`, `on_target` and `canary_released`, each as
+`until_us`, `on_target`, `canary_released`, `color` and `done`, each as
 [the reconciler guide](../../agents/reconciler.md#status-output) defines it.
 Every member is of the tick that gave `state`, and that tick is the last
 deploy phase, or unread survey, before the document's own tick: a command
