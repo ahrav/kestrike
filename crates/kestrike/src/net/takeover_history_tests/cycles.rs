@@ -721,7 +721,7 @@ fn designate(world: &World, host: Host) {
 
 /// ATTACH-AFTER-GONE: `readmit` records the fenced entry of `host` gone before it records and enrolls a new attach
 /// for `host`. The replacement local record carries the EXHID of the host's previous record.
-fn readmit(world: &mut World, host: Host) {
+pub(super) fn readmit(world: &mut World, host: Host) {
     use crate::failover::attachments::Peer;
     use crate::failover::reconcile::{Binding, Listing, Settle, StandbyGate, enroll_standby};
     use crate::failover::records::ERA;
@@ -2328,7 +2328,8 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let suffix = serving.open_suffix(&world.records);
+    let ends = serving.owner.certified().unwrap_or_default();
+    let suffix = serving.open_certifying(&world.records, &ends);
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;
