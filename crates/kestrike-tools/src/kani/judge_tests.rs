@@ -365,16 +365,16 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
     assert_eq!(tail, sources);
     assert_eq!(files[3..3 + compiled.len()], compiled[..]);
     assert_eq!(files.len(), 3 + compiled.len() + sources.len());
-    // The receipt holds the manifest and the library source of each local package the build
-    // compiles under the digest of the checkout's own file: a receipt that bound the judge's
-    // sources and the run's files alone, or the files of the cache crate alone, would pass
+    // The receipt holds each committed file under the digest of the checkout's own file, and
+    // so every tracked file of each local package the build compiles: a receipt that bound
+    // the judge's sources and the run's files alone, or those and the files of the cache
+    // crate alone, or the manifest and the library source of each package alone, would pass
     // every line above.
-    for package in &reached {
-        for name in ["Cargo.toml", "src/lib.rs"] {
-            let bound = format!("{package}/{name}");
-            let digest = sha256(&top.join(&bound)).expect("the file hashes");
-            assert_eq!(inputs.get(&bound), Some(&string(&digest)), "{bound}");
-        }
+    for file in &files {
+        let bound = file.strip_prefix(&top).expect("under the top");
+        let bound = bound.to_str().expect("a UTF-8 path");
+        let digest = sha256(file).expect("the file hashes");
+        assert_eq!(inputs.get(bound), Some(&string(&digest)), "{bound}");
     }
 }
 
