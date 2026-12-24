@@ -37,7 +37,7 @@ const ROUTE: [(&str, &str); 2] = [
         include_str!("detect_route_fixtures/conflict_ba.itf.json"),
     ),
 ];
-const RESTART: [(&str, &str); 2] = [
+const RESTART: [(&str, &str); 3] = [
     (
         "Reattempted",
         include_str!("detect_restart_fixtures/Reattempted.itf.json"),
@@ -45,6 +45,10 @@ const RESTART: [(&str, &str); 2] = [
     (
         "DeclaredAfterReattempt",
         include_str!("detect_restart_fixtures/DeclaredAfterReattempt.itf.json"),
+    ),
+    (
+        "NominateAfterReattempt",
+        include_str!("detect_restart_fixtures/NominateAfterReattempt.itf.json"),
     ),
 ];
 
@@ -450,7 +454,7 @@ fn committed_detect_restart_traces_replay() {
         .iter()
         .map(|(_, json)| replay_detect(json).unwrap())
         .sum();
-    println!("core replay: traces=2 actions={actions} agreement=all");
+    println!("core replay: traces=3 actions={actions} agreement=all");
 }
 
 /// `traces` holds Quint's regeneration of each declared trace; the committed

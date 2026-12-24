@@ -694,6 +694,7 @@ fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
                 f.trace.clone(),
             )
         })
+        .filter(|row| !crate::quint_check::names_tests::added(row.1))
         .collect();
     for family in ["detect", "tenure", "suffix"] {
         assert!(

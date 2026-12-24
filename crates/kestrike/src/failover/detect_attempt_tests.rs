@@ -439,14 +439,16 @@ fn a_rise_under_a_suspended_declaration_leaves_it_suspended_until_the_next_heart
     assert_eq!(braked(recovers), quiet, "a healthy heartbeat at 65");
 }
 
-fn nominated_under_restarts(period: u64) -> Vec<u32> {
-    let mut w = declared(&[at(2)], bounds());
-    let (mut attempts, mut sequence, mut open) = (2, 3, 30);
+fn nominated_under_restarts(period: u64, targets: usize) -> Vec<u32> {
+    let mut records = [at(2), record(4, 11, 2)];
+    let mut w = declared(&records[..targets], bounds());
+    let (mut rises, mut sequence, mut open) = (0, 3, 30);
     let mut nominated = Vec::new();
     for t in 31..=600 {
         if t >= 32 && (t - 32) % period == 0 {
-            attempts += 1;
-            w.sync(&[at(attempts)], &placement(), t).unwrap();
+            records[rises % targets].attempts += 1;
+            rises += 1;
+            w.sync(&records[..targets], &placement(), t).unwrap();
             open = t;
         }
         if t == open + 5 {
@@ -466,10 +468,21 @@ fn nominated_under_restarts(period: u64) -> Vec<u32> {
 
 #[test]
 fn an_owner_that_restarts_less_often_than_every_two_windows_is_nominated_at_each_attempt_count() {
-    assert_eq!(nominated_under_restarts(25), (3..=24).collect::<Vec<_>>());
-    assert_eq!(nominated_under_restarts(21), (3..=29).collect::<Vec<_>>());
+    assert_eq!(
+        nominated_under_restarts(25, 1),
+        (3..=24).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        nominated_under_restarts(21, 1),
+        (3..=29).collect::<Vec<_>>()
+    );
     for (period, name) in [(20, "each second close"), (15, "a window and a half")] {
-        let nominated = nominated_under_restarts(period);
+        let nominated = nominated_under_restarts(period, 1);
         assert!(nominated.is_empty(), "a rise at {name}: {nominated:?}");
     }
+    let nominated = nominated_under_restarts(15, 2);
+    assert!(
+        nominated.is_empty(),
+        "two targets that each rise every three windows, a window and a half apart: {nominated:?}"
+    );
 }

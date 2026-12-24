@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 7] = [
+const CITED: [(&str, &str, &str); 10] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -608,6 +608,21 @@ const CITED: [(&str, &str, &str); 7] = [
         "detect-declared-finite-models",
         "detect-mutant-retrack-keeps-declared",
         "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-reattempt-ends-declared",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-reattempt-keeps-declared-on-healthy",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-empty-window-declares-behind-reattempt",
+        "violation DeclaredNeedsOnsetCount",
     ),
 ];
 
@@ -697,7 +712,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.extend(again);
         placed(&mut records[mint], held);
     });
-    assert_eq!(unrecorded_citations(&repeated).len(), 8);
+    assert_eq!(unrecorded_citations(&repeated).len(), CITED.len() + 1);
     let exchanged = edited(&|records, starting, mint| {
         let mut held = controls(&mut records[mint]);
         let at = held.iter().position(cites).expect("the mint's citation");
@@ -708,7 +723,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         placed(&mut records[starting], held);
     });
     let moved = sorted(unrecorded_citations(&exchanged));
-    assert_eq!(moved.len(), 7);
+    assert_eq!(moved.len(), CITED.len());
     assert_ne!(moved, stated);
     let swapped = edited(&|records, starting, _| {
         let mut held = controls(&mut records[starting]);

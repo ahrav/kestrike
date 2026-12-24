@@ -7,7 +7,8 @@
 /// sender unhealthy keeps that count, and a window with no heartbeat restarts it.
 /// A retrack opens a newer observation of the sender within one boot and starts every count and the grace again. A
 /// reattempt opens it for a rise of the attempt count alone: the suspicion, the empty and stalled counts and the votes
-/// start again, and the declared count and the grace start stay, so one more declaring window reads declared.
+/// start again, the grace start stays, and the declared count stays unless the open window admitted a healthy
+/// heartbeat. An observed declaring window that brings the kept count to three then reads declared.
 module detect {
   const BOUND: int
   type Peer = { generation: int, trackedSince: int, seq: int, progress: int, seen: bool, progressed: bool, affirmed: bool, empty: int, stalled: int, declared: int, exit: int, since: int, kind: str }
@@ -201,8 +202,14 @@ module detect {
     weakFair(nominate("a", oneClass), (peer, prior, now, votes, nominated, turn, ev, reported)),
   } implies eventually(nominated)
   val witnessRetracked = ev.act == "retrack"
-  val witnessReattempted = ev.act == "reattempt"
+  /// A reattempt behind a healthy heartbeat ends a count above zero.
+  val witnessReattempted = ev.act == "reattempt" and prior.affirmed and prior.declared > 0 and peer.declared == 0
+  /// The first observed declaring window behind an opening reads declared on a count the opening kept at three.
   val witnessDeclaredAfterReattempt = ev.act == "window" and ev.res == "Declared" and peer.generation == 2
+    and prior.kind == "Alive" and prior.declared == 3
+  /// A nomination on declared votes of one observer class names the observation the opening began.
+  val witnessNominateAfterReattempt = ev.res == "Nominate" and reported == "Declared" and not(ev.evidence.second)
+    and ev.evidence.observation == 2
   val witnessHeartbeat = ev.res == "Heartbeat"
   val witnessDuplicate = ev.res == "Duplicate"
   val witnessSilent = ev.act == "window" and ev.res == "Silent"

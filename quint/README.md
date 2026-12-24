@@ -220,7 +220,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,780 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,785 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -665,18 +665,39 @@ admitted a healthy heartbeat. The scheduler `step` offers the retrack, and
 `restartStep` offers the reattempt beside every choice of `step`:
 `detect-safety` and the searches behind a prefix run `step` with the counts
 the registry pins for them, and `detect-safety-restart` runs `restartStep`
-and holds every invariant of `safety` there. `DeclaredCountFollowsWindows` states the count
+and holds every invariant of `safety` there. Its seven turns leave no turn
+behind a reattempt that meets a count of three, so
+`detect-safety-restart-after-declared` runs `restartStep` for three turns
+after the declared prefix, and
+`detect-mutant-empty-window-declares-behind-reattempt`, which lets a window
+with no heartbeat read declared, breaks `DeclaredNeedsOnsetCount` in that
+search. `DeclaredCountFollowsWindows` states the count
 at both openings too: zero behind a retrack, and behind a reattempt the count
-as it stood, or zero where the open window admitted a healthy heartbeat. A
-second control, `detect-mutant-retrack-keeps-declared`, breaks it by keeping
-the count across a retrack. `detect-reach-witnessDeclaredAfterReattempt` shows
-that one declaring window behind a reattempt reads declared where the count
-stood at the onset count, and the recipe of `detect-reach-witnessReattempted`
-takes a reattempt behind a healthy heartbeat, which ends the count. The
-traces of both recipes stand under
+as it stood, or zero where the open window admitted a healthy heartbeat.
+Three further controls break it: `detect-mutant-retrack-keeps-declared` keeps
+the count across a retrack, `detect-mutant-reattempt-ends-declared` ends it
+at a reattempt, and `detect-mutant-reattempt-keeps-declared-on-healthy` keeps
+it behind a healthy heartbeat. Three directed recipes take a reattempt.
+`detect-reach-witnessReattempted` takes it behind a healthy heartbeat, which
+ends a count above zero. `detect-reach-witnessDeclaredAfterReattempt` shows
+that one declaring window behind the reattempt reads declared where the
+count stood at three; its predicate asks a count of three ahead of that
+window, so a kept count of two that the window brings to three lies outside
+it. `detect-reach-witnessNominateAfterReattempt` collects both probes behind
+that window and ends in a nomination on declared votes of one class that
+names observation 2. The recipes carry the reattempt: a retrack at time 0
+leaves the state a reattempt of a fresh peer leaves, so no predicate over
+the model's state tells the two openings apart. The free scheduler nominates
+at observation 1, so the searches over `restartStep` accept no nomination
+behind a reattempt, and `GrayNominationHasSecondClass` holds there for want
+of one. The traces of the three recipes stand under
 `crates/kestrike/src/failover/detect_restart_fixtures`, and
 `detect-restart-replay` regenerates them and replays them through
-`Peer::reattempt`. The
+`Peer::reattempt`, comparing the grace start with the model's after every
+action. The choice between the two openings, which `Watch::sync` makes from
+the changed targets, and the declaration a reattempt carries for
+DECLARED-BRAKE lie outside the model and its replay: the cases of
+`failover::detect::tests::attempt` hold them. The
 verdict takes the holder's age as evidence, so the model does not state from
 where the host detector counts the holder grace: the detector counts it from
 the start that a reattempt keeps, and the cases of
@@ -774,10 +795,10 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [The detect and route family](../crates/kestrike-tools/src/quint_check/detect_route.rs) declares legal reachability and
-control recipes, and the tool `detect_route_fixtures` writes the six committed
-ITF fixtures of its three families. For each family, run
+control recipes, and the tool `detect_route_fixtures` writes the seven committed
+ITF fixtures of its three sets. For each family, run
 `bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
-with `detect`, `route` or `restart`; `restart` writes the two traces of
+with `detect`, `route` or `restart`; `restart` writes the three traces of
 `crates/kestrike/src/failover/detect_restart_fixtures` from the detect model. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with

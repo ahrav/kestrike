@@ -832,8 +832,12 @@ const WRITERS: [Writer; 26] = [
     Writer {
         tool: "detect_route_fixtures",
         style: KEPT,
-        count: 2,
-        recipes: &["Reattempted", "DeclaredAfterReattempt"],
+        count: 3,
+        recipes: &[
+            "Reattempted",
+            "DeclaredAfterReattempt",
+            "NominateAfterReattempt",
+        ],
         model: "detect",
         fixtures: "crates/kestrike/src/failover/detect_restart_fixtures",
         directed: (
@@ -2848,10 +2852,15 @@ fn kept() -> impl Iterator<Item = &'static Writer> {
         .filter(|writer| matches!(writer.style, Style::Kept { .. }))
 }
 
-fn kept_writer(tool: &str, model: &str) -> &'static Writer {
+fn kept_writer(tool: &str, set: &str) -> &'static Writer {
+    let named = |writer: &&Writer| match writer.args().last() {
+        Some(family) => *family == set,
+        None => writer.model == set,
+    };
     kept()
-        .find(|writer| writer.tool == tool && writer.model == model)
-        .unwrap_or_else(|| panic!("{tool} has a Kept writer for {model}"))
+        .filter(|writer| writer.tool == tool)
+        .find(named)
+        .unwrap_or_else(|| panic!("{tool} has a Kept writer for {set}"))
 }
 
 #[test]

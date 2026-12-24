@@ -6,9 +6,9 @@
     "blobs": {
       "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
       "quint/detect_route_check.py": "8d0d38c2a54a18305209921b30ca67308790f417",
-      "quint/detect.qnt": "ed7f68d0890c55a7fc7716c87ef77eab77bc18ce"
+      "quint/detect.qnt": "29020b0875b2715b5fc3ba31062aa1560a6d1a3e"
     },
-    "note": "The rows are the record of the Python runner at this commit. The model changed once since: quint/detect.qnt stands at blob ed7f68d0890c55a7fc7716c87ef77eab77bc18ce, and its blob here names that file. Each row holds, as the digest of its detect.qnt input, the SHA-256 of that model, or of that model under the row's mutation applied as the runner applies it; the Python runner was not started over the new model, and the rows differ from the record of this commit in that digest and in nothing else."
+    "note": "The rows are the record of the Python runner at this commit. The model changed once since: quint/detect.qnt stands at blob 29020b0875b2715b5fc3ba31062aa1560a6d1a3e, and its blob here names that file. Each row holds, as the digest of its detect.qnt input, the SHA-256 of that model, or of that model under the row's mutation applied as the runner applies it; the Python runner was not started over the new model, and the rows differ from the record of this commit in that digest and in nothing else."
   },
   "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
   "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
@@ -353,7 +353,7 @@
               "BOUND": "7"
             },
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e"
             }
           }
@@ -371,7 +371,7 @@
       "files": {
         "detect-typecheck/": "",
         "detect-typecheck/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-typecheck/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-typecheck/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-typecheck/quint.log": "arg=typecheck\narg=detect.qnt\n",
         "detect-typecheck/tlc.json": "{\"workers\": 2}\n"
       }
@@ -420,7 +420,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e"
             }
           }
@@ -438,7 +438,7 @@
       "files": {
         "detect-safety/": "",
         "detect-safety/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-safety/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety/tlc.json": "{\"workers\": 2}\n"
       }
@@ -480,7 +480,7 @@
             "traces": 2,
             "actions": 37,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e"
             }
           }
@@ -500,7 +500,7 @@
         "detect-replay/bin/": "",
         "detect-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-replay/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-replay/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       }
@@ -552,7 +552,7 @@
             "depth": 2,
             "trace": 2,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "f53a059ef61e8af98605c4fabf26fc7d02ffbd4e471e4d98cd54c7536547eead"
             }
           }
@@ -570,7 +570,7 @@
       "files": {
         "detect-reach-witnessHeartbeat/": "",
         "detect-reach-witnessHeartbeat/case.qnt": "f53a059ef61e8af98605c4fabf26fc7d02ffbd4e471e4d98cd54c7536547eead",
-        "detect-reach-witnessHeartbeat/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessHeartbeat/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessHeartbeat/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessHeartbeat/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-reach-witnessHeartbeat/tlc.json": "{\"workers\": 2}\n"
       }
@@ -622,7 +622,7 @@
             "depth": 3,
             "trace": 3,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "f7ab89f53db47c41d77e24b7439102c948c7db73d087d0acece8b1931bd0693a"
             }
           }
@@ -640,7 +640,7 @@
       "files": {
         "detect-reach-witnessDuplicate/": "",
         "detect-reach-witnessDuplicate/case.qnt": "f7ab89f53db47c41d77e24b7439102c948c7db73d087d0acece8b1931bd0693a",
-        "detect-reach-witnessDuplicate/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessDuplicate/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessDuplicate/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessDuplicate/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
         "detect-reach-witnessDuplicate/tlc.json": "{\"workers\": 2}\n"
       }
@@ -692,7 +692,7 @@
             "depth": 4,
             "trace": 4,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "fafab5ff4c0421c0225d03abb405c792d4bab73976587920746869534598f451"
             }
           }
@@ -710,7 +710,7 @@
       "files": {
         "detect-reach-witnessSilent/": "",
         "detect-reach-witnessSilent/case.qnt": "fafab5ff4c0421c0225d03abb405c792d4bab73976587920746869534598f451",
-        "detect-reach-witnessSilent/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessSilent/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessSilent/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessSilent/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
         "detect-reach-witnessSilent/tlc.json": "{\"workers\": 2}\n"
       }
@@ -762,7 +762,7 @@
             "depth": 9,
             "trace": 9,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "875d363f5d4460104ce03cfa3ef9b06e52f675a92741d372be7f3fd521d6ac12"
             }
           }
@@ -780,7 +780,7 @@
       "files": {
         "detect-reach-witnessGray/": "",
         "detect-reach-witnessGray/case.qnt": "875d363f5d4460104ce03cfa3ef9b06e52f675a92741d372be7f3fd521d6ac12",
-        "detect-reach-witnessGray/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessGray/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessGray/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessGray/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n18 states generated, 9 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 9\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\n",
         "detect-reach-witnessGray/tlc.json": "{\"workers\": 2}\n"
       }
@@ -832,7 +832,7 @@
             "depth": 2,
             "trace": 2,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "bb116e97b38769c5bf0d63cf1c6d01ef99302c48beb2d31cb92ecc0b354bb7c4"
             }
           }
@@ -850,7 +850,7 @@
       "files": {
         "detect-reach-witnessUnknownWindow/": "",
         "detect-reach-witnessUnknownWindow/case.qnt": "bb116e97b38769c5bf0d63cf1c6d01ef99302c48beb2d31cb92ecc0b354bb7c4",
-        "detect-reach-witnessUnknownWindow/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessUnknownWindow/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessUnknownWindow/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessUnknownWindow/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-reach-witnessUnknownWindow/tlc.json": "{\"workers\": 2}\n"
       }
@@ -902,7 +902,7 @@
             "depth": 2,
             "trace": 2,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "8d7dfa5b5ca7f461b949a5bc07863d22bb048ac8bdf1fcf8e809b669f4608358"
             }
           }
@@ -920,7 +920,7 @@
       "files": {
         "detect-reach-witnessAliveWindow/": "",
         "detect-reach-witnessAliveWindow/case.qnt": "8d7dfa5b5ca7f461b949a5bc07863d22bb048ac8bdf1fcf8e809b669f4608358",
-        "detect-reach-witnessAliveWindow/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessAliveWindow/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessAliveWindow/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessAliveWindow/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-reach-witnessAliveWindow/tlc.json": "{\"workers\": 2}\n"
       }
@@ -972,7 +972,7 @@
             "depth": 2,
             "trace": 2,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "80c1c441ad517a3a623d5f5b2ac85c46d00569d1bb86a31f581a1443dbc91544"
             }
           }
@@ -990,7 +990,7 @@
       "files": {
         "detect-reach-witnessGap/": "",
         "detect-reach-witnessGap/case.qnt": "80c1c441ad517a3a623d5f5b2ac85c46d00569d1bb86a31f581a1443dbc91544",
-        "detect-reach-witnessGap/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessGap/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessGap/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessGap/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-reach-witnessGap/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1042,7 +1042,7 @@
             "depth": 6,
             "trace": 6,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "450f4a561a3df0ca612b79e2cb737e6e7ea41b79fc3d07ea961a4e92570ba951"
             }
           }
@@ -1060,7 +1060,7 @@
       "files": {
         "detect-reach-witnessProbe/": "",
         "detect-reach-witnessProbe/case.qnt": "450f4a561a3df0ca612b79e2cb737e6e7ea41b79fc3d07ea961a4e92570ba951",
-        "detect-reach-witnessProbe/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessProbe/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessProbe/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessProbe/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n12 states generated, 6 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 6\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\n",
         "detect-reach-witnessProbe/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1112,7 +1112,7 @@
             "depth": 7,
             "trace": 7,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "d13f068fa099fce66f8e90084fc69a495ec64752b2479dbb7efbd9946a044ca0"
             }
           }
@@ -1130,7 +1130,7 @@
       "files": {
         "detect-reach-witnessNominate/": "",
         "detect-reach-witnessNominate/case.qnt": "d13f068fa099fce66f8e90084fc69a495ec64752b2479dbb7efbd9946a044ca0",
-        "detect-reach-witnessNominate/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessNominate/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessNominate/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessNominate/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n14 states generated, 7 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 7\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-reach-witnessNominate/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1182,7 +1182,7 @@
             "depth": 4,
             "trace": 4,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "a9a4328b1043a4f488fa7f89bfe665739953faca79c9ac2f98aecbd578ea1b93"
             }
           }
@@ -1200,7 +1200,7 @@
       "files": {
         "detect-reach-witnessRetracked/": "",
         "detect-reach-witnessRetracked/case.qnt": "a9a4328b1043a4f488fa7f89bfe665739953faca79c9ac2f98aecbd578ea1b93",
-        "detect-reach-witnessRetracked/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessRetracked/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessRetracked/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessRetracked/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
         "detect-reach-witnessRetracked/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1252,7 +1252,7 @@
             "depth": 7,
             "trace": 7,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "28d539a86f0951f43dfcfd33a3b4836ba36c043d875428ed3ba30aa3994f1e15"
             }
           }
@@ -1270,7 +1270,7 @@
       "files": {
         "detect-reach-witnessDeclared/": "",
         "detect-reach-witnessDeclared/case.qnt": "28d539a86f0951f43dfcfd33a3b4836ba36c043d875428ed3ba30aa3994f1e15",
-        "detect-reach-witnessDeclared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessDeclared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessDeclared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessDeclared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n14 states generated, 7 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 7\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-reach-witnessDeclared/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1322,7 +1322,7 @@
             "depth": 8,
             "trace": 8,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "5b1b5d6c9f33648c535ce6026ace4674e6209d34bcfe4005a4cc7857de16419f"
             }
           }
@@ -1340,7 +1340,7 @@
       "files": {
         "detect-reach-witnessDeclaredAged/": "",
         "detect-reach-witnessDeclaredAged/case.qnt": "5b1b5d6c9f33648c535ce6026ace4674e6209d34bcfe4005a4cc7857de16419f",
-        "detect-reach-witnessDeclaredAged/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessDeclaredAged/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessDeclaredAged/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessDeclaredAged/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n16 states generated, 8 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 8\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-reach-witnessDeclaredAged/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1392,7 +1392,7 @@
             "depth": 9,
             "trace": 9,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "acc5fb0dfe53cb162a25febd18af7d537dc777bdf66ff73130c4f864e25cc15e"
             }
           }
@@ -1410,7 +1410,7 @@
       "files": {
         "detect-reach-witnessDeclaredDemoted/": "",
         "detect-reach-witnessDeclaredDemoted/case.qnt": "acc5fb0dfe53cb162a25febd18af7d537dc777bdf66ff73130c4f864e25cc15e",
-        "detect-reach-witnessDeclaredDemoted/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessDeclaredDemoted/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessDeclaredDemoted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessDeclaredDemoted/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n18 states generated, 9 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 9\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\n",
         "detect-reach-witnessDeclaredDemoted/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1462,7 +1462,7 @@
             "depth": 15,
             "trace": 15,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "f491aa1629e547eceed8dc02ba245ea24978bf9e4ba9c4659a3dc41124109825"
             }
           }
@@ -1480,7 +1480,7 @@
       "files": {
         "detect-reach-witnessGrayPromoted/": "",
         "detect-reach-witnessGrayPromoted/case.qnt": "f491aa1629e547eceed8dc02ba245ea24978bf9e4ba9c4659a3dc41124109825",
-        "detect-reach-witnessGrayPromoted/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessGrayPromoted/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessGrayPromoted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessGrayPromoted/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n30 states generated, 15 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 15\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\nState 11: <action>\n/\\ count = 10\nState 12: <action>\n/\\ count = 11\nState 13: <action>\n/\\ count = 12\nState 14: <action>\n/\\ count = 13\nState 15: <action>\n/\\ count = 14\n",
         "detect-reach-witnessGrayPromoted/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1532,7 +1532,7 @@
             "depth": 10,
             "trace": 10,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "dcd6b533394d0484a6e133823b0047e4d711039a7df59803b681f7aee8d48ff6"
             }
           }
@@ -1550,7 +1550,7 @@
       "files": {
         "detect-reach-witnessDeclaredNominate/": "",
         "detect-reach-witnessDeclaredNominate/case.qnt": "dcd6b533394d0484a6e133823b0047e4d711039a7df59803b681f7aee8d48ff6",
-        "detect-reach-witnessDeclaredNominate/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessDeclaredNominate/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessDeclaredNominate/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessDeclaredNominate/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n20 states generated, 10 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 10\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\n",
         "detect-reach-witnessDeclaredNominate/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1602,7 +1602,7 @@
             "depth": 10,
             "trace": 10,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "9ea7b5d830b8e59a469bc93d41e33eedad1b44b7b3a6ed626870b6143e8f9532"
             }
           }
@@ -1620,7 +1620,7 @@
       "files": {
         "detect-reach-witnessGrayKindDeclaredVotes/": "",
         "detect-reach-witnessGrayKindDeclaredVotes/case.qnt": "9ea7b5d830b8e59a469bc93d41e33eedad1b44b7b3a6ed626870b6143e8f9532",
-        "detect-reach-witnessGrayKindDeclaredVotes/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessGrayKindDeclaredVotes/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessGrayKindDeclaredVotes/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessGrayKindDeclaredVotes/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n20 states generated, 10 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 10\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\n",
         "detect-reach-witnessGrayKindDeclaredVotes/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1672,7 +1672,7 @@
             "depth": 8,
             "trace": 8,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "da64bda9378f1d90407b52410395e261e5f748fcdb4d09846ff6bc323cc44d1e"
             }
           }
@@ -1690,7 +1690,7 @@
       "files": {
         "detect-reach-witnessDeclaredKindGrayVotes/": "",
         "detect-reach-witnessDeclaredKindGrayVotes/case.qnt": "da64bda9378f1d90407b52410395e261e5f748fcdb4d09846ff6bc323cc44d1e",
-        "detect-reach-witnessDeclaredKindGrayVotes/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessDeclaredKindGrayVotes/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessDeclaredKindGrayVotes/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessDeclaredKindGrayVotes/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n16 states generated, 8 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 8\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-reach-witnessDeclaredKindGrayVotes/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1742,7 +1742,7 @@
             "depth": 10,
             "trace": 10,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "893106be126bbfc21f0366f3babcf6743a2666a4bd6bce9b80166f6ee46e0f95"
             }
           }
@@ -1760,7 +1760,7 @@
       "files": {
         "detect-reach-witnessSilentExitAcrossUnhealthy/": "",
         "detect-reach-witnessSilentExitAcrossUnhealthy/case.qnt": "893106be126bbfc21f0366f3babcf6743a2666a4bd6bce9b80166f6ee46e0f95",
-        "detect-reach-witnessSilentExitAcrossUnhealthy/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessSilentExitAcrossUnhealthy/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessSilentExitAcrossUnhealthy/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessSilentExitAcrossUnhealthy/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n20 states generated, 10 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 10\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\n",
         "detect-reach-witnessSilentExitAcrossUnhealthy/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1812,7 +1812,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "bc02e3f5bfa2b865a7f243f2aa23e306b3118dc35f04c3e6f3dcb1ee3c5efd9e"
             }
           }
@@ -1830,7 +1830,7 @@
       "files": {
         "detect-reach-witnessBounds/": "",
         "detect-reach-witnessBounds/case.qnt": "bc02e3f5bfa2b865a7f243f2aa23e306b3118dc35f04c3e6f3dcb1ee3c5efd9e",
-        "detect-reach-witnessBounds/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessBounds/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessBounds/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessBounds/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessBounds/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1882,7 +1882,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "4df3a6693879e77a1bff9355a1d01241f0b3ac31e7c18bf5fc762f98fe5bff85"
             }
           }
@@ -1900,7 +1900,7 @@
       "files": {
         "detect-reach-witnessDwell/": "",
         "detect-reach-witnessDwell/case.qnt": "4df3a6693879e77a1bff9355a1d01241f0b3ac31e7c18bf5fc762f98fe5bff85",
-        "detect-reach-witnessDwell/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessDwell/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessDwell/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessDwell/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessDwell/tlc.json": "{\"workers\": 2}\n"
       }
@@ -1952,7 +1952,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "08091ce83f42bfac62cfd295674c4e3b008f6c77e652e40d79bb3a2a1f5605a9"
             }
           }
@@ -1970,7 +1970,7 @@
       "files": {
         "detect-reach-witnessStaleSuspicion/": "",
         "detect-reach-witnessStaleSuspicion/case.qnt": "08091ce83f42bfac62cfd295674c4e3b008f6c77e652e40d79bb3a2a1f5605a9",
-        "detect-reach-witnessStaleSuspicion/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessStaleSuspicion/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessStaleSuspicion/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessStaleSuspicion/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessStaleSuspicion/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2022,7 +2022,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "96eee7ce3948d758729d7e8b7f2190d4550d8f2b3bd6abf9cf056e75c06d070a"
             }
           }
@@ -2040,7 +2040,7 @@
       "files": {
         "detect-reach-witnessTime/": "",
         "detect-reach-witnessTime/case.qnt": "96eee7ce3948d758729d7e8b7f2190d4550d8f2b3bd6abf9cf056e75c06d070a",
-        "detect-reach-witnessTime/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessTime/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessTime/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessTime/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessTime/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2092,7 +2092,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "70572b25605816f707aac2e2f5f9b450ea3b46ca32d3b0744c0285105d6c35db"
             }
           }
@@ -2110,7 +2110,7 @@
       "files": {
         "detect-reach-witnessProbeBound/": "",
         "detect-reach-witnessProbeBound/case.qnt": "70572b25605816f707aac2e2f5f9b450ea3b46ca32d3b0744c0285105d6c35db",
-        "detect-reach-witnessProbeBound/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessProbeBound/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessProbeBound/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessProbeBound/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessProbeBound/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2162,7 +2162,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "1f8701589497d8386c438975bd5127632fb8db3f18c48541e5c03356aee97be3"
             }
           }
@@ -2180,7 +2180,7 @@
       "files": {
         "detect-reach-witnessObserverUnhealthy/": "",
         "detect-reach-witnessObserverUnhealthy/case.qnt": "1f8701589497d8386c438975bd5127632fb8db3f18c48541e5c03356aee97be3",
-        "detect-reach-witnessObserverUnhealthy/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessObserverUnhealthy/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessObserverUnhealthy/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessObserverUnhealthy/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessObserverUnhealthy/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2232,7 +2232,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "3e8eebd1eb23cba23168a7ecb98e96f8e5001c77adf17aa3318c187febc96895"
             }
           }
@@ -2250,7 +2250,7 @@
       "files": {
         "detect-reach-witnessHolderGrace/": "",
         "detect-reach-witnessHolderGrace/case.qnt": "3e8eebd1eb23cba23168a7ecb98e96f8e5001c77adf17aa3318c187febc96895",
-        "detect-reach-witnessHolderGrace/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessHolderGrace/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessHolderGrace/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessHolderGrace/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessHolderGrace/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2302,7 +2302,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "6963eafc312c1a916d66ace6b4b91240f054fe4aae7a83530bd5c138cd4724ab"
             }
           }
@@ -2320,7 +2320,7 @@
       "files": {
         "detect-reach-witnessSelfSuspect/": "",
         "detect-reach-witnessSelfSuspect/case.qnt": "6963eafc312c1a916d66ace6b4b91240f054fe4aae7a83530bd5c138cd4724ab",
-        "detect-reach-witnessSelfSuspect/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessSelfSuspect/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessSelfSuspect/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessSelfSuspect/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessSelfSuspect/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2372,7 +2372,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "6e8a73ea5065cd74d6522a276938096a7868d2b309a12535c11eda4b882f27e7"
             }
           }
@@ -2390,7 +2390,7 @@
       "files": {
         "detect-reach-witnessAlive/": "",
         "detect-reach-witnessAlive/case.qnt": "6e8a73ea5065cd74d6522a276938096a7868d2b309a12535c11eda4b882f27e7",
-        "detect-reach-witnessAlive/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessAlive/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessAlive/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessAlive/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessAlive/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2442,7 +2442,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "0ee28e9894f78208e0f054b1e6e66d02e021cae62749f3b7fe4f0332c350e777"
             }
           }
@@ -2460,7 +2460,7 @@
       "files": {
         "detect-reach-witnessUnknown/": "",
         "detect-reach-witnessUnknown/case.qnt": "0ee28e9894f78208e0f054b1e6e66d02e021cae62749f3b7fe4f0332c350e777",
-        "detect-reach-witnessUnknown/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessUnknown/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessUnknown/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessUnknown/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessUnknown/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2512,7 +2512,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "81f1694ffdcc78db0116f254c66db9608b6fc93d61ecb59ac89603111e9c19ec"
             }
           }
@@ -2530,7 +2530,7 @@
       "files": {
         "detect-reach-witnessQuorum/": "",
         "detect-reach-witnessQuorum/case.qnt": "81f1694ffdcc78db0116f254c66db9608b6fc93d61ecb59ac89603111e9c19ec",
-        "detect-reach-witnessQuorum/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessQuorum/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessQuorum/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessQuorum/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessQuorum/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2582,7 +2582,7 @@
             "depth": 10,
             "trace": 10,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "545fee04bcb92a5274cd8971220ca3c38778e31517f2ca0166c2791f747b3d94"
             }
           }
@@ -2600,7 +2600,7 @@
       "files": {
         "detect-reach-witnessGrayNeedsSecondClass/": "",
         "detect-reach-witnessGrayNeedsSecondClass/case.qnt": "545fee04bcb92a5274cd8971220ca3c38778e31517f2ca0166c2791f747b3d94",
-        "detect-reach-witnessGrayNeedsSecondClass/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessGrayNeedsSecondClass/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessGrayNeedsSecondClass/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessGrayNeedsSecondClass/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n20 states generated, 10 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 10\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\n",
         "detect-reach-witnessGrayNeedsSecondClass/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2652,7 +2652,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "b37cb4f98dd37d7f18b7f203a51dc21def363955445e465936a681c7f29b5761"
             }
           }
@@ -2670,7 +2670,7 @@
       "files": {
         "detect-reach-witnessClockUntrusted/": "",
         "detect-reach-witnessClockUntrusted/case.qnt": "b37cb4f98dd37d7f18b7f203a51dc21def363955445e465936a681c7f29b5761",
-        "detect-reach-witnessClockUntrusted/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessClockUntrusted/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessClockUntrusted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessClockUntrusted/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-reach-witnessClockUntrusted/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2722,7 +2722,7 @@
             "depth": 2,
             "trace": 2,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "a8ef3fc3d119daddaf48f9b6d5ae8bba0e26b019ee08bed7107885bf8c935732"
             }
           }
@@ -2740,7 +2740,7 @@
       "files": {
         "detect-reach-witnessNotSuspect/": "",
         "detect-reach-witnessNotSuspect/case.qnt": "a8ef3fc3d119daddaf48f9b6d5ae8bba0e26b019ee08bed7107885bf8c935732",
-        "detect-reach-witnessNotSuspect/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-witnessNotSuspect/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-witnessNotSuspect/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-witnessNotSuspect/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-reach-witnessNotSuspect/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2791,7 +2791,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2"
             }
           }
@@ -2809,7 +2809,7 @@
       "files": {
         "detect-progress/": "",
         "detect-progress/case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2",
-        "detect-progress/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-progress/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-progress/tlc.json\narg=--temporal\narg=progress\narg=--step\narg=fixedStep\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-progress/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2861,7 +2861,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "detect.qnt": "299ec2a4e6f2461ca87217ee4b1930b0e1bdd17c763e5e2868eedd4ccfb33763",
+              "detect.qnt": "1b274f1d41eeb88c34e5e7be49ca72dc9dc85fcba5c847dc5402543b75e9591e",
               "case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2"
             }
           }
@@ -2879,7 +2879,7 @@
       "files": {
         "detect-broken-progress/": "",
         "detect-broken-progress/case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2",
-        "detect-broken-progress/detect.qnt": "299ec2a4e6f2461ca87217ee4b1930b0e1bdd17c763e5e2868eedd4ccfb33763",
+        "detect-broken-progress/detect.qnt": "1b274f1d41eeb88c34e5e7be49ca72dc9dc85fcba5c847dc5402543b75e9591e",
         "detect-broken-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-broken-progress/tlc.json\narg=--temporal\narg=progress\narg=--step\narg=fixedStep\n[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-broken-progress/tlc.json": "{\"workers\": 2}\n"
       }
@@ -2930,7 +2930,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2"
             }
           }
@@ -2948,7 +2948,7 @@
       "files": {
         "detect-declared-progress/": "",
         "detect-declared-progress/case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2",
-        "detect-declared-progress/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-declared-progress/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-declared-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-declared-progress/tlc.json\narg=--temporal\narg=declaredProgress\narg=--step\narg=declareStep\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-declared-progress/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3000,7 +3000,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "detect.qnt": "4950633e70a4f3b0ed82622ce9eb910e396dd234894dd51505fe0e974cd23033",
+              "detect.qnt": "aac9660a3520b520bbc095bf6db354241dc1714bae010acdb7587ffc62a72f02",
               "case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2"
             }
           }
@@ -3018,7 +3018,7 @@
       "files": {
         "detect-broken-declared-progress/": "",
         "detect-broken-declared-progress/case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2",
-        "detect-broken-declared-progress/detect.qnt": "4950633e70a4f3b0ed82622ce9eb910e396dd234894dd51505fe0e974cd23033",
+        "detect-broken-declared-progress/detect.qnt": "aac9660a3520b520bbc095bf6db354241dc1714bae010acdb7587ffc62a72f02",
         "detect-broken-declared-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-broken-declared-progress/tlc.json\narg=--temporal\narg=declaredProgress\narg=--step\narg=declareStep\n[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-broken-declared-progress/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3070,7 +3070,7 @@
             "depth": 7,
             "trace": 7,
             "inputs": {
-              "detect.qnt": "903829dfdcdb33bd8d26b6097c7a153362f9776b284a8d7dd92b0dc4d1a71d44",
+              "detect.qnt": "67dfe3570c04520a3abd2764e2fba2c901902b9daecc15972c388a13ece5f19a",
               "case.qnt": "22e515ae4a7e5c7eb7c375ceb0942afaed0fb91df1d9ccb3ccb4c0986b3fe966"
             }
           }
@@ -3088,7 +3088,7 @@
       "files": {
         "detect-mutant-healthy-flat-window-declares/": "",
         "detect-mutant-healthy-flat-window-declares/case.qnt": "22e515ae4a7e5c7eb7c375ceb0942afaed0fb91df1d9ccb3ccb4c0986b3fe966",
-        "detect-mutant-healthy-flat-window-declares/detect.qnt": "903829dfdcdb33bd8d26b6097c7a153362f9776b284a8d7dd92b0dc4d1a71d44",
+        "detect-mutant-healthy-flat-window-declares/detect.qnt": "67dfe3570c04520a3abd2764e2fba2c901902b9daecc15972c388a13ece5f19a",
         "detect-mutant-healthy-flat-window-declares/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-healthy-flat-window-declares/tlc.json\narg=--invariant\narg=HealthyWindowNeverDeclares\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n14 states generated, 7 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 7\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-mutant-healthy-flat-window-declares/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3140,7 +3140,7 @@
             "depth": 5,
             "trace": 5,
             "inputs": {
-              "detect.qnt": "5dc95e6604659561133633b014efb1d198b0540630d3fe41e66a2274c37269a7",
+              "detect.qnt": "ebea9b9a7f42b4d5efae72e0b439c33ac644326f3a6dbf6672563b1185d36db1",
               "case.qnt": "19573213a5693ee521be6c9a478a3237e14a48ac0c35c2ef591fd8dbef7a6041"
             }
           }
@@ -3158,7 +3158,7 @@
       "files": {
         "detect-mutant-early-declared-onset/": "",
         "detect-mutant-early-declared-onset/case.qnt": "19573213a5693ee521be6c9a478a3237e14a48ac0c35c2ef591fd8dbef7a6041",
-        "detect-mutant-early-declared-onset/detect.qnt": "5dc95e6604659561133633b014efb1d198b0540630d3fe41e66a2274c37269a7",
+        "detect-mutant-early-declared-onset/detect.qnt": "ebea9b9a7f42b4d5efae72e0b439c33ac644326f3a6dbf6672563b1185d36db1",
         "detect-mutant-early-declared-onset/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-early-declared-onset/tlc.json\narg=--invariant\narg=DeclaredNeedsOnsetCount\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
         "detect-mutant-early-declared-onset/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3210,7 +3210,7 @@
             "depth": 4,
             "trace": 4,
             "inputs": {
-              "detect.qnt": "084f142b8394cce1430b7db6245d5816c42220382c756493e21bdd4fd3cdc470",
+              "detect.qnt": "94ab44022bb1454321efa9421ce6280a6337ea12376d09985213138779b2a886",
               "case.qnt": "632022e79d30c252151f607d7d656472568b2cbba29eb1789bbd3889b91d59b1"
             }
           }
@@ -3228,7 +3228,7 @@
       "files": {
         "detect-mutant-empty-close-resets-declared/": "",
         "detect-mutant-empty-close-resets-declared/case.qnt": "632022e79d30c252151f607d7d656472568b2cbba29eb1789bbd3889b91d59b1",
-        "detect-mutant-empty-close-resets-declared/detect.qnt": "084f142b8394cce1430b7db6245d5816c42220382c756493e21bdd4fd3cdc470",
+        "detect-mutant-empty-close-resets-declared/detect.qnt": "94ab44022bb1454321efa9421ce6280a6337ea12376d09985213138779b2a886",
         "detect-mutant-empty-close-resets-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-empty-close-resets-declared/tlc.json\narg=--invariant\narg=DeclaredCountFollowsWindows\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
         "detect-mutant-empty-close-resets-declared/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3280,7 +3280,7 @@
             "depth": 9,
             "trace": 9,
             "inputs": {
-              "detect.qnt": "a6b518a940ffd02258b576cb4ed8299fef83d86fdccd62d4c8286a6ee83ac3a5",
+              "detect.qnt": "59df22491637cae52cacba709335e79d443321ed81371cb771d7e7cc53a89ce7",
               "case.qnt": "64160a2573539a2c4588293af7c4f49438603aa1db0a650ed4bfbc79e6425cb4"
             }
           }
@@ -3298,7 +3298,7 @@
       "files": {
         "detect-mutant-gap-reads-declared/": "",
         "detect-mutant-gap-reads-declared/case.qnt": "64160a2573539a2c4588293af7c4f49438603aa1db0a650ed4bfbc79e6425cb4",
-        "detect-mutant-gap-reads-declared/detect.qnt": "a6b518a940ffd02258b576cb4ed8299fef83d86fdccd62d4c8286a6ee83ac3a5",
+        "detect-mutant-gap-reads-declared/detect.qnt": "59df22491637cae52cacba709335e79d443321ed81371cb771d7e7cc53a89ce7",
         "detect-mutant-gap-reads-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-gap-reads-declared/tlc.json\narg=--invariant\narg=DeclaredReadingIsFresh\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n18 states generated, 9 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 9\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\n",
         "detect-mutant-gap-reads-declared/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3350,7 +3350,7 @@
             "depth": 8,
             "trace": 8,
             "inputs": {
-              "detect.qnt": "2f3881a328d30096bca006e926aea84dd036b09137b2885872affacd4d40e3ec",
+              "detect.qnt": "f05d503c35e830fbc4f34aecb4b7c0224e5101345cc51c603fe3edea8abaa323",
               "case.qnt": "5106b16e77d3d07e5db0cd485a85ed998b1011e6c7c11a34699f87fd576133eb"
             }
           }
@@ -3368,7 +3368,7 @@
       "files": {
         "detect-mutant-unhealthy-window-restarts-silent-exit/": "",
         "detect-mutant-unhealthy-window-restarts-silent-exit/case.qnt": "5106b16e77d3d07e5db0cd485a85ed998b1011e6c7c11a34699f87fd576133eb",
-        "detect-mutant-unhealthy-window-restarts-silent-exit/detect.qnt": "2f3881a328d30096bca006e926aea84dd036b09137b2885872affacd4d40e3ec",
+        "detect-mutant-unhealthy-window-restarts-silent-exit/detect.qnt": "f05d503c35e830fbc4f34aecb4b7c0224e5101345cc51c603fe3edea8abaa323",
         "detect-mutant-unhealthy-window-restarts-silent-exit/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-unhealthy-window-restarts-silent-exit/tlc.json\narg=--invariant\narg=UnhealthyWindowKeepsSilentExit\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n16 states generated, 8 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 8\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-mutant-unhealthy-window-restarts-silent-exit/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3420,7 +3420,7 @@
             "depth": 7,
             "trace": 7,
             "inputs": {
-              "detect.qnt": "1f44256f767bcbe076af2d86e0dfa2c250534b7ff37a108c5bc3e0c784045385",
+              "detect.qnt": "f5e8f4381b6e809221acbabdc06698ad539c1aff23a702437183daf7dd2336bf",
               "case.qnt": "14cbdf721f8600de7858fc6c85f735619f1226873c19a7283e9e557c1fd0ae05"
             }
           }
@@ -3438,7 +3438,7 @@
       "files": {
         "detect-mutant-declared-vote-masks-gray/": "",
         "detect-mutant-declared-vote-masks-gray/case.qnt": "14cbdf721f8600de7858fc6c85f735619f1226873c19a7283e9e557c1fd0ae05",
-        "detect-mutant-declared-vote-masks-gray/detect.qnt": "1f44256f767bcbe076af2d86e0dfa2c250534b7ff37a108c5bc3e0c784045385",
+        "detect-mutant-declared-vote-masks-gray/detect.qnt": "f5e8f4381b6e809221acbabdc06698ad539c1aff23a702437183daf7dd2336bf",
         "detect-mutant-declared-vote-masks-gray/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-declared-vote-masks-gray/tlc.json\narg=--invariant\narg=GrayNominationHasSecondClass\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n14 states generated, 7 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 7\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-mutant-declared-vote-masks-gray/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3490,7 +3490,7 @@
             "depth": 10,
             "trace": 10,
             "inputs": {
-              "detect.qnt": "6b8dc3345dd5a16ad6af2e0aff3df16ab870af84f6e96a8bb61bbcda2aec5814",
+              "detect.qnt": "5e93ed5210144ca0dc6a7c59add3a4b937d0c038915bc5a664b0d5e4e309985b",
               "case.qnt": "b780b15ac4dae44a4d98b12df69795ee3ebebcf0000918f164eb5841264b0cee"
             }
           }
@@ -3508,7 +3508,7 @@
       "files": {
         "detect-mutant-stalled-resets-gray/": "",
         "detect-mutant-stalled-resets-gray/case.qnt": "b780b15ac4dae44a4d98b12df69795ee3ebebcf0000918f164eb5841264b0cee",
-        "detect-mutant-stalled-resets-gray/detect.qnt": "6b8dc3345dd5a16ad6af2e0aff3df16ab870af84f6e96a8bb61bbcda2aec5814",
+        "detect-mutant-stalled-resets-gray/detect.qnt": "5e93ed5210144ca0dc6a7c59add3a4b937d0c038915bc5a664b0d5e4e309985b",
         "detect-mutant-stalled-resets-gray/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-stalled-resets-gray/tlc.json\narg=--invariant\narg=GrayPreserved\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n20 states generated, 10 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 10\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\n",
         "detect-mutant-stalled-resets-gray/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3560,7 +3560,7 @@
             "depth": 13,
             "trace": 13,
             "inputs": {
-              "detect.qnt": "0f473d99d104e97ad551e5df4212e07fa7fe609e51a3311653cbf252da8fcd87",
+              "detect.qnt": "4b8ca8433792b356cfcac64c89ef99333d70f2d3a8788fe30f99f9328a3ad0de",
               "case.qnt": "993abd37aee09fae52528a4d66227f84c3f9b0b324c7b9abd4a32fbe5b398089"
             }
           }
@@ -3578,7 +3578,7 @@
       "files": {
         "detect-mutant-gray-exits-on-seen/": "",
         "detect-mutant-gray-exits-on-seen/case.qnt": "993abd37aee09fae52528a4d66227f84c3f9b0b324c7b9abd4a32fbe5b398089",
-        "detect-mutant-gray-exits-on-seen/detect.qnt": "0f473d99d104e97ad551e5df4212e07fa7fe609e51a3311653cbf252da8fcd87",
+        "detect-mutant-gray-exits-on-seen/detect.qnt": "4b8ca8433792b356cfcac64c89ef99333d70f2d3a8788fe30f99f9328a3ad0de",
         "detect-mutant-gray-exits-on-seen/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-gray-exits-on-seen/tlc.json\narg=--invariant\narg=GrayExitNeedsProgress\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n26 states generated, 13 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 13\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\nState 11: <action>\n/\\ count = 10\nState 12: <action>\n/\\ count = 11\nState 13: <action>\n/\\ count = 12\n",
         "detect-mutant-gray-exits-on-seen/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3629,7 +3629,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "87305d97ce4040ca7662cbafcbe945f3b5e323f003cf77f7edddf78aeecb37a1"
             }
           }
@@ -3647,7 +3647,7 @@
       "files": {
         "detect-safety-after-declared/": "",
         "detect-safety-after-declared/case.qnt": "87305d97ce4040ca7662cbafcbe945f3b5e323f003cf77f7edddf78aeecb37a1",
-        "detect-safety-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety-after-declared/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=prefixed\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety-after-declared/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3699,7 +3699,7 @@
             "depth": 5,
             "trace": 8,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d"
             }
           }
@@ -3717,7 +3717,7 @@
       "files": {
         "detect-reach-heartbeat-after-declared/": "",
         "detect-reach-heartbeat-after-declared/case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d",
-        "detect-reach-heartbeat-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-declared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n16 states generated, 8 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-reach-heartbeat-after-declared/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3768,7 +3768,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "3cf7f13b2b4509aa9000b760fd7f049296aa2545b4b18db4428e04ecee62935f"
             }
           }
@@ -3786,7 +3786,7 @@
       "files": {
         "detect-safety-after-gray/": "",
         "detect-safety-after-gray/case.qnt": "3cf7f13b2b4509aa9000b760fd7f049296aa2545b4b18db4428e04ecee62935f",
-        "detect-safety-after-gray/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety-after-gray/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety-after-gray/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety-after-gray/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=prefixed\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety-after-gray/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3838,7 +3838,7 @@
             "depth": 5,
             "trace": 8,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "a76711b9440b3d4ff2a6d3b69fad797cf112be9f1b901b1b753bb61fb74bdec9"
             }
           }
@@ -3856,7 +3856,7 @@
       "files": {
         "detect-reach-heartbeat-after-gray/": "",
         "detect-reach-heartbeat-after-gray/case.qnt": "a76711b9440b3d4ff2a6d3b69fad797cf112be9f1b901b1b753bb61fb74bdec9",
-        "detect-reach-heartbeat-after-gray/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-gray/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-gray/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-gray/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n16 states generated, 8 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-reach-heartbeat-after-gray/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3907,7 +3907,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "b25c4ffc517b5a85a76cf034e0563bd955a3121b6d07735b8a4b12fb10c23051"
             }
           }
@@ -3925,7 +3925,7 @@
       "files": {
         "detect-safety-after-gray-declaring/": "",
         "detect-safety-after-gray-declaring/case.qnt": "b25c4ffc517b5a85a76cf034e0563bd955a3121b6d07735b8a4b12fb10c23051",
-        "detect-safety-after-gray-declaring/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety-after-gray-declaring/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety-after-gray-declaring/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety-after-gray-declaring/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=prefixed\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety-after-gray-declaring/tlc.json": "{\"workers\": 2}\n"
       }
@@ -3977,7 +3977,7 @@
             "depth": 5,
             "trace": 12,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "38cdc809fe92cf422456238613e5b32c8e222e37e0b276c48ce3415e9b8bd21e"
             }
           }
@@ -3995,7 +3995,7 @@
       "files": {
         "detect-reach-heartbeat-after-gray-declaring/": "",
         "detect-reach-heartbeat-after-gray-declaring/case.qnt": "38cdc809fe92cf422456238613e5b32c8e222e37e0b276c48ce3415e9b8bd21e",
-        "detect-reach-heartbeat-after-gray-declaring/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-gray-declaring/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-gray-declaring/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-gray-declaring/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n24 states generated, 12 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\nState 11: <action>\n/\\ count = 10\nState 12: <action>\n/\\ count = 11\n",
         "detect-reach-heartbeat-after-gray-declaring/tlc.json": "{\"workers\": 2}\n"
       }
@@ -4047,7 +4047,7 @@
             "depth": 5,
             "trace": 12,
             "inputs": {
-              "detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+              "detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
               "case.qnt": "ed8c384685ff0dd31d238725da8358a906f39394bdc4740e84a6e858b2da9210"
             }
           }
@@ -4065,7 +4065,7 @@
       "files": {
         "detect-reach-promotion-after-gray-declaring/": "",
         "detect-reach-promotion-after-gray-declaring/case.qnt": "ed8c384685ff0dd31d238725da8358a906f39394bdc4740e84a6e858b2da9210",
-        "detect-reach-promotion-after-gray-declaring/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-promotion-after-gray-declaring/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-promotion-after-gray-declaring/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-promotion-after-gray-declaring/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n24 states generated, 12 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\nState 11: <action>\n/\\ count = 10\nState 12: <action>\n/\\ count = 11\n",
         "detect-reach-promotion-after-gray-declaring/tlc.json": "{\"workers\": 2}\n"
       }
@@ -4117,7 +4117,7 @@
             "depth": 5,
             "trace": 7,
             "inputs": {
-              "detect.qnt": "266284a54437954984856709585ba39b11778c4dc79cee0fa1494b99f59478b5",
+              "detect.qnt": "75c72b2aa8b1154f77f2e996de8bce5913b8357f2908d61065fdaed693d2051b",
               "case.qnt": "87305d97ce4040ca7662cbafcbe945f3b5e323f003cf77f7edddf78aeecb37a1"
             }
           }
@@ -4135,7 +4135,7 @@
       "files": {
         "detect-mutant-declared-kept-on-healthy/": "",
         "detect-mutant-declared-kept-on-healthy/case.qnt": "87305d97ce4040ca7662cbafcbe945f3b5e323f003cf77f7edddf78aeecb37a1",
-        "detect-mutant-declared-kept-on-healthy/detect.qnt": "266284a54437954984856709585ba39b11778c4dc79cee0fa1494b99f59478b5",
+        "detect-mutant-declared-kept-on-healthy/detect.qnt": "75c72b2aa8b1154f77f2e996de8bce5913b8357f2908d61065fdaed693d2051b",
         "detect-mutant-declared-kept-on-healthy/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-declared-kept-on-healthy/tlc.json\narg=--invariant\narg=HealthyWindowNeverDeclares\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n14 states generated, 7 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-mutant-declared-kept-on-healthy/tlc.json": "{\"workers\": 2}\n"
       }
@@ -4171,7 +4171,7 @@
       "files": {
         "detect-typecheck/": "",
         "detect-typecheck/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-typecheck/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-typecheck/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-typecheck/quint.log": "arg=typecheck\narg=detect.qnt\nerror: bad model\n",
         "detect-typecheck/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4211,7 +4211,7 @@
       "files": {
         "detect-safety/": "",
         "detect-safety/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-safety/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4251,7 +4251,7 @@
       "files": {
         "detect-reach-heartbeat-after-declared/": "",
         "detect-reach-heartbeat-after-declared/case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d",
-        "detect-reach-heartbeat-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-declared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 3: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-reach-heartbeat-after-declared/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4291,7 +4291,7 @@
       "files": {
         "detect-safety/": "",
         "detect-safety/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-safety/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 1 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4333,7 +4333,7 @@
         "detect-replay/bin/": "",
         "detect-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-replay/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-replay/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4375,7 +4375,7 @@
         "detect-replay/bin/": "",
         "detect-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-replay/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-replay/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=38 agreement=all\ntest result: ok. 1 passed;\n",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4417,7 +4417,7 @@
         "detect-replay/bin/": "",
         "detect-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-replay/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-replay/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=none\ntest result: ok. 1 passed;\n",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4459,7 +4459,7 @@
         "detect-replay/bin/": "",
         "detect-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-replay/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-replay/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: FAILED. 0 passed;\n",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4501,7 +4501,7 @@
         "detect-replay/bin/": "",
         "detect-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-replay/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-replay/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4543,7 +4543,7 @@
         "detect-replay/bin/": "",
         "detect-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-replay/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-replay/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4583,7 +4583,7 @@
       "files": {
         "detect-safety/": "",
         "detect-safety/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-safety/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4623,7 +4623,7 @@
       "files": {
         "detect-safety/": "",
         "detect-safety/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-safety/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4663,7 +4663,7 @@
       "files": {
         "detect-safety/": "",
         "detect-safety/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-safety/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-safety/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 0 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "detect-safety/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4703,7 +4703,7 @@
       "files": {
         "detect-broken-progress/": "",
         "detect-broken-progress/case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2",
-        "detect-broken-progress/detect.qnt": "299ec2a4e6f2461ca87217ee4b1930b0e1bdd17c763e5e2868eedd4ccfb33763",
+        "detect-broken-progress/detect.qnt": "1b274f1d41eeb88c34e5e7be49ca72dc9dc85fcba5c847dc5402543b75e9591e",
         "detect-broken-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-broken-progress/tlc.json\narg=--temporal\narg=progress\narg=--step\narg=fixedStep\nError: Temporal property q_temporalProps was violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-broken-progress/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4743,7 +4743,7 @@
       "files": {
         "detect-broken-progress/": "",
         "detect-broken-progress/case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2",
-        "detect-broken-progress/detect.qnt": "299ec2a4e6f2461ca87217ee4b1930b0e1bdd17c763e5e2868eedd4ccfb33763",
+        "detect-broken-progress/detect.qnt": "1b274f1d41eeb88c34e5e7be49ca72dc9dc85fcba5c847dc5402543b75e9591e",
         "detect-broken-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-broken-progress/tlc.json\narg=--temporal\narg=progress\narg=--step\narg=fixedStep\n[violation] Found an issue\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-broken-progress/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4783,7 +4783,7 @@
       "files": {
         "detect-broken-progress/": "",
         "detect-broken-progress/case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2",
-        "detect-broken-progress/detect.qnt": "299ec2a4e6f2461ca87217ee4b1930b0e1bdd17c763e5e2868eedd4ccfb33763",
+        "detect-broken-progress/detect.qnt": "1b274f1d41eeb88c34e5e7be49ca72dc9dc85fcba5c847dc5402543b75e9591e",
         "detect-broken-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-broken-progress/tlc.json\narg=--temporal\narg=progress\narg=--step\narg=fixedStep\n[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "detect-broken-progress/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4823,7 +4823,7 @@
       "files": {
         "detect-broken-progress/": "",
         "detect-broken-progress/case.qnt": "3185e610afba1e5020675d7d6866c6c5bb73f294b73a9f171aa3899ade3eebb2",
-        "detect-broken-progress/detect.qnt": "299ec2a4e6f2461ca87217ee4b1930b0e1bdd17c763e5e2868eedd4ccfb33763",
+        "detect-broken-progress/detect.qnt": "1b274f1d41eeb88c34e5e7be49ca72dc9dc85fcba5c847dc5402543b75e9591e",
         "detect-broken-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-broken-progress/tlc.json\narg=--temporal\narg=progress\narg=--step\narg=fixedStep\n[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\n",
         "detect-broken-progress/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4863,7 +4863,7 @@
       "files": {
         "detect-reach-heartbeat-after-declared/": "",
         "detect-reach-heartbeat-after-declared/case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d",
-        "detect-reach-heartbeat-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-declared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-reach-heartbeat-after-declared/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4903,7 +4903,7 @@
       "files": {
         "detect-reach-heartbeat-after-declared/": "",
         "detect-reach-heartbeat-after-declared/case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d",
-        "detect-reach-heartbeat-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-declared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-reach-heartbeat-after-declared/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4943,7 +4943,7 @@
       "files": {
         "detect-reach-heartbeat-after-declared/": "",
         "detect-reach-heartbeat-after-declared/case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d",
-        "detect-reach-heartbeat-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-declared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\n",
         "detect-reach-heartbeat-after-declared/tlc.json": "{\"workers\": 2}\n"
       },
@@ -4983,7 +4983,7 @@
       "files": {
         "detect-reach-heartbeat-after-declared/": "",
         "detect-reach-heartbeat-after-declared/case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d",
-        "detect-reach-heartbeat-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-declared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\n",
         "detect-reach-heartbeat-after-declared/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5023,7 +5023,7 @@
       "files": {
         "detect-reach-heartbeat-after-declared/": "",
         "detect-reach-heartbeat-after-declared/case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d",
-        "detect-reach-heartbeat-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-declared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-reach-heartbeat-after-declared/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5063,7 +5063,7 @@
       "files": {
         "detect-reach-heartbeat-after-declared/": "",
         "detect-reach-heartbeat-after-declared/case.qnt": "4db32d823afff51cdf505ef8495e2b5f24cfb087edde8b099b69a1ee5f020e9d",
-        "detect-reach-heartbeat-after-declared/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-reach-heartbeat-after-declared/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-reach-heartbeat-after-declared/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-reach-heartbeat-after-declared/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=prefixed\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\nState 8: <action>\n/\\ count = 7\nState 9: <action>\n/\\ count = 8\nState 10: <action>\n/\\ count = 9\nState 11: <action>\n/\\ count = 10\n",
         "detect-reach-heartbeat-after-declared/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5103,7 +5103,7 @@
       "files": {
         "detect-mutant-healthy-flat-window-declares/": "",
         "detect-mutant-healthy-flat-window-declares/case.qnt": "22e515ae4a7e5c7eb7c375ceb0942afaed0fb91df1d9ccb3ccb4c0986b3fe966",
-        "detect-mutant-healthy-flat-window-declares/detect.qnt": "903829dfdcdb33bd8d26b6097c7a153362f9776b284a8d7dd92b0dc4d1a71d44",
+        "detect-mutant-healthy-flat-window-declares/detect.qnt": "67dfe3570c04520a3abd2764e2fba2c901902b9daecc15972c388a13ece5f19a",
         "detect-mutant-healthy-flat-window-declares/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-healthy-flat-window-declares/tlc.json\narg=--invariant\narg=HealthyWindowNeverDeclares\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-mutant-healthy-flat-window-declares/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5143,7 +5143,7 @@
       "files": {
         "detect-mutant-healthy-flat-window-declares/": "",
         "detect-mutant-healthy-flat-window-declares/case.qnt": "22e515ae4a7e5c7eb7c375ceb0942afaed0fb91df1d9ccb3ccb4c0986b3fe966",
-        "detect-mutant-healthy-flat-window-declares/detect.qnt": "903829dfdcdb33bd8d26b6097c7a153362f9776b284a8d7dd92b0dc4d1a71d44",
+        "detect-mutant-healthy-flat-window-declares/detect.qnt": "67dfe3570c04520a3abd2764e2fba2c901902b9daecc15972c388a13ece5f19a",
         "detect-mutant-healthy-flat-window-declares/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-healthy-flat-window-declares/tlc.json\narg=--invariant\narg=HealthyWindowNeverDeclares\narg=--step\narg=recipe\n[violation] Found an issue\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-mutant-healthy-flat-window-declares/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5183,7 +5183,7 @@
       "files": {
         "detect-mutant-healthy-flat-window-declares/": "",
         "detect-mutant-healthy-flat-window-declares/case.qnt": "22e515ae4a7e5c7eb7c375ceb0942afaed0fb91df1d9ccb3ccb4c0986b3fe966",
-        "detect-mutant-healthy-flat-window-declares/detect.qnt": "903829dfdcdb33bd8d26b6097c7a153362f9776b284a8d7dd92b0dc4d1a71d44",
+        "detect-mutant-healthy-flat-window-declares/detect.qnt": "67dfe3570c04520a3abd2764e2fba2c901902b9daecc15972c388a13ece5f19a",
         "detect-mutant-healthy-flat-window-declares/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-healthy-flat-window-declares/tlc.json\narg=--invariant\narg=HealthyWindowNeverDeclares\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-mutant-healthy-flat-window-declares/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5223,7 +5223,7 @@
       "files": {
         "detect-mutant-healthy-flat-window-declares/": "",
         "detect-mutant-healthy-flat-window-declares/case.qnt": "22e515ae4a7e5c7eb7c375ceb0942afaed0fb91df1d9ccb3ccb4c0986b3fe966",
-        "detect-mutant-healthy-flat-window-declares/detect.qnt": "903829dfdcdb33bd8d26b6097c7a153362f9776b284a8d7dd92b0dc4d1a71d44",
+        "detect-mutant-healthy-flat-window-declares/detect.qnt": "67dfe3570c04520a3abd2764e2fba2c901902b9daecc15972c388a13ece5f19a",
         "detect-mutant-healthy-flat-window-declares/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-healthy-flat-window-declares/tlc.json\narg=--invariant\narg=HealthyWindowNeverDeclares\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\n",
         "detect-mutant-healthy-flat-window-declares/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5263,7 +5263,7 @@
       "files": {
         "detect-mutant-healthy-flat-window-declares/": "",
         "detect-mutant-healthy-flat-window-declares/case.qnt": "22e515ae4a7e5c7eb7c375ceb0942afaed0fb91df1d9ccb3ccb4c0986b3fe966",
-        "detect-mutant-healthy-flat-window-declares/detect.qnt": "903829dfdcdb33bd8d26b6097c7a153362f9776b284a8d7dd92b0dc4d1a71d44",
+        "detect-mutant-healthy-flat-window-declares/detect.qnt": "67dfe3570c04520a3abd2764e2fba2c901902b9daecc15972c388a13ece5f19a",
         "detect-mutant-healthy-flat-window-declares/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-healthy-flat-window-declares/tlc.json\narg=--invariant\narg=HealthyWindowNeverDeclares\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 3: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\nState 7: <action>\n/\\ count = 6\n",
         "detect-mutant-healthy-flat-window-declares/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5303,7 +5303,7 @@
       "files": {
         "detect-mutant-healthy-flat-window-declares/": "",
         "detect-mutant-healthy-flat-window-declares/case.qnt": "22e515ae4a7e5c7eb7c375ceb0942afaed0fb91df1d9ccb3ccb4c0986b3fe966",
-        "detect-mutant-healthy-flat-window-declares/detect.qnt": "903829dfdcdb33bd8d26b6097c7a153362f9776b284a8d7dd92b0dc4d1a71d44",
+        "detect-mutant-healthy-flat-window-declares/detect.qnt": "67dfe3570c04520a3abd2764e2fba2c901902b9daecc15972c388a13ece5f19a",
         "detect-mutant-healthy-flat-window-declares/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/detect-mutant-healthy-flat-window-declares/tlc.json\narg=--invariant\narg=HealthyWindowNeverDeclares\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\nState 6: <action>\n/\\ count = 5\n",
         "detect-mutant-healthy-flat-window-declares/tlc.json": "{\"workers\": 2}\n"
       },
@@ -5343,7 +5343,7 @@
       "files": {
         "detect-typecheck/": "",
         "detect-typecheck/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
-        "detect-typecheck/detect.qnt": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399",
+        "detect-typecheck/detect.qnt": "90adde28490831d90b0b50a39fa75c58d947c8b661a02aca3faf8ed976a73287",
         "detect-typecheck/quint.log": "arg=typecheck\narg=detect.qnt\n",
         "detect-typecheck/tlc.json": "{\"workers\": 2}\n"
       },
