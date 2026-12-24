@@ -1491,9 +1491,9 @@ fn a_queue_longer_than_a_call_funds_names_the_allowance_after_one_round_and_then
     );
 }
 
-#[test]
-fn a_wide_member_refused_beside_units_in_flight_is_taken_at_their_first_return_while_small_fills_go_on()
- {
+/// A 16-unit volume with a retired allowance of 5 units: three one-unit members are the oldest, a two-unit member
+/// follows them, and one-unit members fill the rest.
+fn small_ahead_of_wide() -> (Leaked, Vec<u8>) {
     let marks = VolumeWatermarks {
         low_units: 12,
         min_free_slots: 1,
@@ -1524,7 +1524,35 @@ fn a_wide_member_refused_beside_units_in_flight_is_taken_at_their_first_return_w
         publish(storage, key(n), u64::MAX, &[n; 100]);
     }
     publish(storage, key(WIDE), u64::MAX, &vec![0; two_units]);
-    fill_big(storage);
+    (storage, fill_big(storage))
+}
+
+#[test]
+fn a_member_the_call_s_own_victims_keep_out_ends_the_stage_and_is_the_next_call_s_first_victim() {
+    let (storage, behind) = small_ahead_of_wide();
+    let wide = oldest_first(storage)[3];
+    let (report, removed) = removals(storage, &mut generous());
+    let ahead: Vec<u64> = (101..=103).map(|n| fingerprint(storage, n)).collect();
+    assert_eq!(
+        (removed, report.beyond_allowance, report.headroom.done),
+        (ahead, true, true),
+        "the call's three one-unit victims leave one unit of the allowance of 5, so the two-unit member \
+         behind them is refused. It fits once they return, so the stage ends there and takes no member \
+         from behind it: {report:?}"
+    );
+    assert_eq!(hand(storage), wide as u32);
+    let (report, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        removed,
+        [WIDE, behind[0], behind[1]].map(|n| fingerprint(storage, n)),
+        "the next call returns the three units and takes the two-unit member first: {report:?}"
+    );
+}
+
+#[test]
+fn a_wide_member_refused_beside_units_in_flight_is_taken_at_their_first_return_while_small_fills_go_on()
+ {
+    let (storage, _) = small_ahead_of_wide();
     let pin = || {
         let mut registration = storage.register().unwrap();
         std::mem::forget(registration.enter().unwrap());
