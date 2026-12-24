@@ -1,0 +1,127 @@
+//! What a phase's opening and closing line state of the client: the answer the client gave at
+//! that bound, the count of turns of the thread that turns its poll, and the read-back's two
+//! lines, which stand next to each other with or without a read-back between them.
+
+use std::collections::BTreeMap;
+
+use super::support_tests::{Case, Change, POPULATION, Rig, listed};
+use super::{Bound, Decision};
+
+/// Each of the eight opening and closing lines of a run states what the client answered when
+/// the driver asked it at that bound, in the file's order: the load's two lines, the steady
+/// phase's, the read-back's and the saturation's. The rig answers each call from its own
+/// records, so no two answers are the same and a driver that wrote one answer on two lines, or
+/// asked once for a phase, fails: the port's six counts in the answer's order, the third
+/// missing by itself on every line and written as `null`; the client's own counters under
+/// their names, one of which the rig does not have at its first answer and which that line
+/// leaves out and does not state as 0.
+///
+/// The driver's thread turns the rig's poll, so each line states the driver's count of the
+/// turns it has taken, which is the rig's own count of them at that call. Where the client
+/// names a thread of its runtime, each line states the count the runtime gave at that call and
+/// the driver's own count stands on no line; where the runtime gives no count, no line holds
+/// the member.
+#[test]
+fn each_opening_and_closing_line_states_what_the_client_answered_at_its_bound() {
+    let case = Case::new();
+    let mut rig = Rig::default();
+    let file = case.closes(&mut rig);
+    assert_eq!((rig.bounds.len(), file.edges.len()), (8, 8));
+    for ((phase, bound, _, answered), edge) in rig.bounds.iter().zip(&file.edges) {
+        let stated = (edge.phase.as_str(), edge.closes);
+        assert_eq!(stated, (phase.word(), *bound == Bound::End));
+        assert_eq!(edge.port, listed(&answered.port), "{edge:?}");
+        assert_eq!(edge.handle, answered.handle, "{edge:?}");
+        // The rig answers the turns it has taken as its port's first count.
+        assert_eq!(
+            edge.poll_turns, answered.port.bw_in_allowance_exceeded,
+            "{edge:?}"
+        );
+    }
+    let turns: Vec<u64> = file
+        .edges
+        .iter()
+        .filter_map(|edge| edge.poll_turns)
+        .collect();
+    assert!(turns.windows(2).all(|pair| pair[0] <= pair[1]), "{turns:?}");
+    assert!(
+        turns[0] == 0 && turns[1] > 0 && turns[7] > turns[6],
+        "{turns:?}"
+    );
+    assert!(file.edges.iter().all(|edge| edge.port[2].is_none()));
+    assert!(!file.edges[0].handle.contains_key("turns"));
+    assert!(file.edges[1].handle["turns"] > 0);
+    let opening = "{\"phase\":\"load\",\"begin_us\":0,\"counters\":[0,0,null,1000,0,0],\
+                   \"handle_counters\":{\"fetch.get_retries\":0},\"poll_turns\":0}";
+    assert_eq!(file.lines[1], opening);
+
+    let mut rig = Rig::default();
+    rig.runtime = Some(Some(500));
+    let turned = case.closes(&mut rig);
+    let turns: Vec<Option<u64>> = turned.edges.iter().map(|edge| edge.poll_turns).collect();
+    assert_eq!(turns, (500..508).map(Some).collect::<Vec<_>>());
+
+    let mut rig = Rig::default();
+    rig.runtime = Some(None);
+    let uncounted = case.closes(&mut rig);
+    assert!(uncounted.edges.iter().all(|edge| edge.poll_turns.is_none()));
+    assert!(
+        uncounted
+            .lines
+            .iter()
+            .all(|line| !line.contains("poll_turns"))
+    );
+    // The thread the client names moves no other byte of the file.
+    let bare = |line: &String| match line.split_once(",\"poll_turns\":") {
+        Some((ahead, _)) => format!("{ahead}}}"),
+        None => line.clone(),
+    };
+    let stripped: Vec<String> = file.lines.iter().map(bare).collect();
+    assert_eq!(stripped, uncounted.lines);
+}
+
+/// The read-back's opening and closing line stand in every file of a run that closed, also
+/// where the steady phase acknowledged no fill and nothing is read back: with each fill of a
+/// steady miss failed, the two lines stand next to each other between the steady phase's
+/// closing line and the saturation's opening line, with one stamp and one count of the poll's
+/// turns, since the driver takes no turn between them, and the closing line of the file counts
+/// no read-back.
+#[test]
+fn the_read_back_s_two_lines_stand_in_a_run_that_reads_nothing_back() {
+    let case = Case::new();
+    let missed = case.steady.iter().filter(|asked| asked.key >= POPULATION);
+    let mut rig = Rig::default();
+    let mut places = BTreeMap::new();
+    for asked in missed {
+        let place: &mut usize = places.entry(asked.key).or_default();
+        rig = rig.and_put(asked.key, *place, Change::To(Decision::Failed));
+        *place += 1;
+    }
+    assert!(!places.is_empty(), "the tape holds misses");
+    let file = case.closes(&mut rig);
+    assert_eq!(rig.changed, places.values().sum::<usize>());
+    assert_eq!(file.closed()[3], 0, "no fill was acknowledged");
+    let closing = file.line_of("read_back", 0);
+    let ahead = &file.lines[closing - 2];
+    assert!(
+        ahead.starts_with("{\"phase\":\"steady\",\"end_us\":"),
+        "{ahead}"
+    );
+    let behind = &file.lines[closing + 1];
+    assert!(
+        behind.starts_with("{\"phase\":\"saturation\",\"begin_us\":"),
+        "{behind}"
+    );
+    let pair: Vec<_> = file
+        .edges
+        .iter()
+        .filter(|edge| edge.phase == "read_back")
+        .collect();
+    let [opens, closes] = pair[..] else {
+        panic!("the read-back holds {} lines", pair.len());
+    };
+    assert!(!opens.closes && closes.closes);
+    assert_eq!(opens.stamp_us, closes.stamp_us);
+    assert_eq!(opens.poll_turns, closes.poll_turns);
+    assert!(opens.poll_turns.is_some());
+}

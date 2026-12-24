@@ -508,6 +508,32 @@ fn faulted(receipt: &Value, full: &Object) -> Value {
     receipt
 }
 
+/// A recorded receipt holds each open gate's reasons alone. `gated` gives each gate of `receipt`
+/// the form `{owner, lifts_when, reasons}`, with the two members `record` holds for that gate.
+fn gated(mut receipt: Value, record: &Value) -> Value {
+    let Value::Object(members) = &mut receipt else {
+        panic!("a recorded receipt is an object");
+    };
+    let gates = members
+        .get_mut("gates")
+        .expect("a recorded receipt holds gates");
+    let mut formed = Object::new();
+    for (name, reasons) in self::members(gates).iter() {
+        let stated = at(
+            record,
+            &["gates", name.to_str().expect("a gate's name is UTF-8")],
+        );
+        let mut gate = Object::new();
+        for key in ["owner", "lifts_when"] {
+            gate.insert(key, at(stated, &[key]).clone());
+        }
+        gate.insert("reasons", reasons.clone());
+        formed.insert(name.clone(), Value::Object(gate));
+    }
+    *gates = Value::Object(formed);
+    receipt
+}
+
 /// `first_difference` names the first member path at which `got` and `expected` differ.
 fn first_difference(got: &Value, expected: &Value, path: &str) -> Option<String> {
     match (got, expected) {
@@ -542,7 +568,11 @@ fn outcome_holds(name: &str, got: &Result<Value, Refusal>, judgment: &Object, fu
     let outcome = judgment.get("outcome").expect("an outcome");
     match (outcome, got) {
         (Value::String(word), Ok(receipt)) if *word == "receipt" => {
-            let expected = spoken(&faulted(full.get("receipt").expect("a receipt"), full));
+            let record = full.get("record").expect("a record");
+            let expected = gated(
+                spoken(&faulted(full.get("receipt").expect("a receipt"), full)),
+                record,
+            );
             if let Some(at) = first_difference(receipt, &expected, "") {
                 panic!("{name}: the receipt differs at {at}");
             }
@@ -567,8 +597,48 @@ fn outcome_holds(name: &str, got: &Result<Value, Refusal>, judgment: &Object, fu
     }
 }
 
+/// The judgments whose recorded outcome is a receipt and which the tool refuses, each row with its
+/// judgments' places from 1 and the tool's sentence, worked by hand from the row: the judgment
+/// supplies a rehearsal record that its judge cannot read, one of another digest than its index
+/// entry records, or one for an entry that records no rehearsal.
+const DEPARTS: [(&str, &[usize], &str); 5] = [
+    (
+        EDITED_ROW,
+        &[2],
+        "the rehearsal record supplied for runbook RB-hold-device has the SHA-256 \
+         eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee, and the entry's rehearsal \
+         records dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    ),
+    (
+        EDITED_ROW,
+        &[4, 5, 20],
+        "the rehearsal record supplied for runbook RB-hold-device does not read: rehearsal record \
+         'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd' is unreadable",
+    ),
+    (
+        EDITED_ROW,
+        &[11, 13, 14],
+        "malformed inputs file: runbooks name rehearsal records for ['RB-hold-device'], whose \
+         index entries record no rehearsal",
+    ),
+    (
+        "the rehearsal judge refuses",
+        &[1],
+        "the rehearsal record supplied for runbook RB-hold-device does not read: the rehearsal \
+         judge refuses rehearsal",
+    ),
+    (
+        "the rehearsal judge faults",
+        &[1],
+        "the rehearsal record supplied for runbook RB-hold-device does not read: the rehearsal \
+         judge cannot read rehearsal",
+    ),
+];
+const EDITED_ROW: &str = "test_a_runbook_edited_after_verification_grades_its_item_stale";
+
 /// `replayed` runs each judgment of `row` in order over `planted`, holds its calls and its outcome
-/// to the recorded ones, and returns the library's outcomes.
+/// to the recorded ones, or its outcome to the sentence [`DEPARTS`] holds for it, and returns the
+/// library's outcomes. A judgment of [`DEPARTS`] that the inputs check refuses calls no judge.
 fn replayed(row: &Object, planted: &Planted) -> Vec<Result<Value, Refusal>> {
     let name = string(row.get("name").expect("a name")).to_string();
     let mut previous: Option<Object> = None;
@@ -580,14 +650,28 @@ fn replayed(row: &Object, planted: &Planted) -> Vec<Result<Value, Refusal>> {
         let judgment = members(judgment);
         let full = full(judgment, previous.as_ref());
         let mut judges = StandIn::new(members(full.get("results").expect("results")).clone());
-        let got = ran(judgment, &full, planted, &mut judges);
         let label = format!("{name}: judgment {}", at + 1);
-        assert_eq!(
-            judges.calls(),
-            items(judgment.get("calls").expect("calls")),
-            "{label}: the calls"
-        );
-        outcome_holds(&label, &got, judgment, &full);
+        let departs = DEPARTS
+            .iter()
+            .find(|(row, places, _)| *row == name && places.contains(&(at + 1)));
+        let got = match departs {
+            Some(_) => ran_with(judgment, &full, planted, &mut judges, &mut || {
+                panic!("{label}: a refused judgment reads the owning judges' digests once")
+            }),
+            None => ran(judgment, &full, planted, &mut judges),
+        };
+        let called = match departs {
+            Some((.., sentence)) if sentence.starts_with("malformed inputs file") => &[][..],
+            _ => items(judgment.get("calls").expect("calls")),
+        };
+        assert_eq!(judges.calls(), called, "{label}: the calls");
+        match departs {
+            Some((.., sentence)) => {
+                let refused = Refusal::refused(Text::from(*sentence));
+                assert_eq!(got, Err(refused), "{label}");
+            }
+            None => outcome_holds(&label, &got, judgment, &full),
+        }
         outcomes.push(got);
         previous = Some(full);
     }
@@ -685,6 +769,31 @@ fn no_evidence_grades_every_applicable_item_missing_and_reads_not_ready() {
         ),
         &Value::Array(dependencies)
     );
+}
+
+/// The row's record holds `attach-slots` unlifted and its report gives that gate no reason. An
+/// implementation that prints the reasons alone, as the script did, or that leaves a gate with no
+/// reason out of the map, fails the first comparison, whose members are copied by hand from the
+/// passing record.
+#[test]
+fn an_open_gate_reads_its_owner_its_lifting_condition_and_its_reasons() {
+    let outcomes = case("no_evidence_grades_every_applicable_item_missing_and_reads_not_ready");
+    let gates = receipt(&outcomes[0]).get("gates").expect("gates");
+    let unreasoned = json::parse(concat!(
+        r#"{"owner": "attach-slot-reclamation", "lifts_when": "a volume takes a fourth and later "#,
+        r#"attachment after earlier ones ended, through production code, and an ended attachment "#,
+        r#"passes no enrollment, designation, takeover or restart check and retires nothing", "#,
+        r#""reasons": []}"#,
+    ));
+    assert_eq!(at(gates, &["attach-slots"]), &unreasoned.expect("JSON"));
+    let runbooks = members(at(gates, &["runbooks"]));
+    assert_eq!(runbooks.get("owner"), Some(&word("failover-rehearsals")));
+    let reasons = items(runbooks.get("reasons").expect("reasons"));
+    assert_eq!(
+        reasons.first(),
+        Some(&word("the runbook index holds no entry"))
+    );
+    assert_eq!((runbooks.len(), reasons.len()), (3, 3));
 }
 
 #[test]
@@ -1163,15 +1272,12 @@ fn a_refusal_and_a_fault_of_each_call_become_missing_with_that_call_s_digest() {
         ] {
             let name = format!("the {call} judge {form}");
             let outcomes = replayed(row(&name), &planted);
-            let shown = at(outcomes[0].as_ref().expect("a receipt"), path);
-            let missing = format!("refused: {kind}: the {call} judge {sentence} {key}");
             if call == "rehearsal" {
-                assert!(
-                    string(shown).contains(&Text::from(missing)),
-                    "{name}: {shown:?}"
-                );
+                assert!(outcomes[0].is_err(), "{name}: DEPARTS holds its sentence");
                 continue;
             }
+            let shown = at(outcomes[0].as_ref().expect("a receipt"), path);
+            let missing = format!("refused: {kind}: the {call} judge {sentence} {key}");
             let mut read = Object::new();
             read.insert(key, word(&python::hexdigest(key.as_bytes())));
             let mut expected = Object::new();
@@ -2899,7 +3005,9 @@ fn the_second_deferred_pair_reaches_the_whole_check() {
     let got = ran(&one, &full, &planted, &mut StandIn::new(results));
     let gates = members(at(got.as_ref().expect("a receipt"), &["gates"]));
     assert_eq!(
-        gates.get("hardware-multi-shard"),
+        gates
+            .get("hardware-multi-shard")
+            .map(|gate| at(gate, &["reasons"])),
         Some(&parsed(
             r#"["the caller defers this gate for one judgment"]"#
         ))
@@ -3029,4 +3137,99 @@ fn a_read_that_finds_no_room_inside_a_judge_is_worded_fault_with_an_empty_senten
     );
     let value = called(&mut judges, |_| read(usize::MAX));
     assert_eq!(Ok(value), read(usize::MAX));
+}
+
+/// The recorded row lifts the `runbooks` gate over a pinned catalog whose one paging row names
+/// `RB-hold-device`, a `VERIFIED` entry at the game-day rung, and leaves `operator-procedures`
+/// unresolved. Each judgment here sets the kind `rehearsal` and the source `runbooks` on
+/// `runbook-coverage`, drops the row's review of that item, the tenth of its reviews, and runs
+/// `judge`. The expected grades are worked by hand from the index entry of the row. A grader that
+/// reads the index alone verifies the third judgment, whose catalog names a runbook with no
+/// entry, and a lift that reads `runbook:` items alone leaves `runbook-coverage` out of the second.
+#[test]
+fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate_to_it() {
+    let name = "test_a_lifted_runbooks_gate_with_operator_procedures_ungraded_is_contradicted";
+    let (judgment, planted) = (judgment_of(name), planted());
+    let digest = "d".repeat(64);
+    let judged_under = |source: &str, supplied: bool, more: &str| {
+        let mut full = full(judgment, None);
+        let mut edit = |key: &str, steps: String| {
+            apply(full.get_mut(key).expect("a member"), &parsed(&steps));
+        };
+        let sourced = format!(
+            r#"[["set", ["items", 24, "kind"], "rehearsal"],
+            ["set", ["items", 24, "source"], {source}]]"#
+        );
+        edit("record", sourced);
+        edit("inputs", r#"[["drop", ["reviews", 9]]]"#.to_owned());
+        if supplied {
+            let record = format!(r#"{{"value": {{"record_sha256": "{digest}"}}}}"#);
+            edit(
+                "inputs",
+                r#"[["set", ["runbooks"], {"RB-hold-device": "rehearsal"}]]"#.to_owned(),
+            );
+            edit("results", format!(r#"[["set", ["rehearsal"], {record}]]"#));
+        }
+        if !more.is_empty() {
+            let paged = r#"{"id": "hold-device", "severity": "page", "runbook": "RB-hold-device",
+                "basis": {"window.reports": "derived"}}"#;
+            let catalog = format!(r#"{{"rows": [{paged}, {more}]}}"#);
+            let pin = python::hexdigest(catalog.as_bytes());
+            let text = json::line(&word(&catalog));
+            edit(
+                "context.files",
+                format!(r#"[["set", ["alarms_sha256"], {text}]]"#),
+            );
+            edit(
+                "record",
+                format!(
+                    r#"[["set", ["pins", "alarms_sha256"], "{pin}"],
+                ["set", ["gates", "runbooks", "lifted"], false]]"#
+                ),
+            );
+        }
+        let results = members(full.get("results").expect("results")).clone();
+        let owning = members(passing("owning")).clone();
+        let mut judges = StandIn::new(results);
+        let got = ran_with(judgment, &full, &planted, &mut judges, &mut || {
+            Ok(owning.clone())
+        });
+        let receipt = got.expect("a receipt");
+        let item = members(at(&receipt, &["items", "runbook-coverage"])).clone();
+        let lift = members(at(&receipt, &["contradicted"]))
+            .get("runbooks")
+            .cloned();
+        (item, lift)
+    };
+    let judged = |supplied: bool, more: &str| judged_under(r#""runbooks""#, supplied, more);
+    let (item, lift) = judged(true, "");
+    let identity = parsed(&format!(
+        r#"{{"record_sha256": "{digest}", "date": "2026-11-21"}}"#
+    ));
+    assert_eq!(item.get("grade"), Some(&word("VERIFIED")));
+    assert_eq!(
+        item.get("reason"),
+        Some(&word("runbook RB-hold-device is VERIFIED"))
+    );
+    assert_eq!(item.get("identity"), Some(&identity));
+    assert_eq!(item.get("oldest_rehearsal"), Some(&word("2026-11-21")));
+    let one = "gate runbooks is lifted while its items ['operator-procedures'] are unresolved";
+    assert_eq!(lift, Some(word(one)));
+    let (item, lift) = judged(false, "");
+    assert_eq!(item.get("grade"), Some(&word("MISSING")));
+    let unsupplied = "no rehearsal record for runbook RB-hold-device";
+    assert_eq!(item.get("reason"), Some(&word(unsupplied)));
+    let both = "gate runbooks is lifted while its items ['runbook-coverage', \
+                'operator-procedures'] are unresolved";
+    assert_eq!(lift, Some(word(both)));
+    let ticket = r#"{"id": "t-none", "severity": "ticket", "runbook": "RB-none",
+        "basis": {"window.reports": "derived"}}"#;
+    let (item, lift) = judged(true, ticket);
+    assert_eq!(item.get("grade"), Some(&word("MISSING")));
+    let uncovered = "alarm t-none names runbook RB-none, which has no index entry";
+    assert_eq!(item.get("reason"), Some(&word(uncovered)));
+    assert_eq!(lift, None);
+    let (item, lift) = judged_under("null", false, "");
+    assert_eq!(item.get("grade"), Some(&word("MISSING")));
+    assert_eq!(lift, Some(word(both)), "a null source");
 }

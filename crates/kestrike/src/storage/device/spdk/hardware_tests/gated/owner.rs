@@ -146,6 +146,7 @@ thread_local! {
     /// if the incarnation ran no park) with the status in the link's cell when the incarnation returned. An
     /// incarnation that waits, and a tenure that ends ahead of its incarnation, leave it as it was.
     pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
+    pub(super) static UNBROUGHT_EXIT: Cell<Option<Exit>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -860,7 +861,18 @@ fn refused(
         Some(Fell::Back(Fallback::Refused(StoreError::Log))) => Some("dropped-log-error"),
         Some(Fell::Back(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))))
         | Some(Fell::Unwound) => Some("unknown"),
-        Some(Fell::Back(Fallback::Refused(_))) => Some("refused"),
+        Some(Fell::Back(Fallback::Refused(
+            StoreError::Unavailable
+            | StoreError::Refused(_)
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Withdrawn
+            | StoreError::Namespace,
+        ))) => Some("refused"),
     };
     if let Some(Some(status)) = taken {
         HANDED.set(Some(status));
@@ -913,12 +925,25 @@ fn pooled(
     }
     let retired = arena.report(PoolKind::ReceiveWrite).retired;
     let buffers = receive.count.saturating_sub(retired);
+    fills_held(buffers, storage).map_err(Ending::named("bounds"))
+}
+
+/// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
+/// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
+/// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
+/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
+/// width that the plan still holds.
+///
+/// # Errors
+///
+/// The sentence with both figures, where `buffers` fall below the storage's fill records and one.
+pub(super) fn fills_held(buffers: u32, storage: &Storage<TestPlatform>) -> Result<(), String> {
     let needed = storage.fill_records.saturating_add(1);
     if (buffers as usize) < needed {
-        let why = format!(
+        return Err(format!(
             "the arena's {buffers} receive-write buffers fall below the {needed} the storage's fills need"
-        );
-        return Err(Ending::named("bounds")(why));
+        ));
     }
     Ok(())
 }
@@ -1379,14 +1404,19 @@ where
     let storage = match &storage {
         Ok(storage) => storage,
         Err(ending) => {
-            // `prepared` sizes a storage for each role that runs a sequence of this host, so the role read named
-            // none: an incarnation would run no sequence and touch no device, and would end as that role does.
-            let code = match role {
-                Role::Retired => exit_code(&Exit::Retired),
-                Role::Standby { .. } | Role::Unnamed => "Recovery::Waits".to_owned(),
-                Role::Fresh | Role::Restart => ending.code.clone(),
+            // `prepared` returns a refused sizing only beside a role that is no owner's. A retired role and an
+            // unnamed one run no sequence and touch no device, so the tenure ends as an incarnation of that role
+            // does. A named standby waits inside its incarnation and may take over, which needs the storage: no
+            // wait ran, and the tenure ends on the refused sizing with its reason.
+            let ending = match role {
+                Role::Retired => Ending::clean(exit_code(&Exit::Retired)),
+                Role::Unnamed => Ending::clean("Recovery::Waits"),
+                Role::Standby { .. } | Role::Fresh | Role::Restart => Ending {
+                    reason: ending.reason.clone(),
+                    ..Ending::clean(ending.code.clone())
+                },
             };
-            return Err(clocked(Ending::clean(code)));
+            return Err(clocked(ending));
         }
     };
     let endpoint = Endpoint {
@@ -1794,6 +1824,9 @@ where
         Incarnated::Ended(ending) => ending,
     };
     PARKED.set(Some((left, link.status.take())));
+    if fallback.is_some() {
+        UNBROUGHT_EXIT.set(Some(exit.clone()));
+    }
     let released = match released {
         incarnation::Stopped::Custody(released) => released,
         incarnation::Stopped::Nothing(_) => Ok(()),

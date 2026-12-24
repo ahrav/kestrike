@@ -654,6 +654,62 @@ fn each_restart_refusal_class_ends_in_one_exit_with_no_later_device_command() {
     }
 }
 
+#[test]
+fn a_restart_over_a_chain_past_the_last_lsn_parks_with_no_bump_and_no_device_command() {
+    use crate::failover::restart::tests::{past_limit, writes};
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = store(shard_record(4), with_c());
+    let past = ending_at(shard_record(4), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let (exit, device, class) = ended_with_class(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(
+        exit,
+        Exit::Refused(Refusal::Restart(Check::PastLimit(past_limit(4))))
+    );
+    assert!(exit.parks(), "the process parks");
+    assert_eq!(
+        class,
+        Some((RecoveryCheck::Records, RecoveryNext::Stop)),
+        "the refusal's class"
+    );
+    assert_eq!(commands(&registry), [""; 0], "no device command");
+    assert!(matches!(device, Release::Unconnected));
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    plant_chain(&store, &ending_at(shard_record(4), LSN_LIMIT + 1));
+    let next = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(
+        (
+            next.authority.session().target().attempts,
+            shard_now(&store).attempts
+        ),
+        (5, 5),
+        "a chain that ends at the last LSN's successor bumps and acquires its tenure"
+    );
+}
+
 /// The lineage arm through the host fencer: Report #1 shows C's recorded pair holding while the record names this
 /// host owner, so the restart issues the lineage preempt naming C's key, takes Report #2 with the own pair as the one
 /// holder, leaves the record at the bumped `E` and returns a tenure at that `E`. The order of the bump before the
@@ -1707,9 +1763,11 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
         Check::Named,
+        Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];
     for check in restart_parks {
-        let recovery = (!matches!(check, Check::Local(_) | Check::Named)).then_some(at);
+        let unbumped = matches!(check, Check::Local(_) | Check::Named | Check::PastLimit(_));
+        let recovery = (!unbumped).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
             flip: None,
@@ -1785,6 +1843,10 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         fresh::Check::PageCap,
         wrapped(fresh::Check::Fence(malformed)),
         wrapped(fresh::Check::Fencing(page_cap)),
+        fresh::Check::PastLimit(crate::failover::restart::tests::past_limit(0)),
+        wrapped(fresh::Check::PastLimit(
+            crate::failover::restart::tests::past_limit(0),
+        )),
     ];
     for check in fresh_parks {
         let refused = fresh::Refused {
@@ -2449,7 +2511,8 @@ fn a_volume_whose_record_names_another_shard_reads_retired_for_every_host() {
 /// control, `next` `stop`; one whose coverage fence refuses a malformed page behind its acknowledged bump parks with
 /// no request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
 /// carries for its state, built here from those values, since no production code seals that entry: the request's
-/// park publishes its label with no entry, and a refusal that reruns publishes nothing behind `Starting`. The next
+/// park publishes its label with no entry, and a refusal that reruns hands its entry over in its final status
+/// (`fresh_rerun_status`), which no build takes into a host agent. The next
 /// incarnation behind a parked one carries the label `retire` on its own entry. The acquisitions here run over
 /// stores of their own, so two of them stand in for that incarnation and none continues the parked one's records:
 /// with the recovery part of one that acquired its tenure, which requests nothing, and with that of one whose
@@ -2670,7 +2733,8 @@ fn ended_with_its_table(
 }
 
 /// A role that takes no fencer and is given one that had connected ends `Fault` with what that fencer released,
-/// and the serving clock it never used drops inside an unwind boundary behind that end: a waiting role, and a
+/// and the serving clock it never used drops inside an unwind boundary ahead of that release: a waiting role,
+/// and a
 /// restart over a record of single reach. Where the clock's drop unwinds, no unwind leaves `recover`: the exit
 /// reads `Rerun(Unwound)`, the cause is the fault the quiet drop ends with, and the table that still owns its
 /// Report comes back for the proven stop, once, with no store request.

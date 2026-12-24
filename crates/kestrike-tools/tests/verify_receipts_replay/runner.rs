@@ -13,8 +13,9 @@ use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Stdio};
 
+use super::git::spawned;
 use super::json::{self, Object, Value};
 use super::python;
 
@@ -357,13 +358,18 @@ pub(super) fn snapshot(root: &Path) -> Tree {
 /// its standard output, so a commit's id is a function of the files it holds.
 pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
     let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
-    let mut git = Command::new("git");
-    git.arg("-C").arg(top).args(words);
-    git.env_clear().env("PATH", &search).envs(AUTHOR);
-    let run = git
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
+    let mut environ: Vec<(OsString, OsString)> = vec![("PATH".into(), search)];
+    environ.extend(AUTHOR.map(|(name, value)| (name.into(), value.into())));
+    let run = spawned(&environ, "git", |git| {
+        git.args(["-c", "maintenance.auto=false", "-C"]);
+        git.arg(top).args(words);
+        git.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .and_then(Child::wait_with_output)
+    .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
     if !run.status.success() {
         let said = String::from_utf8_lossy(&run.stderr);
         return Err(format!(
@@ -377,7 +383,7 @@ pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
 /// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
 /// branch `replay` and under the name `origin/main`. The repository names its objects by SHA-1
 /// and starts from an empty template.
-fn committed(top: &Path) -> Result<(), String> {
+pub(super) fn committed(top: &Path) -> Result<(), String> {
     for words in [
         &[
             "init",

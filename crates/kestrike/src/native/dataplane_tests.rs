@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::MetadataExt;
 
+use super::PATCHES;
 use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
 };
@@ -59,12 +60,40 @@ pub(super) fn mappings(volume: bool) -> Mappings {
             net: NetState {
                 mtu: NonZeroU32::new(9001).unwrap(),
                 up: true,
-                addresses: Vec::new(),
+                addresses: vec!["10.0.1.5/24".into()],
                 routes: Vec::new(),
             },
             next_hops: vec![(Ipv4Addr::new(10, 0, 2, 7), [0x0a, 0, 0, 0, 1, 1])],
         }),
     }
+}
+
+/// One text of the client's inventory that [`mappings`] makes, replaced so that the mappings read refuses the
+/// record for a well-formed value: (the text, its replacement, the field the read names). The rows are the
+/// ENI's address at `198.51.100.5`, outside the inventory's `10.0.1.0/24`, the ENI's address at `10.0.1.6`,
+/// inside that subnet and beside the one saved address `10.0.1.5`, the ENI's MAC as the group MAC
+/// `01:00:5e:90:10:01`, and the next hop's MAC with its group bit set.
+pub(super) const REFUSED_VALUES: [(&str, &str, &str); 4] = [
+    ("eni.ipv4=10.0.1.5\n", "eni.ipv4=198.51.100.5\n", "eni.ipv4"),
+    ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.1.6\n", "eni.ipv4"),
+    (
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.mac=01:00:5e:90:10:01\n",
+        "eni.mac",
+    ),
+    ("@0a:00:00:00:01:01", "@0b:00:00:00:01:01", "eni.next_hops"),
+];
+
+/// Writes the client's inventory at `entry` with its one `from` replaced by `to`.
+pub(super) fn written_with(entry: &std::path::Path, from: &str, to: &str) {
+    mappings(false).write(entry).unwrap();
+    let text = std::fs::read_to_string(entry).unwrap();
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "premise: the inventory holds {from:?} once: {text}"
+    );
+    std::fs::write(entry, text.replace(from, to)).unwrap();
 }
 
 /// An owner's environment may attach its controller and its ENI, a client's its ENI alone.
@@ -115,7 +144,7 @@ fn stations_come_from_the_inventory() {
     );
 }
 
-/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and the native build pins.
+/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and the native build pins, and it states a port's allowance counters as the read gave them: the five counts, or `None` for a read that gave none.
 #[test]
 fn the_startup_report_records_every_setting() {
     let report = StartupReport {
@@ -176,6 +205,15 @@ fn the_startup_report_records_every_setting() {
     ] {
         assert!(text.contains(needle), "{needle} in {text}");
     }
+    let unread = StartupReport {
+        allowances: None,
+        ..report.clone()
+    }
+    .to_string();
+    assert!(
+        unread.ends_with("\nallowances None"),
+        "a read that gave no count states none: {unread}"
+    );
     let budget = HostBudget {
         enis: 2,
         cores: 4,
@@ -206,6 +244,31 @@ fn the_startup_report_records_every_setting() {
     assert!(
         arithmetic.starts_with("configured: 2 owners; Enis demand 2 of budget 2 ENIs"),
         "the arithmetic is its own last line: {arithmetic}"
+    );
+}
+
+/// [`PATCHES`], read by the path the `native` module exports it under, the one the owner program reads, is
+/// the binding crate's two constants, the install's ahead of the commit's: an export of another value under
+/// that name fails here, where the item of the dataplane's file passes. A build against an install whose
+/// record states the checkout's own patch set holds one digest in both, where an item that stated the
+/// commit's digest twice has the same value: the code of the item's file names the two constants on the
+/// item's one line and on no other.
+#[test]
+fn the_patch_set_s_two_digests_are_the_binding_crate_s_constants_the_install_s_first() {
+    assert_eq!(
+        PATCHES,
+        (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
+    );
+    let named: Vec<&str> = include_str!("dataplane.rs")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//") && line.contains("_PATCHES"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);"
+        ]
     );
 }
 

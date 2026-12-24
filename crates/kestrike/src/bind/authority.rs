@@ -15,6 +15,76 @@ pub(crate) const AUTHORITY_NAME: &str = "authority";
 pub(crate) const HOST_KEY_NAME: &str = "host.key";
 pub(crate) const ASSIGNMENT_NAME: &str = "assignment";
 
+/// State directory refusals quote the rule that [`authority_directory`] enforces.
+pub(crate) const STATE_DIRECTORY_RULE: &str = "a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
+
+pub(crate) fn state_file_cause(error: AdmissionError) -> String {
+    use crate::failover::assignment::AssignmentError;
+    let cause = match error {
+        AdmissionError::HostKey => {
+            "host.key, the key that verifies the assignment, is absent or is no private 32-byte file of this user"
+        }
+        AdmissionError::Assignment(AssignmentError::Length) => {
+            "assignment, signed by host.key for this instance, volume and attachment, is absent, unreadable, of another length than an assignment's, or no private file of this user"
+        }
+        AdmissionError::Assignment(AssignmentError::Version) => {
+            "assignment holds a version this binary does not read"
+        }
+        AdmissionError::Assignment(AssignmentError::Tag) => {
+            "assignment's tag does not verify under host.key: the two files are not of one signing, or one of them changed"
+        }
+        AdmissionError::Assignment(AssignmentError::Field) => {
+            "assignment holds a field this binary refuses"
+        }
+        AdmissionError::Record => {
+            "authority, this attachment's local record, is absent from the state directory"
+        }
+        AdmissionError::Key => {
+            "authority holds another key incarnation than the assignment names for this attachment"
+        }
+        AdmissionError::RecordCodec(_) => {
+            "authority, this attachment's local record, or an authority-refused record beside it, is no private file of this user, cannot be read or does not decode"
+        }
+        AdmissionError::Binding => {
+            "authority, an authority-refused record beside it, or mappings names another instance, volume, attachment, boot or device entry than the assignment, this host and the connect's own read"
+        }
+        AdmissionError::Volume => {
+            "mappings cannot be read, holds no NVMe mapping, or names another volume than the assignment"
+        }
+        AdmissionError::Unattached => {
+            "mappings records a device whose kind, identity, namespace or geometry the driver does not attach"
+        }
+        AdmissionError::Retained => {
+            "an authority-refused record of this attachment and key incarnation stands in the state directory"
+        }
+        AdmissionError::AttemptConsumed => {
+            "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority"
+        }
+        AdmissionError::DurableWrite => {
+            "authority could not be written and synced in the state directory"
+        }
+        AdmissionError::StateDirectory => {
+            return format!(
+                "the state directory was not shown to meet its rule: {STATE_DIRECTORY_RULE}"
+            );
+        }
+        AdmissionError::OverflowUser => {
+            "the kernel's overflow user ID (/proc/sys/kernel/overflowuid) could not be read, so no owner of the state directory can be judged"
+        }
+        AdmissionError::Instance => {
+            "the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances"
+        }
+        AdmissionError::Az => {
+            "the instance metadata service's availability zone is no zone name, or is another zone than the assignment names"
+        }
+        AdmissionError::DeleteOnTermination => {
+            "assignment's delete-on-termination setting disagrees with the attachment's reach"
+        }
+        AdmissionError::Entropy => "no host ID could be drawn for authority",
+    };
+    cause.to_owned()
+}
+
 /// Durable assignment/record agreement used by the production driver.
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {
@@ -125,10 +195,11 @@ fn hold_name(record: &LocalRecord) -> String {
 
 /// Checks that the state directory is a 0700 directory of this process's
 /// user that passes `private_canonical`, with a canonical form outside
-/// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
-/// `assignment` and `authority` must carry.
+/// `/run` and `/var/run`, and returns that user's ID when [`durable_type`] accepts the file system type result.
 ///
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
+/// The held descriptor ties the file system type check to the checked directory even if `state_dir` changes after
+/// the identity check.
 ///
 /// # Errors
 ///
@@ -138,14 +209,49 @@ fn hold_name(record: &LocalRecord) -> String {
 /// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
 /// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
 /// prefix miss, `authority_directory` returns `StateDirectory` if either root lookup fails with an error other
-/// than `NotFound`.
+/// than `NotFound`. `authority_directory` also returns `StateDirectory` if the open or descriptor metadata lookup
+/// fails, the directory identity changes, or [`durable_type`] rejects the file system type result.
 pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+    use std::os::fd::AsFd;
     let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
-    admitted_directory(state_dir, &meta)
+    let owner = admitted_directory(state_dir, &meta)?;
+    let held =
+        super::lock::open_directory(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
+    let opened = held
+        .metadata()
+        .map_err(|_| AdmissionError::StateDirectory)?;
+    if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+        return Err(AdmissionError::StateDirectory);
+    }
+    durable_type(super::binder::file_system_type(held.as_fd()))?;
+    Ok(owner)
 }
 
-/// [`authority_directory`]'s rule with the directory's type, owner and mode taken from `meta`; the ancestors and
-/// the canonical form are those of `state_dir`.
+/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In test
+/// builds, `durable_type` returns `Ok(())` for every input while the calling thread's `STAND_IN_ROOTS` is `Some`.
+pub(super) fn durable_type(
+    kind: std::io::Result<super::local_fs::Magic>,
+) -> Result<(), AdmissionError> {
+    #[cfg(test)]
+    if STAND_IN_ROOTS.with_borrow(Option::is_some) {
+        return Ok(());
+    }
+    durable(kind.map(tmpfs_or_ramfs))
+}
+
+/// `tmpfs_or_ramfs` classifies the supplied `f_type`. An overlay reports its own file system type, and a disk file
+/// system on a RAM block device reports the disk file system's type. The operator must verify backing durability
+/// in both cases.
+pub(super) fn tmpfs_or_ramfs(kind: super::local_fs::Magic) -> bool {
+    matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC)
+}
+
+/// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
+pub(super) const RAMFS_MAGIC: super::local_fs::Magic = 0x8584_58f6;
+
+/// `admitted_directory` checks the type, owner, and mode in `meta`, checks the ancestors of `state_dir`, and
+/// compares its canonical path with the volatile roots. Each caller applies [`durable_type`] to its own
+/// descriptor's file system type.
 pub(super) fn admitted_directory(
     state_dir: &Path,
     meta: &fs::Metadata,
@@ -335,7 +441,7 @@ impl OwnerLock {
 
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
-        Mappings::write_bytes_in(self.directory(), OsStr::new(name), &bytes)
+        Mappings::write_private_in(self.directory(), OsStr::new(name), &bytes)
             .map_err(|_| AdmissionError::DurableWrite)
     }
     /// The local record: `None` for an absent file, otherwise the decoded sector of a private regular file of `owner` of at most one sector.
@@ -477,8 +583,9 @@ impl OwnerLock {
 
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
     /// the file system type, owner and mode from the held descriptor and requires the state directory path's own
-    /// final entry to match the held directory by device and inode. The check rejects the directory before record
-    /// access if the type read fails or `local_fs::local` rejects the type. The check establishes the directory and
+    /// final entry to match the held directory by device and inode. The locality and durability checks use the
+    /// same file system type reading. A failed read or a type that `local_fs::local` rejects yields
+    /// `StateDirectory` before the durability check. These checks establish the directory and
     /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
     /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
@@ -490,7 +597,8 @@ impl OwnerLock {
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
-        if !self.directory().is_local() {
+        let kind = self.directory().file_system_type().map_err(refused)?;
+        if !super::local_fs::local(kind) {
             return Err(AdmissionError::StateDirectory);
         }
         durable(volatile(self.state_dir()))?;
@@ -504,10 +612,12 @@ impl OwnerLock {
         if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
             return Err(AdmissionError::StateDirectory);
         }
+        durable_type(Ok(kind))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryChecked");
         Ok(owner)
     }
+
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
         let owner = self.check_authority_directory()?;

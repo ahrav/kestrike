@@ -1483,20 +1483,31 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
     }
 }
 
-/// SPAN: with a responder that never takes a turn, each exchange is lost one second behind its send, at the turn
-/// that finds it so, the open part ends once its last row is lost, and a rate part holds one lost row for each
-/// exchange of its depth. The pinger sent the requests and, at each rate part's two bounds, one ask, and
-/// nothing else. COUNTERS: no answer arrives, so each bound's line holds no count of the responder's port,
+/// SPAN: with a responder whose transport takes no datagram of an exchange, each exchange is lost one second
+/// behind its send, at the turn that finds it so, the open part ends once its last row is lost, and a rate
+/// part holds one lost row for each exchange of its depth. The pinger sent the requests and, at each rate
+/// part's two bounds, one ask, and nothing else. COUNTERS: the responder takes each request, so slot 0 holds
+/// the pinger's exchange at each bound, at the opening of `fill` a fill that still awaits its DATA, and its
+/// transport takes each answer: each rate part starts, and each bound's line holds no count of the
+/// responder's port, whose read gave none,
 /// written `null` and never as a count, and none of the pinger's own port, whose read gave none.
 #[test]
 fn an_exchange_without_its_last_datagram_is_a_row_lost_a_second_behind_its_send() {
     let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    // The responder's transport takes the one datagram of a turn whose receive holds an ask, the answer,
+    // which the turn sends first, and none of any other turn.
+    let clock = stepped(|_| {
+        let asked = took_of(&probes[0], ASK) - took_of(&probes[1], TOLD);
+        *probes[1].caps.borrow_mut() = VecDeque::from([asked, 0]);
+        responder.borrow_mut().answer();
+    });
     let mut out = Vec::new();
     run(
         &mut pinger,
         (&plan(), &tape(), COMMIT),
         reserved(&plan(), &tape()).unwrap(),
-        &stepped(|_| {}),
+        &clock,
         scripted,
         &mut out,
     )
@@ -1527,9 +1538,13 @@ fn an_exchange_without_its_last_datagram_is_a_row_lost_a_second_behind_its_send(
         "eight, one, two, one and two requests, and the asks of eight bounds"
     );
     assert_eq!(took_of(&probes[0], ASK), 8);
-    assert!(probes[1].sent.borrow().is_empty());
+    assert_eq!(
+        *probes[1].sent.borrow(),
+        [HEADER_LEN; 8],
+        "the answers of eight bounds, and no datagram of an exchange"
+    );
+    assert_eq!(took_of(&probes[1], TOLD), 8);
     assert_eq!(bounds(&text), ["{\"client\":null,\"owner\":null}"; 8]);
-    drop(responder);
 }
 
 /// SPAN: an exchange is lost where it is in flight a second behind its send, at the turn that finds it so, and
@@ -3612,15 +3627,7 @@ fn a_second_copy_of_a_request_starts_no_run_again_behind_another_pinger_s_reques
 /// Hands `end`'s transport one hit request of two DATA datagrams on slot 0 under `sequence`, named by the
 /// pinger's word `word`: a request of another pinger than the end's own.
 fn worded<'a>(end: &mut End<'_, 'a, impl Datagrams<'a>>, word: u64, sequence: u32) {
-    let mut header = [0; HEADER_LEN];
-    stamp(&mut header, HIT, 0, sequence, 8240);
-    header[PINGER_AT..PINGER_AT + 8].copy_from_slice(&word.to_le_bytes());
-    let request = Outgoing {
-        peer: PeerId(0),
-        header: &header,
-        payload: [Payload::EMPTY; 2],
-    };
-    assert_eq!(end.link.send(&[request]), Ok(1));
+    hands(end, (HIT, 0, sequence, 8240), word, (0, [0; COUNTERS]), 0);
 }
 
 /// What the responder's slot 0 holds: its exchange's word and sequence, and the datagrams its run has still
@@ -4089,7 +4096,8 @@ fn the_header_names_the_plan_by_the_digest_of_its_text() {
     ];
     for (plan, digest) in &plans {
         assert_eq!(plan.sha256, *digest);
-        let ((mut pinger, _responder), _probes) = ends();
+        let ((mut pinger, responder), _probes) = ends();
+        let responder = RefCell::new(responder);
         let mut out = Vec::new();
         let rows = reserved(plan, &tape()).unwrap();
         let inputs = (plan, &tape(), COMMIT);
@@ -4097,7 +4105,7 @@ fn the_header_names_the_plan_by_the_digest_of_its_text() {
             &mut pinger,
             inputs,
             rows,
-            &stepped(|_| {}),
+            &stepped(|_| responder.borrow_mut().answer()),
             scripted,
             &mut out,
         )
@@ -4134,7 +4142,8 @@ fn the_header_names_the_tape_by_the_digest_of_its_text() {
     assert_eq!(shape(&other), shape(&tape()), "offsets, classes and counts");
     assert_eq!((tape().open[0].key, other.open[0].key), (2, 1));
     let made = |tape: &Tape| {
-        let ((mut pinger, _responder), _probes) = ends();
+        let ((mut pinger, responder), _probes) = ends();
+        let responder = RefCell::new(responder);
         let mut out = Vec::new();
         let rows = reserved(&plan(), tape).unwrap();
         let inputs = (&plan(), tape, COMMIT);
@@ -4142,7 +4151,7 @@ fn the_header_names_the_tape_by_the_digest_of_its_text() {
             &mut pinger,
             inputs,
             rows,
-            &stepped(|_| {}),
+            &stepped(|_| responder.borrow_mut().answer()),
             scripted,
             &mut out,
         )
@@ -5139,12 +5148,13 @@ fn a_rate_part_s_lines_hold_both_ports_reads_at_its_bounds_and_its_clocks_hold_n
     }
 }
 
-/// COUNTERS: a read that gives none and an answer that does not arrive are written `null`, and no count stands
-/// in their place. The responder's transport takes neither answer of the first rate part's two bounds: each
-/// bound's line holds `null` for the responder's port, written a second behind its ask, and the responder read
-/// its port on the turn that took each ask all the same, so the later bounds hold its later reads. The
+/// COUNTERS: a read that gives none and a closing answer that does not arrive are written `null`, and no
+/// count stands in their place. The responder's transport does not take the answer of the first rate
+/// part's closing bound: that bound's line holds `null` for the responder's port, written a second behind
+/// its ask, the responder read its port on the turn that took the ask all the same, so the later bounds
+/// hold its later reads, and the next part runs behind the answer of its own opening ask. The
 /// pinger's own read gives none at the second rate part's two bounds, and the responder's read gives none at
-/// the third's first: its answer says so at once, and the pinger waits no second for it.
+/// the third's first: its answer says so at once, the pinger waits no second for it, and the part runs.
 #[test]
 fn a_read_that_gives_none_and_an_answer_that_does_not_arrive_are_written_null() {
     let ((mut pinger, mut responder), probes) = ends();
@@ -5154,11 +5164,10 @@ fn a_read_that_gives_none_and_an_answer_that_does_not_arrive_are_written_null() 
         probe.reads.borrow_mut().extend(reads);
     }
     let responder = RefCell::new(responder);
-    let dropped = Cell::new(0);
+    let dropped = Cell::new(false);
     let clock = stepped(|_| {
-        // The responder's next send, the answer of the ask on the way, takes nothing.
-        let asked = took_of(&probes[0], ASK);
-        if asked <= 2 && dropped.replace(asked) < asked {
+        // The responder's next send, the answer of the second ask on the way, takes nothing.
+        if took_of(&probes[0], ASK) == 2 && !dropped.replace(true) {
             probes[1].caps.borrow_mut().push_back(0);
         }
         responder.borrow_mut().answer();
@@ -5169,7 +5178,7 @@ fn a_read_that_gives_none_and_an_answer_that_does_not_arrive_are_written_null() 
     run(&mut pinger, inputs, rows, &clock, finite, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
     let expected = [
-        r#"{"client":[100,101,102,103,104],"owner":null}"#,
+        r#"{"client":[100,101,102,103,104],"owner":[200,201,202,203,204]}"#,
         r#"{"client":[110,111,112,113,114],"owner":null}"#,
         r#"{"client":null,"owner":[220,221,222,223,224]}"#,
         r#"{"client":null,"owner":[230,231,232,233,234]}"#,
@@ -5181,14 +5190,117 @@ fn a_read_that_gives_none_and_an_answer_that_does_not_arrive_are_written_null() 
     assert_eq!(bounds(&text), expected);
     assert_eq!(
         (took_of(&probes[0], ASK), took_of(&probes[1], TOLD)),
-        (8, 6),
+        (8, 7),
         "each bound asked once, and no answer sent a second time"
     );
     let read = parts(&text);
     let waited = |at: usize| read[at].begin_us - read[at - 1].ended();
-    assert!((1_000_000..1_003_000).contains(&waited(1)), "{}", waited(1));
+    assert!(waited(1) < 10_000, "{}", waited(1));
     assert!((1_000_000..1_004_000).contains(&waited(2)), "{}", waited(2));
     assert!(waited(3) < 10_000, "{}", waited(3));
+}
+
+/// COUNTERS: a rate part whose opening ask got no answer inside its second is not started. Over the
+/// in-memory link, with a script of a whole run's eight reads for each port, the
+/// run's fifth bound, the opening of `fill-1`, its fourth part, gets no answer inside its second in two
+/// runs. In the first the responder's transport does not take the answer. In the second the responder takes
+/// no turn from the clock read that follows the ask's offer until the read that ends the ask's second, on
+/// which it reads its port and sends its answer ahead of the pinger's test of that read: the pinger ends
+/// the ask there and takes no answer. Each run
+/// ends with the refusal, which names the part, its place among the run's five, the bound and the second.
+/// The last clock read is the one a second behind the read that followed the ask's offer, so the run made
+/// no begin read; the pinger's script holds four reads still, so it read its own port at the four bounds
+/// before and not at this one, and the responder's holds three, the fifth read made for the ask; and the
+/// samples text ends with the closing line of `hit` and holds no line of `fill-1`.
+#[test]
+fn a_rate_part_whose_opening_ask_got_no_answer_inside_its_second_is_not_started() {
+    for late in [false, true] {
+        let ((mut pinger, mut responder), probes, net) = wired(64);
+        responder.count_by(finite);
+        for (probe, port) in [(&probes[0], 100), (&probes[1], 200)] {
+            let reads = (0..8).map(|read| read_of(port + 10 * read));
+            probe.reads.borrow_mut().extend(reads);
+        }
+        let responder = RefCell::new(responder);
+        // The clock read that follows the offer of the fifth ask, and the last clock read.
+        let (asked_us, last_us) = (Cell::new(None), Cell::new(0));
+        let clock = stepped(|now_us| {
+            last_us.set(now_us);
+            if took_of(&probes[0], ASK) == 5 && asked_us.get().is_none() {
+                asked_us.set(Some(now_us));
+                if !late {
+                    // The responder's next send, the answer of the ask on the way, takes nothing.
+                    probes[1].caps.borrow_mut().push_back(0);
+                }
+            }
+            let second = asked_us.get().map(|asked_us: u64| asked_us + 1_000_000);
+            if !late || second.is_none_or(|second| now_us >= second) {
+                responder.borrow_mut().answer();
+            }
+        });
+        let mut out = Vec::new();
+        let inputs = (&plan(), &tape(), COMMIT);
+        let rows = reserved(&plan(), &tape()).unwrap();
+        let ended = run(&mut pinger, inputs, rows, &clock, finite, &mut out);
+        let refusal = "the part fill-1, part 4 of the run's 5, is not started: the ask of its opening bound, bound 5 of the run's 8, got no answer within 1 second";
+        assert_eq!(ended, Err(refusal.to_owned()));
+        let asked_us = asked_us.get().expect("the fifth ask left");
+        assert_eq!(
+            last_us.get(),
+            asked_us + 1_000_000,
+            "no clock read behind the one that ended the ask's second"
+        );
+        let left = |probe: &Probe| probe.reads.borrow().len();
+        assert_eq!(
+            (left(&probes[0]), left(&probes[1])),
+            (4, 3),
+            "the pinger's own port read at four bounds, and the responder's for the fifth ask"
+        );
+        // The answer that left behind the second stands on the way to the pinger, which took none of it.
+        let answers = (took_of(&probes[1], TOLD), net.borrow().pending(0));
+        assert_eq!(answers, if late { (5, 1) } else { (4, 0) });
+        assert_eq!(took_of(&probes[0], ASK), 5, "no ask behind the refused one");
+        let text = String::from_utf8(out).unwrap();
+        let closing = text.lines().last().unwrap();
+        assert!(
+            closing.starts_with("{\"part\":\"hit\",\"end_us\":"),
+            "{closing}"
+        );
+        assert!(!text.contains("\"part\":\"fill-1\"") && text.ends_with('\n'));
+    }
+}
+
+/// COUNTERS: a run whose responder answers no ask ends at its first rate part. The responder takes no
+/// turn: the open part's rows end lost, and the run ends with the refusal of `hit-1`, its second part, at
+/// the first of its eight bounds. The pinger sent one ask and no held request and made no read of its own
+/// port, whose script holds a whole run's eight reads still, and the samples text ends with the open
+/// part's closing line.
+#[test]
+fn a_run_whose_responder_answers_no_ask_ends_at_its_first_rate_part() {
+    let ((mut pinger, _responder), probes) = ends();
+    probes[0].reads.borrow_mut().extend((1..=8).map(read_of));
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(
+        &mut pinger,
+        inputs,
+        rows,
+        &stepped(|_| {}),
+        finite,
+        &mut out,
+    );
+    let refusal = "the part hit-1, part 2 of the run's 5, is not started: the ask of its opening bound, bound 1 of the run's 8, got no answer within 1 second";
+    assert_eq!(ended, Err(refusal.to_owned()));
+    let sent = (took_of(&probes[0], ASK), took_of(&probes[0], HELD));
+    assert_eq!((sent, probes[0].reads.borrow().len()), ((1, 0), 8));
+    let text = String::from_utf8(out).unwrap();
+    let closing = text.lines().last().unwrap();
+    assert!(
+        closing.starts_with("{\"part\":\"open\",\"end_us\":"),
+        "{closing}"
+    );
+    assert!(!text.contains("\"part\":\"hit-1\"") && text.ends_with('\n'));
 }
 
 /// The five counts of the answer `datagram` holds, read from its bytes apart from the pinger's reading.
@@ -5200,9 +5312,10 @@ fn counts_of(datagram: &[u8]) -> Vec<u64> {
         .collect()
 }
 
-/// Hands `end`'s transport one header of `kind`, an ask or an answer, under `slot`, `bound` and `word`, of an
-/// object of `total` bytes, with `mark` at its place and `counts` where an answer holds them, and `longer`
-/// bytes of the end's source behind its header.
+/// Hands `end`'s transport one header of `kind` under `slot`, `bound` and `word`, of an object of `total`
+/// bytes, with `mark` at its place and `counts` where an answer holds them, and `longer` bytes of the end's
+/// source behind its header: an ask or an answer, or a request or a receipt under a pinger's word, whose
+/// `bound` is its sequence and whose `mark` is a receipt's count.
 fn hands<'a>(
     end: &mut End<'_, 'a, impl Datagrams<'a>>,
     (kind, slot, bound, total): (u8, u32, u32, u32),
@@ -5241,8 +5354,13 @@ fn tells<'a>(
     hands(end, (TOLD, 0, bound, 0), word, held, longer);
 }
 
+/// Hands `end`'s transport one ask in its form under `word` and `bound`.
+fn ask<'a>(end: &mut End<'_, 'a, impl Datagrams<'a>>, word: u64, bound: u32) {
+    hands(end, (ASK, 0, bound, 0), word, (0, [0; COUNTERS]), 0);
+}
+
 /// The responder's turn, and what the pinger's transport then returns: each datagram's header, its length,
-/// the wire slot its bytes name and the five counts behind its header.
+/// the wire slot its bytes name and the five counts its header holds at [`COUNTS_AT`].
 fn turn(
     near: &mut End<'static, 'static, Counted<LinkEnd<'static>>>,
     far: &mut End<'static, 'static, Counted<LinkEnd<'static>>>,
@@ -5266,21 +5384,31 @@ fn turn(
 /// eight bytes each in little-endian order, each count whole, where the read gave them, and zero in both
 /// places where it gave none, as an end does that was given no read. A read of five zeros is a read: its
 /// answer holds the mark. FLOW: the answer leaves from the port of slot 0. The answer stands under the ask's
-/// word, which is none of a held exchange's here. An ask moves no run: two held exchanges at their windows,
+/// word, the word of the held exchanges, whose pinger the end serves. An ask moves no run: two held
+/// exchanges at their windows,
 /// one on the ask's slot, keep their sequences, their windows and their order of sending through the asks,
 /// and a receipt behind the asks opens its run's window as before. Each bound is answered once: a second
 /// copy of an ask and an ask of an earlier bound get no read and no answer. An ask out of its form gets
-/// none either: one with a byte behind its header, on another slot, with object bytes, with a place, of a
-/// bound above the run's eight and of the bound zero, the last two also under a word the end answered
-/// none of. Of two asks in one receive the responder answers the
-/// higher bound, by one read, and the script's last read is spent: a further read would fail the case.
+/// none either: one with a byte behind its header, on another slot, which holds an exchange of the ask's
+/// pinger as well, with object bytes, with a place, of a
+/// bound above the run's eight and of the bound zero, the last two also ahead of the first answer, where
+/// the end keeps no bound under the word. Of two asks in one receive the responder answers the
+/// higher bound, by one read, an ask out of its form at a bound above both taking neither's place, and the
+/// script's last read is spent: a further read would fail the case.
 #[test]
 fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
     let total = 241_059;
     let word: u64 = 0x1122_3344_5566_7788;
     let ((mut near, mut far), probes) = ends_over(128);
-    bare(&mut near, (HELD, 7, 1), (total, 0));
-    bare(&mut near, (HELD, 0, 1), (total, 0));
+    for slot in [7, 0] {
+        hands(
+            &mut near,
+            (HELD, slot, 1, total),
+            word,
+            (0, [0; COUNTERS]),
+            0,
+        );
+    }
     far.answer();
     far.answer();
     let held = |far: &End<'static, 'static, Counted<LinkEnd<'static>>>| {
@@ -5316,6 +5444,11 @@ fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
         };
         vec![(read, HEADER_LEN, [0, 0], counts.to_vec())]
     };
+    // A bound outside the run's eight is no ask under a served word of which the end keeps no bound, either.
+    for bound in [0, 9] {
+        ask(&mut near, (0, bound, 0), (0, 0));
+        assert_eq!(turn(&mut near, &mut far), [], "the bound {bound}");
+    }
     ask(&mut near, (0, 1, 0), (0, 0));
     let unread = turn(&mut near, &mut far);
     assert_eq!(unread, told(1, 0, [0; 5]), "an end that was given no read");
@@ -5336,7 +5469,7 @@ fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
         ((0, 4, 0), (0, 0)),
         ((0, 2, 0), (0, 0)),
         ((0, 5, 0), (0, 1)),
-        ((3, 5, 0), (0, 0)),
+        ((7, 5, 0), (0, 0)),
         ((0, 5, 1), (0, 0)),
         ((0, 9, 0), (0, 0)),
         ((0, 0, 0), (0, 0)),
@@ -5356,11 +5489,6 @@ fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
     };
     assert_eq!(near.link.under.send(&[placed]), Ok(1));
     assert_eq!(turn(&mut near, &mut far), [], "an ask with a place");
-    // A bound outside the run's eight is no ask under a word of which the end answered none, either.
-    for bound in [0, 9] {
-        hands(&mut near, (ASK, 0, bound, 0), !word, (0, [0; COUNTERS]), 0);
-        assert_eq!(turn(&mut near, &mut far), [], "the bound {bound}");
-    }
     assert_eq!(
         (probes[1].reads.borrow().len(), took_of(&probes[1], TOLD)),
         (1, 4),
@@ -5368,6 +5496,7 @@ fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
     );
     ask(&mut near, (0, 5, 0), (0, 0));
     ask(&mut near, (0, 6, 0), (0, 0));
+    ask(&mut near, (0, 7, 1), (0, 0));
     let higher = turn(&mut near, &mut far);
     assert_eq!(
         higher,
@@ -5382,46 +5511,195 @@ fn an_ask_is_answered_by_one_read_of_the_port_and_moves_no_run_of_its_slot() {
     );
     assert_eq!(took_of(&probes[1], TOLD), 5);
     assert_eq!(held(&far), stood, "the runs as they stood");
-    bare(&mut near, (RECEIPT, 0, 1), (total, 8));
+    hands(
+        &mut near,
+        (RECEIPT, 0, 1, total),
+        word,
+        (8, [0; COUNTERS]),
+        0,
+    );
     far.answer();
     let opened = ([(1, 22, 0, true), (1, 14, 8, true)], vec![7, 0]);
     assert_eq!(held(&far), opened, "the window a receipt opens");
     assert_eq!((COUNTS_AT, BOUNDS), (104, 8));
 }
 
-/// COUNTERS: the responder keeps the highest bound it answered under each pinger's word and forgets none, as
-/// a slot keeps its pingers. Each answer below is one read of a script that fails the case on a read behind
-/// its ninth. Behind an ask of another pinger, a second copy of an earlier pinger's ask and an earlier bound
-/// of it get no read and no answer, that pinger's next bound is answered, and a second copy of that one gets
-/// none: an end that keeps the word and the bound it answered last alone, or the first bound it answered
-/// under a word, answers one of them again. In one receive, an ask at a bound the end already answered
-/// under its word gets none behind another pinger's ask: a test that holds an ask to the receive's ask
-/// before it, and not to the bound kept under its own word, answers it. Of two pingers' asks in one
-/// receive that both stand above their kept bounds, the turn answers the first pinger's alone, at the
-/// highest bound that pinger asked, and the other's is answered on a turn that takes it again: a turn that
-/// answers the receive's last pinger, or each of them, or the first ask it admitted, gives another answer.
-/// A third and a fourth pinger are answered; a fifth gets no answer at any bound, and the fourth is
-/// answered behind it: an end that gives a fifth pinger the entry of another answers it.
+/// COUNTERS: the responder reads its port only for the pinger whose requests it serves, the pinger of the
+/// exchange that slot 0 holds. The port's script holds the live pinger's three reads and one more, which
+/// the case finds unread at its end. An end that took no request gives no read and no answer to an ask in
+/// its form: under a pinger's
+/// word, as a copy of an ended run's ask is, and under the word zero, which an idle slot holds. A request
+/// that the end serves on another slot makes its pinger none whose asks it answers. The live pinger's ask
+/// that one receive returns ahead of its first request on slot 0 gets none: the turn holds an ask to the
+/// slot as it reads the ask. Behind that request the earlier word's ask and the word zero's get none, the
+/// live pinger's bounds get one read each, and a second copy of each gets none. The second bound's ask
+/// stands in one receive ahead of a newer request of its pinger: the turn sends the answer under the ask's
+/// bound and then the request's DATA datagrams. A turn that answers no ask sends its request's DATA
+/// datagrams all the same: a second copy of an ask ahead of a newer request of its pinger, and an ask
+/// ahead of the request by which another pinger takes the slot. That ask's bound is answered once its
+/// pinger, back on the slot, asks it again, in a receive in which the slot changes hands and back behind
+/// the ask.
+#[test]
+fn the_responder_reads_its_port_only_for_the_pinger_whose_exchange_slot_0_holds() {
+    let ((mut near, mut far), probes) = ends();
+    far.count_by(finite);
+    probes[1].reads.borrow_mut().extend((1..=4).map(read_of));
+    let (gone, live) = (0x0102_0304_0506_0708, 0x1112_1314_1516_1718);
+    // What the pinger's transport returns behind the responder's turn: each datagram's kind, word and
+    // sequence or bound, and the first count its header holds.
+    let mut returned = |near: &mut End<'static, 'static, Counted<LinkEnd<'static>>>| {
+        let sent = turn(near, &mut far).into_iter();
+        let sent =
+            sent.map(|(read, _, _, counts)| (read.kind, read.pinger, read.sequence, counts[0]));
+        sent.collect::<Vec<_>>()
+    };
+    for word in [gone, 0] {
+        ask(&mut near, word, 1);
+        assert_eq!(returned(&mut near), [], "{word:#x} at a fresh end");
+    }
+    hands(&mut near, (HIT, 3, 1, 8076), gone, (0, [0; COUNTERS]), 0);
+    ask(&mut near, gone, 1);
+    let served = [(DATA, gone, 1, 0)];
+    assert_eq!(returned(&mut near), served, "a request on slot 3 alone");
+    ask(&mut near, live, 1);
+    worded(&mut near, live, 1);
+    assert_eq!(
+        returned(&mut near),
+        [(DATA, live, 1, 0); 2],
+        "an ask ahead of its pinger's first request on slot 0"
+    );
+    for word in [gone, 0] {
+        ask(&mut near, word, 1);
+        assert_eq!(returned(&mut near), [], "{word:#x} behind that request");
+    }
+    ask(&mut near, live, 1);
+    assert_eq!(returned(&mut near), [(TOLD, live, 1, 1)]);
+    ask(&mut near, live, 1);
+    assert_eq!(returned(&mut near), [], "a second copy");
+    ask(&mut near, live, 2);
+    worded(&mut near, live, 5);
+    assert_eq!(
+        returned(&mut near),
+        [(TOLD, live, 2, 2), (DATA, live, 5, 0), (DATA, live, 5, 0)],
+        "an ask ahead of a newer request of its pinger"
+    );
+    ask(&mut near, live, 2);
+    worded(&mut near, live, 6);
+    assert_eq!(
+        returned(&mut near),
+        [(DATA, live, 6, 0); 2],
+        "a second copy ahead of a newer request"
+    );
+    ask(&mut near, live, 3);
+    worded(&mut near, gone, 1);
+    assert_eq!(
+        returned(&mut near),
+        [(DATA, gone, 1, 0); 2],
+        "an ask ahead of the request that takes the slot from its pinger"
+    );
+    worded(&mut near, live, 7);
+    ask(&mut near, live, 3);
+    worded(&mut near, gone, 2);
+    worded(&mut near, live, 8);
+    assert_eq!(
+        returned(&mut near),
+        [(TOLD, live, 3, 3), (DATA, live, 8, 0), (DATA, live, 8, 0)],
+        "the slot changes hands and back behind the ask"
+    );
+    assert_eq!(
+        (probes[1].reads.borrow().len(), took_of(&probes[1], TOLD)),
+        (1, 3)
+    );
+}
+
+/// COUNTERS and PREPARED: the responder's turn that takes an ask runs inside the memory that stood before
+/// it. Over the in-memory link, whose own work is not counted, the turn that reads the port and answers
+/// the served pinger's ask allocates nothing, and neither does the turn that gives a second copy of that
+/// ask none. The port's script holds the one read and one more, which stays unread.
+#[test]
+fn a_turn_that_takes_an_ask_allocates_nothing() {
+    let ((mut near, mut far), probes) = ends();
+    far.count_by(finite);
+    probes[1].reads.borrow_mut().extend((1..=2).map(read_of));
+    for probe in &probes {
+        probe.sent.borrow_mut().reserve(64);
+        probe.stamps.borrow_mut().reserve(64);
+    }
+    let word = 0x1122_3344_5566_7788;
+    worded(&mut near, word, 1);
+    far.answer();
+    let mut counted = || {
+        ask(&mut near, word, 1);
+        let before = crate::instrument::allocations();
+        far.answer();
+        crate::instrument::allocations() - before
+    };
+    assert_eq!(
+        (counted(), counted()),
+        (0, 0),
+        "allocations of the turn that answers and of the turn that gives a second copy none"
+    );
+    let returned = taken(&mut near).into_iter();
+    let returned: Vec<(u8, u32)> = returned.map(|read| (read.kind, read.sequence)).collect();
+    assert_eq!(returned, [(DATA, 1), (DATA, 1), (TOLD, 1)]);
+    assert_eq!(
+        (probes[1].reads.borrow().len(), took_of(&probes[1], TOLD)),
+        (1, 1)
+    );
+}
+
+/// COUNTERS: the responder answers the asks of the pinger whose exchange slot 0 holds, keeps the highest
+/// bound it answered under each pinger's word and forgets none. Each answer below is one read of a script
+/// that holds one read more than the answers, which the case finds unread at its end, and each pinger
+/// sends a request on slot 0 ahead of its asks, which takes the slot for the first four. While another
+/// pinger's exchange holds slot 0, a pinger's asks get no read and no answer: a second
+/// copy, an earlier bound and a bound it never asked. Once a later request of that pinger took the slot
+/// back, a second copy of its answered ask and an earlier bound still get none, its next bound is answered
+/// and a second copy of that one gets none: an end that keeps the word and the bound it answered last
+/// alone, or the first bound it answered under a word, answers one of them again. Of two pingers' asks in
+/// one receive the turn answers the served pinger's alone, at the highest bound that pinger asked, which
+/// stands neither first nor last among them, and the other pinger's gets none on that turn and on the
+/// next, whose receive is empty: the responder keeps no ask for a later turn. A turn that answers each
+/// ask, the
+/// receive's first or last ask, or the last pinger it read an ask of, gives another answer. An ask of the
+/// served pinger gets none where a request of another pinger takes the slot behind it in the same
+/// receive; and where that pinger's ask stands behind its request there, that ask alone is answered, at a
+/// lower bound than the first pinger's and, for the fourth pinger, at the third's own bound. A
+/// fourth pinger is answered behind its request; a fifth pinger's request is dropped by the slot, so its
+/// asks get none at any bound, and the fourth is answered behind them. The first pinger, back on the slot
+/// once more, gets none at its kept bound and one answer at the bound that the handoff refused, which the
+/// end did not keep. Where the slot goes to another pinger and back behind the first pinger's ask in one
+/// receive, with an ask of the other pinger between the two requests, at a bound the end answered and at
+/// one it did not, the first pinger's ask is answered and the other's gets none.
 #[test]
 fn a_bound_is_answered_once_behind_other_pingers_asks_and_a_fifth_pinger_s_ask_gets_none() {
     let ((mut near, mut far), probes) = ends();
     far.count_by(finite);
-    probes[1].reads.borrow_mut().extend((1..=9).map(read_of));
-    let ask = |near: &mut End<'static, 'static, Counted<LinkEnd<'static>>>, word: u64, bound| {
-        hands(near, (ASK, 0, bound, 0), word, (0, [0; COUNTERS]), 0);
-    };
+    probes[1].reads.borrow_mut().extend((1..=11).map(read_of));
     // The word and the bound of each answer of the responder's turn, with the read it holds.
     let mut answers = |near: &mut End<'static, 'static, Counted<LinkEnd<'static>>>| {
         let told = turn(near, &mut far).into_iter();
+        let told = told.filter(|(read, ..)| read.kind == TOLD);
         let told = told.map(|(read, _, _, counts)| (read.pinger, read.sequence, counts[0]));
         told.collect::<Vec<_>>()
     };
     let [a, b, c, d, e] = [0xa1, 0xb2, 0xc3, 0xd4, 0xe5];
-    ask(&mut near, a, 6);
-    assert_eq!(answers(&mut near), [(a, 6, 1)]);
+    worded(&mut near, a, 1);
+    ask(&mut near, a, 2);
+    assert_eq!(answers(&mut near), [(a, 2, 1)]);
+    worded(&mut near, b, 1);
     ask(&mut near, b, 1);
     assert_eq!(answers(&mut near), [(b, 1, 2)]);
-    for bound in [6, 3] {
+    for bound in [2, 1, 3] {
+        ask(&mut near, a, bound);
+        assert_eq!(
+            answers(&mut near),
+            [],
+            "the bound {bound} while another pinger holds slot 0"
+        );
+    }
+    worded(&mut near, a, 2);
+    for bound in [2, 1] {
         ask(&mut near, a, bound);
         assert_eq!(
             answers(&mut near),
@@ -5429,44 +5707,79 @@ fn a_bound_is_answered_once_behind_other_pingers_asks_and_a_fifth_pinger_s_ask_g
             "the bound {bound} behind another pinger's ask"
         );
     }
-    ask(&mut near, a, 7);
-    assert_eq!(answers(&mut near), [(a, 7, 3)]);
-    ask(&mut near, a, 7);
+    ask(&mut near, a, 3);
+    assert_eq!(answers(&mut near), [(a, 3, 3)]);
+    ask(&mut near, a, 3);
     assert_eq!(answers(&mut near), [], "a second copy of the raised bound");
     ask(&mut near, b, 4);
-    ask(&mut near, a, 3);
+    ask(&mut near, a, 5);
+    ask(&mut near, a, 4);
+    ask(&mut near, b, 3);
     assert_eq!(
         answers(&mut near),
-        [(b, 4, 4)],
-        "an answered bound behind another pinger's ask"
+        [(a, 5, 4)],
+        "the served pinger's highest bound, among another pinger's asks"
     );
-    ask(&mut near, b, 5);
-    ask(&mut near, b, 6);
-    ask(&mut near, a, 8);
+    assert_eq!(answers(&mut near), [], "no ask is kept for a later turn");
+    ask(&mut near, a, 6);
+    worded(&mut near, b, 2);
     assert_eq!(
         answers(&mut near),
-        [(b, 6, 5)],
-        "one pinger a turn, at its highest bound"
+        [],
+        "an ask ahead of the request that took the slot from its pinger"
     );
-    ask(&mut near, a, 8);
-    assert_eq!(
-        answers(&mut near),
-        [(a, 8, 6)],
-        "the ask the turn passed over, taken again"
-    );
+    ask(&mut near, b, 2);
+    worded(&mut near, c, 1);
     ask(&mut near, c, 1);
-    assert_eq!(answers(&mut near), [(c, 1, 7)]);
-    ask(&mut near, d, 1);
-    assert_eq!(answers(&mut near), [(d, 1, 8)]);
+    assert_eq!(
+        answers(&mut near),
+        [(c, 1, 5)],
+        "of the asks around a request that takes the slot, its pinger's"
+    );
+    ask(&mut near, c, 2);
+    worded(&mut near, d, 1);
+    ask(&mut near, d, 2);
+    assert_eq!(
+        answers(&mut near),
+        [(d, 2, 6)],
+        "of two pingers' asks at one bound, the one whose request took the slot"
+    );
+    worded(&mut near, e, 1);
     for bound in [1, 8] {
         ask(&mut near, e, bound);
         assert_eq!(answers(&mut near), [], "a fifth pinger's bound {bound}");
     }
-    ask(&mut near, d, 2);
-    assert_eq!(answers(&mut near), [(d, 2, 9)]);
+    ask(&mut near, d, 3);
+    assert_eq!(
+        answers(&mut near),
+        [(d, 3, 7)],
+        "the slot dropped the fifth's request and serves the fourth"
+    );
+    worded(&mut near, a, 3);
+    ask(&mut near, a, 5);
+    assert_eq!(answers(&mut near), [], "the bound kept through each change");
+    ask(&mut near, a, 6);
+    assert_eq!(
+        answers(&mut near),
+        [(a, 6, 8)],
+        "the bound that the handoff refused"
+    );
+    // Each ask of the first pinger, the other pinger's ask and the read of the answer, with the two
+    // pingers' next sequences on the slot.
+    for (bound, other, read, (taking, back)) in [(7, 1, 9, (3, 4)), (8, 5, 10, (4, 5))] {
+        ask(&mut near, a, bound);
+        worded(&mut near, b, taking);
+        ask(&mut near, b, other);
+        worded(&mut near, a, back);
+        assert_eq!(
+            answers(&mut near),
+            [(a, bound, read)],
+            "the slot changes hands and back around another pinger's ask at the bound {other}"
+        );
+    }
     assert_eq!(
         (probes[1].reads.borrow().len(), took_of(&probes[1], TOLD)),
-        (0, 9)
+        (1, 10)
     );
 }
 
@@ -5474,8 +5787,8 @@ fn a_bound_is_answered_once_behind_other_pingers_asks_and_a_fifth_pinger_s_ask_g
 /// other. An answer of a later bound, one of another word, one with a byte behind its header, one the transport
 /// cut, one of another peer and a header of another kind under the word and the bound, an ask's own in an
 /// answer's form, are dropped, and the
-/// bound holds none a second behind the clock read that
-/// follows its ask. At the next bound an answer of the bound before, which the path delivered late, is dropped
+/// ask returns no answer, which is no answered none, a second behind the clock read that
+/// follows its offer. At the next bound an answer of the bound before, which the path delivered late, is dropped
 /// ahead of the bound's own, whose counts the pinger returns at once: so are three answers under the word and
 /// the bound that stand out of an answer's form, one with a mark of 2, one on another slot and one with
 /// object bytes, each ahead of the bound's own in one receive. An answer that holds five zeros under
@@ -5494,7 +5807,7 @@ fn the_pinger_takes_the_answer_of_its_word_and_its_bound_alone() {
                 tells(&mut far, (2, word), read_of(10), 0);
                 tells(&mut far, (1, word + 1), read_of(20), 0);
                 tells(&mut far, (1, word), read_of(30), 1);
-                hands(&mut far, (ASK, 0, 1, 0), word, (0, [0; COUNTERS]), 0);
+                ask(&mut far, word, 1);
             }
             read @ 1..=2 => {
                 probes[0].marked.set(read as u8);
@@ -5519,14 +5832,63 @@ fn the_pinger_takes_the_answer_of_its_word_and_its_bound_alone() {
         (1001, 6),
         "a second of reads behind the first, and each answer returned and dropped"
     );
-    assert_eq!(pinger.ask(&clock), read_of(60));
+    assert_eq!(pinger.ask(&clock), Some(read_of(60)));
     assert_eq!((reads.get(), probes[0].received.get()), (1002, 11));
     assert_eq!(
         pinger.ask(&clock),
-        Some([0; 5]),
+        Some(Some([0; 5])),
         "five zeros are five counts"
     );
     assert_eq!(took_of(&probes[0], ASK), 3, "one ask a bound");
+}
+
+/// COUNTERS: the ask's second is held to the microsecond, on a clock whose reads stand off the stepped
+/// clock's grid of a thousand. The second runs from the read that follows the ask's offer, here 37. An
+/// answer on the way at the read 999,999 microseconds behind that one is returned with its counts. In the
+/// next ask the clock goes from 999,999 microseconds behind its first read to 1,000,001, with an answer on
+/// the way at that read: the ask ends with no answer and leaves that one untaken. The clock's script holds
+/// the five reads the two asks make and fails the case on a sixth.
+#[test]
+fn the_ask_s_second_ends_between_two_clock_reads_off_the_grid() {
+    let word = 0x1122_3344_5566_7788;
+    let ((mut near, far), probes, net) = wired(64);
+    near.name_pinger(word);
+    let far = RefCell::new(far);
+    // Each read of the clock, and the bound of the answer that the responder's end sends ahead of it.
+    let script = [
+        (37, 0),
+        (1_000_036, 1),
+        (2_000_037, 0),
+        (3_000_036, 0),
+        (3_000_038, 2),
+    ];
+    let reads = RefCell::new(VecDeque::from(script));
+    let clock = || {
+        let read = reads.borrow_mut().pop_front();
+        let (now_us, bound) = read.expect("a clock read behind the script's last");
+        if bound > 0 {
+            let counts = read_of(u64::from(bound));
+            tells(&mut far.borrow_mut(), (bound, word), counts, 0);
+        }
+        now_us
+    };
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(8));
+    assert_eq!(
+        pinger.ask(&clock),
+        Some(read_of(1)),
+        "an answer a microsecond inside the second"
+    );
+    assert_eq!(
+        pinger.ask(&clock),
+        None,
+        "the second ran out between two reads"
+    );
+    assert_eq!(
+        (reads.borrow().len(), net.borrow().pending(0)),
+        (0, 1),
+        "each read made, and the late answer on the way"
+    );
+    assert_eq!(took_of(&probes[0], ASK), 2, "one offer an ask");
 }
 
 /// COUNTERS: an ask the transport does not take is offered again behind the transport's own turn, and an answer
@@ -5541,6 +5903,10 @@ fn an_ask_or_an_answer_the_transport_left_uncertain_is_followed_by_the_transport
     far.count_by(scripted);
     let reads = [read_of(1), read_of(2), read_of(3), read_of(4)];
     probes[1].reads.borrow_mut().extend(reads);
+    // The responder serves the pinger: its slot 0 holds a hit of one DATA datagram under the pinger's word.
+    bare(&mut near, (HIT, 0, 1), (8076, 0));
+    far.answer();
+    assert_eq!(taken(&mut near).len(), 1);
     let far = RefCell::new(far);
     let unsettled = Cell::new(0);
     let (read, armed) = (Cell::new(0_u32), Cell::new(u32::MAX));
@@ -5555,7 +5921,7 @@ fn an_ask_or_an_answer_the_transport_left_uncertain_is_followed_by_the_transport
     probes[0].uncertain.set(1);
     assert_eq!(
         pinger.ask(&clock),
-        read_of(1),
+        Some(read_of(1)),
         "the ask left on its second offer"
     );
     assert_eq!(
@@ -5573,10 +5939,10 @@ fn an_ask_or_an_answer_the_transport_left_uncertain_is_followed_by_the_transport
     );
     assert_eq!(
         took_of(&probes[1], DATA),
-        2,
-        "the turn's batch left behind the settled post"
+        3,
+        "the turn's batch, the hit's two DATA datagrams, left behind the settled post"
     );
-    assert_eq!(pinger.ask(&clock), read_of(3));
+    assert_eq!(pinger.ask(&clock), Some(read_of(3)));
     // The ask's second holds 1,001 offers: the transport takes none of the first thousand, and the clock
     // read ahead of the last leaves that one uncertain.
     probes[0].caps.borrow_mut().extend([0; 1000]);
@@ -5586,7 +5952,7 @@ fn an_ask_or_an_answer_the_transport_left_uncertain_is_followed_by_the_transport
         (probes[0].uncertain.get(), took_of(&probes[0], ASK)),
         (0, 3)
     );
-    assert_eq!(pinger.ask(&clock), read_of(4), "the next ask left");
+    assert_eq!(pinger.ask(&clock), Some(read_of(4)), "the next ask left");
 }
 
 /// COUNTERS: an answer that reaches the pinger inside a part is dropped as a datagram of no exchange in

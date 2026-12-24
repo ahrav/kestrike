@@ -35,9 +35,11 @@ use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, Volume
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
 
-use crate::config::Service;
+use crate::change::{self, Keyed};
+use crate::config::{ConfigError, Service};
+use crate::directory::SUCCESSION;
 use crate::sources::{NoReports, Sources};
-use crate::state::{State, StateError, Watermarks};
+use crate::state::{LockedState, StateError, Watermarks};
 use crate::{cli, directory, signal, status};
 
 /// How a run ended.
@@ -53,6 +55,7 @@ pub enum Exit {
     /// The stop handlers failed to install, the store table failed to open, the boot clock failed to read, or the
     /// status writer's boot nonce draw failed; the text names which.
     Open(String),
+    Config(ConfigError),
 }
 
 impl Exit {
@@ -64,6 +67,7 @@ impl Exit {
             Self::Withdrawn(_) => cli::EXIT_WITHDRAWN,
             Self::State(_) => cli::EXIT_STATE,
             Self::Open(_) => cli::EXIT_OPEN,
+            Self::Config(_) => cli::EXIT_CONFIG,
         }
     }
 }
@@ -80,6 +84,7 @@ impl fmt::Display for Exit {
             }
             Self::State(error) => write!(f, "state directory: {error}"),
             Self::Open(error) => f.write_str(error),
+            Self::Config(error) => write!(f, "{error}"),
         }
     }
 }
@@ -98,20 +103,46 @@ fn wall_us() -> u64 {
 /// `read_directory` rereads the file each tick and returns `Unreachable` if validation fails or the file's zone
 /// differs from `zone`, naming the failed check on standard error, so an operator's edit takes effect at the next
 /// tick and a broken edit leaves the shards unobserved.
-fn read_directory(path: &Path, zone: Zone) -> Result<Directory<ReconcilerProjection>, Unreachable> {
+fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, Unreachable> {
     let refused = |error: &dyn fmt::Display| {
         cli::report(format_args!("directory file {}: {error}", path.display()));
         Unreachable
     };
-    let directory = directory::read(path).map_err(|error| refused(&error))?;
-    if directory.zone() != zone {
-        let found = directory.zone().0;
+    let keyed = directory::read_keyed(path).map_err(|error| refused(&error))?;
+    if keyed.0.zone() != zone {
+        let found = keyed.0.zone().0;
         return Err(refused(&format_args!(
             "zone {found}, the configuration's zone is {}",
             zone.0
         )));
     }
-    Ok(directory)
+    Ok(keyed)
+}
+
+fn name_admitted(
+    held: &mut Option<Keyed>,
+    next: &Directory<ReconcilerProjection>,
+    keys: directory::Keys,
+    path: &Path,
+) {
+    let shown = path.display();
+    match held {
+        Some(prior) if next.repeats(&prior.0) => (),
+        Some(prior) => {
+            let next = (next.clone(), keys);
+            let phrases = change::phrases(&next, prior).join("; ");
+            cli::report(format_args!("directory file {shown}: admitted: {phrases}"));
+            *held = Some(next);
+        }
+        None => {
+            cli::report(format_args!(
+                "directory file {shown}: admitted version {} as this run's first directory, compared with no \
+                 earlier directory",
+                next.version()
+            ));
+            *held = Some((next.clone(), keys));
+        }
+    }
 }
 
 /// Microseconds on `clock` since `origin`.
@@ -141,10 +172,17 @@ where
     I: InstanceSource,
     V: VolumeSource,
 {
-    if let Err(error) = signal::install() {
+    if let Err(error) = signal::install().and_then(|()| kestrike::soak::limits_as_errors()) {
         return Exit::Open(format!("signal handlers: {error}"));
     }
-    let state = match State::open(&service.state) {
+    let locked = match LockedState::open(&service.state) {
+        Ok(locked) => locked,
+        Err(error) => return Exit::State(error),
+    };
+    if let Err(error) = service.outside(&locked) {
+        return Exit::Config(error);
+    }
+    let state = match locked.swept() {
         Ok(state) => state,
         Err(error) => return Exit::State(error),
     };
@@ -213,6 +251,9 @@ where
         Err(exit) => return exit,
     };
     let mut previous: Option<u64> = None;
+    let mut admitted: Option<Keyed> = None;
+    cli::report(format_args!("{}", service.times()));
+    let mut unread = status::Unread::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -232,7 +273,11 @@ where
         }
         previous = Some(now_us);
         let wall_us = wall_us();
-        let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
+        let (read, keys) = match read_directory(&directory_path, zone) {
+            Ok((directory, keys)) => (Ok(directory), Some(keys)),
+            Err(unreachable) => (Err(unreachable), None),
+        };
+        let tick = zone_loop.tick(read, sources, now_us);
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
         if let Err(error) = &sealed {
             cli::report(format_args!("the tick's status did not seal: {error:?}"));
@@ -245,9 +290,11 @@ where
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
         };
-        let context = status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us);
         let status = tick.survey.status();
-        let document = status::document(status, &context);
+        let runs = unread.count(status);
+        let context =
+            status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us, runs);
+        let document = status::document(status, &tick.part, &context);
         let alarm = context.alarm;
         match status::publish(state, &document, sealed.as_deref().ok()) {
             Ok(()) => {
@@ -259,15 +306,16 @@ where
             Err(error) if alarm == StoreAlarm::Clear => return Exit::State(StateError::Io(error)),
             Err(error) => cli::report(format_args!("the tick's status did not publish: {error}")),
         }
+        if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
+            name_admitted(&mut admitted, &view.directory, keys, &directory_path);
+        }
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
         }
         if let Some(Source::Succession(refusal)) = tick.survey.observation().unobserved() {
             cli::report(format_args!(
                 "directory file {}: refused by succession ({refusal:?}) over the directory last admitted, so the tick \
-                 read no store record; the loop admits that listing and its report and request keys at its `version`, \
-                 or a higher `version` that keeps every host it listed, with its instance and zone, and every retired \
-                 host retired",
+                 read no store record; {SUCCESSION}",
                 directory_path.display()
             ));
         }

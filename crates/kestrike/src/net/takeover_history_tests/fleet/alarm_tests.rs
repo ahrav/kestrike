@@ -407,6 +407,18 @@ fn member(report: &Report) -> Verdict {
     }
 }
 
+/// The takeover fence orders the loop's read of the restart tenure between the two reads that
+/// `target-takeover-unread-by-the-loop` compares.
+fn stated(config: &Config) -> Verdict {
+    use super::handoff_faults::HandoffFault;
+    match config.scenario {
+        Scenario::HandoffFault(HandoffFault::UnreadTakeover) => {
+            Verdict::Unrun(hosts::TAKEOVER_UNREAD)
+        }
+        _ => Verdict::Pass,
+    }
+}
+
 /// Whether `report`'s credit ([`Report::credit`]) is the one its scenario states on root 1. The credit reads what
 /// [`member`] leaves out: a serving-duty exit the scenario does not script, every named verdict, and each verdict
 /// the scenario judges that is still open. A scenario's credit passes, but for seven: the foreign registrant and
@@ -425,6 +437,9 @@ fn credited(report: &Report) -> bool {
         | Scenario::RecordNamespace
         | Scenario::ReconcilerNamespace
         | Scenario::ReconcilerRegressed => credit == Verdict::Unrun(super::HOSTILE),
+        Scenario::HandoffFault(super::handoff_faults::HandoffFault::UnreadTakeover) => {
+            credit == stated(&report.config)
+        }
         _ => credit == Verdict::Pass,
     }
 }
@@ -576,7 +591,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
                 // The member counts only when the scenario's own outcome and witnesses hold on the same report, and
                 // when no verdict or unscripted exit moved its credit off the one the scenario states.
                 let reached = member(&report);
-                assert_eq!(reached, Verdict::Pass, "{name}: {}", report.summary());
+                assert_eq!(reached, stated(&config), "{name}: {}", report.summary());
                 assert!(credited(&report), "{name}: {}", report.summary());
                 if loses_a_volume(config.scenario) {
                     holds_shard_silent_to_its_ground(&name, &config, &report);
@@ -608,7 +623,13 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
     let text = "the fired alarm rows differ from the scenario's expected set";
     let shipped = catalog();
     let lost = run_shared(&Config::double_loss(1)).expect("a run that ends");
-    let wider = Expected::Rows(&["host-silent", "need-fresh", "shard-silent", "volume-lost"]);
+    let wider = Expected::Rows(&[
+        "host-silent",
+        "need-fresh",
+        "owner-attach-ended",
+        "shard-silent",
+        "volume-lost",
+    ]);
     let missing = alarms::judged(&lost.alarm_log, &shipped, wider, true);
     let at = "missing [\"volume-lost\"] extra []".to_owned();
     assert_eq!(missing, Verdict::Fail(text, at));
@@ -829,7 +850,12 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     let unrecorded = planted_set(config, Plant::HeldNoRecovery, hosts::FAULTED);
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
-    assert_eq!(listed, "missing [\"volume-lost\"] extra []");
+    assert_eq!(
+        listed, "missing [\"volume-lost\"] extra [\"shard-silent\"]",
+        "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
+         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
+         owner past six statuses"
+    );
 }
 
 /// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds
@@ -1100,7 +1126,7 @@ fn a_replace_cell_whose_statuses_two_writers_seal_fails_its_reading_ahead_of_its
 
 #[test]
 fn a_short_replace_cell_fails_its_reading_with_its_silent_statuses_removed_or_uncounted() {
-    let (report, inputs) = legal_replace_cell("replace-replacement-acknowledged");
+    let (report, inputs) = legal_replace_cell("replace-createopen-acknowledged");
     let (silent, _) = silent_inputs(&report, &inputs);
     assert!(!silent.is_empty() && silent.len() < window_of("shard-silent"));
     let removed = inputs_without(&inputs, &silent);
@@ -1946,7 +1972,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 40] = [
+const UNJUDGED: [&str; 45] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -1966,12 +1992,16 @@ const UNJUDGED: [&str; 40] = [
     "mutation-backlog-full",
     "suffix-backlog-full",
     "publication-stuck",
+    "capture-side-list",
     "enumeration-unlisted",
     "replacement-exhausted",
     "report-schema",
     "stale-serving",
+    "shard-recovering",
     "sources-unread",
     "attach-failed",
+    "fence-foreign",
+    "fence-overdue",
     "status-absent",
     "budget-attempts",
     "budget-generation",
@@ -1981,6 +2011,7 @@ const UNJUDGED: [&str; 40] = [
     "withdrawn-unverified",
     "fresh-held-operator",
     "instances-unread",
+    "volumes-unread",
     "warm-up-unended",
     "enrolling-past-stuck-bound",
     "retirement-parked-fresh",

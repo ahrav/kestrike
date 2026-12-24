@@ -4,7 +4,7 @@
 //! - Conservation: `live` and each peer's count equal the live PUT records in the request table, active and draining, because `release` lowers them only when `requests.release` frees the record.
 //! - GET backlog: the request table counts active and draining GETs. The backlog check rejects a BEGIN with `RequestPressure` when the total reaches [`PutConfig::get_backlog`] and `2 * peers` times the issuing peer's count of them reaches `get_backlog` too. Rejection precedes allocation of a request slot, lane, or fill record. Existing PUTs continue, and a peer whose own count falls short passes this check whatever GETs the other peers hold.
 //! - Reserves: [`OwnerConfig`](super::owner::OwnerConfig) bounds `puts` by `request_slots - get_reserve` and `peer_puts` by `peer_requests - peer_get_reserve`. These caps include draining PUTs to preserve GET headroom; each retired request slot reduces that headroom by one.
-//! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending.
+//! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending. At a nonzero `write_join`, the owner flushes the runs a turn's fills open behind that turn's progress pass, and a PUT takes a command only within [`Volume::turn_write_room`], so every write command a turn submits, by a flush or a fill, counts against that turn's [`PutConfig::commands`].
 //! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only waiting PUTs' ranks and visits those PUTs in rank order. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
 //! - Run waiters: `report.run_waiters` equals the placing PUTs whose builder waits for a free run and stays at most `config.run_waiters`. A placement that begins to wait raises it once, or ends its PUT in the same turn when the count is at the cap; a waiter's retry that clears the wait and `end` on an admitted waiting placement each lower it once.
@@ -812,6 +812,11 @@ impl<'m> PutCore<'m> {
         self.lending
     }
 
+    #[cfg(test)]
+    pub(super) fn peer_commands(&self, peer: PeerId) -> u32 {
+        self.commands[usize::from(peer.0)]
+    }
+
     /// The table slots that hold PUT records, oldest admission first.
     #[cfg(test)]
     pub(super) fn admission_order(&self) -> Vec<u32> {
@@ -949,11 +954,17 @@ impl<'m> PutCore<'m> {
         self.copy.bytes_used()
     }
 
+    /// Starts a turn with the write-command, command-byte and copy-byte budgets of [`PutConfig`]. Setting `short` disables lending for the next turn only.
     pub(super) fn begin_turn(&mut self) {
         self.turn_number += 1;
         self.lending = !std::mem::take(&mut self.short);
         self.turn = WorkBudget::with_io(0, self.config.commands, self.config.command_bytes);
         self.copy = WorkBudget::with_io(0, usize::MAX, self.config.copy_bytes);
+    }
+
+    /// Whether a PUT of a peer below its share found no write command it may take in the last turn, as [`wait_for_command`](Self::wait_for_command) notes it; the next [`begin_turn`](Self::begin_turn) clears the note.
+    pub(super) fn waits_for_command(&self) -> bool {
+        self.short
     }
 
     pub(super) fn take_released(&mut self) -> bool {
@@ -2028,7 +2039,10 @@ impl<'m> PutCore<'m> {
                     let progress = fill.progress(volume);
                     put.quiet = 0;
                     if progress.failed {
-                        self.fail(requests, serve, table, Status::DeviceError, now_us);
+                        // A set whose run a flush ended unwritten answers the cause the flush saved, as a refused receive answers it. A failed terminal and a token refused at a terminal answer `DeviceError`.
+                        let status = (fill.flush_refusal(volume))
+                            .map_or(Status::DeviceError, receive_status);
+                        self.fail(requests, serve, table, status, now_us);
                     } else if progress.is_ready() {
                         self.publish(requests, serve, volume, table, coverage, now_us);
                     } else if progress.submitted_units < progress.len_units {
@@ -2060,6 +2074,35 @@ impl<'m> PutCore<'m> {
         debug_assert!(self.check_admission_order().is_ok());
         #[cfg(test)]
         debug_assert_eq!(self.check_holding(requests), Ok(()));
+    }
+
+    /// `fail_refused` fails each live, ready PUT whose write set holds a saved flush refusal, with `receive_status(refusal)`. The live-rank scan includes ready PUTs that have left the waiting set but still expect fragments.
+    pub(super) fn fail_refused<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &Volume<'s, 'a, P, D>,
+        now_us: u64,
+    ) {
+        #[cfg(test)]
+        REFUSED_WALKS.with(|total| total.set(total.get() + 1));
+        let held = (self.next_rank as usize).div_ceil(u64::BITS as usize);
+        let mut from = 0;
+        while let Some(rank) = next_set(&self.ranked_live[..held], from) {
+            from = rank + 1;
+            let slot = self.ranked[rank as usize];
+            let Some((table, put)) = requests.live_put(slot) else {
+                continue;
+            };
+            let Some(Stage::Ready(fill)) = &put.stage else {
+                continue;
+            };
+            let Some(refusal) = fill.flush_refusal(volume) else {
+                continue;
+            };
+            self.observe(put, volume);
+            self.fail(requests, serve, table, receive_status(refusal), now_us);
+        }
     }
 
     /// Settles a primed upload that now waits only on its peer: nothing held, no segment staged by a refused submit, no writes in flight, and fragments still to come.
@@ -2175,9 +2218,9 @@ impl<'m> PutCore<'m> {
         self.observed[usize::from(peer.0)] = ended;
     }
 
-    /// [`Volume::write_room`] counts additional writes across all PUTs before the turn budget and peer share apply. The WRITE-ROOM limit includes the write share and unclaimed metadata slots for every kind. For `ebs` (`ReadShare::Lent`), the limit also includes lent read slots; `nvme` and `hdd` keep their read slots (`ReadShare::Kept`). `write_room` returns zero when `write_held` reaches or exceeds the limit. The device can refuse a submission even when room remains.
+    /// [`Volume::write_room`] counts additional writes across all PUTs before the turn budget and peer share apply. The WRITE-ROOM limit includes the write share and unclaimed metadata slots for every kind. For `ebs` (`ReadShare::Lent`), the limit also includes lent read slots; `nvme` and `hdd` keep their read slots (`ReadShare::Kept`). `write_room` returns zero when `write_held` reaches or exceeds the limit. The device can refuse a submission even when room remains. The count stays within [`Volume::turn_write_room`], so the fills of a turn whose flushes submit runs opened before it take what its allowance has left.
     fn free_commands<P: Platform, D: Disk>(&self, volume: &Volume<'_, '_, P, D>) -> u64 {
-        u64::from(volume.write_room())
+        u64::from(volume.write_room().min(volume.turn_write_room()))
     }
 
     /// Commands `peer` may still take within its share.
@@ -2565,6 +2608,16 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn take_fill_reads() -> usize {
     FILL_READS.with(|total| total.replace(0))
+}
+
+#[cfg(test)]
+thread_local! {
+    static REFUSED_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_refused_walks() -> usize {
+    REFUSED_WALKS.with(|total| total.replace(0))
 }
 
 #[cfg(test)]

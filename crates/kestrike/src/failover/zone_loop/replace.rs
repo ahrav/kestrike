@@ -196,7 +196,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted, check};
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
     CreateError, Decision, Health, ListedLayout, Phase, Provider, Receipt, Request, SettleError,
     decide,
@@ -383,16 +383,9 @@ impl<P: Provider> Provider for Sent<'_, P> {
 /// `may_hold` treats `Ok` as a recorded attach and `StoreError::Unknown`, `Log` and `Regression` as a write that
 /// may have committed. Each of those answers starts the volume's debt on the write's host.
 fn may_hold<T>(written: &Result<T, ReconcileError>) -> bool {
-    let open = |error: &StoreError| {
-        matches!(
-            error,
-            StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
-        )
-    };
     match written {
         Ok(_) => true,
-        Err(ReconcileError::Store(error)) => open(error),
-        Err(_) => false,
+        Err(error) => error.may_commit(),
     }
 }
 
@@ -1052,12 +1045,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             return (verdict, None);
         }
-        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
-            .map(|entry| Peer {
-                host: entry.host,
-                instance: entry.instance,
-            })
-            .collect();
+        let peers = tick.view.directory.peers();
         let witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
