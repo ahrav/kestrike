@@ -362,9 +362,7 @@ the deployment runs on AArch64.
 - **Target proof:** each host's storage layout.
 - **Action:** confirm that every host runs on a storage with no sequence arena, and that its operators accept the
   limit this sets: a deployed host caches no object above `EXTENT_PAYLOAD` (253,952 bytes,
-  `storage/geometry.rs`) until a warm installer for multi-extent entries exists. An incarnation over a storage
-  with a sequence arena ends ahead of its `Starting` status with the fault `capture SequenceArena`, with or
-  without a capture policy (`unserved`, `host/incarnation.rs`). `Duties::capturing` refuses a
+  `storage/geometry.rs`) until a warm installer for multi-extent entries exists. An incarnation over a storage with a sequence arena ends ahead of its `Starting` status with the fault `capture SequenceArena`, with or without a capture policy (`unserved`, `host/incarnation.rs`). `Duties::capturing` refuses a
   storage with a sequence arena (`CaptureRefusal::SequenceArena`, `host/duties_capture.rs`) and returns the duties
   with no capture policy, which step 9 admits to no deployed host; and without an arena a FILL of a larger object
   refuses `Layout(MultipleExtents)` at its reservation (`storage/layout.rs`). No warm installer

@@ -195,7 +195,10 @@ impl CaptureRefusal {
         let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let admit_arena = false;
-        (arena && !admit_arena).then_some(Self::SequenceArena)
+        if arena && !admit_arena {
+            return Some(Self::SequenceArena);
+        }
+        None
     }
 
     pub(in crate::host) fn of(
