@@ -768,8 +768,12 @@ fn the_record_names_no_host_and_spells_a_path_below_the_top_from_it_and_another_
         .parse()
         .expect("a count of processors");
     assert_eq!(host.get("processors"), Some(&Value::Integer(online.into())));
-    let node = said("/usr/bin/uname", "-n");
-    assert!(!node.is_empty() && !text.contains(&node), "{text}");
+    let machine = Text::from(said("/usr/bin/uname", "-m"));
+    let model = kestrike_tools::cpuinfo::cpu_model(None, Path::new("/proc"), &machine, &machine);
+    assert_eq!(
+        host.get("cpu"),
+        Some(&Value::String(model.expect("the CPU model is UTF-8")))
+    );
     assert!(!text.contains(place), "{text}");
 }
 
