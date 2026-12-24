@@ -35,8 +35,20 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   the shard record names a standby on another host, the host's health bit reads false, so the standby's detector
   reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
-  rereading its role; it leaves when its role changes, when a role read fails on a withdrawn store client
-  (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`). A parked
+  rereading its role; it leaves when a role read returns a role other than the one it waits in and other than
+  the retired role (`Rerun::RoleChanged`), when a role read fails on a withdrawn store client
+  (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`); a role
+  read that fails on a usable store client keeps it. A park
+  that took a parked status for another shard's name on its volume's record leaves in one more way: at
+  its first role read that returns both records with a volume record that names this shard or none, whatever
+  role that read returns (`Rerun::RoleChanged`). These parks publish a parked status (ONE-EXIT in
+  `host/incarnation.rs`): a park behind a served
+  tenure, a park on a request to retire of a fresh acquisition or of a bring-up short of `Live`, the park of a
+  restart refused for want of a holder (`unheld_status` in `host/recover.rs`), and a park
+  whose role read, the incarnation's or the park's own first, returned a volume record that names another
+  shard while the shard record names this host owner and that volume active
+  ([RB-handoff](RB-handoff.md#an-active-volume-whose-record-names-another-shard) gives that case's reads and
+  its act). Every other park publishes none. A parked
   process whose `Parked` status is at most `STALE_US` (3 s) old does not set the health bit false, and the park of
   a restart refused for want of a holder is no exception; one that publishes no status for longer than
   `RESTART_GRACE_US` (60 s) does, as every silent process does, and behind more than eight starts of the shard
@@ -44,6 +56,7 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   (HOST-HEALTH and `healthy` in `host/agent.rs`). The
   bit then reads false where the shard record names this host owner and a standby on another host. A park that
   publishes no parked status leaves its `Starting` status with the agent, which reads silent on the same terms.
+  The agent judges so the process of the shard record's active volume, and no other.
   A restart sequence can park on `Exit::Retire` without
   publishing another status after `Starting`. If the last synced shard record names this host owner of the active
   volume and a standby on another host, silence past `RESTART_GRACE_US` (60 s) from receipt of `Starting` sets the

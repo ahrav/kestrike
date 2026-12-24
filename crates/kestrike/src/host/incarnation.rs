@@ -30,11 +30,7 @@
 //!   landed behind its role read, the park judges one of its own role reads, which stand behind the caller's
 //!   stop (STOP-BEFORE-WAIT): its first, whether that read returns the two records or fails on a usable client.
 //!   Once a park publishes for such a pair, its first successful role read whose volume record names its own shard or none clears the parked status and ends the park with [`Rerun::RoleChanged`].
-//!   Where the judged read returns such a pair the
-//!   park publishes from it on, and the status stays its status for the park's life. Where the name then
-//!   leaves the volume's record, the park's next role read that returns the two records ends the park
-//!   with [`Rerun::RoleChanged`], whatever role that read returns: the process's restart is its
-//!   supervisor's or an operator's act. Where that read returns any other pair, or fails, the park publishes
+//!   Where the judged read returns any other pair, or fails, the park publishes
 //!   nothing for its life: a name that lands behind the judged read leaves the host silent to the agent past the
 //!   restart grace, so its standby can be declared. A first read that fails on a usable client closes the
 //!   judgment as one that returns does: the park reads its role again a period later, and no later read is
